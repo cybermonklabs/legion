@@ -304,8 +304,6 @@ func (c *Control) AwaitReached(t testing.TB, after uint64, hold Hold) Event {
 	})
 }
 
-// events reads the events after after, waiting up to wait for one when there is none yet. A read
-// that ctx ends answers none.
 func (c *Control) events(t testing.TB, ctx context.Context, after uint64, wait time.Duration) []Event {
 	t.Helper()
 	path := "/test/events?after=" + strconv.FormatUint(after, 10)
@@ -353,8 +351,6 @@ func (c *Control) moveClock(t testing.TB, move map[string]any) Clock {
 	return clock
 }
 
-// call sends one request to the control server within the shared wait and decodes its answer into
-// answer, nil for none, failing the test on any status but want.
 func (c *Control) call(t testing.TB, method, path string, body []byte, want int, answer any) {
 	t.Helper()
 	if !c.callWithin(t, testwait.Context(t), method, path, body, want, answer) {
@@ -362,7 +358,6 @@ func (c *Control) call(t testing.TB, method, path string, body []byte, want int,
 	}
 }
 
-// callWithin is call within ctx: it reports false, failing nothing, when ctx ended first.
 func (c *Control) callWithin(t testing.TB, ctx context.Context, method, path string, body []byte, want int, answer any) bool {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))

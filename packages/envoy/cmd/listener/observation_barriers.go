@@ -11,59 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The barriers of the listener's observation build: points in the listener's own code where a test
-// holds the process, or one session's relay, until it releases them, through the control server of
-// that build (observation_hooks_control.go, built with the tag envoy_observation_test). Every other
-// build passes each point at once (observation_hooks.go). The names are what a test arms a hold by
-// (internal/listenertest), and what the control stream's events name.
 const (
-	// barrierRelayBeforeRestart: in sessionRelays.restart, before the consumer's start call
-	// (KeepListed or RestartAtFloor), holding no session lock and no restart turn. It waits on
-	// the run's context.
-	barrierRelayBeforeRestart = "relay-before-restart"
-	// barrierRelayAfterRestartBeforePull: after the start kept or recreated the consumer and its
-	// filter settled, before the run's Pull, with the session's lock released; its reached event
-	// reports the boundary the start read (observedBoundary). It waits on the run's context.
-	barrierRelayAfterRestartBeforePull = "relay-after-restart-before-pull"
-	// barrierRelayBeforePull: before each pull request the run's pull sends, the first Pull
-	// sends and every renewal Next sends (bus.PullObserver.BeforeRequest), under the context of
-	// the call that sends it, before the pull reads that context: a hold that ends by the run's
-	// cancellation sends no request.
-	barrierRelayBeforePull = "relay-before-pull"
-	// barrierRelayBeforeMoveHeard: in the session cache, before it applies a record of the session
-	// its watcher delivered (session.BeforeMoveHeard): the record, and the session's records after
-	// it, wait unapplied while every other session's apply, and apply at the release, or when the
-	// session's latest run ends. Neither the watcher's goroutine nor the registry's lock waits.
-	barrierRelayBeforeMoveHeard = "relay-before-move-heard"
-	// barrierListenerBeforeBind: after /v1 opens and before the first attempt to bind the
-	// machine's durable, and before a rebuild's attempt once the health probe found the binding
-	// lost. It waits on the listener's stopping context.
-	barrierListenerBeforeBind = "listener-before-bind"
-	// barrierListenerBeforeHealthCheck: before each tick of the self-health monitor, which reads
-	// the copied buckets (checkMonitoredBuckets) and then probes (checkSelfHealth). It waits on
-	// the listener's stopping context.
-	barrierListenerBeforeHealthCheck = "listener-before-health-check"
-	// barrierListenerBeforeOwnershipDrain: in the relay loop, after a wake and before the loop
-	// takes its batch of events or reads ownership, holding no mutex, so the real callers of
-	// setOwned run while it holds. Its released event is the loop's release. It waits on the
-	// listener's stopping context.
-	barrierListenerBeforeOwnershipDrain = "listener-before-ownership-drain"
-	// barrierRelayStartAfterJudgmentBeforeRecord: after a gain's relay start has judged its move
-	// and captured its record, before it writes the record. A hold selects it by session and
-	// acquisition ordinal, or by bind id where the test knows one, and its reached event names
-	// the bind id the record carries. It waits on the listener's stopping context, never the
-	// run's, so a record delayed here survives its run's cancellation.
-	barrierRelayStartAfterJudgmentBeforeRecord = "relay-start-after-judgment-before-record"
-	// barrierRegistrationAfterMarkBeforeEntryWrite: in each pass of a registration (registerPass),
-	// after the pass set the session's machine mark where its previous entry named another machine
-	// id, and before its entry write, holding the session's registration and consumer locks. A
-	// hold selects it by session. It waits on the registration's own context.
+	barrierRelayBeforeRestart                    = "relay-before-restart"
+	barrierRelayAfterRestartBeforePull           = "relay-after-restart-before-pull"
+	barrierRelayBeforePull                       = "relay-before-pull"
+	barrierRelayBeforeMoveHeard                  = "relay-before-move-heard"
+	barrierListenerBeforeBind                    = "listener-before-bind"
+	barrierListenerBeforeHealthCheck             = "listener-before-health-check"
+	barrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
+	barrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
 	barrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
-// observationBarrierNames is every barrier, in the order the docs above list them; processBarrier
-// says which of them a hold of ENVOY_OBSERVATION_HOLD may name: the barriers of the listener's
-// start, which a test cannot arm through the control server before the start reaches them.
 var observationBarrierNames = []string{
 	barrierRelayBeforeRestart,
 	barrierRelayAfterRestartBeforePull,
@@ -76,8 +35,6 @@ var observationBarrierNames = []string{
 	barrierRegistrationAfterMarkBeforeEntryWrite,
 }
 
-// processBarrier reports whether barrier is one of the listener's process barriers, which
-// ENVOY_OBSERVATION_HOLD may hold from the start.
 func processBarrier(barrier string) bool {
 	switch barrier {
 	case barrierListenerBeforeBind, barrierListenerBeforeHealthCheck, barrierListenerBeforeOwnershipDrain:
@@ -86,43 +43,23 @@ func processBarrier(barrier string) bool {
 	return false
 }
 
-// The settings of the observation build, which every other build refuses at its start.
 const (
-	// observationAddrSetting is the loopback address the control server binds, port 0 for one
-	// the kernel chooses.
 	observationAddrSetting = "ENVOY_OBSERVATION_ADDR"
-	// observationHoldSetting is a comma-separated list of process barriers held from the start,
-	// each until the test releases it.
 	observationHoldSetting = "ENVOY_OBSERVATION_HOLD"
 )
 
-// The kinds of the control stream's events (observationEvent).
 const (
-	// observationReached: a reach of a barrier that a hold caught; it waits.
-	observationReached = "reached"
-	// observationReleased: a reach a hold caught went on at the hold's release, or the stop's.
-	observationReleased = "released"
-	// observationCanceled: a reach a hold caught went on because the context it waited on ended.
-	observationCanceled = "canceled"
-	// observationLoopPass: the relay loop finished the work of one wake.
-	observationLoopPass = "loop-pass"
-	// observationStopAll: the relay loop's stopAll cancelled every relay.
-	observationStopAll = "stop-all"
-	// observationGainStart: the relay loop, holding the binding newly, is starting the relay of
-	// every session it lists.
-	observationGainStart = "gain-start"
-	// observationPullRequest: a pull published one of its requests, or tried to.
-	observationPullRequest = "pull-request"
-	// observationRunExit: a run finished its relay accounting and exit bookkeeping.
-	observationRunExit = "run-exit"
-	// observationBindHolderRead: an acquisition read found another process holding the binding,
-	// after advancing the marks' epoch and before releasing the lock a mark snapshots it under.
+	observationReached        = "reached"
+	observationReleased       = "released"
+	observationCanceled       = "canceled"
+	observationLoopPass       = "loop-pass"
+	observationStopAll        = "stop-all"
+	observationGainStart      = "gain-start"
+	observationPullRequest    = "pull-request"
+	observationRunExit        = "run-exit"
 	observationBindHolderRead = "bind-holder-read"
 )
 
-// observationPoint is what a barrier is reached for, and what a hold selects reaches by: the
-// session, the relay and its run, the binding and the ordinal of the acquisition of it, each zero
-// where the call site knows none.
 type observationPoint struct {
 	SessionID   string `json:"session_id,omitempty"`
 	RelayID     string `json:"relay_id,omitempty"`
@@ -131,8 +68,6 @@ type observationPoint struct {
 	Acquisition uint64 `json:"acquisition,omitempty"`
 }
 
-// selects reports whether a hold whose selector is s catches a reach for point: each field s sets
-// equals point's. A selector that sets none is process-wide and catches every reach.
 func (s observationPoint) selects(point observationPoint) bool {
 	return (s.SessionID == "" || s.SessionID == point.SessionID) &&
 		(s.RelayID == "" || s.RelayID == point.RelayID) &&
@@ -141,10 +76,6 @@ func (s observationPoint) selects(point observationPoint) bool {
 		(s.Acquisition == 0 || s.Acquisition == point.Acquisition)
 }
 
-// observedBoundary is what a relay's consumer start read, as relay-after-restart-before-pull's
-// reached event reports it before the barrier waits. LastSeq is the stream's last sequence the
-// start read (bus.SessionConsumerStart.LastSeq), the reading the relay's boundary takes. The other
-// fields are the start's, and Kept says the start kept the listed consumer with no call.
 type observedBoundary struct {
 	LastSeq  uint64 `json:"last_seq"`
 	StartSeq uint64 `json:"start_seq"`
@@ -154,15 +85,10 @@ type observedBoundary struct {
 	StreamID string `json:"stream_id,omitempty"`
 }
 
-// observedBoundaryOf is what start, a relay's consumer start, read, kept when the start kept the
-// listed consumer with no call.
 func observedBoundaryOf(start bus.SessionConsumerStart, kept bool) observedBoundary {
 	return observedBoundary{LastSeq: start.LastSeq, StartSeq: start.StartSeq, AckFloor: start.AckFloor, Created: start.Created, Kept: kept, StreamID: start.StreamID}
 }
 
-// observedPullRequest is one pull request as a pull-request event, or a relay-before-pull reach,
-// names it (bus.PullRequest): the consumer, the inbox the server answers on, the ordinal and kind,
-// and, for a published one, the publish's error, "" for none.
 type observedPullRequest struct {
 	Consumer string `json:"consumer"`
 	Inbox    string `json:"inbox"`
@@ -171,9 +97,6 @@ type observedPullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// observationEvent is one event of the control stream, in the one order Seq gives every event of
-// the process: a barrier's reach a hold caught and its end, each relay loop pass, each stopAll,
-// each gain's start and each pull request.
 type observationEvent struct {
 	Seq     uint64 `json:"seq"`
 	Kind    string `json:"kind"`
@@ -182,49 +105,35 @@ type observationEvent struct {
 	observationPoint
 	Boundary *observedBoundary    `json:"boundary,omitempty"`
 	Request  *observedPullRequest `json:"request,omitempty"`
-	// Owned is the relay loop's ownership at a loop-pass event.
-	Owned *bool `json:"owned,omitempty"`
-	// Reason is a stop-all event's cause (relayCancelReason).
-	Reason string `json:"reason,omitempty"`
-	// Sessions is how many sessions a gain-start event's gain starts.
-	Sessions *int `json:"sessions,omitempty"`
+	Owned    *bool                `json:"owned,omitempty"`
+	Reason   string               `json:"reason,omitempty"`
+	Sessions *int                 `json:"sessions,omitempty"`
 }
 
-// observationHold is one hold a test armed: it catches every reach of Barrier its Selector selects
-// until it is released.
 type observationHold struct {
-	ID       string           `json:"id"`
-	Barrier  string           `json:"barrier"`
-	Selector observationPoint `json:"selector"`
-	// Reached is every reach the hold holds now.
-	Reached []observationPoint `json:"reached"`
+	ID       string             `json:"id"`
+	Barrier  string             `json:"barrier"`
+	Selector observationPoint   `json:"selector"`
+	Reached  []observationPoint `json:"reached"`
 
 	released chan struct{}
 }
 
-// observation is the barriers' state: the holds armed, in the order they were armed, and the
-// control stream's events. A reach is held by the first armed hold of its barrier that selects it.
-// It is built in every build, and only the observation build makes one.
 type observation struct {
 	mu       sync.Mutex
 	holds    []*observationHold
 	nextHold uint64
 	events   []observationEvent
-	// appended is closed and replaced at each event, for a reader that waits for the next.
 	appended chan struct{}
-	// stopped is closed once the listener stops: every hold is released and no hold is armed.
-	stopped chan struct{}
+	stopped  chan struct{}
 }
 
 func newObservation() *observation {
 	return &observation{appended: make(chan struct{}), stopped: make(chan struct{})}
 }
 
-// errObservationStopped refuses a hold armed once the listener has begun to stop.
 var errObservationStopped = errors.New("the listener is stopping, so it holds no barrier")
 
-// arm arms a hold of barrier selecting reaches by selector, and returns it as the control server
-// reports it.
 func (o *observation) arm(barrier string, selector observationPoint) (observationHold, error) {
 	if !slices.Contains(observationBarrierNames, barrier) {
 		return observationHold{}, fmt.Errorf("no barrier is named %q; the barriers are %v", barrier, observationBarrierNames)
@@ -242,15 +151,12 @@ func (o *observation) arm(barrier string, selector observationPoint) (observatio
 	return hold.view(), nil
 }
 
-// view is hold as the control server reports it: a copy that shares no slice with it.
 func (h *observationHold) view() observationHold {
 	return observationHold{ID: h.ID, Barrier: h.Barrier, Selector: h.Selector, Reached: append([]observationPoint{}, h.Reached...)}
 }
 
-// errNoSuchHold refuses the release of a hold that is not armed.
 var errNoSuchHold = errors.New("no such hold is armed")
 
-// release releases the hold id: every reach it holds goes on, and it catches none after.
 func (o *observation) release(id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -263,7 +169,6 @@ func (o *observation) release(id string) error {
 	return nil
 }
 
-// list is every hold armed, in the order they were armed, with the reaches each holds now.
 func (o *observation) list() []observationHold {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -274,7 +179,6 @@ func (o *observation) list() []observationHold {
 	return holds
 }
 
-// stop releases every hold, as the listener's stop does, and arms none after.
 func (o *observation) stop() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -290,7 +194,6 @@ func (o *observation) stop() {
 	o.holds = nil
 }
 
-// record appends event to the control stream, numbering it.
 func (o *observation) record(event observationEvent) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -304,7 +207,6 @@ func (o *observation) recordLocked(event observationEvent) {
 	o.appended = make(chan struct{})
 }
 
-// eventsAfter is every event numbered after seq, and a channel closed at the next event.
 func (o *observation) eventsAfter(seq uint64) ([]observationEvent, <-chan struct{}) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -314,19 +216,14 @@ func (o *observation) eventsAfter(seq uint64) ([]observationEvent, <-chan struct
 	return slices.Clone(o.events[seq:]), o.appended
 }
 
-// observationReach is one reach of a barrier a hold caught, waiting for its end.
 type observationReach struct {
-	o       *observation
-	hold    *observationHold
-	barrier string
-	point   observationPoint
-	// describe adds what the call site reports to each of the reach's events.
+	o        *observation
+	hold     *observationHold
+	barrier  string
+	point    observationPoint
 	describe func(*observationEvent)
 }
 
-// reach is a reach of barrier for point: the reach the first armed hold of barrier that selects
-// point caught, with its reached event recorded, or nil when no hold catches it, which goes on at
-// once. describe, when not nil, adds what the call site reports to the reach's events.
 func (o *observation) reach(barrier string, point observationPoint, describe func(*observationEvent)) *observationReach {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -350,10 +247,8 @@ func (r *observationReach) event(kind string) observationEvent {
 	return event
 }
 
-// released is closed once the reach's hold is released, or the listener stops.
 func (r *observationReach) released() <-chan struct{} { return r.hold.released }
 
-// end ends the reach, released or canceled, as its event says.
 func (r *observationReach) end(released bool) {
 	r.o.mu.Lock()
 	defer r.o.mu.Unlock()
@@ -367,8 +262,6 @@ func (r *observationReach) end(released bool) {
 	r.o.recordLocked(r.event(kind))
 }
 
-// await waits until the reach's hold is released, or the listener stops, and reports true; or
-// until ctx ends first, and reports false.
 func (r *observationReach) await(ctx context.Context) bool {
 	select {
 	case <-r.released():
@@ -380,8 +273,6 @@ func (r *observationReach) await(ctx context.Context) bool {
 	}
 }
 
-// wait is a reach of barrier for point that waits, on ctx, while a hold catches it (reach, await).
-// It reports whether a hold caught it.
 func (o *observation) wait(ctx context.Context, barrier string, point observationPoint, describe func(*observationEvent)) bool {
 	r := o.reach(barrier, point, describe)
 	if r == nil {

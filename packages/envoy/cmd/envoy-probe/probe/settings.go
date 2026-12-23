@@ -38,23 +38,15 @@ const (
 
 // Settings is what the probe runs with.
 type Settings struct {
-	// ListenerURL is the target listener's base URL, which serves /v1; NATSURLs its hub.
-	ListenerURL string
-	NATSURLs    []string
-	// SessionID is the probe's own session, which holds Role and receives every probe message;
-	// SenderID the second session of its own it sends them as.
-	SessionID string
-	SenderID  string
-	Role      string
-	// Interval is how often each path is sent; ReceiptBound how long after its send a message
-	// with no receipt is overdue.
+	ListenerURL  string
+	NATSURLs     []string
+	SessionID    string
+	SenderID     string
+	Role         string
 	Interval     time.Duration
 	ReceiptBound time.Duration
-	// MetricsAddr is where /metrics is served.
-	MetricsAddr string
-	// TokenFile is the file holding the bearer the listener admits, presented by both sessions;
-	// empty presents a broker session credential for each session instead.
-	TokenFile string
+	MetricsAddr  string
+	TokenFile    string
 }
 
 // LoadSettings reads the probe's settings from getenv, refusing each one that is missing or
@@ -113,9 +105,6 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	return s, nil
 }
 
-// listenerURL is raw, the listener's base URL, without its trailing slashes, or a refusal of one
-// that is no absolute http or https URL. The refusal names the setting, never the value, which
-// can carry a credential in its userinfo.
 func listenerURL(raw string) (string, error) {
 	if raw == "" {
 		return "", fmt.Errorf("%s is required: the target listener's base URL", ListenerURLSetting)
@@ -127,7 +116,6 @@ func listenerURL(raw string) (string, error) {
 	return strings.TrimRight(raw, "/"), nil
 }
 
-// duration is raw as a positive duration, fallback when raw is empty.
 func duration(raw, name string, fallback time.Duration) (time.Duration, error) {
 	if raw == "" {
 		return fallback, nil

@@ -11,20 +11,13 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 )
 
-// update has TestTheCommittedRenderIsAFreshRender write the committed render from a fresh one rather
-// than compare the two, from packages/envoy:
-// go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update.
 var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml from a fresh render of ../alerts/delivery.rules.yaml with its production values")
 
-// The rules file and its committed render, from this package's directory.
 var (
 	rulesFile    = filepath.Join("..", "alerts", "delivery.rules.yaml")
 	renderedFile = filepath.Join("..", "alerts", "delivery.rules.rendered.yaml")
 )
 
-// twoRules is a rules file whose two rules each name a parameter `count`, so a value for one rule's
-// count must leave the other's alone, and whose first rule has a second parameter the second rule
-// does not have.
 const twoRules = `rules:
   - name: first
     summary: The first rule's series passed its bounds.
@@ -47,8 +40,6 @@ const twoRules = `rules:
         reason: Two and a half seconds is the second rule's bound.
 `
 
-// dollarRule is a rules file whose expression holds dollars of its own beside its placeholder: a
-// regular expression's end anchor, and label_replace's $1.
 const dollarRule = `rules:
   - name: hosts
     summary: More hosts answered than the bound allows.
@@ -60,8 +51,6 @@ const dollarRule = `rules:
         reason: Three hosts is the bound.
 `
 
-// requireRender fails t unless got holds one alerting rule for each rule of f, in order, with the
-// expression exprs gives it.
 func requireRender(t *testing.T, f alertrules.File, got alertrules.Group, exprs ...string) {
 	t.Helper()
 	if len(got.Rules) != len(f.Rules) || len(exprs) != len(f.Rules) {
@@ -74,8 +63,6 @@ func requireRender(t *testing.T, f alertrules.File, got alertrules.Group, exprs 
 	}
 }
 
-// requireRefused fails t unless err is a refusal that names each of the identifiers: the rule,
-// parameter, placeholder or field it is about.
 func requireRefused(t *testing.T, err error, identifiers ...string) {
 	t.Helper()
 	if err == nil {

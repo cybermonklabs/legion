@@ -13,14 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Connection is a NATS client whose connection and JetStream context it can replace together on a
-// reconnect: *bus.Client.
 type Connection interface {
 	Connection() *nats.Conn
 	JS() nats.JetStreamContext
 }
 
-// Bound opens the retained merge-state bucket again when its client's connection changes.
 type Bound struct {
 	Client Connection
 	Log    *slog.Logger
@@ -94,7 +91,6 @@ func (b *Bound) Scan(ctx context.Context, filter string, visit func(string, []by
 	return kv.Scan(ctx, filter, visit)
 }
 
-// Open creates the merge-state bucket independently of CI observations' seven-day expiry.
 func Open(ctx context.Context, client Connection, replicas int) error {
 	_, err := bus.EnsureKeyValue(ctx, client.Connection(), client.JS(), &nats.KeyValueConfig{
 		Bucket: bus.MergeStateBucket, Replicas: replicas, Storage: nats.FileStorage,

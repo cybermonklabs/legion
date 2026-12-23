@@ -97,8 +97,7 @@ func TestEveryRetirementKeepsAnAbandonedNameForTheSettleAgePastItsUntil(t *testi
 	const key = "ses-1"
 	ctx := context.Background()
 	for _, dropper := range []struct {
-		name string
-		// setup puts the record call needs: the abandoned name, plus what makes call retire.
+		name  string
 		setup func(h *harness, record Record) Record
 		call  func(n *Names, h *harness) error
 	}{

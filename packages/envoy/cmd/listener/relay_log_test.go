@@ -26,12 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayLogMachine is the machine id the relay log rows' writer stamps on each record, through its
-// logger, as the listener's logger stamps cfg.MachineID.
 const relayLogMachine = "relay-log-machine"
 
-// withRelayLog has rig's relays write their relay log records, with a writer of their own whose
-// lines go to the buffer it returns, set before the rig holds its binding.
 func withRelayLog(t *testing.T, rig *outcomeRig) (*relayLog, *cmdtest.LockedBuffer) {
 	t.Helper()
 	log, lines := newTestRelayLog(t)
@@ -39,8 +35,6 @@ func withRelayLog(t *testing.T, rig *outcomeRig) (*relayLog, *cmdtest.LockedBuff
 	return log, lines
 }
 
-// newTestRelayLog is a relay log writer of the setting on, whose records go to the buffer it
-// returns, which a failed test logs.
 func newTestRelayLog(t *testing.T) (*relayLog, *cmdtest.LockedBuffer) {
 	t.Helper()
 	lines := &cmdtest.LockedBuffer{}
@@ -52,16 +46,12 @@ func newTestRelayLog(t *testing.T) (*relayLog, *cmdtest.LockedBuffer) {
 	return newRelayLog(true, logging.NewWithWriter(relayLogMachine, lines), metrics.NewProcessIdentity()), lines
 }
 
-// relayRecordsIn is the relay log records of event in logs, in the order they were written, each
-// matching where (linesIn).
 func relayRecordsIn(logs string, event string, where map[string]any) []map[string]any {
 	match := map[string]any{"event": event}
 	maps.Copy(match, where)
 	return linesIn(logs, relayLogRecord, match)
 }
 
-// awaitRelayRecords waits until lines holds at least n records of event matching where, and
-// returns them.
 func awaitRelayRecords(t *testing.T, lines *cmdtest.LockedBuffer, event string, where map[string]any, n int) []map[string]any {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d %s record(s) matching %v", n, event, where), func() ([]map[string]any, bool) {
@@ -70,7 +60,6 @@ func awaitRelayRecords(t *testing.T, lines *cmdtest.LockedBuffer, event string, 
 	})
 }
 
-// recordNumber is the number field key of record, as JSON decodes it.
 func recordNumber(t *testing.T, record map[string]any, key string) uint64 {
 	t.Helper()
 	value, ok := record[key].(float64)
@@ -80,7 +69,6 @@ func recordNumber(t *testing.T, record map[string]any, key string) uint64 {
 	return uint64(value)
 }
 
-// recordTime is the time field key of record.
 func recordTime(t *testing.T, record map[string]any, key string) time.Time {
 	t.Helper()
 	text, ok := record[key].(string)
@@ -94,7 +82,6 @@ func recordTime(t *testing.T, record map[string]any, key string) time.Time {
 	return at
 }
 
-// recordSeqs is the stream_seqs of a forget record.
 func recordSeqs(t *testing.T, record map[string]any) []uint64 {
 	t.Helper()
 	raw, ok := record["stream_seqs"].([]any)
@@ -108,12 +95,8 @@ func recordSeqs(t *testing.T, record map[string]any) []uint64 {
 	return seqs
 }
 
-// processIDForm is a process lifetime's id as a record names it: 32 hexadecimal digits
-// (metrics.ProcessStamp.Lifetime).
 var processIDForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// requireRecordIdentity fails the test unless record carries the writer's machine and process,
-// the process's lifetime id.
 func requireRecordIdentity(t *testing.T, log *relayLog, record map[string]any) {
 	t.Helper()
 	if record["machine_id"] != relayLogMachine || record["process_id"] != log.processID || !processIDForm.MatchString(log.processID) {
@@ -121,7 +104,6 @@ func requireRecordIdentity(t *testing.T, log *relayLog, record map[string]any) {
 	}
 }
 
-// serverNow is the server's time, the "ts" of a stream info answer read by client.
 func serverNow(t *testing.T, client *bus.Client) time.Time {
 	t.Helper()
 	at, err := client.StreamInfoTime(bus.Stream, natsgo.Context(testwait.Context(t)))
@@ -170,7 +152,6 @@ func TestEachRelayEventWritesItsRecordWhenTheSettingIsOn(t *testing.T) {
 	})
 }
 
-// interleavedSession is what interleavedRelayRecords holds of one session's relay.
 type interleavedSession struct {
 	standIn            *sessionStandIn
 	relayID, firstRun  string
@@ -188,8 +169,6 @@ func interleavedRelayRecords(t *testing.T) {
 	sessions := []string{"ses_log_interleaved_one", "ses_log_interleaved_two"}
 	held := map[string]*interleavedSession{}
 
-	// Relay start: one relay_start each, made by its registration, naming the stream's last
-	// sequence its start read, between the test's reads around it.
 	before := streamLastSeq(t, client)
 	for _, sessionID := range sessions {
 		held[sessionID] = &interleavedSession{standIn: startSessionStandIn(t, rig.url, sessionID, answerByPrefix)}
@@ -219,8 +198,6 @@ func interleavedRelayRecords(t *testing.T) {
 		}
 	}
 
-	// An open receipt each, then a frame each leaves unanswered: both runs pause, each keeping its
-	// unanswered frame as its probe and forgetting the open frame as a pause.
 	for _, sessionID := range sessions {
 		item, seq := storeAs(t, rig.relayRig, sessionID, "open-")
 		requireFrames(t, held[sessionID].standIn.receive(t, 1), item)
@@ -247,12 +224,6 @@ func interleavedRelayRecords(t *testing.T) {
 		}
 	}
 
-	// A reconnect within the run: a registration of the same epoch that adds a topic wakes each
-	// paused run at once, and its probe finds the stored filter changed and takes the run into a
-	// new pass (cause wake_filter_changed), sending nothing again first. The pass retires the probe,
-	// which no reply answered, so its forget, cause pause, names the probe's sequence; it recreates
-	// the consumer whose frames await an acknowledgement and sends both again. It writes no start
-	// and no replacement.
 	before = streamLastSeq(t, client)
 	for _, sessionID := range sessions {
 		held[sessionID].standIn.silent.Store(false)
@@ -279,8 +250,6 @@ func interleavedRelayRecords(t *testing.T) {
 		s.boundary = boundary
 	}
 
-	// A run replaced by a registration of a new epoch heard after its last restart: the old run
-	// hands its frames over and the new run writes run_replaced, in the same relay.
 	for _, sessionID := range sessions {
 		awaitSessionConsumerStored(t, client.Conn, sessionID)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
@@ -304,8 +273,6 @@ func interleavedRelayRecords(t *testing.T) {
 		})
 	}
 
-	// The relays end by the binding's loss while each holds its open receipt: one relay_end each,
-	// naming binding_lost and the receipt its count adds, after the new run handed its frames over.
 	rig.relays.setOwned(false)
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 2, openReceiptsMetric: 0})
 	for _, sessionID := range sessions {
@@ -318,11 +285,6 @@ func interleavedRelayRecords(t *testing.T) {
 		awaitRelayRecords(t, lines, relayEventForget, map[string]any{"session_id": sessionID, "cause": string(relayForgetHandOver), "run_id": s.secondRun}, 1)
 	}
 
-	// Split by session, each session's records are its own relay's alone, in the order of its
-	// events, the first run's before the replacement and the second run's after it. The loop
-	// writes the replacement as it starts the new run, and the old run hands its frames over on its
-	// own goroutine, so those two come in either order; the new run starts its consumer only once
-	// the old one returned.
 	for _, sessionID := range sessions {
 		s := held[sessionID]
 		var events []string
@@ -364,8 +326,6 @@ func relayCauseRecords(t *testing.T) {
 	holder := rig.relays.bindings
 	holder.log = log
 
-	// A gain: a session registered before the binding is held, with a consumer older than the
-	// process's start, starts with the gain's bind, its judgment's inputs and its counted move.
 	const gained, cached, resumed = "ses_log_cause_binding", "ses_log_cause_cache", "ses_log_cause_resumed"
 	startSessionStandIn(t, rig.url, gained, answerByPrefix)
 	rig.register(t, gained)
@@ -393,8 +353,6 @@ func relayCauseRecords(t *testing.T) {
 		t.Fatalf("bind records %v, want the one bind %s", binds, bind.bindID)
 	}
 
-	// A change of the session cache outside a gain: an entry that names this machine, written
-	// with no registration through this listener, starts a relay made by the cache.
 	if _, err := rig.consumers.Ensure(testwait.Context(t), cached, []string{contracts.LegacyAgentSubject(cached)}, 0); err != nil {
 		t.Fatalf("create %s's consumer: %v", cached, err)
 	}
@@ -412,8 +370,6 @@ func relayCauseRecords(t *testing.T) {
 		t.Fatalf("a relay the cache made names a bind: %v", start)
 	}
 
-	// A run that returned on its own, its relay standing, is replaced by the next registration's
-	// run, which resumes the relay after its end.
 	standIn, open := rig.openReceipt(t, resumed)
 	view, _ := rig.relayOf(resumed)
 	returnRun(t, relayEndCase{rig: rig, sessionID: resumed, standIn: standIn, open: open})
@@ -431,8 +387,6 @@ func relayCauseRecords(t *testing.T) {
 	}
 }
 
-// relayEndCauseOf is the relay_end cause a row of relayEndRows names, read from its name, and
-// false for a name that names none of them.
 func relayEndCauseOf(name string) (string, bool) {
 	var found []string
 	for _, reason := range []relayCancelReason{relayCancelNotOurs, relayCancelSessionGone, relayCancelBindingLost, relayCancelListenerStopping} {
@@ -514,12 +468,6 @@ func pullEndForgetRecord(t *testing.T) {
 	}
 }
 
-// returningRecord makes the window a run's own return opens between its exit's mark (relayRun.exit)
-// and its goroutine's end, in which a registration's wake is refused and apply starts a run in its
-// place. The window lasts an instant in a run that returns, so the row holds the relay loop at its
-// drain gate, marks the live run returning as its exit does, under the run's exitMu, and lets the
-// loop apply a registration: the new run joins the relay with run_replaced naming returning, and
-// waits for the marked run, which the relays' stop ends.
 func returningRecord(t *testing.T) {
 	rig := newOutcomeRig(t)
 	log, lines := withRelayLog(t, rig)
@@ -548,9 +496,6 @@ func returningRecord(t *testing.T) {
 	}
 }
 
-// otherCauseRecords writes each event whose cause takes a fixed list with a cause outside it, as
-// a later change might pass one, and a relay end for a reason that ends no relay: each record
-// names other, the cause the docs list for that case, and the listed causes pass as they are.
 func otherCauseRecords(t *testing.T) {
 	log, lines := newTestRelayLog(t)
 	log.relayStart(relayStartRecord{sessionID: "ses_log_other", relayID: "relay-other", runID: "run-other", cause: "unlisted", lastSeq: 7})
@@ -581,8 +526,6 @@ func otherCauseRecords(t *testing.T) {
 	}
 }
 
-// startBindWith is startBind with acquisition, the acquisition of the binding the bind is, and
-// logger, the bind's own log.
 func startBindWith(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, logger *logging.Logger, interval, deadline time.Duration, acquisition *bindAcquisition) <-chan bindOutcome {
 	done := make(chan bindOutcome, 1)
 	go func() {
@@ -592,15 +535,9 @@ func startBindWith(ctx context.Context, clk clock.Clock, client *bus.Client, con
 	return done
 }
 
-// bindRecordKeys is every field a bind record may carry: the logger's (machine_id, and instance
-// where the process names one), the record's identity, and its payload. None names a holder
-// process.
 var bindRecordKeys = []string{"time", "level", "msg", "machine_id", "instance", "ts", "event", "process_id", "bind_id", "branch",
 	"holder_push_bound", "holder_deliver_subject", "holder_created", "deliver_subject", "process_start", "read_at", "read_at_source"}
 
-// requireBindRecord fails the test unless record is a bind record of log's process for branch, on
-// own, with holder evidence equal to holder (nil for a not-found read, which names none), the
-// process start start, and a read time between from and to named by source.
 func requireBindRecord(t *testing.T, log *relayLog, record map[string]any, branch, own string, holder *natsgo.ConsumerInfo, start, from, to time.Time, source string) {
 	t.Helper()
 	requireRecordIdentity(t, log, record)
@@ -631,7 +568,6 @@ func requireBindRecord(t *testing.T, log *relayLog, record map[string]any, branc
 	}
 }
 
-// awaitDurableInfo reads consumer through client once the server reports it push-bound as want.
 func awaitDurableInfo(t *testing.T, client *bus.Client, consumer string, pushBound bool) *natsgo.ConsumerInfo {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%s to read push_bound=%t", consumer, pushBound), func() (*natsgo.ConsumerInfo, bool) {

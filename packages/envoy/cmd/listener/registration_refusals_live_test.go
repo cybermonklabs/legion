@@ -1,11 +1,5 @@
 package main
 
-// These rows make one refused registration of each cause docs/architecture.md lists, on a listener
-// process where a process reaches it and, for each cause the docs mark fault-only, on the listener's
-// own handler chain with the store or connection the fault needs failing. They then delete a
-// registered session's consumer while its delivery path needs it, and exercise consumer restarts.
-// Every step reads the listener's /metrics after it.
-
 import (
 	"context"
 	"errors"
@@ -43,8 +37,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// refusalGroup is the rows made on one rig: listener processes, or the listener's handler chain
-// in this process (chain), with causes the rows it makes, in the order it makes them.
 type refusalGroup struct {
 	name   string
 	chain  bool
@@ -123,18 +115,11 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 	}
 }
 
-// refusalRows holds a listener's refusal counts to the rows made on it. Each row makes its
-// refusals and says how many of each cause it made, from the answers it read; between the reads of
-// the listener's /metrics before and after the row, each cause's series must grow by exactly that,
-// and other by nothing.
 type refusalRows struct {
-	// read is the /metrics text of the listener the rows are made on now.
 	read func(t *testing.T) string
 	done []registrationRefusal
 }
 
-// on makes the rows after it on the listener read reads, and requires that listener to serve every
-// cause, and other, at 0 from its start.
 func (rows *refusalRows) on(t *testing.T, read func(t *testing.T) string) {
 	t.Helper()
 	rows.read = read
@@ -146,7 +131,6 @@ func (rows *refusalRows) on(t *testing.T, read func(t *testing.T) string) {
 	}
 }
 
-// row makes cause's row with refuse, which answers the refusals it made by cause.
 func (rows *refusalRows) row(t *testing.T, cause registrationRefusal, refuse func(t *testing.T) map[registrationRefusal]int) {
 	t.Helper()
 	before := refusalCounts(t, rows.read(t))
@@ -168,13 +152,10 @@ func (rows *refusalRows) row(t *testing.T, cause registrationRefusal, refuse fun
 	rows.done = append(rows.done, cause)
 }
 
-// oneRefusal is the count a row that made one refusal of cause answers.
 func oneRefusal(cause registrationRefusal) map[registrationRefusal]int {
 	return map[registrationRefusal]int{cause: 1}
 }
 
-// refusalCounts is envoy_registrations_refused_total as text, a /metrics answer, serves it: each
-// cause's count.
 func refusalCounts(t *testing.T, text string) map[registrationRefusal]int64 {
 	t.Helper()
 	counts := map[registrationRefusal]int64{}
@@ -188,8 +169,6 @@ func refusalCounts(t *testing.T, text string) map[registrationRefusal]int64 {
 	return counts
 }
 
-// seriesOf is each sample of metric text, a /metrics answer, serves: its labels as written between
-// the braces, "" for none, and its value.
 func seriesOf(t *testing.T, text, metric string) map[string]float64 {
 	t.Helper()
 	samples := map[string]float64{}
@@ -215,12 +194,8 @@ func seriesOf(t *testing.T, text, metric string) map[string]float64 {
 	return samples
 }
 
-// liveRequestBound is how long a request of these tests waits for the listener's answer, so a rig
-// that leaves a request unanswered fails within it rather than at the test binary's give-up.
 const liveRequestBound = 30 * time.Second
 
-// liveRequestContext is the context one request of these tests is sent on: the test's own
-// (callContext), ended liveRequestBound from now.
 func liveRequestContext(t *testing.T) (context.Context, context.CancelFunc) {
 	ctx, cancel := callContext(t)
 	bounded, cancelBound := context.WithTimeout(ctx, liveRequestBound)
@@ -230,8 +205,6 @@ func liveRequestContext(t *testing.T) (context.Context, context.CancelFunc) {
 	}
 }
 
-// dialLive dials address for a request these tests write by hand, its reads and writes ending
-// liveRequestBound from now.
 func dialLive(t *testing.T, address string) net.Conn {
 	t.Helper()
 	conn := dialProxyTest(t, address)
@@ -241,7 +214,6 @@ func dialLive(t *testing.T, address string) net.Conn {
 	return conn
 }
 
-// newListenerTestHTTPClient owns its pool so another parallel test's server cannot close it.
 func newListenerTestHTTPClient(t *testing.T) *http.Client {
 	t.Helper()
 	transport := &http.Transport{}
@@ -249,7 +221,6 @@ func newListenerTestHTTPClient(t *testing.T) *http.Client {
 	return &http.Client{Transport: transport}
 }
 
-// processMetrics is the /metrics a listener process serves on port.
 func processMetrics(port int) func(t *testing.T) string {
 	return func(t *testing.T) string {
 		t.Helper()
@@ -270,7 +241,6 @@ func processMetrics(port int) func(t *testing.T) string {
 	}
 }
 
-// chainMetrics is the /metrics met serves, as the listener's /metrics route serves its registry.
 func chainMetrics(met *metrics.Registry) func(t *testing.T) string {
 	return func(t *testing.T) string {
 		recorder := httptest.NewRecorder()
@@ -279,12 +249,8 @@ func chainMetrics(met *metrics.Registry) func(t *testing.T) string {
 	}
 }
 
-// listenerOrigin is the origin of a listener process's API port.
 func listenerOrigin(port int) string { return "http://127.0.0.1:" + strconv.Itoa(port) }
 
-// postRegistration sends method to the registration route at origin with body, as JSON where it
-// has one, changed by each of edits, and answers the status and body the listener answered. A
-// request no answer reached fails t.
 func postRegistration(t *testing.T, origin, method, body string, edits ...func(*http.Request)) (int, string) {
 	t.Helper()
 	status, answer, err := sendRegistration(t, origin, method, body, edits...)
@@ -294,7 +260,6 @@ func postRegistration(t *testing.T, origin, method, body string, edits ...func(*
 	return status, answer
 }
 
-// sendRegistration is postRegistration answering the error of a request no answer reached.
 func sendRegistration(t *testing.T, origin, method, body string, edits ...func(*http.Request)) (int, string, error) {
 	t.Helper()
 	ctx, cancel := liveRequestContext(t)
@@ -312,8 +277,6 @@ func sendRegistration(t *testing.T, origin, method, body string, edits ...func(*
 	return listenerTestRequest(request)
 }
 
-// listenerTestRequest sends request on a pool of its own, reads the complete answer, then closes
-// that pool's idle connections rather than retaining a connection for each polling request.
 func listenerTestRequest(request *http.Request) (int, string, error) {
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
@@ -330,13 +293,10 @@ func listenerTestRequest(request *http.Request) (int, string, error) {
 	return response.StatusCode, string(answer), nil
 }
 
-// bearer presents token as a bearer.
 func bearer(token string) func(*http.Request) {
 	return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
 }
 
-// dpop presents token under the DPoP scheme with a proof caller signs for the registration route
-// at origin, the listener's own origin (EnvPublicURL), as its real client signs one.
 func dpop(t *testing.T, caller *ciphertokentest.Caller, origin, token string) func(*http.Request) {
 	return func(r *http.Request) {
 		signed := caller.Signed(t, r.Method, origin+subscribeRoute, token)
@@ -345,7 +305,6 @@ func dpop(t *testing.T, caller *ciphertokentest.Caller, origin, token string) fu
 	}
 }
 
-// requireAnswer fails t unless what was answered status with a body holding text.
 func requireAnswer(t *testing.T, what string, status int, body string, wantStatus int, text string) {
 	t.Helper()
 	if status != wantStatus || !strings.Contains(body, text) {
@@ -353,15 +312,11 @@ func requireAnswer(t *testing.T, what string, status int, body string, wantStatu
 	}
 }
 
-// requireRecorded is requireAnswer for an answer recorder holds.
 func requireRecorded(t *testing.T, what string, recorder *httptest.ResponseRecorder, wantStatus int, text string) {
 	t.Helper()
 	requireAnswer(t, what, recorder.Code, recorder.Body.String(), wantStatus, text)
 }
 
-// notReadyRefusals is the row of a listener whose /v1 gate is closed: its NATS address refuses
-// every dial, so it opens nothing in the seconds it tries before it exits, and its /metrics
-// answers all the while. No server answers there, so nothing is provisioned.
 func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
 	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: "nats://" + testport.Refused(t), MachineID: "refusals-not-ready", Token: listenerTestToken, Unprovisioned: true})
 	listeningAddr(t, started.Process)
@@ -373,9 +328,6 @@ func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 }
 
-// openAndEdgeRefusals are the rows of a listener with an open /v1, which takes no credential and
-// so reaches every refusal of the route's own before any consumer call, and of an edge listener
-// on the same server (startEdgeListenerProcess), which reads the stream the open listener made.
 func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	uri := testnats.URL(t)
 	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: "refusals-open"})
@@ -399,8 +351,6 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusedMethod)
 	})
 	rows.row(t, refusedBodyTooLarge, func(t *testing.T) map[registrationRefusal]int {
-		// The request names a length past the limit and sends none of it: the listener answers
-		// from the length alone (readAPIBody), before any body would be read.
 		conn := dialLive(t, "127.0.0.1:"+strconv.Itoa(open.port))
 		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", subscribeRoute, apiBodyLimit+1); err != nil {
 			t.Fatal(err)
@@ -440,10 +390,6 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusedInvalidSessionID)
 	})
 
-	// The session whose role release fails at the edge: its registration through the open listener
-	// follows the lane of a role of a project the edge does not serve, and the role's claim record
-	// is one no read decodes (a holder that is no string). Both are stored before the edge starts,
-	// so its copies hold them from its start.
 	const releasing, infraRole = "ses_refused_release", "legion-infra-infra-6-reviewer"
 	registerAsTheClientDoes(t, open.port, consumerRegistration(releasing, "epoch-1", contracts.RoleTopicPrefix+infraRole))
 	js, err := testnats.Connect(t, uri).JetStream()
@@ -476,7 +422,6 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	edgeOrigin := listenerOrigin(edge.port)
 	rows.on(t, processMetrics(edge.port))
 	rows.row(t, refusedCallerAddressMissing, func(t *testing.T) map[registrationRefusal]int {
-		// Through the PROXY port from a Google front end's address, with no X-Forwarded-For.
 		conn := dialLive(t, proxyAddr)
 		body := consumerRegistration("ses_refused_unforwarded", "epoch-1")
 		if _, err := fmt.Fprintf(conn, "PROXY TCP4 35.191.0.10 203.0.113.10 40100 9020\r\nPOST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
@@ -488,8 +433,6 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusedCallerAddressMissing)
 	})
 	rows.row(t, refusedProxiedWithoutBrokerToken, func(t *testing.T) map[registrationRefusal]int {
-		// Through the PROXY port from a proxy of ENVOY_TRUSTED_PROXY_RANGES, which forwards its
-		// caller, with no credential at all.
 		conn := dialLive(t, proxyAddr)
 		body := consumerRegistration("ses_refused_proxied", "epoch-1")
 		if _, err := fmt.Fprintf(conn, "PROXY TCP4 10.129.0.7 203.0.113.10 40101 9020\r\nPOST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
@@ -540,9 +483,6 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 }
 
-// brokerRefusals are the rows of a listener that takes broker tokens from the stub broker beside
-// the shared token, on a server of its own that it reaches through a gate (testnats.StartGate),
-// which the rows after it are held shut make without.
 func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 	server, _ := testnats.Start(t)
 	gate := testnats.StartGate(t, server)
@@ -623,16 +563,9 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration whose token the broker does not answer", status, body, http.StatusServiceUnavailable, "the secrets broker cannot be reached")
 		return oneRefusal(refusedBrokerUnreachable)
 	})
-	// NATS is held shut while the broker still answers: the gate takes no dial, and the server's
-	// relay moves no byte of the connections the listener holds, which stay CONNECTED. A call on
-	// them waits for an answer that never comes until nats.go finds the connection lost, and every
-	// call after that waits for a reconnect the gate refuses.
 	gate.Close()
 	t.Cleanup(server.Freeze(t))
 	rows.row(t, refusedTokenCheckFailed, func(t *testing.T) map[registrationRefusal]int {
-		// The spent-proof create ends at its MaxWait, 10 s, which is also the listener's HTTP
-		// WriteTimeout, so the 503 may come too late to reach the client, which then reads a
-		// closed connection; the listener's log line for that refusal is then the answer read.
 		const sessionID = "ses_refused_unchecked"
 		from := listener.Output.Len()
 		status, body, err := sendRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), dpop(t, caller, listenerBrokerOrigin, live(sessionID, nil)))
@@ -653,9 +586,6 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusedKnownRecordUnreadable)
 	})
 	rows.row(t, refusedRateLimited, func(t *testing.T) map[registrationRefusal]int {
-		// Each token the broker does not answer live spends one introspection of the address's
-		// bucket (ciphertoken.DefaultAddressLimit) and is refused not active, until the bucket is
-		// empty and the next one is refused before any introspection.
 		made := map[registrationRefusal]int{}
 		for i := 0; made[refusedRateLimited] == 0; i++ {
 			if i > 10*ciphertoken.DefaultAddressLimit.Burst {
@@ -675,8 +605,6 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 }
 
-// identityRefusals are the rows of a listener taking projected tokens of an oidctest issuer beside
-// the shared token, whose discovery fails until the rows let it answer.
 func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "refusals-key")
@@ -686,8 +614,6 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 	listener.waitHealthy(t)
 	origin := listenerOrigin(listener.port)
 	projected := issuer.Mint(t, key, issuer.Claims(listenerListedSubject, listenerTestAudience))
-	// A token the issuer did not sign: the projected token's header and claims under the signature
-	// of another token, so its key is one the issuer publishes and no key signed what it says.
 	other := issuer.Mint(t, key, issuer.Claims("system:serviceaccount:other:refusals", listenerTestAudience))
 	forged := projected[:strings.LastIndex(projected, ".")] + other[strings.LastIndex(other, "."):]
 	rows.on(t, processMetrics(listener.port))
@@ -702,8 +628,6 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusedIdentityIssuerUnavailable)
 	})
 	rows.row(t, refusedIdentityToken, func(t *testing.T) map[registrationRefusal]int {
-		// The issuer answers again, and the listener reads it at its next discovery: until then
-		// the forged token is unchecked, a 503 the row counts, and from then on it is refused.
 		issuer.FailDiscovery(0)
 		made := map[registrationRefusal]int{}
 		testwait.Until(t, "the forged token refused once the issuer answers", func() (string, bool) {
@@ -722,12 +646,6 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 }
 
-// brokerRequiredRefusals is the row of a listener whose only credential is the stub broker's
-// tokens, on a socket on every interface that it inherits, without ENVOY_API_ALLOW_UNAUTHENTICATED,
-// so it requires a broker token (listenerRequiresBrokerToken). Its registrations come from
-// loopback, a peer no trusted proxy range names, one with no credential and one on a bearer it does
-// not take: each counts under broker_token_required, and unauthorized, the cause of a bearer
-// listener's refusal, does not move.
 func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 	uri := testnats.URL(t)
 	listenertest.Provision(t, uri, nil)
@@ -737,7 +655,7 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 	}
 	port := wildcard.Addr().(*net.TCPAddr).Port
 	socket, err := wildcard.(*net.TCPListener).File()
-	_ = wildcard.Close() // The descriptor being passed now holds the socket.
+	_ = wildcard.Close()
 	if err != nil {
 		t.Fatalf("take the listening socket's descriptor: %v", err)
 	}
@@ -778,8 +696,6 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 }
 
-// grantRefusals is the row of a listener whose NATS grant is the listener's (testnats.ListenerGrant)
-// less the creates of session consumers, keeping the create of its own durable.
 func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 	const machineID = "refusals-granted"
 	seed, public := testnats.User(t)
@@ -791,7 +707,6 @@ func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 		t.Fatalf("the listener's grant does not hold each of %q once: %q", sessionCreates, grant.Publish.Allow)
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	// The listener's grant may not create the buckets it copies, so the admin provisions them.
 	listenertest.Provision(t, granted.AdminURL, nil)
 	listener := startListenerProcessAsIs(t, binary, granted.URL(), machineID, bus.NkeySeedEnvVar+"="+seed)
 	listener.waitHealthy(t)
@@ -803,8 +718,6 @@ func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 }
 
-// payloadRefusals is the row of a listener on a server whose max payload is 64 KiB, past which the
-// create of a consumer filtered on many long topics goes.
 func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 	const maxPayload = 64 << 10
 	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", maxPayload), []string{"-js"}, true)
@@ -812,8 +725,6 @@ func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 	listener.waitHealthy(t)
 	rows.on(t, processMetrics(listener.port))
 	rows.row(t, refusedTooLarge, func(t *testing.T) map[registrationRefusal]int {
-		// No topic covers another, so the filter reduces none of them away, and their bytes alone
-		// pass the payload.
 		var topics []string
 		for size := 0; size <= 2*maxPayload; {
 			topic := fmt.Sprintf("notifications.dispatch.issue.WIDE-%03d.%s", len(topics), strings.Repeat("x", 2000))
@@ -825,17 +736,12 @@ func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 	})
 }
 
-// chainRefusals are the fault-only rows, each on the listener's own handlers in this process with
-// the store or connection its fault needs failing, all counted on one registry as a listener's
-// /metrics serves it.
 func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 	met := metrics.New()
 	refusals := newRegistrationRefusals(met)
 	logger := logging.NewWithWriter("test", io.Discard)
 	rows.on(t, chainMetrics(met))
 	rows.row(t, refusedTokensOpening, func(t *testing.T) map[registrationRefusal]int {
-		// A broker token reaches the auth before the spent-proof bucket is open: main opens it
-		// before its /v1 gate, which answers first.
 		tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: "http://" + testport.Refused(t), AccountTokenFile: "/var/run/secrets/broker/token", Origin: listenerBrokerOrigin})
 		front := apiAuth(listenerAPIAuth{brokers: tokens, logger: logger, refusals: refusals}, http.NotFoundHandler())
 		recorder := httptest.NewRecorder()
@@ -844,7 +750,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusedTokensOpening)
 	})
 
-	// One listener's routes and stores (newGateRig), whose registrations the rows below fail.
 	rig := newGateRig(t)
 	rig.deps.registrationRefusals = refusals
 	routeOver := func(deps *listenerDeps, sessionID string) *httptest.ResponseRecorder {
@@ -853,13 +758,11 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return recorder
 	}
 	rows.row(t, refusedConsumerError, func(t *testing.T) map[registrationRefusal]int {
-		// A listener holding no session-consumer connection, which main's start ends without.
 		deps := &listenerDeps{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions, registrationRefusals: refusals}
 		requireRecorded(t, "a registration on a listener with no session-consumer connection", routeOver(deps, "ses_refused_no_connection"), http.StatusServiceUnavailable, `"reason":"consumer_error"`)
 		return oneRefusal(refusedConsumerError)
 	})
 	rows.row(t, refusedRegistryUnavailable, func(t *testing.T) map[registrationRefusal]int {
-		// The session registry's connection is closed, so the entry's write fails.
 		connection, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("connect the session registry: %v", err)
@@ -874,7 +777,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusedRegistryUnavailable)
 	})
 	rows.row(t, refusedStoreUnavailable, func(t *testing.T) map[registrationRefusal]int {
-		// The interest registry's connection is closed, so the row's store work fails.
 		connection, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("connect the interest registry: %v", err)
@@ -890,7 +792,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusedStoreUnavailable)
 	})
 	rows.row(t, refusedInterestPlanConflict, func(t *testing.T) map[registrationRefusal]int {
-		// Another writer stores the session's row between each plan and its write.
 		const sessionID = "ses_refused_outrun"
 		passes := 0
 		rig.deps.consumers.beforeRegister = func() {
@@ -909,9 +810,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusedInterestPlanConflict)
 	})
 	rows.row(t, refusedAnswerUnrecorded, func(t *testing.T) map[registrationRefusal]int {
-		// Another write lands on the session's known-session record after the registration's
-		// admission read it and before the registration's own write, which loses its
-		// compare-and-swap (session.ErrRecordWrittenSince).
 		const sessionID = "ses_refused_unrecorded"
 		kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
 		if err != nil {
@@ -930,8 +828,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		requireRecorded(t, "a registration whose record another write beat", recorder, http.StatusServiceUnavailable, session.ErrRecordWrittenSince.Error())
 		return oneRefusal(refusedAnswerUnrecorded)
 	})
-	// The known-session bucket takes no write from here on: its stream's largest message is one
-	// byte (TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal).
 	js := rig.harness.client.JS()
 	known, err := js.StreamInfo("KV_" + bus.KnownSessionBucket)
 	if err != nil {
@@ -949,8 +845,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 	})
 
 	rows.row(t, refusedConsumerLimit, func(t *testing.T) map[registrationRefusal]int {
-		// A stream at its max_consumers, on a server account of its own, which no listener's start
-		// raises: the rig connects with no owning client (cappedNotificationStream).
 		t.Run("a stream at its consumer cap", func(t *testing.T) {
 			const limit = 8
 			url := testnats.URL(t)
@@ -968,7 +862,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusedConsumerLimit)
 	})
 	rows.row(t, refusedEdgeBusUnavailable, func(t *testing.T) map[registrationRefusal]int {
-		// An edge listener whose read of a claim it must release does not answer.
 		t.Run("an edge listener whose claim read does not answer", func(t *testing.T) {
 			edge := newEdgeRig(t)
 			edge.deps.registrationRefusals = refusals
@@ -982,8 +875,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusedEdgeBusUnavailable)
 	})
 	rows.row(t, refusedPrivateProjectsUnknown, func(t *testing.T) map[registrationRefusal]int {
-		// A listener that is not an edge whose copy of the private projects holds no list: no read
-		// of the bucket has answered since its start.
 		t.Run("a listener that has read no list of private projects", func(t *testing.T) {
 			private := newPrivateRigWith(t, privateRigOptions{unread: true})
 			private.deps.registrationRefusals = refusals
@@ -994,9 +885,6 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusedPrivateProjectsUnknown)
 	})
 	rows.row(t, refusedRegistrationRepairFailed, func(t *testing.T) map[registrationRefusal]int {
-		// A listener that is not an edge refuses a registration for a private project's topic, and
-		// the update of the session consumer's filter that its repair of the stored interests makes
-		// is denied, as a grant without the session consumers' calls answers it.
 		t.Run("a listener whose repair of a refused registration's filter is denied", func(t *testing.T) {
 			private := newPrivateRig(t)
 			private.deps.registrationRefusals = refusals
@@ -1029,8 +917,6 @@ func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
 	rows.on(t, chainMetrics(met))
 	const asked = "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
 	rows.row(t, refusedEdgeBusUnavailable, func(t *testing.T) map[registrationRefusal]int {
-		// Each row's rig is a subtest's: the rigs of one test share a server account, so PRIV made
-		// private on one would be private on the next.
 		t.Run("a role bucket whose read does not answer", func(t *testing.T) {
 			const sessionID = "ses_private_release_unanswered"
 			rig, token := privateRoleHolder(t, refusals, sessionID)
@@ -1044,7 +930,6 @@ func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
 		t.Run("a claim record no read decodes", func(t *testing.T) {
 			const sessionID = "ses_private_release_unreadable"
 			rig, token := privateRoleHolder(t, refusals, sessionID)
-			// JSON that is not a claim is a record no read can decode (store.ErrMalformedRoleClaim).
 			if _, err := registryRoleKV(t, rig.deps.registry).Put(privRole, []byte(`{"holder_session_id":7}`)); err != nil {
 				t.Fatalf("store an unreadable claim of %s: %v", privRole, err)
 			}
@@ -1055,9 +940,6 @@ func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
 	})
 }
 
-// privateRoleHolder is a private rig whose registration refusals count in refusals, on which
-// sessionID, under a token naming INFRA alone, followed a PRIV issue topic and claimed PRIV's
-// role while PRIV was public, and PRIV has turned private since. It answers the rig and the token.
 func privateRoleHolder(t *testing.T, refusals *registrationRefusals, sessionID string) (*privateRig, string) {
 	t.Helper()
 	rig := newPrivateRig(t)
@@ -1069,7 +951,6 @@ func privateRoleHolder(t *testing.T, refusals *registrationRefusals, sessionID s
 	return rig, token
 }
 
-// relayedSession is a listener process relaying one registered session to its stand-in.
 type relayedSession struct {
 	uri, machineID, sessionID string
 	binary                    string
@@ -1078,8 +959,6 @@ type relayedSession struct {
 	publisher                 *bus.Client
 }
 
-// startRelayedSession starts a listener as machineID on a server account of the test's own and
-// registers sessionID through it, its stand-in answering each frame by rule.
 func startRelayedSession(t *testing.T, machineID, sessionID string, rule listenertest.Rule) *relayedSession {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -1092,32 +971,26 @@ func startRelayedSession(t *testing.T, machineID, sessionID string, rule listene
 	return relayed
 }
 
-// register registers the session again, as its client's heartbeat does.
 func (s *relayedSession) register(t *testing.T) {
 	t.Helper()
 	registerAsTheClientDoes(t, s.listener.port, consumerRegistration(s.sessionID, "epoch-1"))
 }
 
-// store stores a message for the session, on its own agent subject.
 func (s *relayedSession) store(t *testing.T, text string) {
 	t.Helper()
 	publish(t, s.publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s.sessionID), text))
 }
 
-// requireRelayed stores a message for the session and waits for its stand-in to take it.
 func (s *relayedSession) requireRelayed(t *testing.T, when string) {
 	t.Helper()
 	requireFrameOf(t, s.standIn, s.publisher, s.sessionID, "relayed "+when)
 }
 
-// consumerSeries is what the listener's /metrics serves of the session consumer series.
 type consumerSeries struct {
 	without, missing float64
-	// restarts is envoy_session_consumer_restarts_total by reason.
-	restarts map[string]float64
+	restarts         map[string]float64
 }
 
-// readConsumerSeries reads the session consumer series from the /metrics of the listener on port.
 func readConsumerSeries(t *testing.T, port int) consumerSeries {
 	t.Helper()
 	text := processMetrics(port)(t)
@@ -1137,8 +1010,6 @@ func readConsumerSeries(t *testing.T, port int) consumerSeries {
 	return series
 }
 
-// requireRestarts fails t unless series holds want restarts of each reason it names and none of
-// any other.
 func requireRestarts(t *testing.T, what string, series consumerSeries, want map[string]float64) {
 	t.Helper()
 	for reason, count := range series.restarts {
@@ -1148,9 +1019,6 @@ func requireRestarts(t *testing.T, what string, series consumerSeries, want map[
 	}
 }
 
-// loseConsumer deletes the session's consumer while its relay pulls it, stores a message for the
-// session so its delivery path needs the consumer, and waits for the relay to find it gone: the
-// listener's /metrics counts the find.
 func (s *relayedSession) loseConsumer(t *testing.T) consumerSeries {
 	t.Helper()
 	s.requireRelayed(t, "before its consumer is deleted")
@@ -1231,8 +1099,6 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	if again := s.standIn.Next(t); again.Msg.Reply == first.Msg.Reply {
 		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the restart's new token", again.Msg.Reply)
 	}
-	// Once the consumer has no pending work or acknowledgements and holds an empty pull,
-	// all copies have completed. No unacknowledged message remains to start another pause.
 	testwait.Until(t, "the redelivered message to complete and its consumer to hold an empty pull", func() (string, bool) {
 		info := sessionConsumerInfo(t, s.publisher, s.sessionID)
 		return fmt.Sprintf("pending=%d ack_pending=%d waiting=%d", info.NumPending, info.NumAckPending, info.NumWaiting),
@@ -1255,11 +1121,6 @@ func TestARelayStartThatKeepsItsConsumerIsNoRestart(t *testing.T) {
 	s := startRelayedSession(t, "consumer-kept", "ses_consumer_kept", listenertest.Done)
 	s.requireRelayed(t, "by the relay's first start")
 	requireRestarts(t, "after the relay's first start", readConsumerSeries(t, s.listener.port), nil)
-	// requireRelayed returns once the stand-in has queued the frame; its done has still to reach the
-	// listener, and the listener's ack, sent with no reply, to reach the consumer. A stop before the
-	// consumer holds that ack leaves the message awaiting one, and the next listener's start then
-	// rightly restarts the consumer to redeliver it (KeepListed, RestartAtFloor), which this row does
-	// not test.
 	testwait.Until(t, "the relayed message's acknowledgement before the listener stops", func() (string, bool) {
 		info := sessionConsumerInfo(t, s.publisher, s.sessionID)
 		return fmt.Sprintf("pending=%d ack_pending=%d", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0

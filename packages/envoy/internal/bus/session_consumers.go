@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -144,10 +144,6 @@ var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be 
 // ErrNoStreamID is returned for a stream that carries no StreamIDMetadataKey metadata (StreamID).
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
 
-// SessionConsumerName is the name of session sessionID's consumer on the stream, s-<sessionID>, and
-// whether it has one: a session id that is empty or holds a `.`, `*`, `>`, whitespace, `/` or `\`
-// would make no valid consumer name, or one that reaches into another API subject, so such a session
-// gets no consumer.
 func SessionConsumerName(sessionID string) (string, bool) {
 	if !consumerNameToken(sessionID) {
 		return "", false
@@ -156,7 +152,7 @@ func SessionConsumerName(sessionID string) (string, bool) {
 }
 
 func consumerNameToken(s string) bool {
-	return s != "" && !strings.ContainsAny(s, `.*>/\`) && !strings.ContainsFunc(s, unicode.IsSpace)
+	return !strings.ContainsAny(s, `/\`) && native.ValidSubjectToken(s)
 }
 
 func sessionConsumerNameOf(sessionID string) (string, error) {
@@ -204,11 +200,9 @@ type SessionConsumers struct {
 	recordFault                func(sessionID string) error
 	flushEnded                 func(SessionPullFlushEnd)
 	drainBegun                 func()
-	// pullObserver, when not nil, is told of each pull request every pull started after it was
-	// set sends (SetPullObserver); nil outside the listener's observation build.
-	pullObserver   PullObserver
-	beforeNextPull func(sessionID string)
-	narrowed       func(sessionID string, passedOver map[string]uint64, confirmed bool)
+	pullObserver               PullObserver
+	beforeNextPull             func(sessionID string)
+	narrowed                   func(sessionID string, passedOver map[string]uint64, confirmed bool)
 
 	streamMu      sync.Mutex
 	streamNext    *streamRead
@@ -455,47 +449,22 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 
 // SessionConsumerStart is what Ensure or RestartAtFloor did to a session's consumer.
 type SessionConsumerStart struct {
-	Name      string
-	CreatedAt time.Time
-	Created   bool
-	Updated   bool
-	StartSeq  uint64
-	Gap       bool
-	Clamped   bool
-	StreamID  string
-	AckFloor  uint64
-	// Redeliver is the report of RestartAtFloor or RestartAtFloorDroppingRequests that it deleted
-	// and created again a consumer whose delivered messages awaited an acknowledgement, so the
-	// consumer it created delivers them again: what a paused relay's rewind does. A restart that
-	// kept its consumer, one that recreated a consumer with nothing awaiting an acknowledgement (its
-	// next sequence past the stream's end, or a waiting pull request the server still held for it),
-	// one that created a consumer at the start a failed restart left pending, and every other call
-	// report it unset.
-	Redeliver bool
-	// LastSeq is the stream's last sequence as the stream read the call settled its start from
-	// read it: for a consumer the call created, the read its start was held to (pastStreamEnd),
-	// which is create's own, made after any delete of a restart, or, for a restart whose keep check
-	// judged the consumer's next sequence past the stream's end, that check's last read, made
-	// before the delete (keepAtFloor, judgedEnd); for a restart that kept the consumer,
-	// keepAtFloor's; and KeepListed's own. Every message stored at or below it was stored before
-	// the start. It is 0 for an Ensure that found the consumer and updated it in place, which makes
-	// no stream read: that answer marks no point in the stream.
-	LastSeq uint64
-	// PriorDelivered, PriorCreated and PriorSent are the consumer the call found, as the info it
-	// read before it kept, updated or created the consumer again reports it: the last stream
-	// sequence the consumer delivered (Delivered.Stream), when the server created it (Created), and
-	// how many deliveries it made (Delivered.Consumer). A stream position alone does not prove a
-	// delivery, since a consumer that delivered nothing reports the sequence before its start; the
-	// creation time and the count of deliveries say whether it did. They are zero where the call
-	// found no consumer: an Ensure that created a missing one, and a restart that created one at
-	// the start a failed restart left pending.
+	Name           string
+	CreatedAt      time.Time
+	Created        bool
+	Updated        bool
+	StartSeq       uint64
+	Gap            bool
+	Clamped        bool
+	StreamID       string
+	AckFloor       uint64
+	Redeliver      bool
+	LastSeq        uint64
 	PriorDelivered uint64
 	PriorCreated   time.Time
 	PriorSent      uint64
 }
 
-// withPrior is start with the prior-consumer fields (PriorDelivered, PriorCreated, PriorSent)
-// read from info, the consumer the call found before it kept, updated or created it again.
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
 	start.PriorDelivered, start.PriorCreated, start.PriorSent = info.Delivered.Stream, info.Created, info.Delivered.Consumer
 	return start
@@ -777,10 +746,6 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	}
 	var startSeq uint64
 	var passedOver map[string]uint64
-	// redeliver is set when the consumer read had delivered messages awaiting an acknowledgement,
-	// which the create below delivers again (SessionConsumerStart.Redeliver). prior is the
-	// consumer the restart deletes, as info read it before the delete, and nil when it found none
-	// (SessionConsumerStart.PriorDelivered).
 	redeliver := false
 	var prior *jetstream.ConsumerInfo
 	switch {
@@ -893,21 +858,9 @@ func (state sessionStreamState) firstStart() uint64 {
 
 // SessionConsumerDelete is what Delete did to a session's consumer, in either naming mode.
 type SessionConsumerDelete struct {
-	// Floor is the floor the call recorded on the session's resume lane (Delete says which; the
-	// fresh mode's is the one its record's delete recorded, consumernames.Deletion).
-	Floor uint64
-	// Deleted is set when the call deleted a consumer: the server answered the delete it sent
-	// with no error. It is unset for a session id that names no consumer, for a consumer the
-	// stream no longer held, whether the call's own read found it missing or the server answered
-	// its delete that the consumer was not found (another listener deleted it after the caller
-	// listed it), and for a call that failed before the server answered its delete. In the fresh
-	// mode the write of the session's record that follows the delete can still fail the call.
+	Floor   uint64
 	Deleted bool
-	// Owed is how many of the session's messages the consumer it deleted still owed it, from the
-	// info the call deleted on (the caller's listed info, or the call's own read): the messages
-	// the consumer had yet to deliver (NumPending) and those it delivered that awaited an ack
-	// (NumAckPending). It is 0 unless Deleted is set.
-	Owed uint64
+	Owed    uint64
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap

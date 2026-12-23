@@ -6,23 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// Two Dispatch sign-ins of one person, by the launcher credential each one's approval minted.
 const (
 	firstSignIn  = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 	secondSignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12"
 )
 
-// A principal names the kind of credential and its scope beside the person or service, so two
-// credentials acting for one person on different grants are two principals: a person's own token,
-// a token an operator's entry gave the same person for a project, and each of that person's
-// Dispatch sign-ins, above all. Each row pins one form; a row fails where two kinds read as one
-// principal, two sign-ins of one person read as one, or a form changes under the listener's
-// records and Dispatch's reply check, which compare these strings.
-//
-// Controls: reading a consented caller after the person scope rather than before it, which is
-// what a sign-in's token carries, makes the sign-in rows read person:ada@example.com; building a
-// sign-in's principal from its person alone makes all three read consented:ada@example.com: and no
-// sign-in, the second sign-in's row reading as the first's.
 func TestAPrincipalNamesTheKindOfItsCredential(t *testing.T) {
 	for _, row := range []struct {
 		name   string

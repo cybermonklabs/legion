@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A failed stream read leaves no confirmation waiter behind. The next probe or read
-// succeeds after reconnect; a scan whose stream read lost its reply fails with the loss, and one
-// whose stop lost its reply keeps its complete result.
 func TestEveryWatcherCallLostWithItsConnectionAnswersWithoutWaitingForReconnect(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"Check", "WaitCaughtUp", "confirmStream", "watch", "drainScan's stream read", "drainScan"} {
@@ -67,8 +64,6 @@ func TestEveryWatcherCallLostWithItsConnectionAnswersWithoutWaitingForReconnect(
 				}
 			case "drainScan":
 				prefix = "$JS.API.CONSUMER.DELETE.KV_" + kv.Bucket() + "."
-				// The scan returns before its watcher's stop; its ScanStops owner joins that stop,
-				// whose consumer delete is the request the hold withholds.
 				call = func() error {
 					var stops kvwatch.ScanStops
 					var err error

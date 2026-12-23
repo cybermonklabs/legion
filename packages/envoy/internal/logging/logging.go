@@ -11,8 +11,6 @@ import (
 
 // Logger wraps slog with structured JSON output.
 type Logger struct {
-	// ids are the attributes every line carries ahead of its own: machine_id, then instance when
-	// the logger was built with one (WithInstance).
 	ids    []slog.Attr
 	logger *slog.Logger
 }
@@ -61,9 +59,6 @@ func NewCloudHandler(w io.Writer) slog.Handler {
 	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
 }
 
-// cloudAttr is NewCloudHandler's ReplaceAttr. Of the three built-in keys, level and msg are
-// renamed (severity, message) and time is kept and converted to UTC, each only outside a group,
-// where slog passes them, so an attribute of the same name inside a group is left alone.
 func cloudAttr(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) == 0 {
 		switch a.Key {
@@ -86,9 +81,6 @@ func cloudAttr(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
-// cloudSeverity is the LogSeverity name of a slog level: each of slog's four levels has its own,
-// and a level between two of them takes the name of the one below it, as slog's own Level.String
-// does (INFO+2 is INFO, not WARNING).
 func cloudSeverity(level slog.Level) string {
 	switch {
 	case level < slog.LevelInfo:

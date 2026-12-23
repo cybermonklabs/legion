@@ -159,13 +159,8 @@ func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T
 	}
 }
 
-// holeFixtureFile holds the stream info answer TestCaptureTheStreamInfoAnswerWithAHole writes and
-// TestTheStreamStateReadsItsNumberOfHoles reads.
 const holeFixtureFile = "stream-info-num-deleted-v" + capturedServerVersion + ".json"
 
-// holeFixture is holeFixtureFile: the command that captures it and the server it ran against, the
-// sequences the capture stored and the one it deleted, then the server's answer to
-// $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS.
 type holeFixture struct {
 	Capture string          `json:"capture"`
 	Server  string          `json:"server"`

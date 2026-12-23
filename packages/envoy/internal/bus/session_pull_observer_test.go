@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// observedRequest is one call a recordingObserver heard: before or after a request's publish, with
-// the context the request was sent under (before) or its publish's result (sent).
 type observedRequest struct {
 	request PullRequest
 	before  bool
@@ -28,9 +26,6 @@ type observedRequest struct {
 	err     error
 }
 
-// recordingObserver is a PullObserver that hands every call it hears to calls, in the order it
-// heard them, and runs before, when set, inside each BeforeRequest: where a row cancels the
-// request's context, as a barrier's hold that ends with its run does.
 type recordingObserver struct {
 	calls  chan observedRequest
 	before func(ctx context.Context, request PullRequest)
@@ -51,16 +46,11 @@ func (o *recordingObserver) RequestSent(request PullRequest, err error) {
 	o.calls <- observedRequest{request: request, err: err}
 }
 
-// next is the next call the observer heard, waited for through the shared wait.
 func (o *recordingObserver) next(t *testing.T, what string) observedRequest {
 	t.Helper()
 	return testwait.Receive(t, what, o.calls)
 }
 
-// requestTap is an ordinary core subscription of the test's own to the pull requests of the
-// consumers it names ($JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>), on a connection of its own:
-// the server's own JetStream API takes each request, and the tap is handed a copy, so it sees each
-// request that reached the server, in the order the one connection that sent them published them.
 type requestTap struct {
 	sub *nats.Subscription
 }
@@ -78,7 +68,6 @@ func tapRequests(t *testing.T, subject string) *requestTap {
 	return &requestTap{sub: sub}
 }
 
-// next is the next request the tap saw, waited for through the shared wait.
 func (tap *requestTap) next(t *testing.T, what string) *nats.Msg {
 	t.Helper()
 	msg, err := tap.sub.NextMsgWithContext(testwait.Context(t))
@@ -88,8 +77,6 @@ func (tap *requestTap) next(t *testing.T, what string) *nats.Msg {
 	return msg
 }
 
-// requireRequest requires msg, a request the tap saw, to be request as its observer named it: sent
-// to request's consumer's pull subject, answered on its inbox, asking for a batch that expires.
 func requireRequest(t *testing.T, msg *nats.Msg, request PullRequest) {
 	t.Helper()
 	var body struct {
@@ -257,8 +244,6 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 				}
 			}
 
-			// The batch stays unacked: the consumers' ack wait outlasts the test binary's deadline
-			// (sessionConsumersOnStream, pastTheDeadline), so the renewal cannot be handed it again.
 			renewalCtx, cancelRenewal := context.WithCancel(context.Background())
 			defer cancelRenewal()
 			answered := make(chan nextAnswer, 1)
@@ -350,7 +335,6 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 		}
 	}
 
-	// The first request, cancelled before Pull publishes it.
 	first, cancelFirst := context.WithCancel(context.Background())
 	defer cancelFirst()
 	cancelAt(1, cancelFirst)
@@ -365,7 +349,6 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	}
 	requireMarker("after the cancelled first request")
 
-	// A renewal, cancelled before Next publishes it.
 	cancelAt(1, nil)
 	pull, err := consumers.Pull(context.Background(), cancelled, fixedName(t, cancelled))
 	if err != nil {

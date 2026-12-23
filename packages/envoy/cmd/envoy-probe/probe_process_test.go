@@ -36,13 +36,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// update has TestTheProbeServesEverySeriesOfItsList write testdata/served-series.txt from what
-// the probe serves now, rather than compare against it:
-// go test -run '^TestTheProbeServesEverySeriesOfItsList$' ./cmd/envoy-probe/ -update.
 var update = flag.Bool("update", false, "write testdata/served-series.txt from what the probe serves now")
 
-// servedSeriesFile is the list of every series the probe serves: each # TYPE line of its /metrics,
-// sorted. The alert rules' test reads it.
 var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
 
 // The probe registers its session and its sender on the listener its settings name, each as one
@@ -439,8 +434,6 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 	}
 	keys := testnats.NewCalloutKeys(t)
 	listenerSeed, listenerKey := testnats.User(t)
-	// The listener's grant cannot read the fixture marker or create the buckets it copies, so an
-	// admin provisions them before the listener starts, as `envoy-infra buckets` does.
 	adminSeed, adminKey := testnats.User(t)
 	grant := natsgrant.Listener(machine)
 	url := testnats.StartWithCallout(t, keys,
@@ -449,8 +442,6 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 	)
 	bustest.ProvisionURL(t, url, 1, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
-	// calloutSessions is each session whose live token the auth service introspected, which it
-	// does for a connection presenting that session's credential.
 	var calloutMu sync.Mutex
 	calloutSessions := map[string]bool{}
 	introspect := func(ctx context.Context, raw string) (ciphertoken.Introspection, error) {
@@ -708,7 +699,6 @@ func TestTheProbeRefusesListenerURLQueryAndFragmentDelimiters(t *testing.T) {
 	}
 }
 
-// writeToken writes a bearer to a file of the test's, for a probe whose listener never answers.
 func writeToken(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "listener-token")

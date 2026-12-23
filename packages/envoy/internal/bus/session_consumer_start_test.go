@@ -17,23 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// capturedServerVersion is the nats-server the fixtures below were captured from, the module's
-// (go.mod), which each fixture's name carries, and capturedServer how each fixture names it.
 const (
 	capturedServerVersion = "2.15.1"
 	capturedServer        = "nats-server v" + capturedServerVersion
 )
 
-// bindingFixtureFile holds the CONSUMER.INFO and STREAM.INFO answers a -capture run of
-// TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery writes, which
-// TestTheDurableJudgmentUsesTheReplyTimestamp reads.
 const bindingFixtureFile = "binding-consumer-info-v" + capturedServerVersion + ".json"
 
-// The names of the answers bindingFixtureFile holds, in the order the capture takes them: the
-// recreated session consumer's info before its first delivery, after it, and just before the
-// restart that creates it again; a push durable's info while a subscription is bound to its deliver
-// subject, and once that durable is deleted, which the server answers not found; and the stream's
-// info read after that.
 const (
 	replyBeforeFirstDelivery = "session consumer before its first delivery"
 	replyAfterDelivery       = "session consumer after its first delivery"
@@ -43,32 +33,23 @@ const (
 	replyStreamAfterDelete   = "stream info after the durable's delete"
 )
 
-// capturedReply is one answer of the server, as a fixture keeps it: what it is, the subject the
-// request was sent to, and the answer as the server sent it.
 type capturedReply struct {
 	Name    string          `json:"name"`
 	Subject string          `json:"subject"`
 	Reply   json.RawMessage `json:"reply"`
 }
 
-// bindingFixture is bindingFixtureFile: the command that captures it and the server it ran
-// against, then the answers.
 type bindingFixture struct {
 	Capture string          `json:"capture"`
 	Server  string          `json:"server"`
 	Replies []capturedReply `json:"replies"`
 }
 
-// bindingReplies takes the answers bindingFixtureFile holds as the run reaches each, over conn,
-// a connection of the stream's account, and writes them once the run has taken all of them. Only
-// a -capture run sends anything: in any other run take and write do nothing.
 type bindingReplies struct {
 	conn    *nats.Conn
 	replies []capturedReply
 }
 
-// take sends one request with no body to subject, as the listener's and the session consumers'
-// reads do, and keeps the answer under name. It answers the answer's bytes, nil without -capture.
 func (b *bindingReplies) take(t *testing.T, name, subject string) json.RawMessage {
 	t.Helper()
 	if !*captureFixtures {
@@ -83,8 +64,6 @@ func (b *bindingReplies) take(t *testing.T, name, subject string) json.RawMessag
 	return answer
 }
 
-// write writes the answers taken, under a header naming the command that takes them and the
-// server that gave them, which must be the one the file's name says.
 func (b *bindingReplies) write(t *testing.T) {
 	t.Helper()
 	if !*captureFixtures {
@@ -97,11 +76,6 @@ func (b *bindingReplies) write(t *testing.T) {
 	})
 }
 
-// writeFixture writes fixture as indented JSON to testdata/name, once conn's server is
-// capturedServerVersion, the version name carries. The lint job holds every JSON file to Biome's
-// layout, so a file written here is laid out before it is checked in, from the repository's root:
-// bunx biome format --write packages/envoy/internal/bus/testdata/<name>, which changes its
-// whitespace and nothing a decode reads.
 func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
 	t.Helper()
 	if version := conn.ConnectedServerVersion(); version != capturedServerVersion {
@@ -117,8 +91,6 @@ func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
 	t.Logf("wrote testdata/%s", name)
 }
 
-// lastSeqRead is the stream's last sequence from a stream info of the stream's owner, a read of
-// its own on another connection: the read a start's LastSeq is held to.
 func lastSeqRead(t *testing.T, owner *Client) uint64 {
 	t.Helper()
 	info, err := owner.JS().StreamInfo(Stream, nats.Context(rowWait(t)))
@@ -128,12 +100,6 @@ func lastSeqRead(t *testing.T, owner *Client) uint64 {
 	return info.State.LastSeq
 }
 
-// streamReadsUnder answers how many stream reads (streamInfoSubject) the connection of consumers
-// sent since it last answered, read off a watcher of that subject: the reads whose reply subject
-// is under prefix, the inbox prefix consumers was connected with (WithInboxPrefix), so a read the
-// stream owner's keeper makes on a connection of its own is not counted. Each count first sends a
-// marker on the connection of consumers and waits for it at the watcher, as streamInfoReads does,
-// so every read that connection sent before the count is in it.
 func streamReadsUnder(t *testing.T, consumers *SessionConsumers, uri, prefix string) func() int {
 	t.Helper()
 	watcher, err := nats.Connect(uri, nats.Name("stream-read-watcher"))
@@ -181,9 +147,6 @@ func streamReadsUnder(t *testing.T, consumers *SessionConsumers, uri, prefix str
 	}
 }
 
-// requirePrior requires start to carry before, the consumer's info as the test read it just before
-// the call, as its prior consumer, and that consumer to have made sent deliveries up to stream
-// sequence delivered, the numbers the case's own deliveries give.
 func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.ConsumerInfo, delivered, sent uint64) {
 	t.Helper()
 	if before.Delivered.Stream != delivered || before.Delivered.Consumer != sent || before.Created.IsZero() {
@@ -196,7 +159,6 @@ func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.Co
 	}
 }
 
-// requireNoPrior requires start to report no prior consumer: zero in each prior field.
 func requireNoPrior(t *testing.T, start SessionConsumerStart) {
 	t.Helper()
 	if start.PriorDelivered != 0 || !start.PriorCreated.IsZero() || start.PriorSent != 0 {
@@ -205,10 +167,6 @@ func requireNoPrior(t *testing.T, start SessionConsumerStart) {
 	}
 }
 
-// requireConsumerCreated requires start to name the consumer the call left standing
-// (CreatedAt) as that consumer's info, read after the call, reports it, and to tell it from
-// its prior consumer (PriorCreated) as the call did: the same consumer where the call kept or
-// updated the one it found (found), and another where it created one, again or for the first time.
 func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session string, start SessionConsumerStart, found bool) {
 	t.Helper()
 	after := consumerInfo(t, consumers, session)
@@ -351,8 +309,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		}
 		pull.Stop()
 		waitForAckFloor(t, consumers, session, written)
-		// Another session's message moves the stream's end past the listed consumer's last
-		// delivery, so the two numbers the start reports differ.
 		publishStored(t, owner, contracts.LegacyAgentSubject("ses_start_listed_other"), "another session's")
 		listed, err := consumers.ListSessionConsumers(ctx)
 		if err != nil {
@@ -443,8 +399,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 
 	t.Run("an Ensure that updates the consumer it finds", func(t *testing.T) {
 		t.Parallel()
-		// The session consumers of this case name their inboxes under a prefix of their own, so the
-		// watcher tells their stream reads from the stream owner's (streamReadsUnder).
 		uri := testnats.URL(t)
 		owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 		if err != nil {
@@ -495,10 +449,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 	})
 }
 
-// captureDurableBinding takes the push durable's answers of bindingFixtureFile into capture, on
-// the stream owner's connection: it creates the durable as the listener creates its own
-// (cmd/listener startListenerSubscription), subscribes its deliver subject and waits for the
-// server to report it bound, then unsubscribes, deletes it and reads its info and the stream's.
 func captureDurableBinding(t *testing.T, owner *Client, capture *bindingReplies) {
 	t.Helper()
 	conn := owner.Connection()
@@ -519,9 +469,6 @@ func captureDurableBinding(t *testing.T, owner *Client, capture *bindingReplies)
 	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush the subscription of %s: %v", durable, err)
 	}
-	// The server marks the durable bound once it sees interest on its deliver subject, which it
-	// learns after the subscription, so the answer is asked again until it says so; each answer
-	// asked is kept, and the answers before the bound one are dropped from the fixture.
 	taken := len(capture.replies)
 	testwait.Until(t, "the push durable "+durable+" reported bound to its subscription", func() (string, bool) {
 		capture.replies = capture.replies[:taken]

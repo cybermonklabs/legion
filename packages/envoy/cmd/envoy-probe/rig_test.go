@@ -28,7 +28,6 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
 }
 
-// newProbeHTTPClient owns its connection pool, so another test's server close cannot reach it.
 func newProbeHTTPClient(t *testing.T) *http.Client {
 	t.Helper()
 	transport := &http.Transport{}
@@ -36,14 +35,10 @@ func newProbeHTTPClient(t *testing.T) *http.Client {
 	return &http.Client{Transport: transport}
 }
 
-// observationTag is the build tag of the probe's observation build (clock_observation.go).
 const observationTag = "envoy_observation_test"
 
-// listenerReady is the listener's line that says it is connected and serves /v1.
 const listenerReady = `"msg":"envoy-listener ready (NATS connected)"`
 
-// probeBinary is the probe built from this directory (cmdtest.BuildCommand), the observation build
-// when observed, with the linker's -X assignments x, each name=value.
 func probeBinary(t *testing.T, observed bool, x ...string) string {
 	t.Helper()
 	var flags []string
@@ -60,8 +55,6 @@ func probeBinary(t *testing.T, observed bool, x ...string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-probe", Flags: flags})
 }
 
-// stack is one hub with a listener on it, under a shared bearer the test made: a target the
-// probe's settings can name.
 type stack struct {
 	server   *testnats.Server
 	natsURL  string
@@ -70,8 +63,6 @@ type stack struct {
 	client   *http.Client
 }
 
-// startStack starts a hub of its own and a listener with machine id machine on it, and waits for
-// the listener to serve.
 func startStack(t *testing.T, machine string) *stack {
 	t.Helper()
 	server, url := testnats.Start(t)
@@ -86,7 +77,6 @@ func startStack(t *testing.T, machine string) *stack {
 	return &stack{server: server, natsURL: url, listener: listener, token: token, client: newProbeHTTPClient(t)}
 }
 
-// tokenFile writes the stack's bearer to a file of the test's, for ENVOY_PROBE_TOKEN_FILE.
 func (s *stack) tokenFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "listener-token")
@@ -96,8 +86,6 @@ func (s *stack) tokenFile(t *testing.T) string {
 	return path
 }
 
-// call sends method to path on the stack's listener under its bearer, with body as JSON where it
-// is not nil, and decodes a 2xx answer into answer where that is not nil. It answers the status.
 func (s *stack) call(t *testing.T, method, path string, body, answer any) int {
 	t.Helper()
 	var reader io.Reader
@@ -131,7 +119,6 @@ func (s *stack) call(t *testing.T, method, path string, body, answer any) int {
 	return response.StatusCode
 }
 
-// probeOptions is how startProbe starts a probe.
 type probeOptions struct {
 	binary      string
 	listenerURL string
@@ -139,16 +126,11 @@ type probeOptions struct {
 	session     string
 	sender      string
 	role        string
-	// tokenFile is ENVOY_PROBE_TOKEN_FILE, empty for a broker session credential.
-	tokenFile string
-	// observed serves the observation build's control on a loopback address of the probe's
-	// choosing; the binary must be the observation build.
-	observed bool
-	// env is added to the probe's environment after the settings above.
-	env []string
+	tokenFile   string
+	observed    bool
+	env         []string
 }
 
-// probeOn is the options of a probe that targets s with its bearer.
 func (s *stack) probeOn(t *testing.T, binary, session string, observed bool) probeOptions {
 	t.Helper()
 	return probeOptions{
@@ -157,17 +139,14 @@ func (s *stack) probeOn(t *testing.T, binary, session string, observed bool) pro
 	}
 }
 
-// probeProcess is a probe a test started, with the addresses its lines named.
 type probeProcess struct {
 	*cmdtest.Process
 	options probeOptions
-	// metrics and control are the base URLs of its servers, control empty for the normal build.
 	metrics string
 	control string
 	client  *http.Client
 }
 
-// probeEnvironment is the probe's whole environment for options: nothing of the test's own.
 func probeEnvironment(options probeOptions) []string {
 	env := []string{
 		probe.ListenerURLSetting + "=" + options.listenerURL,
@@ -186,7 +165,6 @@ func probeEnvironment(options probeOptions) []string {
 	return append(env, options.env...)
 }
 
-// startProbe starts a probe as options say and waits for the lines that name its servers.
 func startProbe(t *testing.T, options probeOptions) *probeProcess {
 	t.Helper()
 	cmd := exec.Command(options.binary)
@@ -204,7 +182,6 @@ func startProbe(t *testing.T, options probeOptions) *probeProcess {
 	return p
 }
 
-// probeLine is one line of the probe's standard output (package probe's line).
 type probeLine struct {
 	Event         string     `json:"event"`
 	Server        string     `json:"server"`
@@ -226,7 +203,6 @@ type probeLine struct {
 	Topic         string     `json:"topic"`
 }
 
-// lines is every line the probe has written to standard output so far.
 func (p *probeProcess) lines() []probeLine {
 	var lines []probeLine
 	for text := range strings.Lines(p.Output.String()) {
@@ -241,13 +217,10 @@ func (p *probeProcess) lines() []probeLine {
 	return lines
 }
 
-// matching is every line so far that match takes.
 func (p *probeProcess) matching(match func(probeLine) bool) []probeLine {
 	return slices.DeleteFunc(p.lines(), func(l probeLine) bool { return !match(l) })
 }
 
-// await waits for a line match takes and answers the first, failing the test at once when the
-// probe exits first.
 func (p *probeProcess) await(t *testing.T, what string, match func(probeLine) bool) probeLine {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the probe %s to write %s", p.options.session, what), func() (probeLine, bool) {
@@ -259,7 +232,6 @@ func (p *probeProcess) await(t *testing.T, what string, match func(probeLine) bo
 	})
 }
 
-// requireRunning fails the test when the probe has exited.
 func (p *probeProcess) requireRunning(t *testing.T) {
 	t.Helper()
 	select {
@@ -269,7 +241,6 @@ func (p *probeProcess) requireRunning(t *testing.T) {
 	}
 }
 
-// sent and received match the line of the n-th send of path, accepted, and of its receipt.
 func sent(path string, n int) func(probeLine) bool {
 	return func(l probeLine) bool {
 		return l.Event == "send" && l.Path == path && strings.HasSuffix(l.ID, "-"+path+"-"+strconv.Itoa(n))
@@ -288,14 +259,11 @@ func held(path string, n int) func(probeLine) bool {
 	}
 }
 
-// controlClock is what GET /test/clock answers.
 type controlClock struct {
 	Now   time.Time   `json:"now"`
 	Armed []time.Time `json:"armed"`
 }
 
-// controlCall sends method to route on the probe's control server with body as JSON, and answers
-// the status and the body.
 func (p *probeProcess) controlCall(t *testing.T, method, route string, body any) (int, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -319,7 +287,6 @@ func (p *probeProcess) controlCall(t *testing.T, method, route string, body any)
 	return response.StatusCode, raw
 }
 
-// control sends a control request that must be answered 204.
 func (p *probeProcess) controlDo(t *testing.T, route string, body any) {
 	t.Helper()
 	if status, raw := p.controlCall(t, http.MethodPost, route, body); status != http.StatusNoContent {
@@ -327,7 +294,6 @@ func (p *probeProcess) controlDo(t *testing.T, route string, body any) {
 	}
 }
 
-// clock is the probe's clock as its control reads it.
 func (p *probeProcess) clock(t *testing.T) controlClock {
 	t.Helper()
 	status, raw := p.controlCall(t, http.MethodGet, "/test/clock", nil)
@@ -338,8 +304,6 @@ func (p *probeProcess) clock(t *testing.T) controlClock {
 	return c
 }
 
-// step moves the probe's clock to at once a timer due at at is armed, and returns once what each
-// timer the move fired did has been done.
 func (p *probeProcess) step(t *testing.T, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the probe's clock to hold a timer armed for "+at.Format(time.RFC3339), func() (string, bool) {
@@ -352,7 +316,6 @@ func (p *probeProcess) step(t *testing.T, at time.Time) {
 	}
 }
 
-// scrape is the probe's /metrics.
 func (p *probeProcess) scrape(t *testing.T) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.metrics+"/metrics", nil)
@@ -371,10 +334,8 @@ func (p *probeProcess) scrape(t *testing.T) string {
 	return string(raw)
 }
 
-// series is name for path.
 func series(name, path string) string { return name + `{path="` + path + `"}` }
 
-// sample is series as body renders it; a series body does not hold fails the test.
 func sample(t *testing.T, body, series string) float64 {
 	t.Helper()
 	for line := range strings.Lines(body) {
@@ -392,7 +353,6 @@ func sample(t *testing.T, body, series string) float64 {
 	return 0
 }
 
-// require fails the test at once unless series reads want in body.
 func require(t *testing.T, body, series string, want float64) {
 	t.Helper()
 	if got := sample(t, body, series); got != want {
@@ -400,7 +360,6 @@ func require(t *testing.T, body, series string, want float64) {
 	}
 }
 
-// unix is at as the probe's gauges hold it.
 func unix(at time.Time) float64 {
 	return float64(at.Unix()) + float64(at.Nanosecond())/float64(time.Second)
 }
