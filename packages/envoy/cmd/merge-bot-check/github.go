@@ -18,7 +18,6 @@ import (
 
 const inputLimit = 64 << 20
 
-// statusError is a GitHub answer outside 2xx, with the message GitHub sent with it.
 type statusError struct {
 	method, path, message string
 	status                int
@@ -31,17 +30,11 @@ func (e *statusError) Error() string {
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
-	// budget, when set, holds each GitHub core read while the shared core budget is at its floor,
-	// and each search while the shared search budget is spent, until the budget's reset (goal).
-	budget *goalBudget
-	// tokenCommand, when set, is goal's --github-token-command: it gives githubToken, and gives it
-	// again at tokenRenewAt, after a hold for a rate-limit reset and on a 401 (renewToken).
-	tokenCommand string
-	tokenRenewAt time.Time
+	budget                                       *goalBudget
+	tokenCommand                                 string
+	tokenRenewAt                                 time.Time
 }
 
-// newRequest makes a GitHub request of method to path, a path under c.github or a whole URL, with
-// body as JSON when it is not nil.
 func (c *apiClient) newRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
@@ -70,8 +63,6 @@ func (c *apiClient) newRequest(ctx context.Context, method, path string, body an
 	return req, nil
 }
 
-// requestFailed is the error of a request that got no answer, named by method and path. A write
-// redirect that the client refused stays errWriteRedirect.
 func requestFailed(method, path string, err error) error {
 	if errors.Is(err, errWriteRedirect) {
 		return fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
@@ -103,7 +94,6 @@ func (c *apiClient) send(ctx context.Context, method, path string, body, dst any
 	return nil
 }
 
-// pages follows GitHub's pagination rather than treating the first 100 as the population.
 func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json.RawMessage) error) error {
 	for page := 1; ; page++ {
 		u, err := url.Parse(path)
@@ -149,9 +139,6 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 	}
 }
 
-// nextLink is the rel="next" target of a GitHub Link header, "" where there is none. A target on
-// another host than base, the GitHub API the reading was given, is refused: the token goes only
-// there.
 func nextLink(header, base string) (string, error) {
 	for part := range strings.SplitSeq(header, ",") {
 		target, params, found := strings.Cut(strings.TrimSpace(part), ";")
@@ -169,7 +156,6 @@ func nextLink(header, base string) (string, error) {
 	return "", nil
 }
 
-// pageList decodes every row of a paginated listing, under key when GitHub wraps the page.
 func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
 	var list []T
 	err := c.pages(ctx, path, key, func(raw json.RawMessage) error {
@@ -183,8 +169,6 @@ func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, 
 	return list, err
 }
 
-// searchPRs checks GitHub's search cap, since a truncated population cannot pass. Each page carries
-// total_count, so no separate count request spends GitHub's search budget, 30 calls a minute.
 func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
 	query := "repo:" + repo + " is:pr " + qualifiers
 	path := "/search/issues?q=" + url.QueryEscape(query)
@@ -233,19 +217,21 @@ func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]ar
 	return pageList[artifact](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts", repo, run), "artifacts")
 }
 
-// artifactLimit bounds an artifact archive, which artifactArchive keeps on disk while it is read.
-// A staging leg's bazel-bep- archive can hold the leg's test logs beside the BEP: run
-// 50909085889's bazel-bep-test-arm64-1 (artifact 17486897523) was 158,258,774 bytes, its
-// ordinary/bep.json 1,607,441. 2 GiB is thirteen times that, and still refuses a runaway download
-// before it fills a box's disk. It is a variable only so a test can stream past a smaller bound.
 var artifactLimit int64 = 2 << 30
 
-// artifactArchive downloads artifact a's zip archive to a temporary file, at most artifactLimit
-// bytes, and calls read with the archive. The file is unlinked as soon as it is created, so its
-// blocks are freed when it is closed, however the process ends; read must not keep the archive or
-// its entries.
+const artifactMinRate = 4 << 20
+
+func artifactDeadline() time.Duration {
+	return requestTimeout + time.Duration(float64(artifactLimit)/artifactMinRate*float64(time.Second))
+}
+
 func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact, read func(*zip.Reader) error) error {
-	resp, sent, err := c.respond(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
+	if a.Expired {
+		return fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
+	}
+	client := *c.http
+	client.Timeout = artifactDeadline()
+	resp, sent, err := c.respond(ctx, &client, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
 	if err != nil {
 		return err
 	}
@@ -276,12 +262,8 @@ func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact
 }
 
 func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
-	if a.Expired {
-		return nil, fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
-	}
 	var b []byte
 	err := c.artifactArchive(ctx, repo, a, func(z *zip.Reader) error {
-		// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
 		if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
 			return fmt.Errorf("%s archive must contain only %s", a.Name, name)
 		}

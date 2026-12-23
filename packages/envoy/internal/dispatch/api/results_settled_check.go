@@ -3,33 +3,19 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// results_settled_check.go reads the checks of Verification documents with what the block index
-// (document_blocks) holds of each: the one check a result names (resolveCheck), and every check of
-// one document with the version its words last changed in and their digest (checkBlocksOf).
-
-// resolveCheck finds the check a result names among the Verification documents of the recording
-// issue and of every issue above it. The value is a block id, or the canonical block reference
-// (`dispatch://KEY/artifact/verification-md#b-<id>`) that names one document when a block id is
-// not unique in that set: an id two documents share is 409 CHECK_AMBIGUOUS, and an id no
-// Verification document of the set holds — or one that is not a `check` block — is 400
-// UNKNOWN_CHECK.
-//
-// caller is the one project the request's credential names, empty for a credential that names
-// none. Such a caller does not see a check of an issue of a private project that the credential
-// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
-// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
-// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
@@ -39,8 +25,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 
 	blockID, artifactFilter := value, ""
 	if ref, ok := text.CanonicalBlockRef(value); ok {
-		// A block of a document carries its document's fields and no Item; a block of a comment
-		// or a message names that item in Item and is no check.
 		if ref.Item != "" || ref.IssueKey == "" || ref.ID == "" || ref.Block == "" {
 			return resolvedCheck{}, unknownCheck(value)
 		}
@@ -62,7 +46,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		join artifacts a on a.id = d.artifact_id
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
-		where `+aliasedVerificationRole+`
+		where `+inboxsql.AliasedVerificationRole+`
 		  and a.issue_key = any($1) and d.type = 'check' and d.block_id = $2
 		  and ($3 = '' or d.artifact_id = $3::uuid)
 		order by a.issue_key
@@ -70,8 +54,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	// matchedCheck is one check the value matches, with its document's slug, which its reference
-	// names, and its issue's project and whether that project is private.
 	type matchedCheck struct {
 		check         resolvedCheck
 		slug, project string
@@ -86,7 +68,10 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	found = seenBy(ctx, caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
+	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+		found = slices.DeleteFunc(found, func(match matchedCheck) bool { return !slices.Contains(viewer.Sees, match.project) })
+	}
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}
@@ -112,12 +97,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	return check, nil
 }
 
-// checkBlocksOf is checkBlocksIn with each block's reference and issue filled in (addressChecks),
-// and from the block index the version its words last changed in and their digest. A check that
-// the index does not hold keeps neither. The reference is built from the document's own slug,
-// which is a property of the artifacts row and not of a block row, so a Verification document
-// whose blocks the index does not hold yet still answers a reference every check can be
-// addressed by.
 func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	checks, err := s.checkBlocksIn(ctx, artifact.ID, trees)
 	if err != nil {

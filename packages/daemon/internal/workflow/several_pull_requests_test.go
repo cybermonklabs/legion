@@ -75,10 +75,6 @@ func stillOpen(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, a
 	}
 }
 
-// closedDone fails the test unless the merge of key's set moved key to its close after after: since
-// dispatch://INFRA-5580 a merge that nothing of the issue's set holds stands the issue in verifying,
-// with the status testing, where its close waits for the read of its checks (closeMerged), and
-// writes no done; closedAtRead makes that read.
 func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
 	if got := storedIssue(t, pool, key); got.Phase != phase.Verifying || got.Status != "testing" {
@@ -91,10 +87,6 @@ func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	}
 }
 
-// readTheChecks applies the outbox's read of key's checks after its newest entry into verifying:
-// its Verification document holds no check and Dispatch lists no child, so the read decides
-// nothing but what else the close waits for, and opens the production check where the project
-// runs one (openCheckAtRead).
 func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
@@ -106,8 +98,6 @@ func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.F
 		ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
 }
 
-// closedAtRead fails the test unless key, in verifying, closes done at the read of its checks
-// (readTheChecks): nothing else holds its close after after.
 func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key, after string) {
 	t.Helper()
 	closedDone(t, pool, key, after)
@@ -167,8 +157,6 @@ func sweepInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// An issue with two pull requests closes at the last merge (dispatch://INFRA-5910 D4,
-// Verification v16 c-merge rows 1-6).
 func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 	t.Parallel()
 	merging := func(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result, record.Issue) {
@@ -209,10 +197,9 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Verifying, "the merge of #42")
-		if told := noticesOf(t, pool, root.Key, "close-waits"); !slices.ContainsFunc(told, func(n record.Notice) bool {
-			return strings.Contains(n.Reason, "beneath it:\n- "+child.Key)
-		}) {
-			t.Fatalf("after the merge of #42 the close-waits notices are %+v, want one that says the close waits for %s", told, child.Key)
+		wait, err := storedWaitOf(storedIssue(t, pool, root.Key))
+		if err != nil || !slices.ContainsFunc(wait.Beneath, func(held record.WaitIssue) bool { return held.Key == child.Key }) {
+			t.Fatalf("after the merge of #42 the stored wait is %+v, %v; want it to hold on %s", wait, err, child.Key)
 		}
 		mustSpend(t, child.Key+" leaves", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion",
 			Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))
@@ -310,9 +297,6 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		}
 	})
 
-	// In a project that checks production, the held merge opens no check while the member is in
-	// the workflow (dispatch://INFRA-5910 D6), so the linger's close has no check of it to wait on
-	// (checksTheLingerWaitsOn) and hands the member over.
 	t.Run("a member of a lingering tree whose held merge opens no check, and the linger's expiry", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -351,8 +335,6 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 	})
 }
 
-// An open linked pull request that holds an issue's close is told to the architect once, with the
-// way out (dispatch://INFRA-5910 D4, c-hold).
 func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -438,8 +420,6 @@ func projectedIssue(t *testing.T, pool *pgxpool.Pool, key string) api.Issue {
 	return state.Issues[key]
 }
 
-// A pull request that a correction of the issue's repository left open on the repository the issue
-// left is in no view of the state and holds no close.
 func TestAPullRequestACorrectionLeftIsInNoViewAndHoldsNoClose(t *testing.T) {
 	t.Parallel()
 	const leftRepo = "acme/widgets"

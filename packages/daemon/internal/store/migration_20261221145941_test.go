@@ -10,23 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// 20261221145941 gives each phases row that holds a completion, a handoff commit or a handoff
-// record, at the zero time a completion time: an implementer's row at a step place its entry's
-// raise, else its issue's moved_at, below the earliest real completion of its own task; every other
-// row 1970-01-01T00:00:00.001Z. It sets no other row, and it records each row it set, with the
-// time it gave, in phase_completed_at_backfill.
-//
-// The store is built from before 0026, which added completed_at, so the implementer's row seeded
-// there is one 0026 gave the zero time; the migrations between key it at the implementer's step,
-// place 2 of the default steps, and it has no raise, so it takes the issue's moved_at. The rows
-// seeded at the release before this migration are each of the other kinds: the implementer's row
-// at the retro (place 0) and a planner's row of no step, each holding a completion at the zero
-// time; a reviewer's record at the zero time with a raised entry; a tester's commit with a real
-// completion time; and a merger's row with no completion. A second run of the migration's
-// statements changes nothing. Its way back, the last paragraph of its header
-// (migrations.WayBack), puts the zero time back on each row the migration set and still holds the
-// time it gave, of all three kinds, and on no other row: a row completed again since keeps its own
-// time. The roll-forward sets the rows again.
 func TestTheBackfillCompletesEachRowThatHoldsACompletionAndItsWayBackRestoresExactlyThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,7 +95,6 @@ func TestTheBackfillCompletesEachRowThatHoldsACompletionAndItsWayBackRestoresExa
 		t.Fatalf("a second run of the migration left the recorded rows %v, want %v unchanged", got, set)
 	}
 
-	// The reviewer completes again after the migration: its row holds the time of that completion.
 	again := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
 	exec(`update phases set completed_at = $1, handoff_record = 'rec-2' where issue = 'LEGION-208' and role = 'reviewer'`, again)
 	exec(wayBackOf(t, migrations.PhaseCompletedAtBackfill, "the release before the backfill of completion times"))
@@ -148,19 +130,6 @@ func TestTheBackfillCompletesEachRowThatHoldsACompletionAndItsWayBackRestoresExa
 	}
 }
 
-// An implementer's row at a step place takes its raise rounded up to the millisecond, but at most
-// one millisecond before the earliest real completion of its own task, which the report a move
-// carries compares it with (workflowcore's lastReport, which reads the task's rows alone). The
-// implementer's row of task a, raised after the tester's real completion on a, takes one
-// millisecond before it. The implementer's row of task b, raised after the implementer's real
-// completion on task c and after the implementer's real completion on its row of no step, keeps its
-// raise: no reader orders b's row against another task's or a row of no step, and a bound there
-// would put the row below its run's start, which the read of the handoff compares it with. The
-// implementer's row of task d keeps its raise, rounded up to the millisecond. Rounding up meets the
-// bound on task g, whose raise .998500 rounds to .999, the bound, and passes it on task h, whose
-// raise .999500 rounds to the tester's own completion: each takes the bound. A reviewer's row with a
-// later raise, the implementer's row at the retro of task f and a planner's row of no step take
-// 1970-01-01T00:00:00.001Z.
 func TestTheBackfillSortsBeforeEveryRealCompletionOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

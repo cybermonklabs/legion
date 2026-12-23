@@ -5,7 +5,6 @@ import { EXPECTED_COLOURS } from "./expected-colours";
 export const SCHEMES = ["light", "dark"] as const;
 export type Scheme = (typeof SCHEMES)[number];
 
-/** Normalize the fixture colours with the same browser that draws the controls and swatches. */
 export async function expectedRoles(page: Page, scheme: Scheme): Promise<Record<string, string>> {
   const index = scheme === "light" ? 0 : 1;
   const values = Object.fromEntries(
@@ -25,8 +24,6 @@ export async function expectedRoles(page: Page, scheme: Scheme): Promise<Record<
   }, values);
 }
 
-/** Opens the consumer's page `hash` in `scheme`, at `width` where one is given, and waits for the
- *  page's heading. */
 export async function openPage(
   page: Page,
   {
@@ -42,7 +39,6 @@ export async function openPage(
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
 }
 
-/** Axe's serious and critical findings on the page, each as its rule and the nodes it names. */
 export async function seriousAxeFindings(page: Page): Promise<string[]> {
   const { violations } = await new AxeBuilder({ page }).analyze();
   return violations
@@ -50,11 +46,11 @@ export async function seriousAxeFindings(page: Page): Promise<string[]> {
     .map(({ id, nodes }) => `${id}: ${nodes.map(({ target }) => target.join(" ")).join(", ")}`);
 }
 
-/** The rows of controls of the controls page, whose faces the control size holds. */
 export const CONTROL_ROWS = [
   "actions",
   "held",
   "icons",
+  "icons-more",
   "choices",
   "radios",
   "disclosure",
@@ -62,21 +58,15 @@ export const CONTROL_ROWS = [
   "tooltips-off",
 ] as const;
 
-/** Opens the controls page at `width`. */
 export const openControls = (page: Page, width: number, scheme: Scheme = "light") =>
   openPage(page, { hash: "controls", heading: "Controls", scheme, width });
 
-/** Whether the page reads a fine primary pointer and any coarse one. */
 export const pointers = (page: Page) =>
   page.evaluate(() => ({
     anyCoarse: matchMedia("(any-pointer: coarse)").matches,
     fine: matchMedia("(pointer: fine)").matches,
   }));
 
-/** On the open controls page at 1440 px, each control's face is 28 px, its target at least
- *  44 × 44 px, and no two targets overlap. The target is the face grown by its holder's
- *  `::before`. A press at the target's top edge reaches the holder, and a press at an input's
- *  centre reaches the input itself, not its frame. */
 export async function measureTargets(page: Page): Promise<void> {
   const targets = await page.evaluate((rows) => {
     const read = (face: Element, holder: Element) => {

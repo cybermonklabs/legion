@@ -11,28 +11,49 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// A mode-off repository's window pass takes no bot judgement from merge_window_judgements. The
+// sequence also numbers the window's stack lending passes (mergewindow.StackLendingChangedPayload),
+// and the harness's project names the repository, so the pass's first lending event takes one:
+// every value the pass takes must be a lending pass's. The control: the same count sees the one
+// judgement a print-mode pass takes.
 func TestModeOffWindowPassAllocatesNoBotJudgement(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModeOff)
-	var before, after int64
-	var beforeCalled, afterCalled bool
-	if err := w.h.Store.Pool.QueryRow(t.Context(), `select last_value,is_called from merge_window_judgements`).Scan(&before, &beforeCalled); err != nil {
-		t.Fatal(err)
-	}
-	w.h.Pass()
-	w.bot.Step(t.Context())
+	taken, lending := w.passTakingJudgements(t)
 	if len(w.h.Posted()) == 0 {
 		t.Fatal("control: mode-off pass posted no window verdict")
 	}
-	if err := w.h.Store.Pool.QueryRow(t.Context(), `select last_value,is_called from merge_window_judgements`).Scan(&after, &afterCalled); err != nil {
-		t.Fatal(err)
-	}
-	if before != after || beforeCalled != afterCalled {
-		t.Fatalf("mode-off repository allocated a bot judgement: before=%d/%t after=%d/%t", before, beforeCalled, after, afterCalled)
+	if taken != lending {
+		t.Fatalf("mode-off repository allocated a bot judgement: the pass took %d values of merge_window_judgements, %d of them stack lending passes", taken, lending)
 	}
 	if groups := w.groups(t); len(groups) != 0 {
 		t.Fatalf("off-mode bot recorded groups: %+v", groups)
 	}
+	printing := newBotWindow(t, mergebot.ModePrint)
+	if taken, lending := printing.passTakingJudgements(t); taken != lending+1 {
+		t.Fatalf("control: a print-mode pass took %d values of merge_window_judgements, %d of them stack lending passes; want one judgement more", taken, lending)
+	}
+}
+
+// passTakingJudgements runs one window pass and one bot step, and answers how many values of
+// merge_window_judgements they took, and how many of those number a stack lending pass.
+func (w *botWindow) passTakingJudgements(t *testing.T) (taken, lending int64) {
+	t.Helper()
+	issued := func() int64 {
+		var n int64
+		if err := w.h.Store.Pool.QueryRow(t.Context(), `select case when is_called then last_value else last_value - 1 end from merge_window_judgements`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := issued()
+	w.h.Pass()
+	w.bot.Step(t.Context())
+	if err := w.h.Store.Pool.QueryRow(t.Context(), `select count(distinct (payload->>'pass')::bigint) from events
+		where type = $1 and (payload->>'pass')::bigint > $2`, mergewindow.StackLendingChangedEventType, before).Scan(&lending); err != nil {
+		t.Fatal(err)
+	}
+	return issued() - before, lending
 }
 
 func TestFailedBotAllocationStillPostsTheWindowVerdict(t *testing.T) {

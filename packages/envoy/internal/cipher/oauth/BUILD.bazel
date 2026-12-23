@@ -43,16 +43,17 @@ go_library(
 
 go_test(
     name = "oauth_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "approve_grant_test.go",
         "bounded_reads_test.go",
         "broker_refused_test.go",
-        "claims_doc_test.go",
+        "claims_fixture_test.go",
         "decide_carry_test.go",
         "dpop_proof_unstorable_test.go",
         "ended_request_test.go",
         "enrolled_key_test.go",
+        "exchange_keys_deadline_test.go",
         "exchange_test.go",
         "grant_refusal_test.go",
         "held_deadline_test.go",
@@ -88,20 +89,11 @@ go_test(
         "unreadable_key_set_test.go",
         "valid_for_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/natsprobe",  # keep
-        "//packages/envoy/internal/cipher/api:all_files",  # keep
-        "//packages/envoy/internal/cipher/exchange:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
-        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
-        "//packages/envoy/internal/cipher/machine:all_files",  # keep
-        "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
     ],
     embed = [":oauth"],
-    # The probe is built by Bazel rather than by the host Go tool in this test.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "natsprobe",
         "binaries": [{
@@ -109,8 +101,8 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/cmd/natsprobe)",
         }],
     })},  # keep
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -167,7 +159,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

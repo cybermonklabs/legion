@@ -17,16 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reapHelperPlan is the helper's shim: the stub daemon's socket, the fake Oh My Pi's environment,
-// and whether the shim reaps orphans.
 type reapHelperPlan struct {
 	Address string
 	Env     []string
 	Reap    bool
 }
 
-// TestReapingShimHelper is the helper: it runs the plan's shim to its end and prints the status
-// shim.Run returned.
 func TestReapingShimHelper(t *testing.T) {
 	encoded := os.Getenv(reapHelperEnv)
 	if encoded == "" {
@@ -45,14 +41,8 @@ func TestReapingShimHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-// A shim told to reap orphans (Config.ReapOrphans, which the controller pod's single-role
-// launcher passes) takes in the orphan its agent's tool call leaves (a sleep a shell started in the
-// background and left), reaps it once it ends while the agent still runs, and reports the agent's
-// own end exactly as before: its exit status, or 128 plus the signal that killed it. Without the
-// flag, the control, the orphan goes to another process, as it did before the flag existed, and
-// the status is the same. Each shim runs in a process of its own (TestReapingShimHelper), since a
-// subreaper takes in the orphans of everything under it.
 func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T) {
+	t.Parallel()
 	for _, ending := range []struct {
 		name, frame string
 		want        int
@@ -62,6 +52,7 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 	} {
 		for _, reap := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, reaping orphans %t", ending.name, reap), func(t *testing.T) {
+				t.Parallel()
 				path := socketPath(t)
 				daemon := listen(t, path)
 				child := newOMP(t)
@@ -69,7 +60,7 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 				p := daemon.accept(t)
 				p.open(t)
 
-				p.sendLine(t, `{"type":"fake_orphan","message":"3"}`)
+				p.sendLine(t, `{"type":"fake_orphan","message":"60"}`)
 				orphan := readyPID(t, p.expectRaw(t, "fake_orphan"))
 				parent, err := parentOf(orphan)
 				if err != nil {
@@ -80,6 +71,9 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 					t.Errorf("the orphan's parent is %d, want the shim %d", parent, helper.cmd.Process.Pid)
 				case !reap && parent == helper.cmd.Process.Pid:
 					t.Errorf("without ReapOrphans the orphan's parent is still the shim %d, so the case above shows nothing of the flag's", parent)
+				}
+				if err := syscall.Kill(orphan, syscall.SIGKILL); err != nil {
+					t.Fatalf("end the orphan %d: %v", orphan, err)
 				}
 				if reap {
 					awaitOrphanReaped(t, orphan)
@@ -94,8 +88,6 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 	}
 }
 
-// reapHelper is one running TestReapingShimHelper: its process, its output, and its wait, which a
-// goroutine of its own makes from the start, so the test and its cleanup only ever read its end.
 type reapHelper struct {
 	cmd    *exec.Cmd
 	out    *syncBuffer
@@ -103,10 +95,6 @@ type reapHelper struct {
 	waited error
 }
 
-// startReapHelper starts TestReapingShimHelper with plan. It takes the binary from fakeOMPCopy, so
-// a process started as the fake OMP that runs the tests (a build without TestMain) fails here
-// before it starts a helper, which would start a fake OMP of its own (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md, "A Go test
-// that starts a copy of its own test binary").
 func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 	t.Helper()
 	self := fakeOMPCopy(t)
@@ -129,13 +117,12 @@ func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 		case <-h.done:
 		default:
 			_ = h.cmd.Process.Kill()
-			<-h.done
+			testwait.Receive(t, "the killed reap helper to end", h.done)
 		}
 	})
 	return h
 }
 
-// wait waits for the helper with testwait.Receive and answers the status its shim.Run returned.
 func (h *reapHelper) wait(t *testing.T) int {
 	t.Helper()
 	testwait.Receive(t, "the helper's shim to end", h.done)
@@ -157,7 +144,6 @@ func (h *reapHelper) wait(t *testing.T) int {
 	return code
 }
 
-// parentOf reads pid's parent from /proc.
 func parentOf(pid int) (int, error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -170,9 +156,6 @@ func parentOf(pid int) (int, error) {
 	return strconv.Atoi(fields[1])
 }
 
-// awaitOrphanReaped waits for pid to leave /proc, which it does once the shim, its parent, has
-// reaped it while the agent still runs. A wait that gives up names what /proc read of it last: a
-// zombie is an orphan that exited and that no one reaped.
 func awaitOrphanReaped(t *testing.T, pid int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the orphan %d to be reaped by the shim", pid), func() (string, bool) {

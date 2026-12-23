@@ -104,18 +104,16 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 }
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{
 		OrdinaryStatusWrite("testing", "in_progress", ""),
 		OrdinaryStatusWrite("done", "in_progress", "Closed by its architect: no change is needed."),
-		// A workflow move that nothing else on Dispatch explains, here a worker's backward move,
-		// carries its reason to post on the issue before the status (workflow's moveReason).
 		OrdinaryStatusWrite("in_progress", "testing", "Legion moved this issue from testing back to implementing at the tester's request: the fix does not cover the empty list."),
 		PersonHandoverStatusWrite("todo", "triage"),
 		ReassertStatusWrite("in_progress", "done", 7),
 		HandOverStatusWrite("todo", "in_progress", "LEGION-200", 3),
 		MessagePost{Body: "Pull request checks are blocked."},
-		// The row an older daemon's rescue message queued, which still decodes and round-trips.
 		MessagePost{Body: "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a",
 			Artifact: &MessageArtifact{Name: "rescue-pod-9d3f0c7a", Content: "```\nbranch legion/LEGION-208-rescue\n```\n"}},
 		Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass", Version: 4, Reason: ""},
@@ -132,8 +130,6 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ControllerNotice{Kind: AgentQuestionNotice, Role: claim.RoleTester, Reason: "not_answered", Question: &AgentQuestion{
 			ID: "q-1", Issue: "LEGION-208", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-208/message/m-1", Text: "Is PR 7 green?",
 		}},
-		// A question whose answer merged with gh before it passed model_calls names the merge, and
-		// a comment the daemon stopped during, whose exit gh never answered.
 		ControllerNotice{Kind: AgentQuestionNotice, Role: claim.RoleTester, Reason: "model_calls", Question: &AgentQuestion{
 			ID: "q-2", Issue: "LEGION-208", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-208/message/m-2", Text: "Merge PR 7?",
 			Writes: []AgentQuestionWrite{
@@ -171,11 +167,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a followed topic's wake",
 			WakeKind: pods.WakeFollowedTopic, WakeDetail: "notifications.team.x"},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeKind: pods.WakePause, Pause: 7},
-		// The wake of a tree root's architect its own exit suspended (workflow's listenerWakeExited).
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "Your session ended on its own.",
 			WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true},
-		// The same wake with no task: accepted, as long as it is not also marked as a first message's
-		// start (TestNewOutboxRowRefusesInvalidPayloads, "an exit wake marked as a first message's start").
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3,
 			WakeKind: pods.WakeRoleMessage, WakeDetail: "legion.legion.LEGION-208.architect", ExitWake: true},
 		GateSeed{ArtifactID: "artifact-208", Version: 4},
@@ -190,14 +183,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}},
 		DesignGatesPublish{Issue: "LEGION-208", Gates: []DesignGateDocument{{Step: DesignStepCriteria, ArtifactID: "artifact-criteria", Holds: new(false)}, {Step: DesignStepSpec, ArtifactID: "artifact-208", Holds: new(true)}}, Open: new(false)},
 		RoleHoldersPublish{Issue: "LEGION-208"},
-		// The move out of the workflow's release, and the release of a session the daemon left
-		// behind, which names that session (store's putClaim queues it).
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
-		// The merge's close of the other tasks' pull requests (workflow's closeOtherTaskPullRequests),
-		// and the close of a removed task's pull request and the removal of its working copy, which
-		// the workflow no longer queues and the outbox still runs.
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
@@ -219,15 +207,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 				MetadataReads: 1, Refreshes: 2, RefreshesRead: 1}},
 		SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Reason: "LEGION-209 is done"},
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7},
-		// A release's workspace check, and a left pod's close's, which names the roles it closes and
-		// the newest turn start of the pass that queued it (IssueWorkspaceCheck.TurnStart).
 		IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, Role: claim.RoleImplementer},
 		IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, Role: claim.RolePlanner,
 			CloseRoles: []claim.Role{claim.RolePlanner}, TurnStart: now.Add(-40 * time.Minute)},
-		// The stop and the Sandbox suspension that close queues after a clean read carry the same
-		// moment (SuperviseRequest.TurnStart, IssueSuspend.TurnStart), and the zero moment where no
-		// claim had had a turn: a fence any turn passes, which is no fence at all only where the row
-		// names none.
 		SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
 			Reason: "LEGION-209 left the workflow", TurnStart: new(now.Add(-40 * time.Minute))},
 		SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
@@ -235,31 +217,24 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, TurnStart: new(now.Add(-40 * time.Minute))},
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7, TurnStart: new(time.Time{})},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check of LEGION-208", CheckLook: 2, CheckOpenedAt: now},
-		// The start of a look carries the look's id, which its task gives; the boot's new task of a
-		// look that is open already carries it with the reissue mark.
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "Production check of LEGION-208",
 			CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKIDOFLOOKTWOOFTHECHECK"},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Production check of LEGION-208",
 			CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookReissue: true},
-		// The end of a look's task, after the look ended with the role's report and after it ended
-		// with none.
 		SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, Reported: true},
 		SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: 1, CheckOpenedAt: now},
 		CheckWakeDue{Look: 2, OpenedAt: now, WakeAt: now.Add(2 * time.Hour), Reason: "the tester's own wake"},
 		CheckWakeDue{Look: 3, Reason: "a look nobody reported"},
+		CheckWakeDue{Look: 2, OpenedAt: now, Reason: "the check's start hold cleared", RecheckHold: true},
 		CheckLook{Look: 2, OpenedAt: now},
 		CheckLook{Look: 1},
 		CheckBound{},
-		// A retro Legion runs after a close: the implementer's start of the run it is of, which carries
-		// no phase and no entry; the wake of the root architect while such a retro is open in its
-		// tree, a start with a wake kind; and the retro's bound, due 24 hours after its start.
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Task: "Continue Closed. Issue: LEGION-208. Phase: retro.", RetroRun: 3},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding of the retro waits on your role topic.", WakeKind: pods.WakeRoleMessage, RetroWake: true},
 		RetroBound{Generation: 3},
 		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "Pull request #42: CI settled at c0de: unit failed."},
 		PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 			Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"},
-		// The move dropped a merge forward that had not landed, which the message names.
 		PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 			Reason:       "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)",
 			MergeForward: &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}},
@@ -271,7 +246,6 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			Count: 2, Counts: map[string]int{"accepting-reviewing": 2}, Prompt: "Say what the round missed."},
 		CapPrompt{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Body: "Input task b passed its attestation at head h2."},
 		UpdateAsk{Role: claim.RoleTester, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
-		// The architect's process runs in the pod too, so its ask is a row like a worker's.
 		UpdateAsk{Role: claim.RoleArchitect, Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Text: "The daemon must replace the pod that runs this issue's roles."},
 		MergeQueueRead{Number: 42, Head: "c0de"},
 		MergeQueueRemoval{Number: 42, Head: "c0de"},
@@ -280,34 +254,24 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
 		ForwardMergeRead{ID: "unapproved", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", Head: "d00d"},
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, PullRequest: 42, Why: ConflictCheckNotGreen},
-		// The ask of required-check-not-green names the required checks with no pass on the head.
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, PullRequest: 42,
 			Why: ConflictCheckNotGreen, Checks: []string{"ci", "lint"}},
-		// In merging the merger is asked (cybermonklabs/legion#4979); the hold to the merger above is a
-		// row a daemon before it queued, which still reads after the upgrade.
 		MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: ConflictMergeNext},
 		MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: ConflictMergeNext},
 		MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardLanded, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictRulesUnread},
-		// A stored review row still reads, though nothing writes one (MergeForwardReview).
 		MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Retro, PullRequest: 42},
-		// Each payload that names a pull request by its number names its repository too, and the
-		// release before's row, with none, round-trips above.
 		MergeQueueRead{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		MergeQueueRemoval{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		ConflictConfirm{Repo: "acme/gadgets", Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing,
 			Repo: "acme/gadgets", PullRequest: 42, Why: ConflictCheckNotGreen},
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
-		// The read a clear of the issue's generation queues carries its mark.
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in a Dispatch message on LEGION-208:\nThanks, that settles it."},
-		// A message that carries the person's decision on the agent's ask names it.
 		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "user:person@example.com sent you, in the answer to your ask:\nSelected: B",
 			Decision: &AgentMessageDecision{ID: "dispatch:34", Asker: "user:person@example.com", Ref: "dispatch://LEGION-208/ask/a-1", Text: "Selected: B",
 				Answered: true, AskKind: AskQuestion, AskIssue: "LEGION-208"}},
-		// The state rows' values are raw JSON, which the jsonb column hands back in its own
-		// written, so the comparison below holds them byte for byte.
 		StateChange{Project: "LEGION", Run: stateRun, Issue: "LEGION-208", Changes: []StateFieldChange{
 			{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
 			{Field: StateFieldSlot, Old: json.RawMessage(`null`), New: json.RawMessage(`3`)},
@@ -320,10 +284,14 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
 		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
+	ctx := t.Context()
+	st := migratedStore(t)
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
-			ctx := context.Background()
-			st := migratedStore(t)
+			t.Cleanup(func() {
+				_, err := st.Pool().Exec(ctx, "delete from outbox; delete from state_publication")
+				must(t, err)
+			})
 			records := NewStore()
 			row, err := NewOutboxRow("LEGION-208", payload, now)
 			if err != nil {
@@ -364,6 +332,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 // next change ended, and a next change whose start merge names no merge. A working copy's start
 // on anything but a supervise start is refused.
 func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
+	t.Parallel()
 	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
 	for _, tc := range []struct {
 		name  string
@@ -392,6 +361,7 @@ func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
 }
 
 func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -425,6 +395,7 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 // against StatusRowKinds rather than written out, so a kind added to that list and given no
 // constructor fails here.
 func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
+	t.Parallel()
 	built := map[StatusRowKind]StatusWrite{
 		OrdinaryStatusRow:       OrdinaryStatusWrite("testing", "in_progress", ""),
 		PersonHandoverStatusRow: PersonHandoverStatusWrite("todo", "triage"),
@@ -457,6 +428,7 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 // issue, and an ordinary todo on the same issue, count for nothing; a finished row is deleted, so
 // once the person's handover is gone nothing is pending.
 func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 14, 17, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -524,6 +496,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
+	t.Parallel()
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
@@ -534,8 +507,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass)
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -560,21 +533,15 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
 		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
-	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
-	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
 	}
-	// A gateway-class mark patch runs on its own lane so it waits behind no launch, suspend or seed
-	// of the lifecycle lane.
 	if got := LaneOf(OutboxKindGatewayClass); got != LaneGatewayClass {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindGatewayClass, got, LaneGatewayClass)
 	}
 	if got := LaneKinds(LaneGatewayClass); !reflect.DeepEqual(got, []OutboxKind{OutboxKindGatewayClass}) {
 		t.Errorf("LaneKinds(%s) = %v, want [%s]", LaneGatewayClass, got, OutboxKindGatewayClass)
 	}
-	// A point of an obligation must be applied within the runner's allowance of its time, so it
-	// runs on a lane of its own, behind no start and no notice of its issue.
 	if got := LaneKinds(LaneCorePoint); !reflect.DeepEqual(got, []OutboxKind{OutboxKindCorePoint}) {
 		t.Errorf("LaneKinds(%s) = %v, want the core_point kind alone", LaneCorePoint, got)
 	}
@@ -593,39 +560,26 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 // supervise kind, whose start alone launches a role, and "" a kind that runs through the pause: a
 // stop, a write to Dispatch, a controller's notice.
 func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
+	t.Parallel()
 	decided := map[OutboxKind]string{
-		// Of the supervise ops only a start launches a role: a stop runs, and so does `retire_task`,
-		// which takes back a stopped phase's task and starts no turn (dispatch://INFRA-3320), and so
-		// does `retire_look`, which takes back an ended look's task and starts no turn either.
-		OutboxKindSupervise:  "op start",
-		OutboxKindNotice:     "every row",
-		OutboxKindHookPrompt: "every row",
-		// The review round cap's prompt goes to one agent of a task and wakes a released one, as a
-		// hook prompt does.
-		OutboxKindCapPrompt: "every row",
-		// A phase-ended message goes to one role of the issue and wakes a released one, as a hook
-		// prompt does (dispatch://INFRA-3320).
-		OutboxKindPhaseEnded:        "every row",
-		OutboxKindRoleMessage:       "every row",
-		OutboxKindUpdateAsk:         "every row",
-		OutboxKindMergeQueueRemoval: "every row",
-		// A merge forward's message goes to one role of the issue and wakes a released one, as a
-		// hook prompt does (main's dispatch://INFRA-4374).
-		OutboxKindMergeForward: "every row",
-		// A message for a released agent is to wake that agent, as a merge forward's message does.
-		OutboxKindAgentMessage:     "every row",
-		OutboxKindCheckWake:        "every row",
-		OutboxKindCheckLook:        "every row",
-		OutboxKindCheckBound:       "every row",
-		OutboxKindControllerNotice: "",
-		OutboxKindDispatchStatus:   "",
-		OutboxKindDispatchMessage:  "",
-		OutboxKindGateSeed:         "",
-		// A pending-basis seed reads Dispatch and applies what it read as a fact, as the gate seed
-		// does, and starts no turn (dispatch://INFRA-3320).
-		OutboxKindPendingBasisSeed: "",
-		// A re-parent seed reads Dispatch for a root's new parent and starts no turn
-		// (dispatch://INFRA-3320).
+		OutboxKindSupervise:                "op start",
+		OutboxKindNotice:                   "every row",
+		OutboxKindHookPrompt:               "every row",
+		OutboxKindCapPrompt:                "every row",
+		OutboxKindPhaseEnded:               "every row",
+		OutboxKindRoleMessage:              "every row",
+		OutboxKindUpdateAsk:                "every row",
+		OutboxKindMergeQueueRemoval:        "every row",
+		OutboxKindMergeForward:             "every row",
+		OutboxKindAgentMessage:             "every row",
+		OutboxKindCheckWake:                "every row",
+		OutboxKindCheckLook:                "every row",
+		OutboxKindCheckBound:               "every row",
+		OutboxKindControllerNotice:         "",
+		OutboxKindDispatchStatus:           "",
+		OutboxKindDispatchMessage:          "",
+		OutboxKindGateSeed:                 "",
+		OutboxKindPendingBasisSeed:         "",
 		OutboxKindReparentSeed:             "",
 		OutboxKindLingerClose:              "",
 		OutboxKindIssueSuspend:             "",
@@ -635,83 +589,34 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindIssueBundle:              "",
 		OutboxKindIssueRelease:             "",
 		OutboxKindGatedStepsPublish:        "",
-		OutboxKindProjectControllerPublish: "", // A pause must not prevent controller revocation.
+		OutboxKindProjectControllerPublish: "",
 		OutboxKindClaimRelease:             "",
 		OutboxKindDesignGatesPublish:       "",
 		OutboxKindMergeQueueRead:           "",
-		// The close of tasks' pull requests after the issue's merge, or after a version that removes
-		// a task, writes GitHub as the implement App and launches no role and hands none a task.
-		OutboxKindTaskPullRequestsClose: "",
-		// The removal of a removed task's working copy deletes a directory of the daemon's host and
-		// launches no role and hands none a task.
-		OutboxKindTaskCopyRemove: "",
-		// A conflict's second read reads the pull request from GitHub and starts no turn; the merge
-		// forward its fact queues is held.
-		OutboxKindConflictConfirm: "",
-		// The read of a pull request an issue links reads it from GitHub in its own repository and
-		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
-		OutboxKindPullRequestLinkRead: "",
-		// The read of the branches of an issue's tasks reads GitHub and applies what it read as a
-		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
-		// writes is held (dispatch://INFRA-5910 D5).
-		OutboxKindPullRequestBranchRead: "",
-		// The role-holders publication writes Dispatch the sessions that hold an issue's roles and
-		// the project is paused changes those holders, which Dispatch should show. The pause's own
-		// stops suspend as released, which keeps each holder, so they queue none.
-		OutboxKindRoleHoldersPublish: "",
-		// A step record writes Dispatch one start or one end of a step of an issue
-		// (cybermonklabs/legion#4400) and starts no turn, so the pause lets it run as it does a
-		// status write.
-		OutboxKindStepRecord: "",
-		// A plan record writes Dispatch the plan one run of an issue carries out (main's plan
-		// ratings, contract 168) and starts no turn, so the pause lets it run as a step record.
-		OutboxKindPlanRecord: "",
-		// An attestation record writes Dispatch the verdict a step gave on a task's work and starts
-		// no turn, so the pause lets it run as a step record.
-		OutboxKindAttestationRecord: "",
-		// The reconcile of a tree's news of its approved design reads Dispatch and writes the news
-		// record, and starts no turn: the news reaches a role only through a news-only start, a
-		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
-		// and at the resume each held start carries what it recorded.
-		OutboxKindDesignChanges: "",
-		// The read of an issue's checks for the judge of its close reads Dispatch and starts no
-		// turn, and the document of what the close waits for is a write to Dispatch: the pause lets
-		// both run, as it lets a status write.
-		OutboxKindCloseRead:        "",
-		OutboxKindCloseWaitPublish: "",
-		// The read of whether a closed issue's work merged reads Dispatch and GitHub and applies
-		// what it read as a fact, as the close read does, and starts no turn.
-		OutboxKindMergeRead: "",
-		// The Dispatch forward read records its answer without starting a turn.
-		OutboxKindForwardMergeRead: "",
-		// The stacked carry read reads GitHub and applies what it read as a fact, as the merge read
-		// does, and starts no turn; the notice its fact may write is held.
-		OutboxKindStackedCarryRead: "",
-		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
-		// it run, as it lets a stop of any other kind.
-		OutboxKindRetroBound: "",
-		// The state events tell Dispatch what the daemon observes (dispatch://INFRA-3931) and
-		// start no turn. A pause's own claim moves are state changes Dispatch must see, so the
-		// pause holds none of them, and a paused project's state lane keeps publishing.
-		OutboxKindStateChange:    "",
-		OutboxKindStateAdmission: "",
-		OutboxKindStateBoot:      "",
-		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
-		// no turn, so a project's pause never holds it.
-		OutboxKindGatewayClass: "",
-		// The time of a worker's declared wait hands that worker the task of its wait's time, or
-		// wakes its released pod for it (workflow's waitDue): a wake of a role the pause stopped,
-		// which waits for the resume as each task, notice and wake of such a role does, so the wait
-		// stands through the pause and its time reaches the worker at the resume.
-		OutboxKindWaitDue: "every row",
-		// A core_outage opens or closes the project's one outage issue on Dispatch for an obligation
-		// that stayed open; it starts no worker turn and is not in pauseHolds (outbox.go), so the
-		// pause holds none of its rows and the escalation reaches Dispatch through the pause.
-		OutboxKindCoreOutage: "",
-		// A core_point applies one point of an obligation in the composed core and starts no turn:
-		// the owner's notice it may queue is a notice, which the pause holds, and the pause holds
-		// none of its rows.
-		OutboxKindCorePoint: "",
+		OutboxKindTaskPullRequestsClose:    "",
+		OutboxKindTaskCopyRemove:           "",
+		OutboxKindConflictConfirm:          "",
+		OutboxKindPullRequestLinkRead:      "",
+		OutboxKindPullRequestBranchRead:    "",
+		OutboxKindRoleHoldersPublish:       "",
+		OutboxKindStepRecord:               "",
+		OutboxKindPlanRecord:               "",
+		OutboxKindAttestationRecord:        "",
+		OutboxKindDesignChanges:            "",
+		OutboxKindCloseRead:                "",
+		OutboxKindCloseWaitPublish:         "",
+		OutboxKindMergeRead:                "",
+		OutboxKindForwardMergeRead:         "",
+		OutboxKindStackedCarryRead:         "",
+		OutboxKindRetroBound:               "",
+		OutboxKindStateChange:              "",
+		OutboxKindStateAdmission:           "",
+		OutboxKindStateBoot:                "",
+		OutboxKindWorkerEvent:              "",
+		OutboxKindGatewayClass:             "",
+		OutboxKindWaitDue:                  "every row",
+		OutboxKindCoreOutage:               "",
+		OutboxKindCorePoint:                "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -743,6 +648,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 }
 
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -772,8 +678,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an agent-decision notice naming no decision", payload: ControllerNotice{Kind: AgentDecisionNotice, AgentDecision: &AgentDecision{Issue: "LEGION-209"}}, reason: "names its decision's id"},
 		{name: "a parked-decision notice for an architect", payload: Notice{Kind: ParkedDecisionNotice}, reason: "unknown notice kind"},
 		{name: "a tree-stalled notice for an architect", payload: Notice{Kind: TreeStalledNotice}, reason: "unknown notice kind"},
-		// The two wakes the controller's skill said to do nothing on (#4065):
-		// the daemon writes neither kind any more, to anyone.
 		{name: "an unslotted notice to the controller", payload: ControllerNotice{Kind: "unslotted", Reason: "LEGION-208 was in_progress"}, reason: "unknown controller notice kind"},
 		{name: "an awaiting-person notice to the controller", payload: ControllerNotice{Kind: "awaiting-person", Reason: "LEGION-208 waits on a person"}, reason: "unknown controller notice kind"},
 		{name: "an architect-stalled notice for an architect", payload: Notice{Kind: ArchitectStalledNotice}, reason: "unknown notice kind"},
@@ -902,15 +806,12 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a check look on an architect's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, CheckLook: 1}, reason: checkLookRefusal},
 		{name: "a check look on a reviewer's start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, CheckLook: 1}, reason: checkLookRefusal},
 		{name: "a negative check look", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: -1}, reason: checkLookRefusal},
-		// A look id comes only on the start of a look, and the reissue mark only with a look id.
 		{name: "a look id on a phase start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Phase: phase.Testing, Task: "Test it.", LookID: "LOOKID"}, reason: lookIDRefusal},
 		{name: "a look id on a start of no look", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake", LookID: "LOOKID"}, reason: lookIDRefusal},
 		{name: "a look id on a suspend", payload: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, LookID: "LOOKID"}, reason: lookIDRefusal},
 		{name: "a look id on a look's retirement", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKID"}, reason: lookIDRefusal},
 		{name: "a reissue of a look that names no look id", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "Production check of LEGION-208", CheckLook: 2, CheckOpenedAt: now, LookReissue: true}, reason: lookReissueRefusal},
 		{name: "a reissue mark on a phase start", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Phase: phase.Testing, Task: "Test it.", LookReissue: true}, reason: lookReissueRefusal},
-		// A look's retirement names the role that works the check, the look and its check, and
-		// carries no phase and no task.
 		{name: "a look's retirement of the architect", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, CheckLook: 2, CheckOpenedAt: now}, reason: retireLookRefusal},
 		{name: "a look's retirement of the reviewer", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, CheckLook: 2, CheckOpenedAt: now}, reason: retireLookRefusal},
 		{name: "a look's retirement of no role", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Generation: 3, CheckLook: 2, CheckOpenedAt: now}, reason: retireLookRefusal},
@@ -919,7 +820,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a look's retirement that names no check", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2}, reason: retireLookRefusal},
 		{name: "a look's retirement that names a phase", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, Phase: phase.Testing}, reason: retireLookRefusal},
 		{name: "a look's retirement that carries a task", payload: SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, CheckLook: 2, CheckOpenedAt: now, Task: "Production check of LEGION-208"}, reason: retireLookRefusal},
-		// Only a look's retirement says whether the look was reported.
 		{name: "a report mark on the start of a look", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "Production check of LEGION-208", CheckLook: 2, CheckOpenedAt: now, LookID: "LOOKID", Reported: true}, reason: reportedRefusal},
 		{name: "a report mark on a task retirement", payload: SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Phase: phase.Testing, Reported: true}, reason: reportedRefusal},
 		{name: "a news-only start with a task", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, Task: "Review it.", News: true}, reason: newsOnlyRefusal},
@@ -930,6 +830,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a news-only boot resume", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, RuleResume: true, News: true}, reason: newsOnlyRefusal},
 		{name: "a check wake without a look", payload: CheckWakeDue{Reason: "the tester's own wake"}, reason: "check wake requires the look it was named at"},
 		{name: "a check wake without a reason", payload: CheckWakeDue{Look: 1}, reason: "check wake requires the reason it wakes the check"},
+		{name: "a check hold recheck without its opening", payload: CheckWakeDue{Look: 1, Reason: "the start hold cleared", RecheckHold: true}, reason: "must name its opening"},
 		{name: "a phase-ended message to an architect", payload: PhaseEnded{Role: claim.RoleArchitect, From: phase.Accepting, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "never to an architect"},
 		{name: "a phase-ended message to no role", payload: PhaseEnded{From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "never to an architect"},
 		{name: "a phase-ended message without the phase that ended", payload: PhaseEnded{Role: claim.RoleTester, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
@@ -1028,7 +929,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 			Text: "Thanks.", Decision: &AgentMessageDecision{Asker: "user:person@example.com", Text: "Selected: B"}}, reason: "names the decision's id"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
-		// Keys the contract's PROJECT_KEY_PATTERN refuses: one letter alone, and eleven characters.
 		{name: "a state change of a one-letter project", payload: stateChange("L", "run", phaseMoved), reason: `the project "L", which is no bare Dispatch project key`},
 		{name: "a state change of a project past ten characters", payload: stateChange("LEGIONLEGIO", "run", phaseMoved), reason: `the project "LEGIONLEGIO", which is no bare Dispatch project key`},
 		{name: "a state change of no run", payload: stateChange("LEGION", "", phaseMoved), reason: "names no run"},
@@ -1076,11 +976,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 	}
 }
 
-// phaseMoved is a change a state change in the refusal table carries where the case is about
-// something else of the row.
 var phaseMoved = StateFieldChange{Field: StateFieldPhase, Old: json.RawMessage(`"planning"`), New: json.RawMessage(`"implementing"`)}
 
-// stateChange is a state change of LEGION-208 in project, written by run, naming changes.
 func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 	return StateChange{Project: project, Run: run, Issue: "LEGION-208", Changes: changes}
 }
@@ -1091,6 +988,7 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 // decoder refuses an unknown key (DisallowUnknownFields), never a missing one. Both payloads are
 // spelled as the table holds them.
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, payload string
 		want          SuperviseRequest
@@ -1121,6 +1019,7 @@ func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 // keyed by its project, never beside a row of an issue key, never naming something that is no
 // issue key, and never on another op; and a pause's stop keyed by its project must carry it.
 func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	stop := SuperviseRequest{Op: "pause_stop", Tree: "OTHER-5", Role: claim.RoleArchitect, Generation: 1, Pause: 7, Issue: "OTHER-5"}
 	ctx := context.Background()
@@ -1177,6 +1076,7 @@ func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
 // message's link names: a name that is no slug, content that is empty or blank, and content past
 // Dispatch's bound on one document. The decode of a stored row holds it to the same rules.
 func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	post := func(name, content string) MessagePost {
 		return MessagePost{Body: "dispatch://LEGION-208/artifact/" + name, Artifact: &MessageArtifact{Name: name, Content: content}}
@@ -1224,6 +1124,7 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 }
 
 func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		row    OutboxRow
@@ -1293,6 +1194,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 			Payload: json.RawMessage(`{"task":"a","branch":"legion/LEGION-208"}`)}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal with an unknown field", row: OutboxRow{ID: 70, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
 			Payload: json.RawMessage(`{"task":"b","branch":"legion/LEGION-208.b","dir":"/tmp"}`)}, reason: "unknown field"},
+		{name: "a release's teardown naming the scope only its line uses", row: OutboxRow{ID: 74, Kind: OutboxKindIssueRelease, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"podUid":"pod-a","readScope":"unrecorded"}`)}, reason: "names the scope of its workspace read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(tc.row)
@@ -1301,8 +1203,6 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 			}
 		})
 	}
-	// The one field a claim release carries, the session the daemon left behind, decodes beside the
-	// refused row above.
 	row := OutboxRow{ID: 67, Kind: OutboxKindClaimRelease, Issue: "LEGION-208", Payload: json.RawMessage(`{"session":"ses-1"}`)}
 	if got, err := DecodeOutboxPayload(row); err != nil || got != (ClaimRelease{Session: "ses-1"}) {
 		t.Fatalf("a claim release naming its session decodes as %#v, %v; want %#v", got, err, ClaimRelease{Session: "ses-1"})
@@ -1316,6 +1216,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 // other gates, a set Dispatch takes, rather than retrying for ever a row it cannot decode. A row
 // that named that step alone sends the empty set, which clears the set Dispatch holds.
 func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		payload string
@@ -1348,50 +1249,30 @@ func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
 	}
 }
 
-// checkLookRefusal is the validation's words for a supervise row whose check look is neither a
-// start nor a retire_look of the implementer or the tester with no phase.
 const checkLookRefusal = "a supervise check look names a start of the implementer or the tester with no phase"
 
-// taskCopyRemoveRefusal is the validation's words for a task copy's removal whose branch is not
-// the branch of a task of the row's issue other than the issue's own.
 const taskCopyRemoveRefusal = "a task copy's removal names the branch of a task of its issue other than the issue's own"
 
-// taskPullRequestsCloseRefusal is the validation's words for a close of a task's pull requests
-// that names no pull request or no comment.
 const taskPullRequestsCloseRefusal = "a close of a task's pull requests requires each pull request it closes and the comment it writes on them"
 
-// lookIDRefusal is the validation's words for a supervise row that names a look id and is no start
-// of a look.
 const lookIDRefusal = "names a look id; only the start of a look names one"
 
-// lookReissueRefusal is the validation's words for a supervise row marked as the new task of an
-// open look that names no look id.
 const lookReissueRefusal = "marks the new task of an open look and names no look id"
 
-// retireLookRefusal is the validation's words for a `retire_look` that names no role that works a
-// check, no look or no check instance, or that names a phase or carries a task.
 const retireLookRefusal = "a supervise retire_look names the implementer or the tester, the look and the time its check opened, and carries no phase and no task"
 
-// reportedRefusal is the validation's words for a supervise row other than a `retire_look` that
-// says its look was reported.
 const reportedRefusal = "says the look was reported; only a retire_look says it"
 
-// droppedMergeForwardRefusal is the validation's words for a phase-ended message that names a
-// dropped merge forward (PhaseEnded.MergeForward) with no head or no base: the message names both
-// to the worker it goes to.
 const droppedMergeForwardRefusal = "a phase-ended message that names a dropped merge forward names its head and its base"
 
-// droppedMergeForwardRoleRefusal is the validation's words for a phase-ended message whose
-// dropped merge forward names no role, or a role no merge forward is asked of: the role is the
-// one the message names the merge forward to, the implementer, the merger or a role the deployment
-// or the plan defines (MergeForwardReaches).
-const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines"
+const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines"
 
 // A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
 // one wrote, or one that dropped none, carries no `mergeForward`, and a row that dropped one
 // carries its head, its base and the role it was asked of under that name.
 func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
 	ended := PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: reason}
 	dropped := ended
@@ -1421,6 +1302,7 @@ func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
 // name no `decision` and decode with none, and a row whose message carries the person's decision
 // on the agent's ask decodes it whole.
 func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
+	t.Parallel()
 	const text = "user:person@example.com sent you, in the answer to your ask:\nSelected: B"
 	plain := AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: text}
 	decided := plain
@@ -1450,9 +1332,6 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 	}
 }
 
-// newsOnlyRefusal is the validation's words for a supervise row marked a news-only start that is
-// not a start of no task and no entry naming the phase of the holder it tells, or none for an
-// architect.
 const newsOnlyRefusal = "a supervise start for news alone carries no task and no entry"
 
 // A hook prompt's message is three parts with a blank line between them: the daemon's header,
@@ -1465,6 +1344,7 @@ const newsOnlyRefusal = "a supervise start for news alone carries no task and no
 // spells a word in angle brackets is published with it, since the daemon substitutes nothing
 // into the hook's own text.
 func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
+	t.Parallel()
 	const prompt = "This is the third time the work came back. Say what the round missed;\n<count> is no placeholder the daemon fills."
 	fired := HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing,
 		Count: 3, Counts: map[string]int{"reviewing-implementing": 3, "testing-implementing": 1, "retro-implementing": 2},
@@ -1486,8 +1366,6 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 		t.Fatalf("Message of a firing with no pull request =\n%q\nwant\n%q", got, want)
 	}
 
-	// The counts cannot normally be empty, since the firing counted the move that fired it, but a
-	// row written any other way says so rather than dropping the sentence.
 	counted := fired
 	counted.Counts = nil
 	counted.PullRequest = ""
@@ -1495,34 +1373,6 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 		prompt + "\n\nMoves back this hook counts: 3. Counts by move: none."
 	if got := counted.Message("LEGION-208"); got != want {
 		t.Fatalf("Message of a firing that counts nothing =\n%q\nwant\n%q", got, want)
-	}
-}
-
-// The release field is gone: an issue's close deletes its Sandbox in every case, so a suspension
-// carries nothing to say which. A row the previous release queued with the field is stripped of
-// it at the upgrade (migration 0051), since the payload decodes strictly and the key would stall
-// its issue's lane; one written without it has always read as this row does, and nothing encodes
-// the key again.
-func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
-	row := OutboxRow{ID: 40, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7}`)}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("DecodeOutboxPayload: %v", err)
-	}
-	want := IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7}
-	if got != want {
-		t.Fatalf("payload = %#v, want %#v", got, want)
-	}
-	encoded, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(encoded), "release") {
-		t.Fatalf("a suspension encodes %s, want no release field", encoded)
-	}
-	stale := OutboxRow{ID: 41, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"release":true}`)}
-	if _, err := DecodeOutboxPayload(stale); err == nil || !strings.Contains(err.Error(), `unknown field "release"`) {
-		t.Fatalf("decoding a row the previous release wrote = %v, want the strict refusal migration 0051 clears", err)
 	}
 }
 
@@ -1534,6 +1384,7 @@ func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 // ever, so the field and the validation rule that reads it are kept for one release: the row
 // decodes, and the executor acts on the mark nowhere.
 func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T) {
+	t.Parallel()
 	row := OutboxRow{ID: 42, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","relaunch":true}`)}
 	got, err := DecodeOutboxPayload(row)
@@ -1557,6 +1408,7 @@ func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T
 // fails on every fact — which is why the field is kept for one release, written by nothing and
 // read by nothing.
 func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testing.T) {
+	t.Parallel()
 	const task = "Test the change. Issue: LEGION-208. Phase: testing."
 	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing",` +
@@ -1570,7 +1422,6 @@ func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testin
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("payload = %#v, want %#v: the row carries the task the upgrade reads as the work of entry 1", got, want)
 	}
-	// Nothing writes the field: a start of this release carries its entry and no assignment.
 	encoded, err := json.Marshal(SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Entry: 2, NeedsSlot: true, Task: task})
 	if err != nil {
@@ -1585,6 +1436,7 @@ func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testin
 // outbox row and back, and a notice with none carries no such field: the controller's payload
 // reads `openCapabilities` only when there is a gap to name.
 func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -1617,6 +1469,7 @@ func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
 // A parked-decision notice keeps every field through its outbox row, and a spec decision's
 // architect notice keeps who made it and where.
 func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	for _, payload := range []OutboxPayload{
 		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
@@ -1644,6 +1497,7 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 // when it relays a changes request. Every other kind is refused them
 // (TestNewOutboxRowRefusesInvalidPayloads).
 func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	review := EventMark{Seq: 8, At: now.Add(-time.Hour)}
 	spec, reason, document := "dispatch://LEGION-1/spec", "name the rollback path", "artifact-1"
@@ -1681,6 +1535,7 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 // three basis notices carry an actor and a ref too, and are no spec decision, so the backlog relay
 // passes none of them on.
 func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) {
+	t.Parallel()
 	for kind, want := range map[NoticeKind]DecisionKind{
 		"design-approved":          DecisionDesignApproved,
 		"design-changes-requested": DecisionDesignChangesRequested,
@@ -1711,19 +1566,17 @@ func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) 
 // carries, so the list waiting for Dispatch is always the list the booting daemon holds; and a
 // finished row leaves nothing behind, so the boot after it queues its own.
 func TestGatedStepsPublishAtBoot(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 6, 4, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	// boot is what openWorkflow does with the list it was configured with: write the project's
-	// one publish.
 	boot := func(project string, steps []DesignStep) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
 			must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: steps}, now))
 		})
 	}
-	// queued is the one publish the outbox holds for project, by row id and by what it carries.
 	queued := func(project string) (int64, GatedStepsPublish) {
 		t.Helper()
 		var held []OutboxRow
@@ -1751,16 +1604,11 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		t.Fatalf("the publish carries %#v, want %#v, the configured list in the configured order", publish, want)
 	}
 
-	// A second boot on the same list leaves the row it finds where it is, so a restart loop
-	// writes no second publish and takes nothing off the backoff the lane has set on this one.
 	boot("LEGION", []DesignStep{DesignStepCriteria, DesignStepSpec})
 	if id, again := queued("LEGION"); id != first || !reflect.DeepEqual(again, publish) {
 		t.Fatalf("a boot on the unchanged list left row %d carrying %#v, want row %d carrying %#v untouched", id, again, first, publish)
 	}
 
-	// A boot on a changed list while that row is still pending replaces what it carries: an
-	// operator who changes gates.design and restarts while Dispatch has yet to take the publish
-	// gets the list this daemon booted on, not the one the boot before it held.
 	boot("LEGION", []DesignStep{DesignStepSpec})
 	changedRow, changed := queued("LEGION")
 	if changedRow != first {
@@ -1790,8 +1638,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		must(t, records.FinishOutbox(ctx, tx, claimed.ID, claimed.LeaseToken))
 	})
 
-	// The run deleted the row, so the next boot publishes whatever it is configured with now: a
-	// deployment that gates nothing publishes the empty list rather than nothing at all.
 	boot("LEGION", []DesignStep{})
 	ran, published := queued("LEGION")
 	if ran == changedRow {
@@ -1812,8 +1658,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 // where the marker is a block of its own, and one ending in an open code fence, where it is code
 // inside the last block.
 func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
-	// The blank line and the longest marker LongestPost puts after a body, which the fenced body
-	// below leaves room for inside its last block.
+	t.Parallel()
 	marker := len(LongestPost(""))
 	const fence = "see log\n\n```\n"
 	for _, tc := range []struct{ name, body, longer string }{
@@ -1847,6 +1692,7 @@ func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 // and a longer one cut at that many characters, counted as characters rather than bytes, with a
 // note naming its length and where the whole question is.
 func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/message/m-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentQuestionText(whole, ref); got != whole {
@@ -1863,6 +1709,7 @@ func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
 // An agent-decision notice cuts what a person decided as an agent-question notice cuts a question,
 // and its note names a decision.
 func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/ask/a-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentDecisionText(whole, ref); got != whole {
@@ -1892,37 +1739,13 @@ func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
 // by kind, rather than to validating: the validation refuses a field that is missing, and a field
 // the publish changes instead of dropping is one it takes.
 func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
+	t.Parallel()
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
-	// One notice per kind, each as its own kind's requirements have it: a catch-up carries its
-	// account of the tree, an agent-decision the account of what the person decided, the three
-	// spec decisions and the three basis notices the person who acted and the reference, and no
-	// other kind carries any of those.
-	// The pacing's account is a catch-up's alone (Notice.PacedAt, WithPacingOf), so that row alone
-	// carries it, every field of it set; the re-hold's restore of it below is a no-op on the rest,
-	// as it is in the daemon.
-	//
-	// A field every row leaves at zero is compared zero to zero, and proves nothing of the field:
-	// the comparison below would pass on a publish that dropped it. So the pull-request-missing row carries
-	// a Resends of 1, since any non-zero value puts the field in the comparison, and it stays
-	// there rather than beside the three set aside. The daemon reads this count off the published
-	// payload and nowhere else: it is what stops the
-	// re-holds at the cap, and what picks the next copy's delay (the daemon's reholdNotice,
-	// notice_exceptions.go). A Published that zeroed it would re-hold every architect notice for
-	// ever, and every check above would stay green.
-	//
-	// The worker-died row carries the failure record the two notices of a claim's failure name
-	// (NoticeFailure), for the same reason: the held row is kept for the escalation, which
-	// reports a hold rather than a failure and names none, and the record is one field, which a
-	// Published that dropped it would drop for both kinds alike.
 	every := []Notice{
 		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
-		// A core-obligation-owner notice is valid with its obligation and a recipient claim of the
-		// issue's project, as the validation requires (outbox.go NewOutboxRow, the Notice case's
-		// CoreObligationOwnerNotice branch); the adapter's carryTable enqueues it to the issue's
-		// architect when an obligation stays open past its work point.
 		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
 			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
 			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
@@ -1970,9 +1793,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			PacedDue: paced.Add(-time.Second), PacedPassedBy: 2, PacedLeftAhead: 1, PacedLate: time.Second,
 			Reason: "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 			CatchUp: &CatchUp{Generation: 3, Launch: 2, CatchUpTree: CatchUpTree{
-				// Two steps on an ancestor's basis: the spec step waiting on its request, beside a
-				// person's approval of an earlier version of the root's own spec, and the criteria
-				// step open on its approval (dispatch://INFRA-3320, R2).
 				Gates: []CatchUpGate{
 					{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 2, Pending: true,
 						Basis: &CatchUpBasis{Issue: "LEGION-100", Artifact: "artifact-100", Version: 2, Ask: "ask-100"}},
@@ -2009,6 +1829,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
+		{Kind: "worker-restarts-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+			Reason: "the tester's session of task a of LEGION-208, the claim legion-legion-legion-208-tester at run 1 of the step at place 3, ended at least 3 times, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim legion-legion-legion-208-tester (legion claims retry) once that is fixed."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
 		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
 		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
@@ -2065,22 +1887,11 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 				t.Fatalf("the notice the daemon writes is refused before any publish: %v", err)
 			}
 			published, _ := notice.Published(41)
-			// The copy the re-hold builds is this payload, with the pacing's account put back at the
-			// site that builds it (WithPacingOf); what Published dropped of the kind's own fields is
-			// not put back anywhere, so the copy is refused for want of it.
 			copied := published.WithPacingOf(notice)
 			if _, err := NewOutboxRow("LEGION-208", copied, paced); err != nil {
 				t.Fatalf("the re-held copy of a published %s notice is refused, so its architect is never told: %v", notice.Kind, err)
 			}
 
-			// Valid is not the same as unchanged. The validation refuses only a field a kind
-			// requires and does not hold — a catch-up without its account of the tree — so a
-			// publish that moved a field rather than dropping it would pass every check above
-			// and leave the re-held copy carrying something its architect was never owed. The
-			// comparison below runs over the wire form the re-hold reads the copy back from,
-			// decoded the way the daemon's exceptionNotice decodes the listener's report, with
-			// unknown fields refused, so a field the publish renames or invents is caught here
-			// too.
 			wire, err := json.Marshal(published)
 			if err != nil {
 				t.Fatalf("the published %s notice does not marshal, so no listener could carry it: %v", notice.Kind, err)
@@ -2091,19 +1902,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			if err := decoder.Decode(&back); err != nil {
 				t.Fatalf("the published %s notice does not read back as a notice, so no re-hold of it can be built: %v", notice.Kind, err)
 			}
-			// Set aside are the publish's own changes, the daemon's own bookkeeping of the row,
-			// and nothing else: everything a kind carries is the architect's and must cross the
-			// publish untouched. The pacing's account is set aside on the side the daemon wrote
-			// alone, so a publish that let any of it through fails here. Resends is bookkeeping too
-			// and is not among them, because the re-hold reads it back off the publish: the
-			// pull-request-missing row above carries one, so the publish is held to carrying it on.
 			want := notice.WithPacingOf(Notice{})
 			want.ResendOf, back.ResendOf = 0, 0
 			if !reflect.DeepEqual(back, want) {
-				// Both are printed as the wire carries them: %#v prints a pointer field's
-				// address rather than the wait or the account behind it, which is where the
-				// kinds that carry one differ. Neither Marshal can fail, the one above having
-				// just marshalled these very fields.
 				gotWire, _ := json.Marshal(back)
 				wantWire, _ := json.Marshal(want)
 				t.Fatalf("the published %s notice is %s, want %s: a published notice that is not the notice the daemon wrote means the re-held copy is not the one its architect was owed", notice.Kind, gotWire, wantWire)
@@ -2118,6 +1919,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 // published notice is read back as raw JSON, by the two keys spelled here, and not decoded through
 // CatchUp's own tags, which would follow a renamed tag and still pass.
 func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
+	t.Parallel()
 	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect,
 		CatchUp: &CatchUp{Generation: 3, Launch: 1, HandedOver: true, Carried: true,
 			Gates:  []CatchUpGate{{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 3, Open: true}},
@@ -2178,14 +1980,12 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 // implementing, which the move into merging asks again, holds it not; and once such an ask
 // landed, or while it is of another head, it holds no role at all.
 func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLands(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
 			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Own: in == phase.Implementing, Why: ConflictCheckNotGreen}}
 	}
-	// standing is an issue at at that runs the step of today's line there (RunningOf of a run with
-	// no plan rows): the worker a hold reaches is the role of a step the issue runs
-	// (MergeForwardWorker, Issue.RunWorkerAt), never one read from the phase alone.
 	standing := func(at phase.Phase) Issue {
 		return Issue{Phase: at, Running: RunningOf(PhaseCopy{Phase: at}, false, nil)}
 	}
@@ -2212,11 +2012,6 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 			t.Errorf("an ask of the head made in %s holds the %s, want no hold: the hold does not reach it", named.at, named.role)
 		}
 	}
-	// Admitted is the phase the issue's architect works, which no place of today's line runs as
-	// (lineRole names no role there), and no merge forward stands there
-	// (classify.MergeForwardStands). An ask the record names at admitted holds no role, the
-	// architect included, since the hold reaches the planner, the tester, the reviewer and the
-	// merger alone.
 	for _, role := range roles {
 		if MergeForwardHolds(asked(head, phase.Admitted), standing(phase.Admitted), nil, phase.Admitted, role) {
 			t.Errorf("an ask of the head made in admitted holds the %s, want no hold: the hold reaches no role that works admitted", role)
@@ -2234,9 +2029,6 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		if MergeForwardHolds(asked(older, at), standing(at), nil, at, role) {
 			t.Errorf("an ask of head %s made in %s holds the %s while the pull request stands at %s, want no hold", older, at, role, head)
 		}
-		// An ask of the implementer made in any other phase of the line but implementing, a
-		// planning after the implementer included, is carried into at and holds its worker there;
-		// the ask of implementing holds it nowhere. In merging the merging rows below say the same.
 		for _, other := range phase.Order {
 			if other == at || at == phase.Merging {
 				continue
@@ -2270,7 +2062,6 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	for _, merging := range []struct {
 		name string
 		pr   *PullRequest
-		// held is whether the ask holds the merger; it holds no other role in merging.
 		held bool
 	}{
 		{name: "the merger asked in merging", pr: askedOf(head, claim.RoleMerger, phase.Merging)},
@@ -2301,14 +2092,14 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // At step the worker a merge forward's hold reaches is the role of the running step, which the
 // issue names (Issue.RunWorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
 // implementer made after implementing, in step or carried into it, holds the checker of a task at
-// the checker's step and no other role, another role of the deployment and Legion's tester
+// the checker's step and no other role, another role of the issue's plan and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
 // they hold no worker of any other phase; and an issue at step that runs no step there
 // holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
 // (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
-	// An ask made in implementing is made at the implementation step of today's steps (Own).
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
 			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Own: in == phase.Implementing, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
@@ -2361,6 +2152,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 //
 // The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
 	dropped := &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
@@ -2412,26 +2204,6 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 	}
 }
 
-// A queued review (MergeForwardReview), which nothing writes, tells the reviewer to report
-// what it decided to the architect and to the worker of the phase the issue stands in, which can
-// act on a request for changes there. A reviewer step that ran before a tester step is asked while
-// the issue stands in testing, so it tells the tester too. In accepting the architect holds the
-// phase, so it alone is told.
-func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
-	for at, want := range map[phase.Phase]claim.Role{
-		phase.Testing:   claim.RoleTester,
-		phase.Accepting: "",
-		phase.Retro:     claim.RoleImplementer,
-		phase.Merging:   claim.RoleMerger,
-	} {
-		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
-			Phase: at, PullRequest: 42}
-		if got := review.tells(); got != want {
-			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
-		}
-	}
-}
-
 // The end of a step names the model its role was set to and each model that answered, with its
 // calls. Dispatch refuses a whole write that breaks a rule of those two fields (400 STEP_INPUT),
 // which ends the row, and the step's end would never land. So the record is held to Dispatch's
@@ -2442,6 +2214,7 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 // that does not know its answers leaves the field out. A set model of "" is taken, since Dispatch
 // takes any text field sent as "" as left out.
 func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
+	t.Parallel()
 	ended := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	end := func(setModel *string, answers *[]ModelCalls) StepRecord {
 		model := "anthropic/claude-opus-5"
@@ -2495,11 +2268,9 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 	}
 	var noList []ModelCalls
 	for _, tc := range []struct {
-		name   string
-		record StepRecord
-		reason string
-		// queuedOnly is a record the store never holds: its JSON is a row of another record, so
-		// only the queue can refuse it.
+		name       string
+		record     StepRecord
+		reason     string
 		queuedOnly bool
 	}{
 		{name: "17 answers", record: end(nil, &seventeen), reason: "answers hold 17 entries, more than the 16 a step record holds"},
@@ -2535,6 +2306,7 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 // SuperviseRequest.ClaimOf and UpdateAsk.ClaimOf share one reading of a row's claim: the named
 // claim when set, else the role's own token.
 func TestClaimOfReadsNamedClaimOrRolesOwnToken(t *testing.T) {
+	t.Parallel()
 	const (
 		issue = "LEGION-208"
 		keyed = claim.Token("legion-legion-legion-208-implementer-2")

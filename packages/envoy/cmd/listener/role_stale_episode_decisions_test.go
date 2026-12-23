@@ -17,18 +17,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// staleEpisodeMargin is how far inside its live window a session's last registration stands when
-// the copy's stale episode begins, and how far past that window the clock stands once it has moved
-// on (liveOnlyAtTheStaleEpisodesStart), so the episode is twice this long, inside the copy's
-// 2-minute stale bound. The copies rig's session clock follows the machine's clock (stateClock)
-// until its test holds it, so the margin also covers the time between the session's registration
-// and that hold.
 const staleEpisodeMargin = 30 * time.Second
 
-// followSessionsOn has the copy of the session bucket that sessions serves from measure its stale
-// episode on now, the clock sessions judges a registration's age on (kvwatch.WithNow), as a
-// listener's copy and registry both run on the machine's clock, and waits for the new watcher's
-// first read. The registry takes no watch option, so the watcher is replaced (replaceWatcher).
 func followSessionsOn(t *testing.T, sessions *session.SessionRegistry, now func() time.Time) {
 	t.Helper()
 	replaceWatcher(t, sessions, "watcher", "session registry", unwrappedKV, kvwatch.WithNow(now))
@@ -37,13 +27,6 @@ func followSessionsOn(t *testing.T, sessions *session.SessionRegistry, now func(
 	}
 }
 
-// liveOnlyAtTheStaleEpisodesStart moves the clock that sessions and its copy both run on (advance)
-// to staleEpisodeMargin inside the live window of sessionID, which registered a moment ago, begins
-// the copy's stale episode there (Disconnected), and moves the clock on to staleEpisodeMargin past
-// that window, with no renewal of sessionID in the bucket. It fails the test unless the copy is
-// still served and sessionID is a session that read live only when the episode began, read with no
-// Lookup: listed live at the episode's start (session.AtStaleEpisodeStart) and not live at the
-// current time (EntryState).
 func liveOnlyAtTheStaleEpisodesStart(t *testing.T, sessions *session.SessionRegistry, advance func(time.Duration), sessionID string) {
 	t.Helper()
 	live, _ := sessions.Windows()
@@ -60,12 +43,6 @@ func liveOnlyAtTheStaleEpisodesStart(t *testing.T, sessions *session.SessionRegi
 	}
 }
 
-// GET /v1/sessions, with or without its ids filter, and the count its gauge records
-// (listedSessionCount) judge each session at the moment the listener's copy of the session bucket
-// stopped following it, while the copy is served: a session that read live then, and has passed
-// its live window since with no renewal the copy can see, is still listed live and counted. A
-// route or count that judged at the current time would drop a working session whose renewals the
-// copy cannot see.
 func TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart(t *testing.T) {
 	t.Parallel()
 	const listed = "ses_stale_episode_listed"
@@ -75,11 +52,9 @@ func TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart(t *t
 	registerInstance(t, sessions, listed, "")
 	liveOnlyAtTheStaleEpisodesStart(t, sessions, sessionClock.Advance, listed)
 
-	// Each check reports with t.Errorf and one shared phrase, so a route that judges at the
-	// current time reports all three.
 	for _, target := range []string{"/v1/sessions", "/v1/sessions?ids=" + listed} {
 		answer := httptest.NewRecorder()
-		sessionsHandler(registry, sessions, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, target, nil))
+		sessionsHandler(registry, sessions, nil, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, target, nil))
 		var rows []listenerwire.SessionInfo
 		err := json.Unmarshal(answer.Body.Bytes(), &rows)
 		if answer.Code != http.StatusOK || err != nil || len(rows) != 1 || rows[0].SessionID != listed || string(rows[0].State) != string(session.Live) {
@@ -92,12 +67,6 @@ func TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart(t *t
 	}
 }
 
-// A soft claim takes the role of a holder it did not name as its predecessor once that holder is
-// not live at the current time, also while a stale episode of this listener's copy of the session
-// bucket still lists the holder live at the episode's start: the claim reads the holder's record
-// from the bucket stream's leader, which holds no renewal, so the holder gives the role up. A claim
-// that judged the holder at the episode's start would leave it the role and answer the claimant 409
-// naming it, which stops a Legion claimant's session.
 func TestASoftClaimTakesTheRoleOfAHolderLiveOnlyAtTheStaleEpisodesStart(t *testing.T) {
 	t.Parallel()
 	const holder, claimant, role = "ses_stale_episode_soft_holder", "ses_stale_episode_soft_claimant", "stale-episode-soft"
@@ -116,13 +85,6 @@ func TestASoftClaimTakesTheRoleOfAHolderLiveOnlyAtTheStaleEpisodesStart(t *testi
 	}
 }
 
-// A marked send with a keep time (keep_for) to a role's holder that is not live at the current
-// time is resolved through the role, also while a stale episode of the listener's copy of the
-// session bucket still lists the holder live at the episode's start: the send reads the role's
-// holder from the buckets' leaders, which hold no renewal, and keeps the message on the role's
-// kept lane for its next live holder, answered 202 kept. The role has no Legion daemon to take the
-// message, so the keep is the outcome. A send that judged the holder at the episode's start would
-// store the message on the stalled holder's own subject and answer 200 with recipient_state live.
 func TestAMarkedSendToAHolderLiveOnlyAtTheStaleEpisodesStartIsKeptForTheRole(t *testing.T) {
 	t.Parallel()
 	const holder, role = "ses_stale_episode_marked_holder", "stale-episode-marked"
@@ -145,12 +107,6 @@ func TestAMarkedSendToAHolderLiveOnlyAtTheStaleEpisodesStartIsKeptForTheRole(t *
 	}
 }
 
-// A holder that registers during a stale episode of the listener's copy of the session bucket,
-// while the copy still lists it live at the episode's start, returns: it was not live at the
-// current time, so its registration hands it its role's kept lane at once, and the copy kept for
-// it meanwhile reaches it with no sweep. A registration that judged the holder at the episode's
-// start would read it as live already and hand it nothing until the sweep, up to five minutes
-// later.
 func TestAHolderThatRegistersDuringTheStaleEpisodeIsHandedItsKeptLaneAtOnce(t *testing.T) {
 	t.Parallel()
 	const holder, role = "ses_stale_episode_returning_holder", "stale-episode-returning"
@@ -164,8 +120,6 @@ func TestAHolderThatRegistersDuringTheStaleEpisodeIsHandedItsKeptLaneAtOnce(t *t
 	if answer.KeptReason != "holder_lapsed" || answer.Holder != holder || answer.HolderState != "unresponsive" {
 		t.Fatalf("the answer is %+v, want kept_reason holder_lapsed naming %s as unresponsive", answer, holder)
 	}
-	// The keep starts a handover of its own (keepForNextHolder). Once the holder registers, that
-	// handover would resolve it live and forward the copy whatever the registration read.
 	awaitKeptHandoversIdle(t, &keeper.cfg, role)
 
 	rig.register(returns, holder, "")
@@ -174,11 +128,6 @@ func TestAHolderThatRegistersDuringTheStaleEpisodeIsHandedItsKeptLaneAtOnce(t *t
 	}
 }
 
-// A pass of a handover record weighing the session the claimant replaced copies that session's
-// unread messages once it is not live at the current time, also while a stale episode of the
-// listener's copy of the session bucket still lists it live at the episode's start: the pass reads
-// the session's record from the bucket stream's leader, which holds no renewal, and copies. A pass
-// that judged the session at the episode's start would wait for it to answer and copy nothing.
 func TestAHandoverPassCopiesFromASessionLiveOnlyAtTheStaleEpisodesStart(t *testing.T) {
 	t.Parallel()
 	const replaced, claimant, role = "ses_stale_episode_replaced", "ses_stale_episode_claimant", "stale-episode-handover"
@@ -186,10 +135,6 @@ func TestAHandoverPassCopiesFromASessionLiveOnlyAtTheStaleEpisodesStart(t *testi
 	followSessionsOn(t, rig.harness.sessions, rig.sessionClock.Now)
 	process, unread, _ := rig.handoverUnread(t, replaced, "", "agent", 1)
 	rig.crash(t, replaced, process)
-	// The copy measures its stale episode on this clock too. Held, the episode keeps the age
-	// liveOnlyAtTheStaleEpisodesStart gives it however long the claim and its pass take, so it
-	// stays inside the stale bound: past it every read judges at the current time, and a pass that
-	// judged at the episode's start could no longer be told apart.
 	rig.sessionClock.hold()
 	liveOnlyAtTheStaleEpisodesStart(t, rig.harness.sessions, rig.sessionClock.advance, replaced)
 

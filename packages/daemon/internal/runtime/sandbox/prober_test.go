@@ -12,18 +12,17 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
-// proberOptions are testOptions without anything only supervision reads: no provisioning token
-// source, no gh-files function for the roles, no store, no connection directory and no worker
-// stream.
 func proberOptions() Options {
 	opts := testOptions()
 	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
 	return opts
 }
 
-// asProber builds the rig's runtime with newProber, from options holding none of supervision's.
 func asProber() rigOption {
 	return func(g *rig, o *Options) {
 		g.prober = true
@@ -31,10 +30,8 @@ func asProber() rigOption {
 	}
 }
 
-// probeRunPattern is a Prober's probe run: eight hex characters drawn for each Prober.
 var probeRunPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
 
-// The prober takes Options that hold nothing only supervision reads, which the full runtime refuses.
 func TestAProberNeedsNoSupervision(t *testing.T) {
 	t.Parallel()
 	if _, err := configure(proberOptions()); err == nil {
@@ -45,8 +42,6 @@ func TestAProberNeedsNoSupervision(t *testing.T) {
 	}
 }
 
-// Every refusal of what the probe itself reads stands for the prober: the namespace, the
-// digest-pinned image, a selector of the retired Legion pool's label, and each pod's reservation.
 func TestAProberRefusesWhatTheFullRuntimeRefusesOfTheProbe(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -69,10 +64,6 @@ func TestAProberRefusesWhatTheFullRuntimeRefusesOfTheProbe(t *testing.T) {
 	}
 }
 
-// For the same configuration a Prober writes the probe Sandbox the daemon's own runtime writes, to
-// the last field, under a name of its own: the daemon's, then the Prober's run. So a probe it passes
-// is the one a booting daemon would pass, and the two never share one Sandbox. Each Prober draws a
-// run of its own.
 func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -83,11 +74,11 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 	}
 	opts := goldenOptions()
 	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
-	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
-	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +110,6 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 	}
 }
 
-// A prober with no token source, store or connections runs the probe end to end: it creates the
-// probe Sandbox under its own name, reads the OK line from its pod, passes, and deletes the Sandbox.
 func TestAProberProbesTheImage(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil, asProber()).succeeds(okLine(3))
@@ -137,7 +126,6 @@ func TestAProberProbesTheImage(t *testing.T) {
 	g.eventually("the probe Sandbox to be deleted", func() bool { return g.sandbox(name) == nil })
 }
 
-// The prober refuses what the daemon's probe refuses: a Failed probe pod fails it, quoting its log.
 func TestAProberRefusesAnImageTheDaemonsProbeRefuses(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil, asProber()).fails("legion probe-image: pi-legion speaks daemon API contract 2; this daemon requires 3")
@@ -145,10 +133,6 @@ func TestAProberRefusesAnImageTheDaemonsProbeRefuses(t *testing.T) {
 	wantContains(t, err, "pod "+probeName(testProject, testDigestHex, g.p.r.probeRun)+" Failed", "speaks daemon API contract 2")
 }
 
-// A probe-boot may run while the project's daemon boots: on one cluster, with either probe in
-// flight, the other runs to its pass beside it. Each creates and deletes its own Sandbox and touches
-// nothing of the other's — no create meets the other's name, no delete takes it — and the probe
-// held in flight then passes on its first attempt, its Sandbox the one it created.
 func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 	t.Parallel()
 	for _, daemonFirst := range []bool{true, false} {
@@ -156,7 +140,7 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newProbeRig(t, nil).succeeds(okLine(3))
 			var prober *Prober
-			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts); return err })
+			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts, clock.Real()); return err })
 			proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
 			daemon := func() error { _, err := g.r.ProbeImage(g.ctx, probeOptions(t)); return err }
 			probe := func() error { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); return err }
@@ -202,57 +186,38 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 	}
 }
 
-// A Prober starts no refresher of the roles' gh files (newProber). With a live issue pod of the
-// project in the namespace, whose role Secrets a refresher reads at every tick, a Prober holds its
-// probe past many ticks and reads no Secret; the control, a runtime that does start one (start),
-// reads them within the same wait.
 func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
-	// The rig's own runtime runs no refresher tick (testOptions), so the Secret reads this test
-	// counts are the Prober's or the control's alone.
-	g := newProbeRig(t, nil).succeeds(okLine(3))
+	g := newProbeRig(t, nil)
 	g.autoStart.Store(true)
 	g.spawn(rootSpec(t))
 	g.autoStart.Store(false)
-	// The Prober and the control are configured to tick every 5 ms (Options.GitHubRefreshInterval).
-	tick := 5 * time.Millisecond
 	opts := g.opts
-	opts.GitHubRefreshInterval = tick
-	var prober *Prober
-	g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
-	if prober.r.gitHubRefresh != tick {
-		t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
-	}
-	proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
+	opts.GitHubRefreshInterval = gitHubRefreshInterval
 	g.clearActions()
-	g.with(func() { g.held = func(name string) bool { return name == proberName } })
-	done := make(chan error, 1)
-	go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
-	g.eventually("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
-	time.Sleep(40 * tick)
-
+	proberClock := clocktest.New(rigNow)
+	g.startWatched(func() error { _, err := newProber(g.ctx, g.clients, opts, proberClock); return err })
+	if armed := proberClock.Armed(); len(armed) != 0 {
+		t.Fatalf("the Prober armed %v on its clock, want nothing: it starts no refresher", armed)
+	}
 	if reads := secretReads(g.rig); reads != 0 {
-		t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
+		t.Fatalf("the Prober read %d Secrets, want none: it starts no refresher", reads)
 	}
-	g.with(func() { g.held = nil })
-	if err := <-done; err != nil {
-		t.Fatalf("ProbeImage = %v, want a pass", err)
-	}
+
 	control, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Without this, a runtime that ignored the option would pass the wait below on its
-	// one-minute tick, since that wait gives up only after testwait.DefaultSpan, longer than that
-	// tick, or near the binary's deadline.
-	if control.gitHubRefresh != tick {
-		t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
-	}
+	controlClock := clocktest.New(rigNow)
+	control.clock = controlClock
 	g.startWatched(func() error { return control.start(g.ctx, g.clients) })
+	if armed := controlClock.Armed(); !slices.EqualFunc(armed, []time.Time{rigNow.Add(gitHubRefreshInterval)}, time.Time.Equal) {
+		t.Fatalf("the control armed %v on its clock, want its refresher's tick at %s", armed, rigNow.Add(gitHubRefreshInterval))
+	}
+	controlClock.Advance(gitHubRefreshInterval)
 	g.eventually("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
 }
 
-// sandboxWrites are the verbs of every write to the Sandbox named name, in order.
 func sandboxWrites(g *rig, name string) []string {
 	var verbs []string
 	for _, w := range g.writes() {
@@ -263,7 +228,6 @@ func sandboxWrites(g *rig, name string) []string {
 	return verbs
 }
 
-// secretReads counts the Secret gets the rig has recorded.
 func secretReads(g *rig) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()

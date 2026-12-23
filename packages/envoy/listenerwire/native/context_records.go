@@ -2,54 +2,23 @@ package native
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
-// The keys of a session context's records in the envoy_context_records bucket, the topic digest
-// that names a topic's text, and the codecs of the session's context operation: the commit answer,
-// and the part request, the manifest, the part answer and the refusal answer of a change in parts.
-// They are the twins of packages/contracts' src/envoy-native-context-records.ts, and
-// fixtures/envoy-native/context-records.json holds both languages to the same keys and bytes. The
-// values these keys hold, and their maxima, are the catch-up service's contracts, and none is read
-// here: the part request carries a topic's text and a staged authority part as opaque bytes, and the
-// manifest names topics by digest and authority parts by count. The head subject, the sync subject
-// and the retirement-request subject are in subjects.go (ContextSubject, ContextSyncSubject,
-// RetirementRequestSubject).
-//
-// The commit answer, the manifest, the part answer and the refusal answer are JSON in the rules of
-// the context records: one object with no white space and its fields in the order each encoder
-// writes them, v first; digests as 64 lowercase hexadecimal characters and the change id, 128
-// random bits, as 32; every number a whole number in decimal from 0 to JSONSequenceMax; and a time
-// as its canonical text (canonicalTime). Each decoder refuses text checkJSONText refuses, a v other
-// than ContextChangeVersion, a missing or unknown field, a value of another form and an encoding
-// past its maximum, and each encoder refuses what its decoder refuses.
-//
-// The part request is binary, since an authority part is a byte range of UTF-8 text that may end
-// inside a character: the version byte ContextChangeVersion, the change id as its 32 ASCII
-// characters, then one or more items, each its kind's byte (its index in contextPartKinds plus one),
-// its part index and its length, each an unsigned 64-bit big-endian integer, and that many bytes. A
-// topic text's part index is 0, and a part index is at most JSONSequenceMax, as a key's is.
-
 const (
-	// contextPartRequestHeadBytes is a part request's version byte and change id, before its first
-	// item.
 	contextPartRequestHeadBytes = 1 + randomIDHexLength
-	// contextPartItemHeadBytes is an item's kind byte, part index and length, before its bytes.
-	contextPartItemHeadBytes = 1 + 8 + 8
+	contextPartItemHeadBytes    = 1 + 8 + 8
 )
 
-// TopicDigest is the topic digest: textDigest of TopicDigestTag over the topic's UTF-8 bytes, so a
-// topic text stored under its key proves itself, and the key is as long whatever the topic's length.
-// A topic that is not UTF-8 is refused.
 func TopicDigest(topic string) (string, error) {
 	return textDigest(TopicDigestTag, topic)
 }
 
-// ContextCkey is a context's ckey: textDigest of ContextKeyTag over the session id and the context
-// id, which every key of the context's topic texts and authority parts starts with.
 func ContextCkey(sid, ctx string) (string, error) {
 	if err := checkContext(sid, ctx); err != nil {
 		return "", err
@@ -57,14 +26,25 @@ func ContextCkey(sid, ctx string) (string, error) {
 	return textDigest(ContextKeyTag, sid, ctx)
 }
 
-// ContextHeadKey is a context's head key, h.<sid>.<ctx>, which names the session and the context in
-// full, since the source's subject transform copies its tokens to the head subject.
 func ContextHeadKey(sid, ctx string) (string, error) {
 	return underContext(ContextHeadKeyToken+".", sid, ctx)
 }
 
-// ContextTopicKey is the key of one topic's text, <ckey>.topic.<topic>, where topic is the topic's
-// digest (TopicDigest): 135 bytes, and 161 as a subject, whatever the session id's length.
+func ContextSlotKey(sid string) (string, error) {
+	return underSession(ContextSlotKeyToken, sid)
+}
+
+func ContextReadFenceKey(sid string) (string, error) {
+	return underSession(ContextReadFenceKeyToken, sid)
+}
+
+func underSession(token, sid string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return token + "." + sid, nil
+}
+
 func ContextTopicKey(sid, ctx, topic string) (string, error) {
 	if !isDigestHex(topic) {
 		return "", fmt.Errorf("native: %q is not a topic digest", topic)
@@ -76,8 +56,6 @@ func ContextTopicKey(sid, ctx, topic string) (string, error) {
 	return ckey + "." + ContextTopicKeyToken + "." + topic, nil
 }
 
-// contextPartToken is a part index as a key writes it: decimal with no leading zero, at most
-// JSONSequenceMax.
 func contextPartToken(part uint64) (string, error) {
 	if part > JSONSequenceMax {
 		return "", fmt.Errorf("native: part index %d is past %d", part, uint64(JSONSequenceMax))
@@ -85,7 +63,6 @@ func contextPartToken(part uint64) (string, error) {
 	return strconv.FormatUint(part, 10), nil
 }
 
-// ContextAuthorityKey is the key of the authority part at index part, <ckey>.authority.<n>.
 func ContextAuthorityKey(sid, ctx string, part uint64) (string, error) {
 	n, err := contextPartToken(part)
 	if err != nil {
@@ -98,8 +75,6 @@ func ContextAuthorityKey(sid, ctx string, part uint64) (string, error) {
 	return ckey + "." + ContextAuthorityKeyToken + "." + n, nil
 }
 
-// ContextStagedKey is the key of the staged authority part at index part of the change change,
-// <ckey>.staged.<change>.<n>.
 func ContextStagedKey(sid, ctx, change string, part uint64) (string, error) {
 	n, err := contextPartToken(part)
 	if err != nil {
@@ -115,39 +90,41 @@ func ContextStagedKey(sid, ctx, change string, part uint64) (string, error) {
 	return ckey + "." + ContextStagedKeyToken + "." + change + "." + n, nil
 }
 
-// ContextHeadKeySubject is the subject of a context's head key,
-// $KV.envoy_context_records.h.<sid>.<ctx>: exactly as long as the head subject (ContextSubject),
-// since both prefixes are 28 bytes.
 func ContextHeadKeySubject(sid, ctx string) (string, error) {
 	key, err := ContextHeadKey(sid, ctx)
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
-// ContextTopicKeySubject is the subject of a topic text's key (ContextTopicKey), 161 bytes.
+func ContextSlotKeySubject(sid string) (string, error) {
+	key, err := ContextSlotKey(sid)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
+func ContextReadFenceKeySubject(sid string) (string, error) {
+	key, err := ContextReadFenceKey(sid)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
 func ContextTopicKeySubject(sid, ctx, topic string) (string, error) {
 	key, err := ContextTopicKey(sid, ctx, topic)
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
-// ContextAuthorityKeySubject is the subject of an authority part's key (ContextAuthorityKey).
 func ContextAuthorityKeySubject(sid, ctx string, part uint64) (string, error) {
 	key, err := ContextAuthorityKey(sid, ctx, part)
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
-// ContextStagedKeySubject is the subject of a staged authority part's key (ContextStagedKey).
 func ContextStagedKeySubject(sid, ctx, change string, part uint64) (string, error) {
 	key, err := ContextStagedKey(sid, ctx, change, part)
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
-// contextChange reads a form's change id.
 func (r *recordReader) contextChange() string {
 	return r.matching("change", isRandomID, "32 lowercase hexadecimal characters")
 }
 
-// landedSeq reads the sequence of a record that landed in a stream, which is at least 1.
-func (r *recordReader) landedSeq(key string) uint64 {
+func (r *recordReader) recordSeq(key string) uint64 {
 	seq := r.integer(key, JSONSequenceMax)
 	if r.failed() == nil && seq == 0 {
 		r.fail("%s is not a whole number from 1 to %d", key, uint64(JSONSequenceMax))
@@ -155,7 +132,6 @@ func (r *recordReader) landedSeq(key string) uint64 {
 	return seq
 }
 
-// word reads a string field that is one of words.
 func (r *recordReader) word(key string, words []string) string {
 	var value string
 	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
@@ -164,17 +140,11 @@ func (r *recordReader) word(key string, words []string) string {
 	return value
 }
 
-// ContextWatermark is the watermark a commit answer names: the tail of the context's mailbox that
-// the catch-up service captured, and the time it read just before.
 type ContextWatermark struct {
 	Seq uint64
 	At  time.Time
 }
 
-// ContextCommitAnswer is the answer to a change once its commit has landed: the change, the
-// sequence its record landed at in ENVOY_NOTIFICATIONS, which is its cut, the registration in
-// force's registration_seq and registration_stream as its confirmation names them, and the
-// registration's watermark. Each sequence of a landed record is at least 1.
 type ContextCommitAnswer struct {
 	Change             string
 	Seq                uint64
@@ -197,7 +167,6 @@ type contextCommitAnswerWire struct {
 	Watermark          contextWatermarkWire `json:"watermark"`
 }
 
-// EncodeContextCommitAnswer writes a, refusing what DecodeContextCommitAnswer refuses.
 func EncodeContextCommitAnswer(a ContextCommitAnswer) ([]byte, error) {
 	raw, err := encodeRecord(contextCommitAnswerWire{
 		V:                  ContextChangeVersion,
@@ -216,16 +185,14 @@ func EncodeContextCommitAnswer(a ContextCommitAnswer) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeContextCommitAnswer reads a commit answer. A sequence of a landed record, seq and
-// registration_seq, is at least 1; the watermark's seq, a mailbox tail, may be 0.
 func DecodeContextCommitAnswer(raw []byte) (ContextCommitAnswer, error) {
 	r := readRecord("context commit answer", raw, ContextCommitAnswerMaxBytes)
 	r.keys([]string{"v", "change", "seq", "registration_seq", "registration_stream", "watermark"})
 	r.version(ContextChangeVersion)
 	a := ContextCommitAnswer{
 		Change:             r.contextChange(),
-		Seq:                r.landedSeq("seq"),
-		RegistrationSeq:    r.landedSeq("registration_seq"),
+		Seq:                r.recordSeq("seq"),
+		RegistrationSeq:    r.recordSeq("registration_seq"),
 		RegistrationStream: r.matching("registration_stream", isDigestHex, "64 lowercase hexadecimal characters"),
 	}
 	if r.failed() == nil {
@@ -239,36 +206,26 @@ func DecodeContextCommitAnswer(raw []byte) (ContextCommitAnswer, error) {
 	return a, nil
 }
 
-// ContextPartItem is one item of a part request: a topic's text (part index 0) or one staged part
-// of the change's authority, as opaque bytes. Kind is ContextPartTopicText or
-// ContextPartStagedAuthorityPart. A decoded item's Bytes are a slice of the body it was read from.
 type ContextPartItem struct {
 	Kind  string
 	Index uint64
 	Bytes []byte
 }
 
-// ContextPartRequest is one of the first requests of a change in parts: some of its topic texts or
-// staged authority parts.
 type ContextPartRequest struct {
 	Change string
 	Items  []ContextPartItem
 }
 
-// contextPartKindByte is the byte that names kind on the wire, and false for no kind.
 func contextPartKindByte(kind string) (byte, bool) {
 	at := slices.Index(contextPartKinds, kind)
 	return byte(at + 1), at >= 0
 }
 
-// errContextPartRequest refuses a part request, naming why.
 func errContextPartRequest(format string, args ...any) error {
 	return fmt.Errorf("native: context part request: "+format, args...)
 }
 
-// EncodeContextPartRequest writes r. It refuses a change id that is not 32 lowercase hexadecimal
-// characters, no item, an item of another kind, a part index past JSONSequenceMax, a topic text
-// whose part index is not 0, and a body past ContextPartRequestMaxBytes.
 func EncodeContextPartRequest(r ContextPartRequest) ([]byte, error) {
 	if !isRandomID(r.Change) {
 		return nil, errContextPartRequest("change %q is not 32 lowercase hexadecimal characters", r.Change)
@@ -305,12 +262,6 @@ func EncodeContextPartRequest(r ContextPartRequest) ([]byte, error) {
 	return body, nil
 }
 
-// DecodeContextPartRequest reads a part request body. It refuses a body past
-// ContextPartRequestMaxBytes, a version other than ContextChangeVersion, a change id that is not 32
-// lowercase hexadecimal characters, no item, an item cut short before or within its bytes, an
-// unknown kind's byte, a part index past JSONSequenceMax and a topic text whose part index is not 0.
-// It reads no item's bytes, which may be any bytes: each item's Bytes are a slice of body, capped at
-// its end.
 func DecodeContextPartRequest(body []byte) (ContextPartRequest, error) {
 	if len(body) > ContextPartRequestMaxBytes {
 		return ContextPartRequest{}, errContextPartRequest("a body longer than %d bytes", ContextPartRequestMaxBytes)
@@ -357,21 +308,17 @@ func DecodeContextPartRequest(body []byte) (ContextPartRequest, error) {
 	return ContextPartRequest{Change: change, Items: items}, nil
 }
 
-// ContextManifestTopic is one topic a change touches, by its digest (TopicDigest), with whether the
-// change follows it.
 type ContextManifestTopic struct {
 	Digest  string
 	Follows bool
 }
 
-// ContextManifest is the last request of a change in parts: its kind (ContextChangeRegistration,
-// ContextChangeFollow, ContextChangeUnfollow or ContextChangeRetirement), each topic it touches and
-// the number of its authority parts.
 type ContextManifest struct {
-	Change string
-	Kind   string
-	Topics []ContextManifestTopic
-	Parts  uint64
+	Change       string
+	Kind         string
+	Topics       []ContextManifestTopic
+	Parts        uint64
+	Acknowledges *ContextBinding
 }
 
 type contextManifestTopicWire struct {
@@ -380,14 +327,14 @@ type contextManifestTopicWire struct {
 }
 
 type contextManifestWire struct {
-	V      int                        `json:"v"`
-	Change string                     `json:"change"`
-	Kind   string                     `json:"kind"`
-	Topics []contextManifestTopicWire `json:"topics"`
-	Parts  uint64                     `json:"parts"`
+	V            int                        `json:"v"`
+	Change       string                     `json:"change"`
+	Kind         string                     `json:"kind"`
+	Topics       []contextManifestTopicWire `json:"topics"`
+	Parts        uint64                     `json:"parts"`
+	Acknowledges *contextBindingWire        `json:"acknowledges,omitempty"`
 }
 
-// EncodeContextManifest writes m, refusing what DecodeContextManifest refuses.
 func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	if len(m.Topics) > ContextManifestMaxTopics {
 		return nil, fmt.Errorf("native: context manifest: more than %d topics", ContextManifestMaxTopics)
@@ -396,7 +343,13 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	for i, topic := range m.Topics {
 		topics[i] = contextManifestTopicWire{T: topic.Digest, F: topic.Follows}
 	}
-	raw, err := encodeRecord(contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts}, m.Change, m.Kind)
+	wire := contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts}
+	texts := []string{m.Change, m.Kind}
+	if m.Acknowledges != nil {
+		wire.Acknowledges = m.Acknowledges.wire()
+		texts = append(texts, m.Acknowledges.texts()...)
+	}
+	raw, err := encodeRecord(wire, texts...)
 	if err != nil {
 		return nil, err
 	}
@@ -406,12 +359,9 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeContextManifest reads a manifest. It refuses a kind outside contextChangeKinds, more than
-// ContextManifestMaxTopics topics, a topic that is not a digest and a boolean, and a topic named
-// twice.
 func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 	r := readRecord("context manifest", raw, ContextManifestMaxBytes)
-	r.keys([]string{"v", "change", "kind", "topics", "parts"})
+	r.keys([]string{"v", "change", "kind", "topics", "parts"}, "acknowledges")
 	r.version(ContextChangeVersion)
 	m := ContextManifest{
 		Change: r.contextChange(),
@@ -440,14 +390,29 @@ func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 			m.Topics = append(m.Topics, ContextManifestTopic{Digest: digest, Follows: follows})
 		}
 	}
+	if r.failed() == nil && r.has("acknowledges") {
+		named := 0
+		for _, member := range jsonMembers(raw) {
+			if member.name == "acknowledges" {
+				named++
+			}
+		}
+		switch {
+		case named > 1:
+			r.fail("repeated member acknowledges")
+		case m.Kind != ContextChangeRegistration:
+			r.fail("acknowledges is on a manifest of kind %s, not registration", m.Kind)
+		default:
+			binding := r.nestedBinding(raw, "acknowledges")
+			m.Acknowledges = &binding
+		}
+	}
 	if err := r.failed(); err != nil {
 		return ContextManifest{}, err
 	}
 	return m, nil
 }
 
-// ContextPartAnswer is the answer to a part request: how many of its items the catch-up service
-// stored.
 type ContextPartAnswer struct {
 	Change string
 	Stored uint64
@@ -459,7 +424,6 @@ type contextPartAnswerWire struct {
 	Stored uint64 `json:"stored"`
 }
 
-// EncodeContextPartAnswer writes a, refusing what DecodeContextPartAnswer refuses.
 func EncodeContextPartAnswer(a ContextPartAnswer) ([]byte, error) {
 	raw, err := encodeRecord(contextPartAnswerWire{V: ContextChangeVersion, Change: a.Change, Stored: a.Stored}, a.Change)
 	if err != nil {
@@ -471,7 +435,6 @@ func EncodeContextPartAnswer(a ContextPartAnswer) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeContextPartAnswer reads a part answer.
 func DecodeContextPartAnswer(raw []byte) (ContextPartAnswer, error) {
 	r := readRecord("context part answer", raw, ContextPartAnswerMaxBytes)
 	r.keys([]string{"v", "change", "stored"})
@@ -483,8 +446,6 @@ func DecodeContextPartAnswer(raw []byte) (ContextPartAnswer, error) {
 	return a, nil
 }
 
-// ContextRefusal is a refused change: the change, why (one of the ContextRefusal words), and the
-// interval after which the library may ask again.
 type ContextRefusal struct {
 	Change       string
 	Refused      string
@@ -498,7 +459,6 @@ type contextRefusalWire struct {
 	RetryAfterMs uint64 `json:"retry_after_ms"`
 }
 
-// EncodeContextRefusal writes a refusal answer, refusing what DecodeContextRefusal refuses.
 func EncodeContextRefusal(a ContextRefusal) ([]byte, error) {
 	raw, err := encodeRecord(contextRefusalWire{V: ContextChangeVersion, Change: a.Change, Refused: a.Refused, RetryAfterMs: a.RetryAfterMs}, a.Change, a.Refused)
 	if err != nil {
@@ -510,7 +470,6 @@ func EncodeContextRefusal(a ContextRefusal) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeContextRefusal reads a refusal answer. It refuses a word outside contextRefusals.
 func DecodeContextRefusal(raw []byte) (ContextRefusal, error) {
 	r := readRecord("context refusal answer", raw, ContextRefusalMaxBytes)
 	r.keys([]string{"v", "change", "refused", "retry_after_ms"})
@@ -522,6 +481,325 @@ func DecodeContextRefusal(raw []byte) (ContextRefusal, error) {
 	}
 	if err := r.failed(); err != nil {
 		return ContextRefusal{}, err
+	}
+	return a, nil
+}
+
+type ContextHistoryRestore struct {
+	StreamID        string
+	RestoredThrough uint64
+}
+
+func ContextHistory(currentStreamID string, restores []ContextHistoryRestore) (string, error) {
+	if !ValidStreamID(currentStreamID) {
+		return "", fmt.Errorf("native: %q is not a stream identity", currentStreamID)
+	}
+	texts := make([]string, 0, 1+2*len(restores))
+	texts = append(texts, currentStreamID)
+	for _, restore := range restores {
+		if !ValidStreamID(restore.StreamID) {
+			return "", fmt.Errorf("native: %q is not a stream identity", restore.StreamID)
+		}
+		if restore.RestoredThrough > JSONSequenceMax {
+			return "", fmt.Errorf("native: restored_through %d is past %d", restore.RestoredThrough, uint64(JSONSequenceMax))
+		}
+		texts = append(texts, restore.StreamID, strconv.FormatUint(restore.RestoredThrough, 10))
+	}
+	return textDigest(ContextHistoryTag, texts...)
+}
+
+const bindingTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+const bindingTimeForm = "an RFC 3339 time in UTC with nine fraction digits"
+
+func formatBindingTime(t time.Time) string {
+	return t.UTC().Format(bindingTimeLayout)
+}
+
+func parseBindingTime(text string) (time.Time, bool) {
+	t, err := time.Parse(bindingTimeLayout, text)
+	if err != nil || formatBindingTime(t) != text || t.IsZero() {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+func (r *recordReader) bindingTime(key string) time.Time {
+	var t time.Time
+	r.matching(key, func(value string) bool {
+		parsed, ok := parseBindingTime(value)
+		t = parsed
+		return ok
+	}, bindingTimeForm)
+	return t
+}
+
+type ContextRetirementPair struct {
+	Seq    uint64
+	Stream string
+}
+
+type ContextBinding struct {
+	Context    string
+	Generation string
+	Revision   uint64
+	State      string
+	History    string
+	Reason     string
+	Retirement *ContextRetirementPair
+	At         time.Time
+}
+
+type contextRetirementWire struct {
+	Seq    uint64 `json:"seq"`
+	Stream string `json:"stream"`
+}
+
+type contextBindingWire struct {
+	Context    string                 `json:"context"`
+	Generation string                 `json:"generation"`
+	Revision   uint64                 `json:"revision"`
+	State      string                 `json:"state"`
+	History    string                 `json:"history"`
+	Reason     string                 `json:"reason"`
+	Retirement *contextRetirementWire `json:"retirement,omitempty"`
+	At         string                 `json:"at"`
+}
+
+func (b ContextBinding) wire() *contextBindingWire {
+	w := &contextBindingWire{
+		Context:    b.Context,
+		Generation: b.Generation,
+		Revision:   b.Revision,
+		State:      b.State,
+		History:    b.History,
+		Reason:     b.Reason,
+		At:         formatBindingTime(b.At),
+	}
+	if b.Retirement != nil {
+		w.Retirement = &contextRetirementWire{Seq: b.Retirement.Seq, Stream: b.Retirement.Stream}
+	}
+	return w
+}
+
+func (b ContextBinding) texts() []string {
+	texts := []string{b.Context, b.Generation, b.State, b.History, b.Reason}
+	if b.Retirement != nil {
+		texts = append(texts, b.Retirement.Stream)
+	}
+	return texts
+}
+
+func (r *recordReader) contextBinding() ContextBinding {
+	r.keys([]string{"context", "generation", "revision", "state", "history", "reason", "at"}, "retirement")
+	b := ContextBinding{
+		Context:    r.matching("context", isDigestHex, "64 lowercase hexadecimal characters"),
+		Generation: r.streamIdentity("generation"),
+		Revision:   r.integer("revision", JSONSequenceMax),
+		State:      r.matching("state", isDigestHex, "64 lowercase hexadecimal characters"),
+		History:    r.matching("history", isDigestHex, "64 lowercase hexadecimal characters"),
+		Reason:     r.word("reason", contextChallengeReasons),
+	}
+	if r.failed() == nil {
+		switch {
+		case b.Reason == ContextChallengeRetired && !r.has("retirement"):
+			r.fail("a retired binding names no retirement")
+		case b.Reason == ContextChallengeRetired:
+			pair := r.object("retirement", r.fields["retirement"])
+			pair.keys([]string{"seq", "stream"})
+			b.Retirement = &ContextRetirementPair{Seq: pair.integer("seq", JSONSequenceMax), Stream: pair.streamIdentity("stream")}
+		case r.has("retirement"):
+			r.fail("an unknown binding names a retirement")
+		}
+	}
+	b.At = r.bindingTime("at")
+	return b
+}
+
+func EncodeContextBinding(b ContextBinding) ([]byte, error) {
+	raw, err := encodeRecord(b.wire(), b.texts()...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextBinding(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func skipJSONSpace(raw []byte, i int) int {
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func jsonStringEnd(raw []byte, i int) int {
+	for i++; raw[i] != '"'; i++ {
+		if raw[i] == '\\' {
+			i++
+		}
+	}
+	return i + 1
+}
+
+func jsonName(raw []byte) string {
+	var name string
+	_ = json.Unmarshal(raw, &name)
+	return name
+}
+
+func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
+	switch raw[i] {
+	case '"':
+		return jsonStringEnd(raw, i), "", false
+	case '{', '[':
+	default:
+		for i < len(raw) && strings.IndexByte(",]} \t\n\r", raw[i]) < 0 {
+			i++
+		}
+		return i, "", false
+	}
+	object := raw[i] == '{'
+	closing := byte(']')
+	if object {
+		closing = '}'
+	}
+	names := map[string]bool{}
+	i = skipJSONSpace(raw, i+1)
+	if raw[i] == closing {
+		return i + 1, "", false
+	}
+	for {
+		if object {
+			nameEnd := jsonStringEnd(raw, i)
+			name := jsonName(raw[i:nameEnd])
+			if names[name] && !found {
+				repeated, found = name, true
+			}
+			names[name] = true
+			i = skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		}
+		valueEnd, inner, innerFound := scanJSONValue(raw, i)
+		if innerFound && !found {
+			repeated, found = inner, true
+		}
+		i = skipJSONSpace(raw, valueEnd)
+		if raw[i] == closing {
+			return i + 1, repeated, found
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+}
+
+type jsonMember struct {
+	name  string
+	value []byte
+}
+
+func jsonMembers(raw []byte) []jsonMember {
+	var members []jsonMember
+	i := skipJSONSpace(raw, skipJSONSpace(raw, 0)+1)
+	if raw[i] == '}' {
+		return members
+	}
+	for {
+		nameEnd := jsonStringEnd(raw, i)
+		name := jsonName(raw[i:nameEnd])
+		start := skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
+		end, _, _ := scanJSONValue(raw, start)
+		members = append(members, jsonMember{name: name, value: raw[start:end]})
+		i = skipJSONSpace(raw, end)
+		if raw[i] == '}' {
+			return members
+		}
+		i = skipJSONSpace(raw, i+1)
+	}
+}
+
+func (r *recordReader) refuseRepeatedMember(raw []byte) {
+	if r.failed() != nil {
+		return
+	}
+	if _, name, found := scanJSONValue(raw, skipJSONSpace(raw, 0)); found {
+		r.fail("repeated member %s", name)
+	}
+}
+
+func (r *recordReader) nestedBinding(raw []byte, name string) ContextBinding {
+	if r.failed() != nil {
+		return ContextBinding{}
+	}
+	var value []byte
+	for _, member := range jsonMembers(raw) {
+		if member.name == name {
+			value = member.value
+		}
+	}
+	if len(value) == 0 || value[0] != '{' {
+		r.fail("%s: not a JSON object", name)
+		return ContextBinding{}
+	}
+	b, err := DecodeContextBinding(value)
+	if err != nil {
+		r.fail("%s: %s", name, strings.TrimPrefix(err.Error(), "native: "))
+	}
+	return b
+}
+
+func DecodeContextBinding(raw []byte) (ContextBinding, error) {
+	r := readRecord("context binding", raw, ContextBindingMaxBytes)
+	r.refuseRepeatedMember(raw)
+	var b ContextBinding
+	if r.failed() == nil {
+		b = r.contextBinding()
+	}
+	if err := r.failed(); err != nil {
+		return ContextBinding{}, err
+	}
+	return b, nil
+}
+
+type ContextChallenge struct {
+	Change         string
+	Challenge      ContextBinding
+	GenerationSeen time.Time
+}
+
+type contextChallengeWire struct {
+	V              int                 `json:"v"`
+	Change         string              `json:"change"`
+	Challenge      *contextBindingWire `json:"challenge"`
+	GenerationSeen string              `json:"generation_seen,omitempty"`
+}
+
+func EncodeContextChallenge(a ContextChallenge) ([]byte, error) {
+	wire := contextChallengeWire{V: ContextChangeVersion, Change: a.Change, Challenge: a.Challenge.wire()}
+	if !a.GenerationSeen.IsZero() {
+		wire.GenerationSeen = formatBindingTime(a.GenerationSeen)
+	}
+	raw, err := encodeRecord(wire, append([]string{a.Change}, a.Challenge.texts()...)...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextChallenge(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func DecodeContextChallenge(raw []byte) (ContextChallenge, error) {
+	r := readRecord("context challenge answer", raw, ContextChallengeMaxBytes)
+	r.refuseRepeatedMember(raw)
+	r.keys([]string{"v", "change", "challenge"}, "generation_seen")
+	r.version(ContextChangeVersion)
+	a := ContextChallenge{Change: r.contextChange()}
+	a.Challenge = r.nestedBinding(raw, "challenge")
+	if r.failed() == nil && r.has("generation_seen") {
+		a.GenerationSeen = r.bindingTime("generation_seen")
+	}
+	if err := r.failed(); err != nil {
+		return ContextChallenge{}, err
 	}
 	return a, nil
 }
