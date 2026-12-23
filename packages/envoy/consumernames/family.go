@@ -137,6 +137,13 @@ func DaemonHandoffName(token string) string { return daemonDurablePrefix + token
 // FixedAlternateName is the second name in a fixed consumer pair.
 func FixedAlternateName(logical string) string { return logical + "%2" }
 
+// DaemonProjectWakeNames returns the fixed project wake pair used for retirement
+// and protected-consumer denies.
+func DaemonProjectWakeNames(project string) [2]string {
+	base := DaemonConsumerName(project, DaemonProjectWake)
+	return [2]string{base, FixedAlternateName(base)}
+}
+
 func checkDispatchKey(logical string) error {
 	if logical != DispatchDeliveryDurable && logical != DispatchJobDurable {
 		return fmt.Errorf("%w: %q is no key of the store of %s, whose keys are %s and %s", ErrInvalidKey, logical, DispatchFamily, DispatchDeliveryDurable, DispatchJobDurable)

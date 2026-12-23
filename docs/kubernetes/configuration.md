@@ -666,6 +666,7 @@ Keep this setting empty until the protected-consumer denies and the owner except
 Before moving an eligible daemon to fresh mode or changing its binding, remove the row on every broker replica.
 End the connections that received the old grant or wait for them to expire before starting the new daemon.
 The setting change alone does not revoke a grant already issued.
+Remove the row before changing a matching service entry back to `daemon/-/*`, or the broker refuses to start.
 
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.

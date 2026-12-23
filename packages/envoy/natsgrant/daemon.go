@@ -83,20 +83,39 @@ func DaemonWakeRetirementAllows(project string) ([2]string, error) {
 	if !daemonProjectKey.MatchString(project) {
 		return [2]string{}, fmt.Errorf("natsgrant: invalid daemon project %q", project)
 	}
-	name := consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)
-	return [2]string{
-		daemonConsumerCall("DELETE", name),
-		daemonConsumerCall("DELETE", consumernames.FixedAlternateName(name)),
-	}, nil
+	names := consumernames.DaemonProjectWakeNames(project)
+	return [2]string{daemonConsumerCall("DELETE", names[0]), daemonConsumerCall("DELETE", names[1])}, nil
 }
 
-// CheckScopedDaemonDeletes rejects missing and unexpected DELETE publish allows.
-// expected is empty for a generation connection.
-func CheckScopedDaemonDeletes(grant Permissions, expected []string) error {
+// CheckDaemonDeletes checks the final grant against the subjects it must contain.
+// Generation and unscoped connections have neither fixed projects nor expected deletes.
+func CheckDaemonDeletes(grant Permissions, fixedProjects, expected []string) error {
+	var wake [2]string
+	if len(fixedProjects) == 1 {
+		wake = consumernames.DaemonProjectWakeNames(fixedProjects[0])
+	}
+	var base, alternate bool
 	for _, subject := range expected {
-		if !slices.Contains(grant.Publish, subject) {
-			return fmt.Errorf("the scoped daemon grant lacks an expected consumer DELETE allow")
+		name, valid := strings.CutPrefix(subject, daemonConsumerAPI+"DELETE."+bus.Stream+".")
+		if !valid || name == "" || strings.ContainsAny(name, "*>") {
+			return fmt.Errorf("the expected daemon consumer DELETE must name one literal notification consumer")
 		}
+		switch {
+		case name == wake[0]:
+			base = true
+		case name == wake[1]:
+			alternate = true
+		case !slices.ContainsFunc(fixedProjects, func(project string) bool {
+			return slices.Contains(DaemonEarlierConsumers(project), name)
+		}):
+			return fmt.Errorf("the expected daemon consumer DELETE is outside the verified fixed projects")
+		}
+		if !slices.Contains(grant.Publish, subject) {
+			return fmt.Errorf("the daemon grant lacks an expected consumer DELETE allow")
+		}
+	}
+	if base != alternate {
+		return fmt.Errorf("the expected fixed wake retirement DELETEs must name both consumers")
 	}
 	for _, allow := range grant.Publish {
 		if bus.SubjectsOverlap(allow, daemonConsumerAPI+"DELETE.>") && !slices.Contains(expected, allow) {

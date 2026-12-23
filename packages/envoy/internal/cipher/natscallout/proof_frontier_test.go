@@ -44,7 +44,8 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 		{name: "missing or fresh mode", client: "fixed-looking"},
 		{name: "fresh physical generation", client: "legion-go-ACME-wake-project/0123456789abcdefghijkl"},
 		{name: "fixed grant on generation connection", mode: "fixed", client: "legion-go-ACME-wake-project/0123456789abcdefghijkl"},
-		{name: "unscoped entry", mode: "unscoped"},
+		{name: "unscoped entry with an otherwise matching retirement row", mode: "unscoped"},
+		{name: "unscoped entry with injected wake delete", mode: "unscoped", mutation: "inject unscoped", rejects: true},
 		{name: "remove exchange authority", mode: "fixed", mutation: "no exchange", rejects: true},
 		{name: "multiple exchange projects", mode: "fixed", projects: []string{"ACME", "PEER"}},
 		{name: "swap exchange project", mode: "fixed", projects: []string{"PEER"}},
@@ -52,6 +53,10 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 		{name: "wrong verified issuer", mode: "fixed", issuer: "second"},
 		{name: "plant foreign allow", mode: "fixed", mutation: "foreign", rejects: true},
 		{name: "replace literal with wildcard", mode: "fixed", mutation: "wildcard", rejects: true},
+		{name: "plant wildcard in the expected deletes", mode: "fixed", mutation: "expected wildcard", rejects: true},
+		{name: "plant peer wake in the expected deletes", mode: "fixed", mutation: "expected peer", rejects: true},
+		{name: "plant own wake with multiple projects", mode: "fixed", mutation: "expected own", projects: []string{"ACME", "PEER"}, rejects: true},
+		{name: "omit the generation expectation and add cleanup", client: "legion-go-ACME-wake-project/0123456789abcdefghijkl", mutation: "missing generation check", rejects: true},
 		{name: "plant old cleanup allow on a generation", client: "legion-go-ACME-wake-project/0123456789abcdefghijkl", mutation: "generation cleanup", rejects: true},
 		{name: "drop alternate", mode: "fixed", mutation: "drop alternate", rejects: true},
 		{name: "remove own exception", mode: "fixed", mutation: "drop base", rejects: true},
@@ -98,7 +103,9 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 					Kind: config.NATSDaemon, Account: identity.Account{Kind: kubernetes.Kind, Address: subject},
 					Issuers: []string{"first", "second"}, AllProjects: row.mode == "unscoped",
 				}
-				if row.mode == "fixed" && subject == account {
+				if (row.mode == "fixed" || row.mode == "unscoped") && subject == account {
+					// The config loader refuses an unscoped entry with this row.
+					// Supply it directly here to test the issuer's independent check.
 					service.WakeRetirement = config.FixedWakeRetirement{Project: "ACME", Issuer: "first"}
 				}
 				settings.Services = append(settings.Services, service)
@@ -117,6 +124,20 @@ func TestFixedWakeRetirementThroughTheHub(t *testing.T) {
 					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"legion-go-PEER-wake-project")
 				case "wildcard":
 					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"*")
+				case "inject unscoped":
+					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+own)
+				case "expected wildcard", "expected peer", "expected own":
+					name := "*"
+					if row.mutation == "expected peer" {
+						name = "legion-go-PEER-wake-project"
+					} else if row.mutation == "expected own" {
+						name = own
+					}
+					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+name)
+					d.scopedDaemonDeletes = append(d.scopedDaemonDeletes, deletePrefix+name)
+				case "missing generation check":
+					d.scopedDaemonDeletes = nil
+					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"legion-go-ACME-dispatch-server")
 				case "generation cleanup":
 					d.Grant.Publish = append(d.Grant.Publish, deletePrefix+"legion-go-ACME-dispatch-server")
 				case "drop alternate", "drop base":
