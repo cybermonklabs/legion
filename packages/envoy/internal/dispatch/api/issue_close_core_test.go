@@ -92,18 +92,28 @@ func TestEngineCloseWritesOrdinaryCloseEffects(t *testing.T) {
 				})
 			}
 			var released, notice, fact, receipt int64
+			var closedRevision, engineRevision int
 			var updatedAt, eventAt time.Time
 			if err := rig.database.Pool.QueryRow(ctx, `select
 				coalesce((select id from events where issue_key=$1 and type='issue.released' and payload->>'reason'='closed' and actor->>'id'='architect'),0),
 				coalesce((select id from events where issue_key=$2 and type='child.status' and payload->>'child_key'=$1 and payload->>'to'='done'),0),
-				coalesce((select id from events where issue_key=$1 and type='issue.status_changed' and engine_payload->'payload'->>'reason'='cancelled_by_parent' and engine_payload->'payload'->>'writer_kind'='architect' and engine_payload->'payload'->>'request_id'=$3),0),
+				coalesce(sideband.id,0), coalesce((sideband.engine_payload->>'revision')::integer,0),
 				coalesce((select id from events where issue_key=$2 and type='request.answered' and payload->'payload'->>'request_id'=$3),0),
-				i.updated_at, e.created_at from issues i join events e on e.issue_key=i.key and e.type='issue.closed' where i.key=$1`,
-				child, parent, body["request_id"]).Scan(&released, &notice, &fact, &receipt, &updatedAt, &eventAt); err != nil {
+				i.updated_at, e.created_at, e.seq
+				from issues i join events e on e.issue_key=i.key and e.type='issue.closed'
+				left join events sideband on sideband.engine_issue_key=i.key and sideband.type='issue.status_changed'
+					and sideband.engine_payload->'payload'->>'reason'='cancelled_by_parent'
+					and sideband.engine_payload->'payload'->>'writer_kind'='architect'
+					and sideband.engine_payload->'payload'->>'request_id'=$3
+				where i.key=$1`,
+				child, parent, body["request_id"]).Scan(&released, &notice, &fact, &engineRevision, &receipt, &updatedAt, &eventAt, &closedRevision); err != nil {
 				t.Fatal(err)
 			}
 			if fact == 0 || released <= fact || notice <= released || receipt <= notice {
 				t.Errorf("close fact=%d release=%d parent notice=%d durable answer=%d; want all four in that order", fact, released, notice, receipt)
+			}
+			if engineRevision != closedRevision {
+				t.Errorf("engine close revision = %d, want the ordinary close revision %d", engineRevision, closedRevision)
 			}
 			if !updatedAt.After(eventAt) {
 				t.Errorf("updated_at = %v, close event created_at = %v; want the write's stamp, not its transaction start", updatedAt, eventAt)

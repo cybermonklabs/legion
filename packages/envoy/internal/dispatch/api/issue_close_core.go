@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -72,10 +71,10 @@ func (s *server) applyEngineIssueClose(ctx context.Context, tx pgx.Tx, commit *i
 		return 0, nil, err
 	}
 	for _, event := range result.appended {
-		if event.Type == engineevent.EngineEventIssueStatusChanged {
+		if event.Type == "issue.closed" && event.IssueKey != nil && *event.IssueKey == before.Key {
 			commit.sweeps = append(commit.sweeps, issueCloseCoreSweep{key: before.Key, actor: call.writer.actor, withdrawn: result.withdrawn})
 			return int64(event.Seq), appendedEvents(result.appended...), nil
 		}
 	}
-	return 0, nil, fmt.Errorf("close %s did not append its status fact", before.Key)
+	return 0, nil, fmt.Errorf("close %s did not append its ordinary close event", before.Key)
 }

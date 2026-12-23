@@ -5122,19 +5122,20 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID            int64     `json:"id"`
-	IssueKey      *string   `json:"issue_key"`
-	ArtifactID    *string   `json:"artifact_id"`
-	ProjectKey    *string   `json:"-"`
-	Project       string    `json:"project"`
-	Seq           int       `json:"seq"`
-	Type          string    `json:"type"`
-	Actor         Actor     `json:"actor"`
-	Notify        bool      `json:"notify"`
-	CreatedAt     time.Time `json:"created_at"`
-	Payload       any       `json:"payload"`
-	Engine        any       `json:"-"`
-	EngineProject string    `json:"-"`
+	ID             int64     `json:"id"`
+	IssueKey       *string   `json:"issue_key"`
+	ArtifactID     *string   `json:"artifact_id"`
+	ProjectKey     *string   `json:"-"`
+	Project        string    `json:"project"`
+	Seq            int       `json:"seq"`
+	Type           string    `json:"type"`
+	Actor          Actor     `json:"actor"`
+	Notify         bool      `json:"notify"`
+	CreatedAt      time.Time `json:"created_at"`
+	Payload        any       `json:"payload"`
+	Engine         any       `json:"-"`
+	EngineProject  string    `json:"-"`
+	EngineIssueKey *string   `json:"-"`
 	// Trees is the ProseMirror tree of every stored text the payload carries, keyed by that
 	// text's path in the envelope ("payload.body", "payload.options.0.label"). It rides beside
 	// the payload rather than in it so each payload keeps the type its readers know, and it is
