@@ -172,7 +172,7 @@ test("in an Inbox scope, an inline picture marks its words pending while its sum
   }
 });
 
-test("in an Inbox scope, an inline picture whose load fails draws its words in a text box tagged as its image was", async () => {
+test("in an Inbox scope, an inline picture whose load fails draws its words in a text box tagged as its image was, in the task of its error", async () => {
   const view = renderWithQueries(
     <InboxOpenPaintScope threadId="thread-1">
       <DispatchPicture caption="shot.png" inInboxScope route={LATEST} variant="inline" />
@@ -186,13 +186,19 @@ test("in an Inbox scope, an inline picture whose load fails draws its words in a
     });
     const identifier = image.getAttribute("elementtiming");
     expect(identifier).toStartWith(IDENTIFIER);
-    // A load that fails is the browser's own event, which no reader action stands for.
+    // A load that fails is the browser's own event, which no reader action stands for. The page
+    // is read inside `act`, in the error's own task, where no later frame has run yet.
+    let drawn: { box: Element | null; image: Element | null } = { box: null, image };
     act(() => {
       image.dispatchEvent(new Event("error"));
+      drawn = {
+        box: view.container.querySelector("[data-inbox-open-text]"),
+        image: view.container.querySelector("img[elementtiming]"),
+      };
     });
-    const box = view.container.querySelector("[data-inbox-open-text]");
-    expect(box?.getAttribute("elementtiming")).toBe(identifier as string);
-    expect(box?.textContent).toContain("shot.png");
+    expect(drawn.image).toBeNull();
+    expect(drawn.box?.getAttribute("elementtiming")).toBe(identifier as string);
+    expect(drawn.box?.textContent).toContain("shot.png");
   } finally {
     view.unmount();
   }
