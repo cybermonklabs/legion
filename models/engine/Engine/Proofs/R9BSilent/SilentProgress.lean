@@ -12,6 +12,9 @@ import Engine.Proofs.R9BSilent.ReplacementDebt
 import Engine.Proofs.R9BSilent.WorkWait
 import Engine.Proofs.R9BSilent.ConclusionSlot
 import Engine.Proofs.R9BSilent.DrainSlot
+import Engine.Proofs.R9BSilent.OrdinaryCoverage
+import Engine.Proofs.R9BSilent.TerminalRelease
+import Engine.Proofs.R9BSilent.DrainNudgeFrame
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
