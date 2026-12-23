@@ -36,7 +36,34 @@ func theWholeSearchAgrees(live, next *Node, written map[string]string, got *alig
 			return fmt.Sprintf("live %s %q pairs where the whole search pairs it with nothing", held.Type, TextContent(held))
 		}
 	}
+	for part, want := range whole.loose {
+		if have := got.loose[part]; have != want {
+			return fmt.Sprintf("part %d's loose set reads %q, the whole search's %q", part, have, want)
+		}
+	}
+	for part, have := range got.loose {
+		if _, known := whole.loose[part]; !known {
+			return fmt.Sprintf("part %d's loose set reads %q where the whole search reads none", part, have)
+		}
+	}
 	return ""
+}
+
+func looseReads(r *readings, part *readingPart, strict, loose *readingSet) string {
+	var read strings.Builder
+	fmt.Fprintf(&read, "%d unchanged, %d moves:", loose.unchanged, loose.moves)
+	for at, i := range part.live {
+		switch j := strict.chosen[at]; {
+		case j < 0:
+		case r.same(i, j):
+			if strict.agreed[at] == j {
+				fmt.Fprintf(&read, " %d agreed %t", i, loose.agreed[at] == j)
+			}
+		default:
+			fmt.Fprintf(&read, " %d kept %t", i, loose.keptUnchanged[at])
+		}
+	}
+	return read.String()
 }
 
 const alignGenSeeds = 1_500
@@ -53,6 +80,7 @@ type alignedUpload struct {
 	prepared                           bool
 	preparationShare, preparationSpent int
 	parts                              []alignedPart
+	loose                              map[int]string
 }
 
 type alignedPhase struct {
@@ -80,7 +108,10 @@ func alignWholeForTest(live, next *Node, written map[string]string, budget int, 
 
 func alignProbedForTest(live, next *Node, written map[string]string, budget int, probe readingProbe) *alignedUpload {
 	a := newAligner(live, next, written, budget)
-	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}}
+	got := &alignedUpload{live: live, next: next, undecided: map[*Node]bool{}, loose: map[int]string{}}
+	probe.loose = func(r *readings, part *readingPart, strict, loose *readingSet) {
+		got.loose[part.id] = looseReads(r, part, strict, loose)
+	}
 	phases := map[int][]alignedPhase{}
 	var forced, forcedBy []int
 	var r *readings

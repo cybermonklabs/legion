@@ -505,7 +505,7 @@ func TestAnUploadKeepsEqualCopiesAmongTheBlocksTheyStoodAmong(t *testing.T) {
 		{
 			name: "section A moved to the end", live: sections,
 			upload: "## B\n\nTBD.\n\n## C\n\nTBD.\n\n## A\n\nTBD.\n",
-			kept:   map[int]int{0: 2, 1: 3, 2: 4, 3: 5, 4: 0},
+			kept:   map[int]int{0: 2, 1: 3, 2: 4, 3: 5, 4: 0, 5: 1},
 		},
 		{
 			name: "a copy written before the first unique block", live: "A.\n\nS.\n\nS.\n\nS.\n\nB.\n",
@@ -515,7 +515,7 @@ func TestAnUploadKeepsEqualCopiesAmongTheBlocksTheyStoodAmong(t *testing.T) {
 		{
 			name: "the copies before and after two unique blocks", live: "S.\n\nA.\n\nS.\n\nB.\n",
 			upload: "A.\n\nS.\n\nB.\n\nS.\n",
-			kept:   map[int]int{0: 1, 1: 2, 2: 3},
+			kept:   map[int]int{0: 1, 1: 2, 2: 3, 3: 0},
 		},
 		{
 			name: "a second TBD under section A", live: sections,
