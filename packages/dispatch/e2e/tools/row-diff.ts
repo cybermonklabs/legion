@@ -21,7 +21,6 @@
  *    stubbed layer passes only where the head runs its new row.
  *  - a moved row that still has a real-stack result at the head: a row `e2e/row-moves.ts` moves
  *    or deletes, or a row of the row map's moved table, that the head ran in a project that is
- *    not a stubbed one (`stubProjects`, e2e/configurations.ts).
  *
  *  A key of `e2e/row-moves.ts` is read as the row identity it names, so a hand-written key that
  *  lost the space after an empty case matches its row; a key that is no identity exits 2. A key

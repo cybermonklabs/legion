@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run a single stub project with the declared app and retain its browser results.
 set -euo pipefail
 
 dist=${1:?expected web dist runfiles path}

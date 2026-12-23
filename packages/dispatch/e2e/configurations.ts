@@ -79,11 +79,6 @@ export function rowsOfListing(listing: Listing): ListedRow[] {
   return rows;
 }
 
-/** A project of the stubbed layer: the engine it launches, the Playwright device it emulates
- *  (`devices[device]` in e2e/playwright.config.ts), and the real-stack projects whose rows it
- *  takes when a row moves to the stubbed layer, which are the projects of that engine and device.
- *  `e2e/tools/row-diff.ts` refuses a move to a stub project that does not take the row's project,
- *  so a moved row keeps its engine and its viewport. */
 export interface StubProject {
   readonly device: "Desktop Chrome" | "Desktop Firefox" | "Desktop Safari" | "iPhone 13";
   readonly engine: "chromium" | "firefox" | "webkit";

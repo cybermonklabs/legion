@@ -7,11 +7,6 @@
  *  sign-in and no database reset in the run at all.
  *
  *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of the
- *  stubbed projects `stub` and `stub-phone`, of their twins in WebKit and Firefox
- *  (`stub-webkit`, `stub-webkit-iphone`, `stub-firefox`), and is in the `testIgnore` of every
- *  project but the stubbed ones (e2e/playwright.config.ts). `stub-layout` takes one such file,
- *  `layout-rule.stub.e2e.ts`, as its `testMatch`, and `stub` ignores that file. Each such file
- *  declares its own `test` with `stubbed(seed)`:
  *
  *      const test = stubbed(async () => {
  *        await createProject({ key: "CORE", name: "Core" });
@@ -181,12 +176,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await answerTheLiveSocket(page);
-        // The last of the chain, so it sees each replayed request the recording holds no entry
-        // for (`notFound: "fallback"` below), and aborts it as the HAR router's `abort` did. In a
-        // WebKit or Firefox twin such a request is one only that engine makes, so the row fails
-        // at teardown naming it rather than at an assertion far from it. The Chromium projects
-        // keep the silence they had, since rows there lean on an aborted read (keyboard-palette's
-        // search, e2e/stub/moved-row-notes.ts).
         const unanswered: string[] = [];
         await page.route(replayedRoutes, (route) => {
           unanswered.push(`${route.request().method()} ${route.request().url()}`);
@@ -199,9 +188,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         });
         // After the HAR router, deliberately: Playwright runs the last registered handler
         // first (`page.route` unshifts, playwright-core 1.64.1 coreBundle.js:63255), and the
-        // HAR router answers every request its recording holds. Registered before it, this
-        // handler would see only a build poll the recording lacks, and the page would be told
-        // the recorded build rather than the build under test.
         await answerTheBuildPoll(page);
         // After the HAR router too, for the same reason: a read of several records the page
         // batched another way than the recording did is answered from the recording's members
