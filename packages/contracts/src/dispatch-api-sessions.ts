@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { ActorSchema, InboundBySchema, readReason } from "./dispatch-api-core";
 
-
 export const SessionHeldReasonSchema = z.enum([
   "record_unsaved",
   "behind_undecided",
