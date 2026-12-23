@@ -1,6 +1,6 @@
 import Engine.Contracts
 
-namespace Engine.V7.Contracts.Proofs.R9
+namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
@@ -21,6 +21,7 @@ private theorem checkedLabel {e : RuleRunner.Event} {label : TimedFleet.Event} (
     cases e with
     | delivery duty attempt => cases duty <;> cases kind <;> cases seen
     | _ => cases kind <;> cases seen
+  case dutyInput duty attempt => cases duty <;> cases kind <;> cases seen
   all_goals cases kind <;> cases seen
 
 private theorem checkedTimedStep {s t : RuleRunner.State} {p e label}
@@ -33,7 +34,7 @@ private theorem checkedTimedStep {s t : RuleRunner.State} {p e label}
       cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
       | native next => exact next
       | observed => cases checked <;> cases ‹AdmissionControls.DispatchObservation _ _ _›
-      | missesProtectedVerdict => contradiction
+      | _ => contradiction
     | parent =>
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with next | ⟨_, next⟩
       · exact next
@@ -74,12 +75,17 @@ private theorem checkedWhileOpen {s t : TimedFleet.State} {p : Part} {label : Ti
     (step : TimedFleet.Step s p label t) (opens : (∃ id, label = .send id) ∨
       (∃ key id, label = .start key id ∨ label = .worker key id)) : s.fleet.startsOpen := by
   rcases opens with ⟨id, rfl⟩ | ⟨key, id, rfl | rfl⟩
-  all_goals
-    cases step
-    cases ‹Fleet.Step _ _ _ _›
-  · assumption
-  · exact (‹Fleet.State.engineGate _ _›).1
-  · exact (‹Fleet.State.engineGate _ _›).1
+  · cases step
+    cases ‹Fleet.Step _ _ (.engine (.engine (.sendStart id))) _›
+    assumption
+  · cases step
+    cases ‹Fleet.Step _ _ (.engine (.retryArchitect key id)) _›
+    obtain ⟨openGate, _⟩ : s.fleet.startsOpen ∧ s.fleet.hasAdmittedSlot key := by assumption
+    exact openGate
+  · cases step
+    cases ‹Fleet.Step _ _ (.engine (.workerIntent key id)) _›
+    obtain ⟨openGate, _⟩ : s.fleet.startsOpen ∧ s.fleet.hasAdmittedSlot key := by assumption
+    exact openGate
 
 /-- Only the held episode can reopen start service, and a release never
 creates, queues, or sends a competing launch. -/
@@ -98,4 +104,4 @@ theorem releaseSafe (r : Runner Original) : ReleaseSafe r := by
 
 #print axioms releaseSafe
 
-end Engine.V7.Contracts.Proofs.R9
+end Engine.V7.Contracts.Proofs.R9A
