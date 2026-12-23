@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
-// Select is step (1) of Execute alone: the changed files of the tool's classes
-// (census.ClassesOf) on each side, and whether a changed path's base name matches one of the
-// tool's triggers. The head side's files are the paths a change adds, modifies or renames to; the
-// base side's are the paths it modifies, deletes or renames from; each path's class is read at
-// its own side. `quality report` calls it for every tool before it installs anything, so a change
-// that selects no tool ends with nothing installed.
 func Select(t Tool, env Env, changes []gitx.Change) (base, head []string, whole bool, err error) {
 	var basePaths, headPaths []string
 	for _, c := range changes {
@@ -53,7 +47,6 @@ func Select(t Tool, env Env, changes []gitx.Change) (base, head []string, whole 
 	return base, head, whole, nil
 }
 
-// ofClasses is the paths whose class at side is one of classes, in their order.
 func ofClasses(env Env, side string, paths, classes []string) ([]string, error) {
 	got, err := env.Classes(side, paths)
 	if err != nil {

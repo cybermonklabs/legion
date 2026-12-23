@@ -233,9 +233,6 @@ func TestHolderStatementUsesStoredProjectForClaimToken(t *testing.T) {
 	}
 }
 
-// readsOutboxByIssueIndex reports whether node reads the outbox through an issue-keyed index with
-// an issue equality in its condition. Verification v9 accepts either index that serves the issue
-// filter: outbox_issue, and the supervise-start partial index outbox_project_start this PR adds.
 func readsOutboxByIssueIndex(node pgplan.Node) bool {
 	if node.Relation != "outbox" || (node.Type != "Index Scan" && node.Type != "Index Only Scan") {
 		return false

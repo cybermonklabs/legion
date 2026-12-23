@@ -8,20 +8,11 @@ import { sql } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
-/** The directory the library and the stall file are in, the same path for this process and for
- *  the Postgres server. */
 export const diskStallVariable = "DISPATCH_E2E_PG_STALL_DIR";
 
 const library = "fsync-stall.so";
 const source = fileURLToPath(new URL("./fsync-stall.c", import.meta.url));
 
-/** The directory `DISPATCH_E2E_PG_STALL_DIR` names, or undefined when it is unset or empty. A
- *  relative path is refused: the server is handed the same path, and a container resolves it
- *  against a working directory of its own. So is a path holding any whitespace or a colon: the
- *  loader splits `LD_PRELOAD` on a space and a colon, so the server would never load the library,
- *  and its memory map escapes a newline, so the check that it did would fail; a tab or other
- *  whitespace is refused with them, one rule rather than a list of the characters each part
- *  reads. */
 export function diskStallDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const dir = (env[diskStallVariable] ?? "").trim();
   if (dir === "") return undefined;
@@ -42,18 +33,10 @@ export function diskStallDir(env: NodeJS.ProcessEnv = process.env): string | und
   return dir;
 }
 
-/** What a server started with the stall needs in its environment. Every stack of a run shares
- *  the one stall file, so a stall reaches each stack's server: the row that stalls runs in
- *  two-process mode, which is one stack, and CI's multiprocess job runs one worker. */
 export function stallEnvironment(dir: string) {
   return { LD_PRELOAD: join(dir, library), PG_STALL_FILE: join(dir, "stalled") };
 }
 
-/** Builds `fsync-stall.so` into `dir` with the machine's C compiler, readable by any user, since
- *  a container's Postgres runs as a user of its own: the directory is made readable by every user
- *  too, and a container sees all of it. So it must be empty, missing, or hold only what an
- *  earlier build left there; a directory of the developer's own, which that would widen and
- *  expose, is refused. */
 export async function buildStallLibrary(dir: string): Promise<void> {
   const others = existsSync(dir)
     ? readdirSync(dir).filter((name) => name !== library && name !== "stalled")
@@ -68,9 +51,6 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   }
   mkdirSync(dir, { recursive: true });
   chmodSync(dir, 0o755);
-  // A stall file an earlier run left behind would hold the row's first probe, made before its own
-  // stall, so the row would fail as though the server's flush were slow; a build clears it. (No
-  // write of the server's own would wait on it: every server this build serves runs fsync off.)
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
   const built = join(dir, library);
   try {
@@ -84,27 +64,13 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   chmodSync(built, 0o755);
 }
 
-/** Where the server's flush probe leaves its exit status: its data directory, the working
- *  directory of each of its processes and the root of `pg_read_file`'s relative paths. */
 const probeStatus = "fsync-stall-probe.rc";
 
-/** The program the probe runs for each WAL flush the library holds: coreutils `sync` on
- *  /dev/null makes exactly that call, `fdatasync` with `--data`, `fsync` without, and the call
- *  fails at once (`EINVAL`, status 1) where the library lets it through. `dd conv=fdatasync`
- *  cannot stand in: on /dev/null it falls back to `fsync`, so a library that held `fsync` alone
- *  would pass for one that holds the server's `fdatasync`. */
 const flushProgram = {
   fdatasync: "sync --data /dev/null",
   fsync: "sync /dev/null",
 } as const;
 
-/** How the server's flush probe ended: 124 when the `sync` was still waiting at `timeout`'s 1 s.
- *  The server runs it (`COPY ... TO PROGRAM`), so it carries the server's own environment, the
- *  `LD_PRELOAD` and `PG_STALL_FILE` the library reads, and sees the server's files; and the
- *  statement writes nothing the server commits, so it does not wait on a server whose commits
- *  wait for the disk. The query sends the program no row: the program never reads its input, and
- *  a row Postgres flushes into the pipe after the program has exited fails the close with
- *  `Broken pipe`, which a backend paused for a few milliseconds hits. */
 async function serverFlushProbe(call: keyof typeof flushProgram): Promise<string> {
   await sql(
     `COPY (SELECT 1 WHERE false) TO PROGRAM 'timeout 1 ${flushProgram[call]} 2>/dev/null; ` +
@@ -120,7 +86,6 @@ export async function stallServer(dir: string): Promise<string[]> {
   if (flush !== "fsync" && flush !== "fdatasync") {
     missing.push(`its WAL flush is wal_sync_method=${flush}, not fsync or fdatasync`);
   }
-  // A flush the library does not hold is probed as an fsync, which the reason above already fails.
   const call = flush === "fdatasync" ? "fdatasync" : "fsync";
   const before = await serverFlushProbe(call);
   if (before === "124") {
@@ -134,11 +99,6 @@ export async function stallServer(dir: string): Promise<string[]> {
         `than waiting out the probe's 1 s: it does not wait on ${stallEnvironment(dir).PG_STALL_FILE}`
     );
   }
-  // A maps line ends with the mapped file's path, after a space, so the path is matched between
-  // the two: another directory ending in this one's name does not match. A library rebuilt under a
-  // running server is listed with ` (deleted)` after its path, and one preloaded through a
-  // symlinked directory under its resolved path; either reads as not loaded, which fails the row
-  // rather than passing it.
   const loaded = await sql(
     `SELECT position(' ${preloaded.replaceAll("'", "''")}' || chr(10) in pg_read_file('/proc/self/maps')) > 0`
   );
@@ -150,7 +110,6 @@ export async function stallServer(dir: string): Promise<string[]> {
   return missing;
 }
 
-/** The disk answers again, and every call that waited goes through. */
 export function endStall(dir: string): void {
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
 }
