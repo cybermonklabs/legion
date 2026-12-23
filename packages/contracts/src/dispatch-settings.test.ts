@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { openAPISource } from "../scripts/openapi-files";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
-// Routes intentionally outside the settings command, and why.
 const OMITTED: Record<string, string> = {
   "GET /api/v1/projects/{key}/architecture-source":
     "Compatibility read of the first source; the plural route reads every source.",
@@ -63,7 +62,6 @@ const OMITTED_V2: Record<string, string> = {
     "Removes one person's sight of the project; access control, not a setting.",
 };
 
-// Project v2 combines these v1 writes; listing with the default-assignee option is its read twin.
 const V2_TWINS: Record<string, string> = {
   "GET /api/v1/settings/project-default-assignees": "GET /api/v2/projects",
   "PUT /api/v1/projects/{key}/default-repository": "PATCH /api/v2/projects/{key}",
@@ -85,7 +83,6 @@ type OpenApiPaths = Record<string, Record<string, unknown>>;
 test("setting declarations hold their validation constraints", () => {
   const issue = DISPATCH_SETTINGS["new-issue"] as Record<string, unknown>;
   expect(issue.requiredStringFields).toEqual(["label", "session"]);
-  // The delivery order is one board order across projects: no project setting ranks it.
   expect(Object.keys(DISPATCH_SETTINGS)).not.toContain("delivery-rank-order");
 });
 
@@ -97,8 +94,6 @@ function settingOperations(paths?: OpenApiPaths): string[] {
         paths: OpenApiPaths;
       }
     ).paths;
-  // Every project PUT/DELETE is a candidate, including a new nested family. GET-only project
-  // routes are selected for the known settings families; the catalogue also has non-setting reads.
   const projectResource = /^\/api\/v1\/projects\/\{key\}\//;
   const nestedSetting =
     /^\/api\/v1\/projects\/\{key\}\/(?:legion\/daemon|architecture-source|spec-source)/;
@@ -261,7 +256,6 @@ type SettingsOpenApi = {
   components: { schemas: Record<string, SchemaRef> };
 };
 
-/** The member names of a JSON schema reference, or of the first referenced `anyOf` member. */
 function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, label: string) {
   const ref = schema?.$ref ?? schema?.anyOf?.find((part) => part.$ref)?.$ref;
   expect(ref, `${label}: schema reference`).toBeDefined();
@@ -270,8 +264,6 @@ function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, labe
   return Object.keys(resolved?.properties ?? {});
 }
 
-// `dispatch config set` accepts an object setting's read answer, drops its server-owned members,
-// and sends only the members its write route declares beside the writer.
 test("object settings declare their write and read-only members in v1 and v2", () => {
   for (const [file, prefix] of [
     ["dispatch-openapi.json", "/api/v1"],
@@ -347,7 +339,6 @@ interface ScopedOperation {
   }[];
 }
 
-// The members of PATCH /api/v2/projects/{key} that write the declared settings it carries.
 const PATCH_SETTING_MEMBERS: Record<string, string> = {
   "PUT /api/v1/projects/{key}/default-assignee": "default_assignee",
   "PUT /api/v1/projects/{key}/default-repository": "default_repository",
@@ -364,7 +355,6 @@ function routeNeedsSettings(operation: ScopedOperation | undefined): boolean {
   return operation?.["x-oauth-scopes"]?.includes("settings") ?? false;
 }
 
-// A rule on the member's presence, with no value, holds every value the member can carry.
 function memberNeedsSettings(operation: ScopedOperation | undefined, member: string): boolean {
   return (
     operation?.["x-authorities"]?.some(
@@ -377,8 +367,6 @@ function memberNeedsSettings(operation: ScopedOperation | undefined, member: str
   );
 }
 
-// Every write of a declared setting, on both versions, and the place each must name the
-// `settings` scope: the route's own scopes, or the PATCH member's authority.
 function settingsWritesWithoutScope(v1: OpenApiPaths, v2: OpenApiPaths): string[] {
   const missing: string[] = [];
   for (const operation of declaredOperations(Object.values(DISPATCH_SETTINGS))) {
@@ -398,8 +386,6 @@ function settingsWritesWithoutScope(v1: OpenApiPaths, v2: OpenApiPaths): string[
   return missing;
 }
 
-// The daemon publishes the gated steps at every boot with a credential that holds no scope, so
-// neither route that takes them may need `settings`.
 function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): string[] {
   const needing: string[] = [];
   const put = "PUT /api/v1/projects/{key}/gated-steps";
@@ -428,8 +414,6 @@ test("every write of a declared setting needs the settings scope, in v1 and v2, 
   expect(settingsWritesWithoutScope(v1, v2)).toEqual([]);
   expect(gatedStepsWritesNeedingSettings(v1, v2)).toEqual([]);
 
-  // Controls: the checks see a route that lost the scope, a PATCH member that lost its authority,
-  // and a gated-steps write that gained the scope.
   const daemonPath = "/api/v2/projects/{key}/legion/daemon";
   const withoutDaemonScope = {
     ...v2,

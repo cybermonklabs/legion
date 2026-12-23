@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "bodybudget_test",
+    size = "small",  # keep
     srcs = [
         "budget_test.go",
         "refusal_test.go",

@@ -13,25 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepsSentence finds a task's sentence that lists its steps (stepsLine), which every task of a
-// run with plan rows carries: the task text tests read it off the task of an earlier phase of the
-// same run, so a retro's task is held to the line the code writes for that run, not to a copy of
-// its words.
 var stepsSentence = regexp.MustCompile(" " + regexp.QuoteMeta(stepsLabel) + `: [^.]*\.`)
 
-// architectTopic is the role topic of issue's architect, which an agent publishes a finding to:
-// the Envoy role topic prefix and the architect's claim token, as the daemon spells a role's
-// topic everywhere it publishes one.
 func architectTopic(t *testing.T, issue string) string {
 	t.Helper()
 	return notify.RoleTopicPrefix + treeRoleToken(t, issue, claim.RoleArchitect)
 }
 
-// taskTree runs the tree these tests read a retro task in: the root LEGION-208, its child
-// LEGION-209 in implementing, and the grandchild LEGION-210 under LEGION-209, with its pull request
-// numbered pr (none for 0), started and in implementing. LEGION-209's architect owns the grandchild,
-// and LEGION-208's is the tree's root architect, so the two topics a task could name differ. It
-// answers the steps sentence of the grandchild's implementer task.
 func taskTree(t *testing.T, r *retroRig, pr int) string {
 	t.Helper()
 	r.root(t, phase.Implementing)
@@ -113,8 +101,6 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 				r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
 				issueStandsIn(t, r.pool, "LEGION-210", phase.Implementing)
 			}
-			// The retro of this test is the retro phase of a run of today's line, whose tasks
-			// from the mark on name its steps on that line, the tester's first among them.
 			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
 			r.walkTo(t, "LEGION-210", phase.Testing)
 			steps := stepsSentence.FindString(lastStart(t, r.pool, "LEGION-210", claim.RoleTester))
@@ -171,9 +157,7 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 		name    string
 		base    string
 		stacked bool
-		// beside is a run on the line of the retro beside the merge, whose sign-off moves the issue
-		// into merging and opens the retro there; a run of today's line moves into retro instead.
-		beside bool
+		beside  bool
 	}{
 		{name: "retro phase after a stacked merge", base: "legion/LEGION-209", stacked: true},
 		{name: "beside a stacked merge", base: "legion/LEGION-209", stacked: true, beside: true},

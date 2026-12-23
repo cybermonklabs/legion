@@ -55,7 +55,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		}
 	}
 	read := func(key string) (*record.Issue, error) { return e.store.Issue(ctx, tx, key) }
-	// No fact runs at the boot, so no linger is closed by one (mergeCanLand).
 	booting := &factRuns{}
 	opened := 0
 	for _, issue := range issues {
@@ -63,14 +62,9 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		if err != nil {
 			return 0, err
 		}
-		// An issue held for its plan's unrecorded needs gets no run: a step of it with no
-		// run may be a start a fact made during the hold, which the core refused and the version
-		// that ends the hold makes (giveStarts, endSinksHold), and an open run there would read as
-		// that start made, so the version would start nothing and the start would be lost.
 		if _, held := record.SinksHold(issue, stored); held {
 			continue
 		}
-		// The issue's experiment variant is read once, at the first run of it opened here.
 		var drawn *record.StepExperiment
 		drawnRead := false
 		for _, s := range scopesOn(issue, stored) {
@@ -99,7 +93,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if err != nil {
 				return 0, err
 			}
-			// A merge with no agent has no run; the boot writes its record whole.
 			if agent == "" {
 				if err := e.recordUpgradedMerge(ctx, tx, issue, s.taskID, step); err != nil {
 					return 0, err
@@ -124,8 +117,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if err != nil {
 				return 0, err
 			}
-			// The pass read this place's row as missing or uncounted in this transaction, under the
-			// lock every fact applies under, so the store opens it: a refusal is a broken read.
 			if !first {
 				return 0, fmt.Errorf("open the uncounted run of %s at %+v: the store holds it counted, which this pass read as not", issue.Key, step.place)
 			}

@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// reviewedAt is Dispatch's time of the reviews these tests deliver.
 var reviewedAt = fixedNow.Add(-time.Hour)
 
-// seedGate records gate.
 func seedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -30,7 +28,6 @@ func seedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	})
 }
 
-// storedGate is the issue's design gate, which must be recorded.
 func storedGate(t *testing.T, pool *pgxpool.Pool, key string) *record.DesignGate {
 	t.Helper()
 	var gate *record.DesignGate
@@ -87,8 +84,6 @@ func TestAChangesRequestBeforeRegistrationKeepsTheSlotAndTellsTheArchitect(t *te
 			admission := newAdmission(t, 1, nil)
 			seedSlotted(t, pool, "LEGION-100", "A")
 			seedWaiting(t, pool, "LEGION-NEXT", "B")
-			// The architect runs a turn it took, so nothing but the review the read carries keeps the
-			// root from waiting on the person.
 			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 			if tc.prior != nil {
 				seedGate(t, pool, *tc.prior)
@@ -177,8 +172,6 @@ func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
 	since := record.EventMark{Seq: 10}
 	registration := intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
 		ChangesRequestedVersion: 4, ChangesReason: "name the rollback path", ChangesRequestedMark: changes.Mark, Since: since}
-	// awaiting is a registration whose read shows the request open again, with no review on the
-	// latest version: the rebuild keeps the told record.
 	awaiting := intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, Since: since}
 	second := changes
 	second.Reason, second.Mark = "and name who runs the restore", record.EventMark{Seq: 12, At: reviewedAt.Add(time.Minute)}
@@ -198,60 +191,38 @@ func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
 			reasons: []string{"name the rollback path"}},
 		{name: "the registration, then the live event", order: []intake.Fact{registration, seeded, changes},
 			reasons: []string{"name the rollback path"}},
-		// The live event reached no gate, so the seed's read is the only thing that can tell it.
 		{name: "only the seed carries it",
 			order:   []intake.Fact{intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, Since: since}, seeded},
 			reasons: []string{"name the rollback path"}},
-		// A registration whose read shows the request open again rebuilds the gate from Dispatch;
-		// it keeps the told record, so the seed's read of that review tells nothing.
 		{name: "the live event, then a registration whose read shows the request awaiting, then the seed",
 			order:   []intake.Fact{changes, awaiting, seeded},
 			reasons: []string{"name the rollback path"}},
-		// A registration of another document starts with no told record, so that document's own
-		// review, even with the same reason, is told.
 		{name: "another document registered after the first one's review was told",
 			order: []intake.Fact{changes,
 				intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-other", Version: 4, DispatchVersion: 4, Since: since},
 				intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-other", Kind: intake.DispatchArtifactChangesRequested,
 					Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 14, At: reviewedAt.Add(2 * time.Minute)}}},
 			reasons: []string{"name the rollback path", "name the rollback path"}},
-		// A registration whose read saw v4 commits after a live v5 changes request was told: it
-		// rolls nothing back, so the seed's read of the v5 review tells nothing again.
 		{name: "a registration of an older version after a newer review was told",
 			order:   []intake.Fact{v5, intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, Since: since}, v5},
 			reasons: []string{"name the rollback path"}},
-		// The caller registers v4 while Dispatch already shows v5, whose changes request the live
-		// event told first: the gate is registered at v5, keeping the told record.
 		{name: "a caller's older version with Dispatch at the newer one",
 			order:   []intake.Fact{v5, intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 5, Since: since}, v5},
 			reasons: []string{"name the rollback path"}},
 		{name: "a second review at the same version", order: []intake.Fact{changes, second},
 			reasons: []string{"name the rollback path", "and name who runs the restore"}},
-		// The live event carries the review's sequence; the seed reads it from a Dispatch that shows
-		// its time alone. The time is the event's own, so the seed's read is the same review.
 		{name: "the live event with its sequence, then the seed's read with its time alone", order: []intake.Fact{changes, timeOnly},
 			reasons: []string{"name the rollback path"}},
 		{name: "the seed's read with its time alone, then the live event with its sequence", order: []intake.Fact{timeOnly, changes},
 			reasons: []string{"name the rollback path"}},
-		// A person who repeats a review's version and wording later has written another review,
-		// with its own event, and it is told once; the seed's read of that later review is the same
-		// review again.
 		{name: "the same reason again at the same version, a later review", order: []intake.Fact{changes, repeated, repeated},
 			reasons: []string{"name the rollback path", "name the rollback path"}},
-		// Three orders where a request already told reaches the gate again after a newer review
-		// replaced or outdated the told record: each review is told once all the same.
-		// The seed reads the first request, a second request commits and its live event applies,
-		// then the seed's fact.
 		{name: "the seed's read of a request a second request followed", order: []intake.Fact{changes, second, seeded},
 			reasons: []string{"name the rollback path", "and name who runs the restore"}},
-		// The live request, a newer version, then the seed's fact for a read that showed the request.
 		{name: "the seed's read of a request a newer version followed", order: []intake.Fact{changes, newerVersion, seeded},
 			reasons: []string{"name the rollback path"}},
-		// A registration's read tells the request, a second request replaces the told record, then
-		// the first request's live event arrives late.
 		{name: "a registration, a second request, then the first request's late live event", order: []intake.Fact{registration, second, changes},
 			reasons: []string{"name the rollback path", "and name who runs the restore"}},
-		// A read tells the request, a newer version follows, and the request's live event arrives late.
 		{name: "a read, a newer version, then the request's late live event", order: []intake.Fact{seeded, newerVersion, changes},
 			reasons: []string{"name the rollback path"}},
 	} {
@@ -325,9 +296,6 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 			})
 			tick(t, pool, admission, "the-reviews-pass")
 
-			// A root whose gate stands open takes its slot for its own first phase, which the
-			// registration neither causes nor stops; one whose gate is closed stays admitted
-			// with its architect's design still to be approved.
 			if got := issue(t, pool, "LEGION-100"); got.Phase != tc.stops || got.Awaiting != nil {
 				t.Fatalf("root after a registration older than the review the gate holds = %#v, want it at %s with no wait", got, tc.stops)
 			}
@@ -385,20 +353,12 @@ func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 			if opened := gateNotices(t, pool, "LEGION-100", "design-approved"); len(opened) != 0 {
 				t.Fatalf("design-approved notices = %#v, want none for a superseded review", opened)
 			}
-			// PutGate records that a person's approval once stood on the gate's current version
-			// (DesignGate.EverOpened), which is how a root at admitted after its gate opened is
-			// told from one whose architect is still writing the spec.
 			want := tc.gate
 			want.EverOpened = classify.DesignGateOpen(tc.gate)
 			if gate := storedGate(t, pool, "LEGION-100"); classify.DesignGateOpen(*gate) != tc.open || !reflect.DeepEqual(*gate, want) {
 				t.Fatalf("gate after the superseded review = %#v, want it unchanged: %#v", gate, want)
 			}
 		})
-		// The same late review on a root waiting on its gate from a later hand-back answers nothing:
-		// the person gave it before that wait began. A gate standing open answers the wait by
-		// itself (the question-wait slice's answerOpenGates), as its approval, never as this review.
-		// The late review writes nothing, so it runs no admission pass (operation.promoteWritten);
-		// the pass that reads the gate is the next one, which the tick stands for.
 		t.Run(tc.name+", the root waiting on its gate", func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
@@ -407,8 +367,6 @@ func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 			applyFact(t, pool, admission, "superseded-review", tc.late)
 			tick(t, pool, admission, "the-next-pass")
 			if tc.open {
-				// The gate stands open, so it answers the wait and the root resumes in that
-				// pass: its architect's turns need no slot once the gate has opened.
 				assertResumed(t, pool)
 				return
 			}
@@ -533,12 +491,10 @@ func TestARegistrationKeepsAnOlderApprovalALateRequestItAnswered(t *testing.T) {
 	}
 }
 
-// changesOf is a changes request on the root's spec at version with reason, recorded at mark.
 func changesOf(version int, reason string, mark record.EventMark) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: version, Reason: reason, Mark: mark}
 }
 
-// approvalOf is an approval of the root's spec at version, recorded at mark.
 func approvalOf(version int, mark record.EventMark) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: version, Mark: mark, Actor: alice}
 }

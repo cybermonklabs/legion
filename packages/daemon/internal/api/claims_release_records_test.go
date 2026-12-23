@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// releaseRecordsRoute is the route as a pod calls it: a POST, because the claim secret it is
-// authenticated by must not ride in a URL that a proxy or an access log between the pod and the
-// daemon records.
 const releaseRecordsRoute = "/legion/v1/claims/release-records"
 
-// readRecords is the request a pod sends: the claim it holds, that claim's secret, and the start
-// of the window it reads.
 func readRecords(token claim.Token, secret, since string) ReleaseRecordsRequest {
 	return ReleaseRecordsRequest{ClaimToken: token, Secret: secret, Since: since}
 }
@@ -62,7 +57,6 @@ func TestClaimReleaseRecordsServeAPodTheProjectsWindow(t *testing.T) {
 			t.Fatalf("record the hold: %v", err)
 		}
 	}
-	// A release before the window the caller names is not in the answer.
 	if _, _, err := h.store.RecordPodRelease(h.ctx, store.PodRelease{
 		Project: testProject, Issue: "LEGION-207", At: released.Add(-2 * time.Hour),
 	}); err != nil {
@@ -101,12 +95,10 @@ func TestClaimReleaseRecordsServeAPodTheProjectsWindow(t *testing.T) {
 	if resume.At != woke.Format(time.RFC3339) || resume.PodReadyAt != woke.Add(time.Minute).Format(time.RFC3339) {
 		t.Errorf("resume times = %q, %q", resume.At, resume.PodReadyAt)
 	}
-	// Nothing observed the first turn, so it is left out rather than served as a zero instant.
 	if resume.FirstTurnAt != "" || resume.Stuck {
 		t.Errorf("resume = %+v, want no first turn and no stuck mark", resume)
 	}
 
-	// The rule read the same reason twice: that is one record of two passes, not two records.
 	if len(body.Holds) != 1 {
 		t.Fatalf("holds = %+v, want the one streak the two passes collapse into", body.Holds)
 	}

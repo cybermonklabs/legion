@@ -62,8 +62,6 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// holdsGit is a git that holds the read whose argv holds read, and runs the real git for
-	// every other.
 	holdsGit := func(read string) func(pidFile, seconds string) string {
 		return func(pidFile, seconds string) string {
 			return "#!/bin/sh\ncase \" $* \" in\n*' " + read + " '*)\n" + ghroutetest.HoldsStandIn(pidFile, seconds) + ";;\nesac\nexec " + shellprefix.Literal(realGit) + " \"$@\"\n"
@@ -71,22 +69,13 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 	}
 	answersHelp := func(string, string) string { return ghStandInPrefix(help) + "exit 0\n" }
 	for _, held := range []struct {
-		name string
-		// seconds is the holding stand-in's sleep, one per row (ghroutetest.HoldsStandIn).
-		seconds string
-		// gh and check are the stand-in gh and the stand-in shared check, given the file the
-		// holding one records its pid in and its sleep; git, where it is set, is the stand-in git
-		// first on PATH, given the same.
+		name           string
+		seconds        string
 		gh, check, git func(pidFile, seconds string) string
-		// fromRemotes is whether the call names no repository, so that `legion gh` reads it from
-		// the remotes.
-		fromRemotes bool
-		// keepsNothing is whether the one help the call reads is the one held, so that no copy may
-		// be kept.
-		keepsNothing bool
+		fromRemotes    bool
+		keepsNothing   bool
 	}{
 		{
-			// The configuration read comes before any help read.
 			name: "the configuration read", seconds: "86394", check: passes, gh: answersHelp, keepsNothing: true,
 			git: holdsGit("config --show-origin"),
 		},
@@ -106,9 +95,6 @@ func TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh(t *testing.T) {
 			gh: answersHelp,
 		},
 		{
-			// The stand-in gh answers the outer `legion gh`'s help reads, and holds the guard's
-			// read, which reads no help of its own. It tells that read by its argv
-			// (ghVisibilityReadArgv): gh is handed no Legion variable naming it (ghChildEnviron).
 			name: "the guard's visibility read", seconds: "86395", check: passes,
 			gh: func(pidFile, seconds string) string {
 				return ghStandInHelp(help) +
