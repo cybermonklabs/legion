@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -38,6 +39,74 @@ type decision struct {
 	number                   int
 	head, verdict, mergeable string
 	holders                  []HeadRef
+	peerReadUntil            time.Time
+}
+
+// boundPeerReads keeps the first deadline for a continuous peer-only gap at this
+// head, even when other inputs change. Neither an expired deadline nor keeping a
+// publication changes the current verdict or supplies a merge admission.
+func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Evaluation, now time.Time) (time.Time, error) {
+	if !slices.ContainsFunc(e.Heads, func(h HeadVerdict) bool {
+		return slices.ContainsFunc(h.PullRequests, func(v PullRequestVerdict) bool { return v.peerReadOnly })
+	}) {
+		return time.Time{}, nil
+	}
+	rows, err := lease.Query(ctx, `select number, head, peer_read_until from merge_window_decisions
+		where repo = $1 and verdict = 'unread' and peer_read_until is not null`, s.Repo)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer rows.Close()
+	previous := map[HeadRef]time.Time{}
+	for rows.Next() {
+		var ref HeadRef
+		var until time.Time
+		if err := rows.Scan(&ref.Number, &ref.Head, &until); err != nil {
+			return time.Time{}, err
+		}
+		previous[ref] = until
+	}
+	if err := rows.Err(); err != nil {
+		return time.Time{}, err
+	}
+	var wake time.Time
+	for i := range e.Heads {
+		h := &e.Heads[i]
+		for j := range h.PullRequests {
+			v := &h.PullRequests[j]
+			if !v.peerReadOnly {
+				continue
+			}
+			v.PeerReadUntil = previous[HeadRef{Number: v.Number, Head: h.Head}]
+			if v.PeerReadUntil.IsZero() {
+				v.PeerReadUntil = now.Add(GitHubReadBound)
+			}
+			if now.Before(v.PeerReadUntil) {
+				wake = sooner(wake, v.PeerReadUntil)
+			}
+		}
+	}
+	return wake, nil
+}
+
+func keepPeerReadPublications(s Snapshot, e Evaluation, now time.Time) {
+	// A passing GitHub check may itself be the repository's merge gate.
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
+		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
+		return
+	}
+	for i := range e.Heads {
+		h := &e.Heads[i]
+		keep, pending := true, false
+		for _, v := range h.PullRequests {
+			if now.Before(v.PeerReadUntil) {
+				pending = true
+			} else {
+				keep = keep && (v.Kind == Free || v.Kind == Queued)
+			}
+		}
+		h.keepForPeerRead = keep && pending
+	}
 }
 
 // decisionsOf is the decision of each pull request e judged of s, in number order. A hold or an
@@ -56,7 +125,8 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			if !ok || v.Kind == MergeGroup {
 				continue
 			}
-			d := decision{number: v.Number, head: p.Head, verdict: journalFree, mergeable: p.Mergeable, holders: []HeadRef{}}
+			d := decision{number: v.Number, head: p.Head, verdict: journalFree, mergeable: p.Mergeable,
+				holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
 			switch v.Kind {
 			case Held:
 				d.verdict = journalHeld
@@ -104,12 +174,16 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time) error {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))
+	peerReadUntil := make([]*time.Time, len(decisions))
 	for i, d := range decisions {
 		encoded, err := json.Marshal(d.holders)
 		if err != nil {
 			return err
 		}
 		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.head, d.verdict, string(encoded), d.mergeable
+		if !d.peerReadUntil.IsZero() {
+			peerReadUntil[i] = &d.peerReadUntil
+		}
 	}
 	tx, err := lease.Begin(ctx)
 	if err != nil {
@@ -117,28 +191,30 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if len(ids) > 0 {
-		if _, err := tx.Exec(ctx, `with d as (select * from unnest($2::int[], $3::text[], $4::text[], $5::text[]) as d (number, verdict, holders, mergeable))
+		if _, err := tx.Exec(ctx, `with d as (select * from unnest($2::int[], $3::text[], $4::text[], $5::text[], $8::timestamptz[])
+				as d (number, verdict, holders, mergeable, peer_read_until))
 			update merge_window_events e set decided_at = $6, verdict = coalesce(d.verdict, ''),
 				changed = coalesce(nullif(d.verdict, ''), 'free') <> coalesce(p.verdict, 'free'),
-				holders = coalesce(d.holders::jsonb, '[]'::jsonb), mergeable = coalesce(d.mergeable, '')
+				holders = coalesce(d.holders::jsonb, '[]'::jsonb), mergeable = coalesce(d.mergeable, ''), peer_read_until = d.peer_read_until
 			from merge_window_events x
 			left join d on d.number = x.number
 			left join merge_window_decisions p on p.repo = x.repo and p.number = x.number
 			where e.id = x.id and x.repo = $1 and x.id = any($7::bigint[]) and x.decided_at is null`,
-			repo, numbers, verdicts, holders, mergeables, now, ids); err != nil {
+			repo, numbers, verdicts, holders, mergeables, now, ids, peerReadUntil); err != nil {
 			return err
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable)
-		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable
-		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[]) as d (number, head, verdict, holders, mergeable)
-		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders, mergeable = excluded.mergeable
-		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable)
-			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable)`,
-		repo, numbers, heads, verdicts, holders, mergeables); err != nil {
+	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable, peer_read_until)
+		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable, d.peer_read_until
+		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[]) as d (number, head, verdict, holders, mergeable, peer_read_until)
+		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders,
+			mergeable = excluded.mergeable, peer_read_until = excluded.peer_read_until
+		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable, merge_window_decisions.peer_read_until)
+			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable, excluded.peer_read_until)`,
+		repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at) values ($1, $2, $3)
@@ -153,7 +229,7 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 // those verdicts stand, and no row's verdict changed.
 func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo string, ids []int64, now time.Time) error {
 	_, err := lease.Exec(ctx, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
-			holders = coalesce(d.holders, '[]'::jsonb), mergeable = coalesce(d.mergeable, '')
+			holders = coalesce(d.holders, '[]'::jsonb), mergeable = coalesce(d.mergeable, ''), peer_read_until = d.peer_read_until
 		from merge_window_events x
 		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number
 		where e.id = x.id and x.repo = $1 and x.id = any($2::bigint[]) and x.decided_at is null`, repo, ids, now)

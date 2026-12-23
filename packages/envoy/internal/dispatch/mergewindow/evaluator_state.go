@@ -116,7 +116,11 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		if err == nil {
 			changed, err = storeStackLending(ctx, tx, broker, repo, lending, e.clock().Now().UTC(), told)
 			if err == nil {
-				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
+				var retry *time.Time
+				if !due.IsZero() {
+					retry = &due
+				}
+				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=$3, failures=0 where repo=$1`, repo, fingerprint, retry)
 			}
 			if err == nil {
 				err = tx.Commit(ctx)
@@ -133,7 +137,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 			}
 			e.lendingTold[repo] = true
 			e.mu.Unlock()
-			return time.Time{}
+			return due
 		}
 		e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
 	}

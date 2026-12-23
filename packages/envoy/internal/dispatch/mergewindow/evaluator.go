@@ -576,6 +576,7 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 // and post so far held (all). Its member holds the request-counting context, its
 // token, its log and its place in Repos.
 type publication struct {
+	peerWake time.Time
 	*member
 	journal          publicationJournal
 	appID            int64
@@ -673,7 +674,11 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
 		m.class = classDue
 	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
-		m.class = classCurrent
+		if !state.retryAt.IsZero() && !m.now.Before(state.retryAt) {
+			m.class = classDue
+		} else {
+			m.class, m.wake = classCurrent, sooner(m.wake, state.retryAt)
+		}
 	case state.pending == m.fingerprint && m.now.Before(state.retryAt):
 		m.class, m.wake = classHeld, sooner(m.wake, state.retryAt)
 	case mintHeld:
@@ -755,8 +760,23 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
+	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, now)
+	if peerErr != nil {
+		log.Error("dispatch: merge window: read peer read deadlines", "error", peerErr)
+	}
+	decisions := decisionsOf(s, evaluation)
+	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, e.clock().Now()); err != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
+		if !peerWake.IsZero() {
+			peerWake, peerErr = time.Time{}, err
+			for i := range evaluation.Heads {
+				for j := range evaluation.Heads[i].PullRequests {
+					evaluation.Heads[i].PullRequests[j].PeerReadUntil = time.Time{}
+				}
+			}
+		}
+	} else if !peerWake.IsZero() {
+		keepPeerReadPublications(s, evaluation, now)
 	}
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
@@ -780,7 +800,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead, lending: w.stackLending(), journal: windowJournal}
+	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil, lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -806,7 +826,16 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, p.due, p.state.failures, p.lending)
+	due := p.due
+	if p.all {
+		due = p.peerWake
+	} else if !p.peerWake.IsZero() {
+		if due.IsZero() {
+			due = p.now.Add(passRetryAfter(p.state.failures))
+		}
+		due = sooner(due, p.peerWake)
+	}
+	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.lending)
 }
 
 // logMintFailure logs on log why repo's check token could not be minted: a missing Checks write
@@ -1158,6 +1187,10 @@ func falseFirst(a, b bool) int {
 func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (creates, patches []change, kept, withheld int) {
 	for _, v := range verdicts {
 		row, ok := posted[v.Head]
+		if ok && v.keepForPeerRead {
+			kept++
+			continue
+		}
 		numbers := stays[v.Head]
 		if v.Kept || len(numbers) > 0 {
 			if !ok {
@@ -1220,7 +1253,7 @@ func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow
 			log = log.With("queue_position", p.groupPosition(v.Head))
 		}
 		log.Info("dispatch: merge window: computed the check-run plan", "head", v.Head,
-			"conclusion", v.Conclusion, "title", v.Title, "group", group, "plan", plan, "kept", v.Kept,
+			"conclusion", v.Conclusion, "title", v.Title, "group", group, "plan", plan, "kept", v.Kept || recorded && v.keepForPeerRead,
 			"posted_verdicts_read", rows != nil, "recorded_check_run_id", row.id,
 			"recorded_conclusion", row.conclusion, "recorded_title", row.title, "recorded_confirmed", row.confirmed)
 	}

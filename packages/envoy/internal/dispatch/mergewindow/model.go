@@ -87,6 +87,7 @@ const (
 type DeliveryRank struct {
 	Known             bool
 	Unread            string
+	LinkUnread        bool
 	HasIssue          bool
 	IssueKey, Project string
 	Ranked            deliveryrank.Ranked

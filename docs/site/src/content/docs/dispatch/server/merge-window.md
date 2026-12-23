@@ -145,6 +145,10 @@ Its own readiness, and so its own verdict and line, still names the fact not rea
 A pull request whose checks were read only at an older head, whose queue place was not read, or whose checks are the fact not read may still turn ready, so it still makes a lower-ranked conflicting pull request Not judged.
 Its current head is the head its head row holds (`pull_request_heads`): where a read answered a newer head that the head row does not hold yet, its state stays unread and this rule reads the checks of the head row's head until the head row's repair (`headRow`) moves it, so a lower-ranked pull request stays free in that gap on a check that failed at the older head.
 
+If the only missing facts are the current state, checks, issue link or mergeability of another pull request, the window keeps the published check for up to 15 minutes unless the repository requires that check to merge.
+It records the current verdict as Not judged throughout the gap, so a kept check cannot admit any pull request to a group.
+The bound starts at the first such judgement at the affected head, and another unread judgement does not renew it.
+
 An approval or a request for changes recorded by an event stays unconfirmed until Dispatch records a writers-only read of the pull request's reviews.
 During that interval, the window keeps the pull request in its snapshot with its reviews unread.
 This prevents a new success for its shared head or a lower-ranked conflicting pull request, unless a required check at its head keeps it from ready (above).

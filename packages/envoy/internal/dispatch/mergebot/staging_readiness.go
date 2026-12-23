@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -15,7 +16,7 @@ import (
 // In stage mode GitHub's queue still takes and lands members independently;
 // those movements do not discard this staging's historical verdict.
 func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
-	_, ready, judged = b.notReadyAtConclusion(ctx, s, 0)
+	_, ready, judged, _ = b.notReadyAtConclusion(ctx, s, 0)
 	return ready, judged
 }
 
@@ -23,19 +24,20 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 // the latest judgement could be read at all, with the departure of each member that is not ready
 // and the fact that holds it as its Test (R8). A failed read of the staging's window input is not
 // ready and names no member.
-func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged bool) {
+func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, peerWait bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
 	if err != nil {
-		return nil, false, true
+		return nil, false, true, false
 	}
 	if input != seen.evaluation.InputFingerprint {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
+	wait, now := false, time.Now()
 	for _, member := range s.Members {
 		leaves := func(issue, fact string) {
 			left := stagingLeft(s, member, LeftNotReady, run, fact)
@@ -64,11 +66,18 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			continue
 		}
 		admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
+		peerRead := (!found || admission.Kind == mergewindow.NotJudged) && peerReadPending(seen.evaluation, member, now)
+		if peerRead {
+			// Read the member's own facts while admission is unresolved.
+			admission = mergewindow.Admission{Kind: mergewindow.Free}
+			found = true
+		}
 		if !found {
 			leaves(pr.Rank.IssueKey, "no merge window admission at this head")
 			continue
 		}
-		if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		apps := seen.snapshot.Rules.CheckApps
+		if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, apps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 			continue
 		}
@@ -78,11 +87,13 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(pr.Rank.IssueKey, "issue facts unreadable")
 			continue
 		}
-		if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, apps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
+		} else if peerRead {
+			wait = true
 		}
 	}
-	return notReady, len(notReady) == 0, true
+	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
 }
 
 func readinessFact(r Readiness) string {
@@ -113,6 +124,17 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 		}
 	}
 	return mergewindow.Admission{}, false
+}
+
+func peerReadPending(e mergewindow.Evaluation, member Member, now time.Time) bool {
+	for _, h := range e.Heads {
+		if h.Head == member.Head {
+			return slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
+				return v.Number == member.Number && v.Kind == mergewindow.NotJudged && now.Before(v.PeerReadUntil)
+			})
+		}
+	}
+	return false
 }
 
 // readIssue reads readiness for a pull request at head against the judged head of its base.
