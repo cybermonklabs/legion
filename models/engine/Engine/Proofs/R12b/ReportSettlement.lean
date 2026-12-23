@@ -35,10 +35,10 @@ theorem configuredReportShutdownEnds (merge : OpaqueMerge.State) (faulty : Bool)
   (appendPrefixEnd (configuredReportPrefix merge faulty) (RetryTrace.suffix (shutdown merge faulty)) _ _).1.trans
     (RetryTrace.suffixEnds (shutdown merge faulty))
 
-private def final (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+private noncomputable def final (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
   RootShutdown.released (recordedReport merge faulty)
 
-private def finalMail (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.SenderState :=
+private noncomputable def finalMail (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.SenderState :=
   (configuredReportShutdown merge faulty).sender 39
 
 private theorem onlyAt {α : Type} {id stored : Nat} {expected actual : α}
