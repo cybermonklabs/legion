@@ -93,6 +93,7 @@ go_test(
         "session_restore_activation_live_test.go",
         "session_restore_live_test.go",
         "session_rig_test.go",
+        "session_role_hold_read_live_test.go",
         "session_role_pages_live_test.go",
         "session_roles_live_test.go",
         "session_send_live_test.go",

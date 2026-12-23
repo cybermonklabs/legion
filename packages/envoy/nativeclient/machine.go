@@ -573,7 +573,7 @@ func NewMachine(cfg Config) (*Machine, error) {
 		}
 		for _, r := range c.roles {
 			for _, mb := range r.mailboxes {
-				if other := m.roleMailboxHolder(mb.subject); other != nil {
+				if other := m.roleMailboxHolder(c, mb.subject); other != nil {
 					return nil, fmt.Errorf("nativeclient: role mailbox %s is held by contexts %s and %s", mb.subject, other.id, c.id)
 				}
 			}

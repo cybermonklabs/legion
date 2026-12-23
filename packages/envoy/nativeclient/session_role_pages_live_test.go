@@ -172,18 +172,24 @@ func (r *roleLive) overflows() []string {
 // requests, and 25 during the third, more than the reserve holds beside the two that wait. The
 // library asks from 10, then from each page's last_seq, 110 and 230, and then from 300, its
 // released head once the live frames that waited were released after the third page; that fourth
-// page brings the 7 live frames the reserve discarded, and the read ends. Each request carries both
-// bounds; the host gets every copy once in stored order with the retention gap before 131.
-// Catches: a library that ignores the page bound, releases a page before its answer, lets a live
-// frame displace a page's frame or restarts the read when one is discarded, or ends the read at the
-// tail it started from.
+// page brings the 7 live frames the reserve discarded. The session's start is a hold, whose read
+// asks once more, from 307, and ends on that answer, which brings no frame. Each
+// request carries both bounds; the host gets nothing of a page before its answer, and every copy
+// once in stored order with the retention gap before 131. Catches: a library that ignores the page
+// bound, gives the host a copy of a page before the answer, lets a live frame displace a page's
+// frame or restarts the read when one is discarded, or ends the read at the tail it started from.
 func TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscardedLiveFrame(t *testing.T) {
 	t.Parallel()
 	b := nativeclient.RoleBuffer{Frames: 120, Bytes: 4 << 20, PageFrames: 100, PageBytes: 2 << 20, ReserveFrames: 20, ReserveBytes: 2 << 20}
-	since := time.Now()
 	r := startRoleSession(t, liveHeldRole(1, 7, 10), roleBufferOf(b), func(svc *roleService) {
 		svc.items = append(copyChain(11, 110, 10), copyChain(131, 280, 130)...)
 		svc.gaps = []native.FrameGap{rangeGap(110, 130)}
+		svc.holdReads = true
+	})
+	// shown is how many copies and gaps the host had been shown when the stand-in took the page it
+	// serves: the session asks for a page only once the host has answered all it was given.
+	shown := 0
+	r.svc.set(func(svc *roleService) {
 		svc.during = func(n int, _ native.RoleCatchupRequest) {
 			var live []stored
 			switch n {
@@ -196,30 +202,42 @@ func TestGoVRolePagesCase1ABacklogOfThreePagesIsReadPageByPagePastEveryDiscarded
 			}
 			svc.store(live...)
 			svc.pushNow(live...)
+			// The session takes the stand-in's frames in the order it sent them, so once this frame of
+			// an older pair is counted, it has taken each frame of the page.
+			svc.send(svc.roleFrameAt(roleCopy(1000, 999), svc.stream, 1, 6))
+			r.countOf(nativeclient.CountWrongPair, n)
+			if got := r.lines(false); len(got) != shown {
+				t.Fatalf("the host was shown %q of page %d before its answer", got[shown:], n)
+			}
 		}
 	})
-	if v := r.settle("the backlog's ordered read to end", 4, since); v.Reading {
-		t.Fatalf("role view %+v after %d role reads %v: the read waits to ask again from where a page started", v, len(r.svc.reads.all()), positionsOf(r.svc.requests()))
+	for n := 1; n <= 5; n++ {
+		read := r.svc.read(n)
+		shown = len(r.lines(false))
+		r.svc.serve(read)
+	}
+	if v := r.awaitRole("the backlog's ordered read to end", func(v nativeclient.RoleView) bool { return !v.Reading }); v.Passed != 307 {
+		t.Fatalf("role view %+v when the read ended, want the stored order passed through 307", v)
 	}
 	reqs := r.svc.requests()
 	wantBounds(t, reqs, 100, 2<<20, b.Bytes, b.ReserveBytes)
-	if got := positionsOf(reqs); !slices.Equal(got, []uint64{10, 110, 230, 300}) {
-		t.Fatalf("the role reads asked from %v, want 10, then each page's last_seq 110 and 230, then the released head 300, each position once", got)
+	if got := positionsOf(reqs); !slices.Equal(got, []uint64{10, 110, 230, 300, 307}) {
+		t.Fatalf("the role reads asked from %v, want 10, then each page's last_seq 110 and 230, then the released heads 300 and 307, each position once", got)
 	}
-	pages := r.svc.servedPages(4)
+	pages := r.svc.servedPages(5)
 	var last []uint64
 	for _, p := range pages {
 		last = append(last, p.lastSeq)
 	}
-	if !slices.Equal(last, []uint64{110, 230, 282, 307}) {
-		t.Fatalf("the pages' last_seq were %v, want 110, 230, 282 and 307", last)
+	if !slices.Equal(last, []uint64{110, 230, 282, 307, 307}) {
+		t.Fatalf("the pages' last_seq were %v, want 110, 230, 282, 307 and 307", last)
 	}
 	r.wantShown(slices.Concat(copyLines(11, 110), []string{"gap retention (110,130]"}, copyLines(131, 307))...)
 	if got := r.overflows(); !slices.Equal(got, []string{"reserve", "reserve", "reserve", "reserve", "reserve", "reserve", "reserve"}) {
 		t.Fatalf("the session discarded %q, want the 7 live frames past the reserve during the third page", got)
 	}
-	if !slices.Equal(pages[3].seqs, seqRange(301, 307)) {
-		t.Fatalf("the fourth page brought %v, want the discarded live frames 301 to 307", pages[3].seqs)
+	if !slices.Equal(pages[3].seqs, seqRange(301, 307)) || len(pages[4].seqs) != 0 {
+		t.Fatalf("the fourth page brought %v and the fifth %v, want the discarded live frames 301 to 307, then no frame", pages[3].seqs, pages[4].seqs)
 	}
 }
 

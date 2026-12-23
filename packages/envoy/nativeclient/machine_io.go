@@ -134,11 +134,13 @@ type RoleCatchupAnswer struct {
 	Answer  native.RoleCatchupAnswer
 }
 
-// RoleHeld is a role lease the context holds, as a granted claim's answer names it. At the pair
-// the context holds it raises the committed positions and expiry floors; at another pair it starts
-// a new epoch, which inherits no receipt of the old one and reads each role mailbox again from the
-// handled position it names. A project it does not name is a role mailbox the context no longer
-// holds.
+// RoleHeld is a role lease the context holds, as a granted claim's answer names it. Of a mailbox
+// the context holds at that pair it raises the committed position and expiry floor and sends no
+// read. Another pair starts a new epoch, which inherits no receipt of the old one, and each of its
+// mailboxes, like a mailbox the context did not hold, is read from the handled position the claim
+// names, page by page until a page brings no frame. A project it does not name is a role mailbox
+// the context no longer holds. A mailbox that a scope change's old context still holds is taken at
+// once and read once that context hands it over.
 type RoleHeld struct {
 	Now     time.Time
 	Context string
@@ -629,7 +631,7 @@ const (
 	// evidence brought; the next page, from the same position, goes after Periods.Retry.
 	CountPredecessorMissing = "predecessor_missing"
 	// CountInvalidRole: a RoleHeld that names no role mailbox, or a role mailbox another context
-	// holds; Detail says which.
+	// holds that no scope change stops; Detail says which.
 	CountInvalidRole = "invalid_role"
 	// CountChangeIDFailed: NewChangeID drew no change id for a context change, a registration, a
 	// follow, an unfollow or a retirement; the change draws again after Periods.Retry. Detail is the

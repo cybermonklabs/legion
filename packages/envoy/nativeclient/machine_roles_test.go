@@ -358,17 +358,22 @@ func TestRoleRetentionCase6GapEvidenceAtOrBelowAMovedPositionIsReported(t *testi
 // libs-v-role-retention-go, the ordered role read gives the host nothing until it is done: at
 // position 20, the read the connect starts returns copy 30, whose predecessor 20 is passed, and
 // its answer names an expired gap for 20, the message just below that copy. The host is shown the
-// gap for 20 before copy 30, and nothing names 20 as handled. The bug it catches is a client that
-// gives a read's copy to the host as its frame arrives, once its predecessor is passed, so the
-// answer's gap evidence below it reaches the host after it.
+// gap for 20 before copy 30, and nothing names 20 as handled; the start's hold then reads once more,
+// from 30, and that page brings no frame. The bug it catches is a client that gives a read's copy
+// to the host as its frame arrives, once its predecessor is passed, so the answer's gap evidence
+// below it reaches the host after it.
 func TestARoleReadGivesTheHostNoCopyBeforeItsAnswerPlacesTheGapBelowIt(t *testing.T) {
 	t.Parallel()
 	r := newRoleRig(t, 20)
 	r.items = []stored{roleCopy(30, 20)}
 	r.readGaps = []native.FrameGap{scalarGap(native.GapKindExpired, 20)}
 	effects := r.connect()
-	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Request.Position != 20 {
-		t.Fatalf("role read %+v, want the mailbox from 20", read.Request)
+	var positions []uint64
+	for _, read := range all[nativeclient.SendRoleCatchup](effects) {
+		positions = append(positions, read.Request.Position)
+	}
+	if !slices.Equal(positions, []uint64{20, 30}) {
+		t.Fatalf("role reads from %v, want the mailbox from 20, then from the released head 30", positions)
 	}
 	r.wantShown("gap expired 20", "copy 30")
 	r.wantReceipt(effects, 30)
@@ -605,5 +610,148 @@ func TestNewMachineRefusesAHeldRoleItCannotRead(t *testing.T) {
 	}
 	if _, err := nativeclient.NewMachine(config([]nativeclient.HeldRole{heldRole(1, 7, map[string]listenerwire.RoleClaimProject{})})); err != nil {
 		t.Fatalf("NewMachine refused a granted claim that names no project: %v", err)
+	}
+}
+
+// A hold at the pair the context holds: a claim at (1, 7) that names project OPS
+// beside INFRA reads the new OPS mailbox from its handled position 5, and sends INFRA, which the
+// context holds at that pair, no read. The bug it catches is a machine that sends a hold at a held
+// pair no read at all, so a message stored in the new project's mailbox before the hold, with no
+// later frame, never reaches the host.
+func TestAHoldAtTheHeldPairReadsOnlyTheMailboxTheContextDidNotHold(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	r.holdReads = true
+	effects := r.claimProjects(1, 7, map[string]listenerwire.RoleClaimProject{
+		roleProject: {HandledPosition: 10, ExpiryFloor: 10},
+		"OPS":       {HandledPosition: 5, ExpiryFloor: 5},
+	})
+	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Request.Project != "OPS" || read.Request.Position != 5 {
+		t.Fatalf("role read %+v, want project OPS's mailbox from its handled position 5", read.Request)
+	}
+	if v := r.roleView(); v.Reading || v.Committed != 10 {
+		t.Fatalf("INFRA's role view %+v, want no read at the pair it holds", v)
+	}
+	if v, ok := r.m.RoleView(r.ctx, "OPS", roleName); !ok || !v.Reading || v.Committed != 5 {
+		t.Fatalf("OPS's role view %+v (held %t), want its read from 5 under way", v, ok)
+	}
+}
+
+// A scope change's new context's hold: old context O holds the role at (1, 7) and owes
+// receipt 15 when new context N, whose registration is not yet in force, takes a hold of the same
+// mailbox. The hold is taken at once, and a later hold in O of the mailbox N holds is refused.
+// Outside the session's end, N sends no role read and O does not retire, even once N's
+// registration is in force, until O's receipt succeeds; that success hands the mailbox over, and N
+// then reads it from 10 as O retires. At the session's end O and N retire at once while the receipt
+// is pending. The bugs it catches are a machine that refuses N's hold, lets N read the mailbox
+// before O hands it over, retires O first, so the receipt O owes is lost, or makes the session's
+// end wait for the handover.
+func TestAScopeChangesNewContextWorksAHeldMailboxOnlyOnceTheOldOneHandsItOver(t *testing.T) {
+	t.Parallel()
+	// heldByBoth has N hold the mailbox while O owes receipt 15, and returns the rig, N, O's
+	// receipt and N's registration.
+	heldByBoth := func(t *testing.T) (*roleRig, string, nativeclient.SendReceipt, nativeclient.SendRegistration) {
+		t.Helper()
+		r := newRoleRig(t, 10)
+		r.items = []stored{roleCopy(15, 10)}
+		n := r.sibling
+		c15 := r.wantReceipt(r.connect(), 15)
+		r.holdReads = true
+		r.step(nativeclient.ChangeScope{Now: r.now, From: r.ctx, To: nativeclient.ContextConfig{
+			ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic},
+		}})
+		effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
+		reg := one[nativeclient.SendRegistration](t, effects)
+		r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
+			RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
+			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
+		}})
+		effects = r.run(r.step(nativeclient.RoleHeld{Now: r.now, Context: n, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{
+			roleProject: {HandledPosition: 10, ExpiryFloor: 10},
+		})}))
+		none[nativeclient.SendRoleCatchup](t, effects)
+		if v, ok := r.m.RoleView(n, roleProject, roleName); !ok || !v.Reading || v.Committed != 10 {
+			t.Fatalf("N's role view %+v (held %t), want the hold taken with its read owed from 10", v, ok)
+		}
+		return r, n, c15, reg
+	}
+	t.Run("outside the session's end", func(t *testing.T) {
+		t.Parallel()
+		r, n, c15, reg := heldByBoth(t)
+		if effects := r.step(nativeclient.RoleHeld{Now: r.now, Context: r.ctx, Role: heldRole(1, 8, map[string]listenerwire.RoleClaimProject{
+			roleProject: {HandledPosition: 10, ExpiryFloor: 10},
+		})}); !hasCount(effects, nativeclient.CountInvalidRole) {
+			t.Fatalf("a hold in O of the mailbox N holds went as %s, want it refused", show(effects))
+		}
+		if v := r.roleView(); v.HolderEpoch != 7 || v.Pending != 15 {
+			t.Fatalf("O's role view %+v after the refused hold, want (1, 7) with receipt 15 pending", v)
+		}
+		effects := r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, RequestID: reg.Request.RequestID,
+			Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg.Request, 8, 3, r.now), MailboxStreamID: streamA},
+		})
+		none[nativeclient.SendRetirement](t, effects)
+		none[nativeclient.SendRoleCatchup](t, effects)
+		effects = r.answer(c15, success(15, 15))
+		if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != n || read.Request.Position != 10 {
+			t.Fatalf("role read %+v once O's receipt succeeded, want N's from the handled position 10", read)
+		}
+		if retire := one[nativeclient.SendRetirement](t, effects); retire.Context != r.ctx {
+			t.Fatalf("retirement %+v once O handed the mailbox over, want O's", retire)
+		}
+	})
+	t.Run("the session's end", func(t *testing.T) {
+		t.Parallel()
+		r, n, _, _ := heldByBoth(t)
+		var retired []string
+		for _, s := range all[nativeclient.SendRetirement](r.step(nativeclient.EndSession{Now: r.now})) {
+			retired = append(retired, s.Context)
+		}
+		if want := []string{r.ctx, n}; !slices.Equal(slices.Sorted(slices.Values(retired)), slices.Sorted(slices.Values(want))) {
+			t.Fatalf("the session's end retired %v, want O and N at once while O's receipt 15 is pending", retired)
+		}
+	})
+}
+
+// A hold after the old context's retirement went: O holds the role at (1, 7) and owes
+// receipt 15 when N's registration comes into force; N holds no role mailbox yet, so O's retirement
+// goes. N then takes a hold of the mailbox, which waits, since O still owes its receipt. The
+// retirement's final answer drops O, and in that same step N sends its read of the mailbox from
+// 10, with no other input. The bug it catches is a machine whose new context waits for an input of
+// its own before it reads a mailbox that a dropped context held, which no later frame need bring.
+func TestANewContextsHoldTakenAfterTheOldContextsRetirementWentReadsOnTheDrop(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.items = []stored{roleCopy(15, 10)}
+	o, n := r.ctx, r.sibling
+	r.wantReceipt(r.connect(), 15)
+	r.holdReads = true
+	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{
+		ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic},
+	}})
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
+	reg := one[nativeclient.SendRegistration](t, effects)
+	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
+	}})
+	retire := one[nativeclient.SendRetirement](t, r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n, RequestID: reg.Request.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg.Request, 8, 3, r.now), MailboxStreamID: streamA},
+	}))
+	if retire.Context != o {
+		t.Fatalf("retirement %+v, want O's while N holds no role mailbox", retire)
+	}
+	none[nativeclient.SendRoleCatchup](t, r.step(nativeclient.RoleHeld{Now: r.now, Context: n, Role: heldRole(1, 7, map[string]listenerwire.RoleClaimProject{
+		roleProject: {HandledPosition: 10, ExpiryFloor: 10},
+	})}))
+	if v, ok := r.m.RoleView(n, roleProject, roleName); !ok || !v.Reading {
+		t.Fatalf("N's role view %+v (held %t), want the hold taken with its read owed", v, ok)
+	}
+	effects = r.retirementAnswer(retire, nil)
+	if c := one[nativeclient.Close](t, effects); c.Context != o {
+		t.Fatalf("close %+v, want O's connection", c)
+	}
+	if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != n || read.Request.Position != 10 {
+		t.Fatalf("role read %+v on O's retirement answer, want N's from the handled position 10", read)
 	}
 }

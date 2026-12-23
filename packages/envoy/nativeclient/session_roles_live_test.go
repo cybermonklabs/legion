@@ -1124,7 +1124,8 @@ func TestLibsVRoleRetentionCase8ARecordedRetentionDescriptorPassesItsInterval(t 
 		r := startRoleLive(t, liveHeldRole(1, 7, 10), func(svc *roleService) { svc.items = []stored{d30} })
 		r.wantShown("gap retention (10,30]")
 		r.reconnect()
-		r.svc.read(2)
+		// The start read took two pages: d30's, then one from 30 that brought no frame.
+		r.svc.read(3)
 		r.awaitRole("the reconnect's role read ended", func(v nativeclient.RoleView) bool { return !v.Reading })
 		r.svc.push(d30)
 		r.wantRepeats("gap retention (10,30]")

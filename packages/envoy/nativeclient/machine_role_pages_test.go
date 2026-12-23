@@ -137,10 +137,11 @@ func (r *roleRig) servePage(read nativeclient.SendRoleCatchup, live ...stored) (
 // of 120 frames and a reserve of 20, the service sends one live copy above the tail 280 as each of
 // the first two pages is read and 25 as the third is. The machine asks from 10, 110 and 230, each
 // page's last_seq, then from 300, its released head once the live frames that waited on the third
-// page were released after it; the reserve discards 7 live frames, the fourth page brings them and
-// the read ends. Each request carries both bounds, and the host gets every copy once in stored order
-// with the retention gap before 131. Catches: a machine that releases a page before its answer, lets
-// a live frame displace a page's frame or restarts the read when one is discarded, or ends the read
+// page were released after it; the reserve discards 7 live frames, and the fourth page brings them.
+// The start is a hold, whose read asks once more, from 307, and ends on that page, which brings no
+// frame. Each request carries both bounds, and the host gets every copy once in stored order with
+// the retention gap before 131. Catches: a machine that releases a page before its answer, lets a
+// live frame displace a page's frame or restarts the read when one is discarded, or ends the read
 // at the tail it started from.
 func TestARoleBacklogOfThreePagesIsReadPageByPagePastEveryDiscardedLiveFrame(t *testing.T) {
 	t.Parallel()
@@ -167,14 +168,14 @@ func TestARoleBacklogOfThreePagesIsReadPageByPagePastEveryDiscardedLiveFrame(t *
 		effects, seqs = r.servePage(reads[0], live[n]...)
 		pages = append(pages, seqs)
 	}
-	if !slices.Equal(positions, []uint64{10, 110, 230, 300}) {
-		t.Fatalf("the role reads asked from %v, want 10, 110, 230 and 300", positions)
+	if !slices.Equal(positions, []uint64{10, 110, 230, 300, 307}) {
+		t.Fatalf("the role reads asked from %v, want 10, 110, 230, 300 and 307", positions)
 	}
 	if v := r.roleView(); v.Reading || v.Passed != 307 {
 		t.Fatalf("role view %+v, want the read ended with its stored order passed through 307", v)
 	}
 	r.wantShown(slices.Concat(copyLines(11, 110), []string{"gap retention (110,130]"}, copyLines(131, 307))...)
-	if !slices.Equal(pages[3], seqRange(301, 307)) {
-		t.Fatalf("the fourth page held %v, want the discarded live frames 301 to 307", pages[3])
+	if !slices.Equal(pages[3], seqRange(301, 307)) || len(pages[4]) != 0 {
+		t.Fatalf("the fourth page held %v and the fifth %v, want the discarded live frames 301 to 307, then no frame", pages[3], pages[4])
 	}
 }

@@ -9,8 +9,11 @@
 // (SessionConfig.Roles, Session.HoldRole), reads the role's frames on the context's live subject
 // with no role subscription, and reads a role mailbox in order through the ordered role read on the
 // context's connection, page by page within its RoleBuffer, giving the host nothing of a page
-// before that page's answer. It moves the session from one context to another in the scope
-// change's order, and retires every context when the session itself ends.
+// before that page's answer. Each hold of a mailbox at a pair at which the context did not hold it
+// reads the mailbox from the handled position the claim answer names until a page brings no frame.
+// It moves the session from one context to another in the scope change's order, a role mailbox
+// that the new context holds only once the old one has sent the receipts it owes for it, and
+// retires every context when the session itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries

@@ -14,12 +14,17 @@ import (
 //
 // A scope change from context O to a new context N takes four steps. (1) N registers, and the
 // marker of its registration in force is its activation point. (2) O's handler stops: O takes no
-// new item, and finishes the one it holds until its last position write is durable. (3) N reads its
-// merged view until read_seq reaches its activation point, a live copy only waking a merged read;
-// it reads only after step 2, so the merged view reads O's mailbox above every copy O handled. (4)
-// O retires on its own connection, and that connection closes once the retirement has its final
-// answer. Step 4 waits for steps 1 and 2, so no mail reaches neither context, and step 3 waits for
-// nothing of step 4, so a failed retirement leaves O registered and blocks nothing.
+// new item, and finishes the one it holds until its last position write is durable; of each role
+// mailbox it gives the host nothing new and reads nothing, but sends the receipts it owes, and it
+// hands a mailbox that N holds over once no copy of it is with the host and each receipt it owes is
+// durable or refused; N works such a mailbox only after that. (3) N reads its merged view until
+// read_seq reaches its activation point, a live copy only waking a merged read; it reads only after
+// step 2, so the merged view reads O's mailbox above every copy O handled. (4) O retires on its own
+// connection, and that connection closes once the retirement has its final answer. Step 4 waits for
+// steps 1 and 2 and for O's handover of each role mailbox N holds, so no mail reaches neither
+// context and no receipt O owes is lost, and step 3 waits for nothing of step 4, so a failed
+// retirement leaves O registered and blocks nothing. The session's end retires O with every other
+// context, handed over or not.
 //
 // The session's end stops every context's registration, its registration after a challenge's
 // report, its reconnect recovery and every other request and host delivery, so its connections
@@ -89,13 +94,18 @@ func (m *Machine) changeScope(in ChangeScope) {
 
 // moveScopes takes the next steps of each scope change in progress: once the old context holds
 // nothing and has no position write in flight, the new one may read (step 3), and once the new
-// one's registration is in force as well, the old one retires (step 4).
+// one's registration is in force and the old one has handed over each role mailbox the new one
+// holds, the old one retires (step 4). The new context's role mailboxes go on at each step, so one
+// moves as soon as the old context hands it over.
 func (m *Machine) moveScopes(now time.Time) {
 	if m.ending {
 		return
 	}
 	for _, o := range m.moves {
 		n := o.successor
+		if !n.leaving() {
+			m.pumpRoles(n, now)
+		}
 		if !o.idle() {
 			continue
 		}
@@ -103,7 +113,7 @@ func (m *Machine) moveScopes(now time.Time) {
 			n.predecessor = nil
 			m.pump(n, now)
 		}
-		if o.retiring == nil && n.registered {
+		if o.retiring == nil && n.registered && m.handedOver(o) {
 			o.retiring = &retirement{}
 			m.retire(o, now)
 		}
@@ -164,9 +174,13 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans Retiremen
 		m.finishEnd()
 		return
 	}
-	// A scope change's old context: its connection closes, and the machine holds it no more.
+	// A scope change's old context: its connection closes, and the machine holds it no more. A role
+	// mailbox the new context took after the retirement went is no longer this context's to finish.
 	m.emit(Close{Context: c.id})
 	m.drop(c)
+	if n := c.successor; !n.leaving() {
+		m.pumpRoles(n, now)
+	}
 }
 
 // drop takes a context out of the machine, with its timers.

@@ -11,9 +11,11 @@ import (
 // it: claimAnswer is the granted claim's answer, which listenerwire.DecodeRoleClaimAnswer reads,
 // and role the role the claim request named, since the answer names none. It refuses an answer
 // that does not decode, or whose holder is not this session at its presence's client instance.
-// The context then reads each role mailbox the answer's projects name from its handled position,
-// and gives up each mailbox the answer no longer names (RoleHeld). It returns ErrClosed once the
-// session has closed, or ctx's error first.
+// The context then reads each role mailbox the answer's projects name that it did not hold at the
+// answer's pair from its handled position, until a page brings no frame, a mailbox that a scope
+// change's old context still holds once that context has handed it over, and gives up each mailbox
+// the answer no longer names (RoleHeld). It returns ErrClosed once the session has closed, or
+// ctx's error first.
 func (s *Session) HoldRole(ctx context.Context, contextID, role string, claimAnswer []byte) error {
 	claim, err := listenerwire.DecodeRoleClaimAnswer(claimAnswer)
 	if err != nil {

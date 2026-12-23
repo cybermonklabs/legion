@@ -33,6 +33,16 @@ import (
 //     it, and a later page brings them again. The read goes on until no live frame waits and the
 //     stored order is passed through every frame it discarded or set aside; a page that would ask
 //     from where the last one started goes after Periods.Retry.
+//   - Each hold of a mailbox at a pair at which the context did not hold it owes one ordered role
+//     read from the handled position the claim answer names: a session's start, and a RoleHeld
+//     at a new pair or with a project the context did not hold. Such a read also goes on
+//     until a page asked from the released head brings no frame, the tail it read, so a read that
+//     starts at the tail ends on its first answer. A hold at the pair the context holds owes none.
+//   - A scope change's new context takes a hold of a mailbox that the old, leaving context still
+//     holds at once. The old context gives the host nothing new from it and reads it no more, but
+//     still sends the receipts it owes; it hands the mailbox over once no copy of it is with the
+//     host and each receipt it owes is durable or refused, and only then does the new context work
+//     the mailbox, so two contexts never work one mailbox at the same time.
 //   - Gap evidence (a role gap frame, a stored gap marker, a role read answer's gap) is reported
 //     whatever the position, under its gap digest, once the items before it in stored order are
 //     passed or the message it covers is. A recorded scalar gap passes its own sequence, so the
@@ -106,11 +116,13 @@ type roleMailbox struct {
 	liveBytes  int
 
 	// reading is an ordered read wanted or in progress, read its page in flight, and readHold a
-	// page that waits for its timer. through is the last sequence under stream of a frame the
-	// mailbox discarded or set aside, which stays stored, so the read goes on past it. asked says a
-	// page of the read went from from, answered that its answer took it, and rested that
-	// Periods.Retry passed since it ended.
+	// page that waits for its timer. owed says a hold owes the read, which then goes on until a
+	// page brings no frame. through is the last sequence under stream of a frame the mailbox
+	// discarded or set aside, which stays stored, so the read goes on past it. asked says a page of
+	// the read went from from, answered that its answer took it, and rested that Periods.Retry
+	// passed since it ended.
 	reading  bool
+	owed     bool
 	read     *roleRead
 	readHold bool
 	through  uint64
@@ -118,7 +130,6 @@ type roleMailbox struct {
 	from     uint64
 	answered bool
 	rested   bool
-
 	// item is the copy or gap with the host, hostWaiting one the host answered wait or error for.
 	item        *roleItem
 	hostWaiting bool
@@ -190,6 +201,7 @@ type receipt struct {
 }
 
 // newRoleState is the state of held role h of session sid, or an error naming what h gets wrong.
+// Each of its mailboxes owes the read of a hold.
 func newRoleState(sid string, h HeldRole) (*roleState, error) {
 	if !native.ValidSubjectToken(h.Role) {
 		return nil, fmt.Errorf("role %q is not one subject token", h.Role)
@@ -205,7 +217,7 @@ func newRoleState(sid string, h HeldRole) (*roleState, error) {
 		}
 		p := h.Claim.Projects[project]
 		r.mailboxes = append(r.mailboxes, &roleMailbox{role: r, project: project, subject: subject,
-			committed: p.HandledPosition, head: p.HandledPosition, floor: p.ExpiryFloor})
+			committed: p.HandledPosition, head: p.HandledPosition, floor: p.ExpiryFloor, owed: true})
 	}
 	return r, nil
 }
@@ -271,14 +283,52 @@ func (c *contextState) roleItemOf(ticket uint64) *roleMailbox {
 	return nil
 }
 
-// roleMailboxHolder is the context that holds role mailbox subject, or nil.
-func (m *Machine) roleMailboxHolder(subject string) *contextState {
-	for _, c := range m.contexts {
-		if c.roleMailbox(subject) != nil {
-			return c
+// roleMailboxHolder is a context other than c that holds role mailbox subject and that no scope
+// change stops, or nil.
+func (m *Machine) roleMailboxHolder(c *contextState, subject string) *contextState {
+	for _, o := range m.contexts {
+		if o != c && !o.leaving() && o.roleMailbox(subject) != nil {
+			return o
 		}
 	}
 	return nil
+}
+
+// quiet says no copy of the mailbox is with the host and it owes no receipt: a context that a
+// scope change stops has handed the mailbox over.
+func (mb *roleMailbox) quiet() bool {
+	return mb.item == nil && mb.receipt == nil && len(mb.queue) == 0
+}
+
+// handingOver says a context other than c that a scope change stops still works role mailbox
+// subject: c takes nothing of it, sends it no read and no receipt until it is handed over.
+func (m *Machine) handingOver(c *contextState, subject string) bool {
+	for _, o := range m.contexts {
+		if o != c && o.leaving() {
+			if mb := o.roleMailbox(subject); mb != nil && !mb.quiet() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// handedOver says context o, which a scope change stops, has handed over each role mailbox that
+// another context holds.
+func (m *Machine) handedOver(o *contextState) bool {
+	for _, r := range o.roles {
+		for _, mb := range r.mailboxes {
+			if mb.quiet() {
+				continue
+			}
+			for _, c := range m.contexts {
+				if c != o && c.roleMailbox(mb.subject) != nil {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func (mb *roleMailbox) timer(c *contextState, kind TimerKind) Timer {
@@ -526,10 +576,13 @@ func (m *Machine) chainRole(c *contextState, mb *roleMailbox, e *entry) bool {
 }
 
 // pumpRoles moves each role mailbox as far as its state allows, then sends the read and the
-// receipt it waits for.
+// receipt it waits for. A mailbox that a leaving context still works waits for its handover.
 func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
+			if m.handingOver(c, mb.subject) {
+				continue
+			}
 			for !c.formatWaiting {
 				m.routeRole(c, mb, now)
 				if !m.nextRole(c, mb) {
@@ -544,10 +597,22 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 	}
 }
 
+// leaveRoles sends the receipts that a context a scope change stops still owes, each mailbox's in
+// stored order, so that it can hand each mailbox over; it gives the host nothing new and reads
+// nothing.
+func (m *Machine) leaveRoles(c *contextState, now time.Time) {
+	for _, r := range c.roles {
+		for _, mb := range r.mailboxes {
+			m.sendNextReceipt(c, mb, now)
+		}
+	}
+}
+
 // nextRole takes one step of the mailbox's work, and says whether it took one: the stream_replaced
 // gap it owes; the items of the page whose answer placed its gap evidence among them; the live
 // frames, once a page of the read in progress was answered; and the end of a read on which no live
-// frame waits and whose stored order is passed through every frame it discarded or set aside.
+// frame waits, whose stored order is passed through every frame it discarded or set aside, and
+// which owes a hold nothing more.
 func (m *Machine) nextRole(c *contextState, mb *roleMailbox) bool {
 	if mb.role.ended || mb.item != nil {
 		return false
@@ -593,7 +658,7 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox) bool {
 		}
 		return true
 	}
-	if mb.reading && mb.reach() >= mb.through {
+	if mb.reading && !mb.owed && mb.reach() >= mb.through {
 		m.endRoleRead(c, mb)
 		return true
 	}
@@ -760,7 +825,8 @@ func (m *Machine) replaceRole(mb *roleMailbox) {
 	mb.reading = true
 }
 
-// readRoles wants an ordered read of each role mailbox the context holds.
+// readRoles wants an ordered read of each role mailbox the context holds. A hold's read that a lost
+// connection ended is still owed.
 func (m *Machine) readRoles(c *contextState) {
 	for _, r := range c.roles {
 		if r.ended {
@@ -848,10 +914,14 @@ func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time
 	}
 	a.done = true
 	mb.answered = true
-	if a.head == a.from && !a.discarded {
-		// A page holds a frame whenever a copy is stored above its position, so none of the frames
-		// passed over before it was asked stays stored.
-		mb.through = 0
+	if a.head == a.from {
+		// A page asked from the released head that brings no frame has reached the tail: no copy is
+		// stored above it, and a hold's read is paid.
+		mb.owed = false
+		if !a.discarded {
+			// None of the frames passed over before the page was asked stays stored either.
+			mb.through = 0
+		}
 	}
 	for _, g := range ans.Gaps {
 		var above uint64
@@ -998,8 +1068,8 @@ func (m *Machine) endRole(c *contextState, r *roleState, detail string) {
 }
 
 // dropRoleWork drops what the mailbox holds for the pair it held: its buffered frames, its read
-// with the frames it passed over, its receipts and lease read, the host's answer for the item with
-// it, and a refused copy, which the next traversal meets again.
+// with the frames it passed over and the read a hold owed, its receipts and lease read, the host's
+// answer for the item with it, and a refused copy, which the next traversal meets again.
 func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) {
 	for _, e := range mb.buf {
 		if e.framed() {
@@ -1008,7 +1078,7 @@ func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) 
 	}
 	mb.clear()
 	m.endRoleRead(c, mb)
-	mb.through = 0
+	mb.through, mb.owed = 0, false
 	mb.receipt, mb.queue, mb.lease = nil, nil, 0
 	m.disarmTimer(mb.timer(c, TimerReceipt))
 	m.disarmTimer(mb.timer(c, TimerLease))
@@ -1023,10 +1093,12 @@ func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) 
 }
 
 // roleHeld takes a granted claim's answer. At the pair the context holds, the committed positions
-// and expiry floors only rise. At another pair, or after the held pair ended, it is a new epoch: it
-// inherits no receipt and reads each mailbox again from the handled position the claim names.
-// Either way the claim's projects are the mailboxes the role holds: a project it no longer names
-// is dropped with its work.
+// and expiry floors only rise, and a mailbox the context holds owes no read. At another pair, or
+// after the held pair ended, it is a new epoch: it inherits no receipt and owes a read of each
+// mailbox from the handled position the claim names, and so does a mailbox the context did not
+// hold. Either way the claim's projects are the mailboxes the role holds: a project it no longer
+// names is dropped with its work. A mailbox that a scope change's old context still holds is taken
+// at once and waits for that context's handover; one that another context holds is refused.
 func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 	next, err := newRoleState(m.session, h)
 	if err != nil {
@@ -1034,7 +1106,7 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 		return
 	}
 	for _, mb := range next.mailboxes {
-		if other := m.roleMailboxHolder(mb.subject); other != nil && other != c {
+		if other := m.roleMailboxHolder(c, mb.subject); other != nil {
 			m.count(c, CountInvalidRole, fmt.Sprintf("context %s holds %s", other.id, mb.subject))
 			return
 		}
@@ -1067,7 +1139,7 @@ func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 		default:
 			m.dropRoleWork(c, mb, "epoch")
 			mb.committed, mb.head, mb.floor = n.committed, n.committed, n.floor
-			mb.reading = true
+			mb.reading, mb.owed = true, true
 		}
 		mb.role = r
 		r.mailboxes = append(r.mailboxes, mb)
