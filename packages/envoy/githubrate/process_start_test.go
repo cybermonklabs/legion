@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// processStartChild names the environment variable under which this test's binary, run again by
-// TestEachProcessNamesItsStart, is one of its two processes: it writes two reading lines and a
-// conflict line to its standard output and does nothing else.
 const processStartChild = "GITHUBRATE_PROCESS_START_CHILD"
 
 // Two processes with one host name write their lines with different process_started_at values,
@@ -41,7 +38,7 @@ func TestEachProcessNamesItsStart(t *testing.T) {
 		var named []string
 		for _, line := range strings.Split(string(out), "\n") {
 			if !strings.HasPrefix(line, "{") {
-				continue // the test binary's own PASS line
+				continue
 			}
 			var record map[string]any
 			if err := json.Unmarshal([]byte(line), &record); err != nil {

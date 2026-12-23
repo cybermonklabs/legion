@@ -70,19 +70,6 @@ func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 	r.publish(fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("pr-%d-closed", number), string(payload))
 }
 
-// noticeRowsOf is how many notices of one of kinds the daemon's outbox holds for issue. A notice's
-// row stays until its run ends it, and a run that publishes the notice ends it only after the
-// publish (outbox.runRow, record.Postgres.FinishOutbox).
-func noticeRowsOf(t *testing.T, pool *store.Pool, issue string, kinds ...string) int {
-	t.Helper()
-	var rows int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = any($3)`,
-		issue, string(record.OutboxKindNotice), kinds).Scan(&rows); err != nil {
-		t.Fatalf("count the %v notices of %s: %v", kinds, issue, err)
-	}
-	return rows
-}
-
 // The close of the last pull request the record holds open reads the branch on GitHub again before
 // it tells the architect anything (dispatch://INFRA-5910 D5, R2 of dispatch://INFRA-4091), which is
 // the case of INFRA-4091 replayed in the walk's repository: the record of INFRA-1276 held the draft
@@ -113,6 +100,7 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 		{name: "case 2: GitHub holds no other open pull request on the branch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var draft int
 			r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 				func(r *stepRecordsRig, created createdIssue, spec string) bool {
@@ -136,13 +124,17 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
 			// What must not come comes after the first notice, if at all: a second notice of the
-			// close, or the other kind. The read of the branch applies its fact, which queues its
-			// notices, inside its row's run (outbox.pullRequestBranchRead), so its row is read
-			// first: once it is gone and no notice of the close is left in the outbox, every notice
-			// the close led to has run to its end.
-			testwait.Eventually(t, "the read of "+r.key+"'s branch and the notices of the close of "+drafted+" to leave the outbox", func() bool {
-				return outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindPullRequestBranchRead) == 0 &&
-					noticeRowsOf(t, r.st.Pool(), r.key, "pr-closed-others-open", "pr-closed-unmerged") == 0
+			// close, or the other kind.
+			testwait.Until(t, "the outbox to hold no row of "+r.key, func() ([]string, bool) {
+				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
+				if err != nil {
+					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+				}
+				kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+				}
+				return kinds, len(kinds) == 0
 			})
 			// The span is the test's subject: no second notice of the close may come over it.
 			testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {

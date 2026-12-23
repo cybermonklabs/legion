@@ -20,10 +20,10 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  // If this test fails because it is brittle, delete it.
   test("pages the active OMP branch, announces navigation and quiet clear, and resumes the same chain", async () => {
     useRowGuard(30_000);
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?agent-stream-precompaction-history"
     );
@@ -185,7 +185,6 @@ describe("envoy OMP extension", () => {
       expect(root.conversation?.id).not.toBe(replay.conversation?.id);
       expect(notices().at(-1)).toMatchObject(root.conversation ?? {});
 
-      // Navigating forward to an existing leaf must restore it, not treat it as newly appended.
       branch = active;
       await fixture.handlers.get("session_tree")?.({ newLeafId: compaction.id }, context);
       expect(notices()).toHaveLength(2);
@@ -209,7 +208,6 @@ describe("envoy OMP extension", () => {
       expect(resumedBefore).not.toBe(restoredBefore);
       publishHistory(restoredBefore, "inbox-before-restart");
 
-      // A quiet /clear emits no session event or turn. The next existing watch tells the viewer.
       branch = [...branch, { ...laterReset, parentId: manager.getLeafId() ?? "" }];
       control().push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
       await until("the quiet clear's notice", () => notices().length === 3);
@@ -237,13 +235,13 @@ describe("envoy OMP extension", () => {
     }
   }, 30_000);
 
+  // If this test fails because it is brittle, delete it.
   test.each(["quiet clear", "reattach"])(
     "an OMP history page does not hold watch/replay or publish after %s",
     async (move) => {
       useRowGuard(30_000);
       globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
       process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-      // Each case loads its own Envoy module after the harness installs its stand-ins.
       const entry = `./envoy.ts?agent-stream-pending-page-${move.replace(" ", "-")}`;
       const { default: envoyExtension }: EnvoyModule = await import(entry);
       const fixture = createPi();
@@ -262,7 +260,6 @@ describe("envoy OMP extension", () => {
         ...turns,
         { firstKeptEntryId: "kept", id: "compaction", type: "compaction" },
       ];
-      // This host has no leaf or entry getters: its branch is the only way to observe a clear.
       const context: SessionContext = {
         ...base,
         sessionManager: {
@@ -276,8 +273,6 @@ describe("envoy OMP extension", () => {
       const read = Promise.withResolvers<AgentStreamHistoryPage | undefined>();
       const release = Promise.withResolvers<void>();
       const originalHistory = AgentStreamPublisher.prototype.history;
-      // Hold the old page after the publisher has built it, so the control reply itself must
-      // check that the result still belongs to the branch and connection.
       const history = spyOn(AgentStreamPublisher.prototype, "history").mockImplementationOnce(
         async function (this: AgentStreamPublisher, sessionID, before) {
           const page = await originalHistory.call(this, sessionID, before);
@@ -326,7 +321,6 @@ describe("envoy OMP extension", () => {
         ).toBeUndefined();
 
         if (move === "quiet clear") {
-          // No watch or host event has announced the clear yet. The stale page must not rebuild.
           expect(
             natsState.published.slice(publishedBeforeRelease).map(({ subject }) => subject)
           ).not.toContain(agentStreamFramesSubject(session));
@@ -348,9 +342,9 @@ describe("envoy OMP extension", () => {
     30_000
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a follow-up written after later turns keeps the position live gave it in a restore and in a page, and a cursor issued at it reads on", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?agent-stream-follow-up-order"
     );
@@ -373,14 +367,11 @@ describe("envoy OMP extension", () => {
       role: "assistant",
       timestamp: 100,
     });
-    // More than a replay holds, in parts small enough that a page's copy cut to its budget leaves
-    // no room for another turn: each read's cut falls beside it.
     const done = entry("done", working.id, {
       content: Array.from({ length: 12_000 }, () => ({ text: "x".repeat(40), type: "text" })),
       role: "assistant",
       timestamp: 150,
     });
-    // Oh My Pi stamps a follow-up when it is queued and writes it only when the run would end.
     const followUp = entry("follow-up", done.id, {
       content: said("a follow-up queued during the run"),
       role: "user",
@@ -442,7 +433,6 @@ describe("envoy OMP extension", () => {
           .filter(({ subject }) => subject === agentStreamFramesSubject(session))
           .map(({ data }) => JSON.parse(decoder.decode(data)))
       );
-      // The journal's commit leaves the follow-up where live placed it, so no second frame goes out.
       expect(live.filter(({ id }) => id === "u65")).toEqual([{ at: 151, id: "u65" }]);
       const replay = await replayAnswer(session, "inbox-follow-up-live-replay");
       expect(placed(replay.frames)).toEqual([
@@ -451,7 +441,6 @@ describe("envoy OMP extension", () => {
       ]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
-      // A restart whose live context starts before the turns the follow-up follows restores it.
       branch = [...written, compaction(working.id)];
       await start();
       const restored = await replayAnswer(session, "inbox-follow-up-restored");
@@ -463,8 +452,6 @@ describe("envoy OMP extension", () => {
       expect(placed(beforeRestored.frames)).toEqual([{ at: 150, id: "a150" }]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
-      // A restart whose live context starts at the follow-up itself, the first message the
-      // restore reads, places it as live did once a viewer arrives, and pages read every turn.
       branch = [...written, compaction(followUp.id)];
       await start();
       const atCut = await replayAnswer(session, "inbox-follow-up-at-cut");
@@ -482,7 +469,6 @@ describe("envoy OMP extension", () => {
       expect(firstTurns.earlier).toBeUndefined();
       await fixture.handlers.get("session_shutdown")?.({}, context);
 
-      // A restart whose live context starts after it leaves the follow-up to pages alone.
       branch = [...written, compaction(answer.id)];
       await start();
       const cut = await replayAnswer(session, "inbox-follow-up-cut");

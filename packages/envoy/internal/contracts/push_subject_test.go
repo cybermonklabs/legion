@@ -6,13 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// Git bounds no ref's length, and the bus refuses a subject past SubjectMaxBytes, which a push's
-// subject reaches with a ref of about 3,850 bytes: GitHub would be answered a refusal for that push
-// on every delivery. A subject within the bound names its ref whole; past it, the ref's segment is
-// cut to what fits and ends in `~` and 16 hex digits of the whole ref's SHA-256, so the subject is
-// at most SubjectMaxBytes, a multibyte rune is never split, and refs that share the kept text, or
-// differ only where the sanitizer writes `.` and `_` alike, keep subjects of their own. The
-// expected subjects are the ones githubPushSubject in packages/contracts builds (envelope.test.ts).
 func TestGithubPushSubjectCutsARefPastTheSubjectBound(t *testing.T) {
 	t.Parallel()
 	const prefix = "notifications.github.acme.widgets.push.branch."
@@ -39,16 +32,12 @@ func TestGithubPushSubjectCutsARefPastTheSubjectBound(t *testing.T) {
 		t.Errorf("a 5,000-byte ref differing from another only in its last byte has subject …%q, want its own digest", tail(got))
 	}
 
-	// Distinct refs the sanitizer writes alike: the digest is of the ref, not of its segment.
 	dotted := GithubPushSubject("acme", "widgets", "branch", strings.Repeat("a.", 2500))
 	underscored := GithubPushSubject("acme", "widgets", "branch", strings.Repeat("a_", 2500))
 	if dotted == underscored {
 		t.Errorf("two refs differing only in . and _ share the subject …%q", tail(dotted))
 	}
 
-	// 4-byte runes, under the longest owner (39 characters) and repository (100) GitHub allows: the
-	// cut keeps as many whole runes as fit, so the subject is valid UTF-8 and within 3 bytes of the
-	// bound.
 	owner, repo := strings.Repeat("o", 39), strings.Repeat("r", 100)
 	runePrefix := GithubSubject(owner, repo, "push.tag.")
 	runes := GithubPushSubject(owner, repo, "tag", strings.Repeat("𝔸", 1250))
@@ -59,7 +48,6 @@ func TestGithubPushSubjectCutsARefPastTheSubjectBound(t *testing.T) {
 	}
 }
 
-// tail is the end of a subject, where a cut shows.
 func tail(subject string) string {
 	return subject[max(len(subject)-40, 0):]
 }

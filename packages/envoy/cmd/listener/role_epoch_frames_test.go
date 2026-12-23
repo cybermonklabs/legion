@@ -1,14 +1,3 @@
-// The holder epoch on the role frames: each role message a
-// listener stores for a role's holder on the holder's own agent subject carries holder_epoch, the
-// epoch of the claim the forward that stored it read, and the session relay hands the holder the
-// bytes the stream holds, with the holder's own agent subject as Envoy-Subject. A copy a listener
-// writes onto a role's kept lane carries no holder_epoch key: it is no forward, and the walk that
-// forwards it writes the epoch of the claim that walk reads. The 55-minute fence, the claim each
-// forward reads and each dedupe key are as at main, and no row asserts anything of them.
-//
-// Each row is a listener of its own over a stream of its own (crashRig), and sets up its path with
-// the setup of the existing test that reaches it, which its comment names.
-
 package main
 
 import (
@@ -32,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// rereadSessionCopyKV is a copy of the session bucket that answers key absent to a direct get, as a
-// copy behind key's registration does (absentSessionCopyKV), after running before: a row lands a
-// write at the moment a route reads key's record.
 type rereadSessionCopyKV struct {
 	nats.KeyValue
 	key    string
@@ -49,14 +35,8 @@ func (kv rereadSessionCopyKV) Get(key string) (nats.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// epochFramePrincipal is the principal the rows' listeners take as Dispatch's own
-// (useDispatchPrincipal), whose sends alone may carry a role mark.
 const epochFramePrincipal = "system:serviceaccount:dispatch:example-dispatch"
 
-// frameHolderEpoch is the holder_epoch key of data, a message's bytes as the stream holds them or
-// as the relay sent them: its value, and whether data carries the key at all. A value that is no
-// positive integer fails the row: an epoch is a clock reading, never 0, and no epoch is the key
-// left out.
 func frameHolderEpoch(t *testing.T, what string, data []byte) (uint64, bool) {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -74,7 +54,6 @@ func frameHolderEpoch(t *testing.T, what string, data []byte) (uint64, bool) {
 	return epoch, true
 }
 
-// requireFrameEpoch fails the row unless data, what's bytes, carries holder_epoch want.
 func requireFrameEpoch(t *testing.T, what string, data []byte, want uint64) {
 	t.Helper()
 	if got, carried := frameHolderEpoch(t, what, data); !carried || got != want {
@@ -82,9 +61,6 @@ func requireFrameEpoch(t *testing.T, what string, data []byte, want uint64) {
 	}
 }
 
-// requireClaimEpoch fails the row as UNKNOWN unless claim, the claim a row's forward reads as the
-// role bucket stream's leader holds it, names holder and carries an epoch: a claim that carries
-// none gives a forward no epoch to write, and the row would test nothing.
 func requireClaimEpoch(t *testing.T, claim store.RoleClaim, holder string) {
 	t.Helper()
 	if claim.HolderSessionID != holder || claim.HolderEpoch() == 0 {
@@ -92,13 +68,6 @@ func requireClaimEpoch(t *testing.T, claim store.RoleClaim, holder string) {
 	}
 }
 
-// requireForwardedWithEpoch is a row's read of the frames of eventID the session relay handed
-// holder's stand-in, among frames, and returns the last of them. It fails the row unless one came,
-// and unless each carries Envoy-Subject holder's own agent subject, is the bytes the stream holds
-// at its stream sequence on that subject (the relay passes the stored bytes), and carries
-// holder_epoch want's epoch, both in those bytes and as the envelope decodes it
-// (listenerwire.Envelope.HolderEpoch). want is the claim the forward read: holder's, as the role
-// bucket stream's leader held it then (store.Registry.RoleClaimFromLeader).
 func requireForwardedWithEpoch(t *testing.T, rig *crashRig, frames []relayedFrame, holder, eventID string, want store.RoleClaim) relayedFrame {
 	t.Helper()
 	requireClaimEpoch(t, want, holder)
@@ -132,9 +101,6 @@ func requireForwardedWithEpoch(t *testing.T, rig *crashRig, frames []relayedFram
 	return forwarded[len(forwarded)-1]
 }
 
-// requireStoredWithEpoch fails the row unless holder's own agent subject holds a message of
-// eventID and each it holds carries holder_epoch want's epoch: the forward to a holder no relay
-// reads, which a row's takeover then copies.
 func requireStoredWithEpoch(t *testing.T, rig *crashRig, holder, eventID string, want store.RoleClaim) {
 	t.Helper()
 	requireClaimEpoch(t, want, holder)
@@ -157,10 +123,6 @@ func requireStoredWithEpoch(t *testing.T, rig *crashRig, holder, eventID string,
 	}
 }
 
-// requireKeptCopiesCarryNoEpoch fails the row unless role's kept lane holds at least least
-// messages and none of them carries a holder_epoch key. A row that copies a frame which carried
-// an epoch onto the lane names that copy among least, so a lane with nothing on it does not pass
-// for one whose copies dropped the key.
 func requireKeptCopiesCarryNoEpoch(t *testing.T, rig *crashRig, role string, least int) {
 	t.Helper()
 	subject := bus.KeptRoleSubject(role)
@@ -179,8 +141,6 @@ func requireKeptCopiesCarryNoEpoch(t *testing.T, rig *crashRig, role string, lea
 	}
 }
 
-// requireAnsweredFor fails the row unless answer is the publish route's 200 for a forward to
-// holder, nothing kept.
 func requireAnsweredFor(t *testing.T, what string, answer crashPublished, holder string) {
 	t.Helper()
 	if answer.status != http.StatusOK || answer.Holder != holder || answer.Kept {
@@ -188,17 +148,9 @@ func requireAnsweredFor(t *testing.T, what string, answer crashPublished, holder
 	}
 }
 
-// I-F, the role frames on a holder's own agent subject. Each row reads the stored bytes of its
-// forward on the holder's own agent subject and the frame the relay delivers from them: both carry
-// holder_epoch, the epoch of the claim the forward read, read from the role bucket stream's leader
-// at that moment, and Envoy-Subject is the holder's own agent subject. Each row reads every copy on
-// the role's kept lane too, and none carries holder_epoch.
 func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 	t.Parallel()
 
-	// The setup of TestATakeoverCopyThatStopsOrRunsAgainLosesNothing row 1b
-	// (crashRecordWhoseClaimNeverLanded): a relayed holder claims the role and is sent role
-	// messages through the publish route.
 	t.Run("I-F1 the publish route's role send carries its holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -215,8 +167,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
 	})
 
-	// The setup of row 6 (crashRoleTakenBack): a relayed holder claims the role and is sent a
-	// message on the role lane.
 	t.Run("I-F2 the role lane's forward carries its holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -232,11 +182,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
 	})
 
-	// The setup of row 10b (crashForwardPastTheFence): a role-lane forward to A waits in A's queue
-	// behind another while the listener's clock moves past the fence and B takes the role, so when
-	// its publish starts it resolves the holder again (refreshStaleRoleForward) and goes to B. It
-	// carries the epoch of B's claim, which that second resolution read, and not A's, which the
-	// first read; the forward ahead of it, stored for A, carries A's.
 	t.Run("I-F3 a role-lane forward resolved again past the fence carries the new holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -272,10 +217,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
 	})
 
-	// The setup of row 5 (crashKeptCopyForwardedAndNotRead) and row 13
-	// (crashRecordAheadOfAKeptCopy): a message kept while no session holds the role is forwarded
-	// by the kept lane's walk (walkKeptRole) to the session that then claims it. The kept copy
-	// carries no epoch, and the walk's forward the epoch of the claim the walk read.
 	t.Run("I-F4 the kept lane's walk forwards a kept copy with its holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -295,11 +236,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 1)
 	})
 
-	// The setup of row 1's start and of twoSessionStart (role_takeover_two_sessions_test.go): A
-	// holds the role through a listener that is gone, so no relay reads its subject, and is sent a
-	// role message, stored with A's epoch; B takes the role, the claim's takeover pass copies the
-	// frame to the kept lane (keepTakenRoleFrame), and the walk forwards the copy to B. The copy
-	// carries no epoch, and the walk's forward B's.
 	t.Run("I-F5 a takeover's copy carries no epoch and its forward by the walk carries the new holder's", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -319,12 +255,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 1)
 	})
 
-	// The setup of twoSessionStart with row 15's control (crashRelayOfTheReleaseBefore): A holds
-	// the role through a listener that is gone and is sent a role message, stored with A's epoch;
-	// B takes the role with its claim's pass stopped (skipClaimHandover, as row 1 stops it), so no
-	// pass copies the frame; A comes back while B holds the role, and A's relay copies the frame to
-	// the kept lane (takeOverFrame, keepTakenRoleFrame) and starts the lane's handover, whose walk
-	// forwards the copy to B.
 	t.Run("I-F6 a relay's copy carries no epoch and its forward by the walk carries the holder's", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -351,12 +281,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 1)
 	})
 
-	// The setup of TestAMarkedSendToAFinishedRoleThatAnotherSessionHoldsLiveIsKeptForThatHolder
-	// (role_live_holder_handoff_test.go) and the control of
-	// TestAMarkedSendReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheClaimsCopyIsBehind
-	// (role_handoff_copy_behind_test.go): Dispatch's send marked with a role that another session
-	// holds live is kept on the role's kept lane (handOffOrKeepRoleSend, keepRoleSend), and the
-	// lane's walk forwards it to that holder.
 	t.Run("I-F7 a marked send kept for the role's holder carries no epoch and its forward by the walk carries the holder's", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -376,13 +300,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 1)
 	})
 
-	// The setup of TestAKeptRetryDrainedIntoAWithdrawnFrameReachesTheHolder
-	// (role_late_forward_retry_test.go): A's late forward is withdrawn while no session holds the
-	// role, the sender's retry is kept, A comes back and takes the role, and the kept lane's walk
-	// meets the withdrawn frame under the retry's forward id and stores the frame again past it
-	// (forwardPastLateFrame). The frame read back carries the epoch of A's earlier claim; the one
-	// stored again carries the epoch of the claim the walk read. The withdrawal mark and the kept
-	// retry on the kept lane carry none.
 	t.Run("I-F8 a withdrawn late forward stored again by the walk carries the epoch the walk read", func(t *testing.T) {
 		t.Parallel()
 		rig, _ := newLateForwardRig(t)
@@ -419,10 +336,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 2)
 	})
 
-	// The setup of I-A13 (TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch) and of
-	// TestAMarkedSendToAFinishedRoleThatAnotherSessionHoldsLiveIsKeptForThatHolder, aimed at the
-	// holder itself: Dispatch's send marked with a role whose claim names its target goes on to
-	// the target as a send (answerRoleSend), stored on the target's own subject.
 	t.Run("I-F9 a marked send whose claim names its target carries the target's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -442,10 +355,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
 	})
 
-	// The setup of TestAClaimWithoutSoftFromASecondProcessOfOneSessionIdTakesTheRole
-	// (role_claim_process_test.go) over the crash rig's relay: a second process of the holder's own
-	// session claims the role between two role sends. A new process is a change of holder, so its
-	// claim's epoch is raised, and the second frame carries it, above the first frame's.
 	t.Run("I-F10 a new process of the same session claiming between two forwards raises the second frame's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
@@ -479,13 +388,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
 	})
 
-	// The setup of TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewHolder
-	// (role_late_forward_unread_test.go): the frame is withdrawn while C holds the role and C receives
-	// it past the withdrawal, A comes back and takes the role, the retry meets A's withdrawn frame,
-	// and while its read of the frame's mark waits (lateMarkRead) B, which never had the message,
-	// takes the role. The next pass resolves B and forwards the frame to B (pastWithdrawn.forward)
-	// with the frame's first event id, carrying the epoch of B's claim, which that pass read, and not
-	// the epoch the withdrawn frame carries.
 	t.Run("I-F11 a retry's forward past a withdrawn frame to a new holder carries the new holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig, _ := newLateForwardRig(t)
@@ -532,21 +434,12 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 1)
 	})
 
-	// The setup of the in-process retry of TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy
-	// (role_repeat_answer_test.go, whose seam fails the first forward as one that stored nothing)
-	// with the crash rig's holders, as row 10b moves the role: the first pass's forward to A stores
-	// nothing (bus.ErrForwardNotStored), B takes the role before the send's next pass, and that pass
-	// forwards the send's own envelope to B, with no withdrawn frame met, carrying B's epoch and
-	// not A's, which the first pass read.
 	t.Run("I-F12 a retry with no withdrawn frame forwards the send's own envelope with the new holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig := newCrashRig(t)
 		const a, b, role = "ses_epoch_frame_retry_a", "ses_epoch_frame_retry_b", "epoch-frame-retry"
 		const message = "a role send whose first forward stores nothing"
 		agentA := contracts.LegacyAgentSubject(a)
-		// The routes read their delivery configuration at each request, so the copy set here, before
-		// any route ran, is the one every route below forwards through; every forward but the first
-		// to A of the row's message goes through the rig's own.
 		failing, resume := make(chan struct{}), make(chan struct{})
 		var failOnce, resumed sync.Once
 		resumeForward := func() { resumed.Do(func() { close(resume) }) }
@@ -592,13 +485,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
 	})
 
-	// The setup of TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind
-	// (role_handoff_session_copy_behind_test.go): Dispatch's send marked with a role and a keep time
-	// to the role's holder, whose record the listener's copy of the session bucket answers absent.
-	// The route reads the claim, then the target's record, and on that miss reads the claim and the
-	// record again from the leaders (resolveMarkedKeepSend). Another process of the target's session
-	// claims the role while the route reads the record, so the leaders' read finds a raised epoch,
-	// and the send carries that epoch, not the one the route's first read found.
 	t.Run("I-F13 a marked send whose holder's claim changes before the leaders' read carries the epoch that read found", func(t *testing.T) {
 		t.Parallel()
 		const stopped, target = "ses_epoch_frame_reread_stopped", "ses_epoch_frame_reread_target"

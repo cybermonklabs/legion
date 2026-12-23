@@ -1,17 +1,13 @@
 import * as ts from "typescript";
 
 export interface Oklch {
-  /** Lightness, 0-1. */
   readonly l: number;
-  /** Chroma. */
   readonly c: number;
-  /** Hue, degrees. */
   readonly h: number;
 }
 
 export type Rgb8 = readonly [r: number, g: number, b: number];
 
-/** Converts an OKLCH color to 8-bit sRGB, clamping out-of-gamut components. */
 export function oklchToSrgb8({ l, c, h }: Oklch): Rgb8 {
   const hueRadians = (h * Math.PI) / 180;
   const a = c * Math.cos(hueRadians);
@@ -38,11 +34,6 @@ function gammaEncode(linear: number): number {
   return Math.round(encoded * 255);
 }
 
-/** WCAG relative luminance of an 8-bit sRGB color (https://www.w3.org/TR/WCAG21/#dfn-relative-luminance).
- * The published spec threshold (0.03928) is a known erratum: 0.03928/12.92 = 0.003040, which
- * does not match the encoding side's own breakpoint (0.0031308). The corrected constant,
- * 0.04045, makes the piecewise function continuous (0.04045/12.92 = 0.0031308 exactly) and is
- * what the W3C's own reference implementation and browsers use. */
 function relativeLuminance([r, g, b]: Rgb8): number {
   const linearize = (channel8: number) => {
     const channel = channel8 / 255;
@@ -51,12 +42,10 @@ function relativeLuminance([r, g, b]: Rgb8): number {
   return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
 }
 
-/** WCAG contrast ratio between two OKLCH colors, in the range [1, 21]. */
 export function contrastRatio(a: Oklch, b: Oklch): number {
   return contrastRatioSrgb(oklchToSrgb8(a), oklchToSrgb8(b));
 }
 
-/** WCAG contrast ratio between two 8-bit sRGB colors, in the range [1, 21]. */
 export function contrastRatioSrgb(a: Rgb8, b: Rgb8): number {
   const luminanceA = relativeLuminance(a);
   const luminanceB = relativeLuminance(b);
@@ -71,8 +60,6 @@ export interface TextOnBackgroundFinding {
   readonly textIdentifier: string;
 }
 
-/** A matched property access is not descended into: `badge.text` is a different reference
- * than `badge`. */
 function findCompositeReferences(node: ts.Node, out: Set<string>): void {
   if (
     ts.isPropertyAccessExpression(node) &&
@@ -86,14 +73,6 @@ function findCompositeReferences(node: ts.Node, out: Set<string>): void {
   ts.forEachChild(node, (child) => findCompositeReferences(child, out));
 }
 
-/** Resolves an expression into every mutually exclusive set of composite identifiers it could
- * produce at runtime. A `cond ? a : b` ternary contributes two alternative branches rather than
- * one flattened union — only the active branch appears in a rendered component, so treating both
- * as simultaneously present would fabricate a pairing that can never render. A template literal's
- * `${...}` spans, by contrast, are all present together, so their branch sets combine
- * multiplicatively (cross product). Anything else (a function call, a plain string) collapses to
- * a single branch via `findCompositeReferences`, which is the best this static analysis can do.
- */
 function resolveBranches(node: ts.Node): Set<string>[] {
   if (ts.isConditionalExpression(node)) {
     return [...resolveBranches(node.whenTrue), ...resolveBranches(node.whenFalse)];
@@ -138,7 +117,6 @@ function classNameBranches(openingElement: ts.JsxOpeningLikeElement): Set<string
   return branches;
 }
 
-/** Walks one component, tracking the nearest enclosing background for each text composite. */
 export function scanTextOnBackground(
   filePath: string,
   source: string,

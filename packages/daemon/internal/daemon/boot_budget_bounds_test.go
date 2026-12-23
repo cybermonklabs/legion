@@ -441,7 +441,7 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 		if entered := receiveBeforeReturn(t, "the boot's suspension of "+string(taker)+" to wait in the runtime", rt.entered, done, logs); entered != taker {
 			t.Fatalf("the suspension of %s waits in the runtime, want the boot's suspension of %s", entered, taker)
 		}
-		stopDuringBootCall(t, calls, suspendCall(taker), bootCallBound(), cancel, done, logs)
+		stopDuringBootCall(t, calls, suspendCall(taker), bootCallBound(context.Background()), cancel, done, logs)
 	})
 	t.Run("restore write", func(t *testing.T) {
 		cfg := testConfig(t)
@@ -453,7 +453,7 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 		cancel, done, logs := runLogging(t, cfg, o)
 
 		write := awaitWaiter(t, st.Pool(), done, logs, "the restore's write of "+string(token), "%", lock)
-		stopDuringBootCall(t, calls, restoreWriteCall(token), bootCallBound(), cancel, done, logs)
+		stopDuringBootCall(t, calls, restoreWriteCall(token), bootCallBound(context.Background()), cancel, done, logs)
 		if waits, err := write.stillWaits(testwait.Context(t), st.Pool()); err != nil {
 			t.Fatalf("read whether the restore's write of %s still waits on the test's lock: %v", token, err)
 		} else if waits {
@@ -530,7 +530,7 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 				ended[1].claim, took, ended[0].claim, bootTimeout)
 		}
 		for _, taker := range takers {
-			calls.requireBound(t, suspendCall(taker), bootCallBound())
+			calls.requireBound(t, suspendCall(taker), bootCallBound(context.Background()))
 		}
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
@@ -549,7 +549,7 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		awaitStarted(t, done, logs)
 		requireBeganAfterLetGo(t, writes[0], writes[1])
 		for _, token := range tokens {
-			calls.requireBound(t, restoreWriteCall(token), bootCallBound())
+			calls.requireBound(t, restoreWriteCall(token), bootCallBound(context.Background()))
 		}
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})

@@ -30,8 +30,7 @@ import (
 )
 
 var (
-	// projectKeyPattern is a whole project key, the one rule Dispatch creates keys by, which both
-	// the exclusion roster's readers and the parent status rule's projects are read by.
+	// All Dispatch boot settings that name projects use the same whole-key pattern.
 	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
@@ -50,6 +49,23 @@ func exclusionRosterReaders(value string) (map[string]string, error) {
 		readers[project] = service
 	}
 	return readers, nil
+}
+
+// outageIssueProjects reads DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS: project keys separated by
+// white space, as the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS separates its pairs. It refuses a
+// word that is no project key and a key named twice.
+func outageIssueProjects(value string) ([]string, error) {
+	const setting = "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"
+	projects := strings.Fields(value)
+	for i, project := range projects {
+		if !projectKeyPattern.MatchString(project) {
+			return nil, fmt.Errorf("%s entry %d (%q) is no project key: %s", setting, i+1, project, contracts.ProjectKeyRule)
+		}
+		if slices.Contains(projects[:i], project) {
+			return nil, fmt.Errorf("%s names project %s twice", setting, project)
+		}
+	}
+	return projects, nil
 }
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -91,14 +107,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
-	case "", "off":
-		boot.MergeBotRetryRecord = "off"
-	case "on":
-		boot.MergeBotRetryRecord = "on"
-	default:
-		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
-	}
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
@@ -228,10 +236,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			}
 		}
 	}
+	collectResultsGitHub(env, &boot, problems)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
+	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
+	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
@@ -248,6 +259,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Embedder = resolveEmbedder(env, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot.Decision = resolveDecisionModel(env, problems)
 	if problems.stop() {
 		return boot
 	}

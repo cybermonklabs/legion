@@ -101,6 +101,9 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// DropDismissedDecisions clears each decision of task's review round whose review GitHub
+	// dismissed, once the task's step leaves the attestation wait that kept it.
+	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.
@@ -212,17 +215,6 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // Runner applies each event through the owner's composed workflow step, under the default limits.
 func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: stepWorkflow})
-}
-
-// RunnerUnder is Runner with the composed step under limits in place of the default ones, which
-// the proofs hold for as they hold for every value: the daemon of a test that waits on the real
-// clock for a work point to come due gives it a shorter work limit (the daemon's
-// overrides.coreLimits).
-func RunnerUnder(pool corerun.Pool, c Core, limits composed.Limits) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
-	step := func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
-		return composed.StepWorkflow(limits, s, e)
-	}
-	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: step})
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.

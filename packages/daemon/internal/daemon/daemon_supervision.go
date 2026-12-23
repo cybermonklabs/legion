@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -386,6 +385,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		WorkerEvent:             p.workerEvent,
+		WorkerPrompt:            p.workerPrompt,
+		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:              p.reviewHead,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
@@ -467,6 +469,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
+	if releaseStopped != nil {
+		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
+	}
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.planRole = planRole
@@ -514,8 +519,8 @@ func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 
 // claimCallBound is the bound of each dependency call of the boot's claim steps: the one a test
 // set (overrides.bootCall), else bootCallBound.
-func (p plan) claimCallBound() time.Duration {
-	return cmp.Or(p.bootCall, bootCallBound())
+func (p plan) claimCallBound(ctx context.Context) time.Duration {
+	return cmp.Or(p.bootCall, bootCallBound(ctx))
 }
 
 // The names bootCallBegan is told the boot's bounded calls by (tellBootCall), one for each
@@ -550,7 +555,7 @@ func suspendCall(token claim.Token) string { return "suspend " + string(token) }
 // bootCallBegan is told of it before this returns (tellBootCall).
 func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
 	began := p.bootCallMade()
-	ctx, cancel := context.WithTimeout(parent, p.claimCallBound())
+	ctx, cancel := context.WithTimeout(parent, p.claimCallBound(parent))
 	p.tellBootCall(ctx, call, began)
 	return ctx, cancel
 }
@@ -562,7 +567,7 @@ func (p plan) claimCall(parent context.Context, call string) (context.Context, c
 // replayAcquire, the restore's bound and pg.CommitSettleBound after it was made (tellBootCall).
 func (p plan) heldCatchUpsRestore(parent context.Context) (context.Context, context.CancelFunc) {
 	began := p.bootCallMade()
-	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, programbound.Of(&bootTimeout)))
+	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, bootTimeoutOf(parent)))
 	p.tellBootCall(ctx, heldCatchUpsRestoreCall, began)
 	return ctx, cancel
 }
@@ -678,7 +683,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
 	// The reconciliation ends without failing the boot when its time runs out, so it runs on a
 	// bound of its own (bootOrphanReconcileBound), on starting, which a stop of the daemon ends.
-	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound())
+	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()
 	if !reconciled {

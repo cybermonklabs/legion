@@ -31,8 +31,6 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 		seedDeployRun(t, ctx, pool, id, base, base.Add(time.Duration(id/100)*time.Hour), DeliveryJobConclusionSuccess)
 	}
 	broker := events.NewBroker()
-	// Each pass is a record and then the fan-out worker's pass, which appends the events the
-	// record left owed.
 	pass := func(want int) {
 		t.Helper()
 		got, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
@@ -92,7 +90,6 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
 	pass(0)
-	// A later different build must not make either already-observed same-build rerun new again.
 	seedDeployRun(t, ctx, pool, 500, base, base.Add(7*time.Hour), DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 500), base.Add(7*time.Hour))
@@ -161,10 +158,6 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 	}
 }
 
-// RecordDeploy answers a repeat with the stored row and records nothing, under the program's lock,
-// whatever its caller read before it: the program's current commit again with no generation, a
-// later deployed_at included, and a stored generation at its own commit. A generation named again
-// at another commit answers that generation's row too.
 func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -197,14 +190,6 @@ func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 	}
 }
 
-// TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository: each write of a deploy row
-// appends one deploy.written on each project that names the deploy's repository, as its default
-// (DLVY) or as one of its issues' own (ELSE), and on no other (GDGT), its payload the row as the
-// write left it, and quiet though a person wrote it. A repeat records nothing and appends nothing;
-// a production run's rerun of the same commit moves its row to the new attempt, keeps the row's
-// deploy time, and appends the row it leaves under the same id; a pass with nothing new appends
-// nothing. The control: none of these deploys is a program any issue checks live, so no
-// deploy.recorded announces any of them, and deploy.written alone holds them.
 func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -253,8 +238,6 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		}
 		return fmt.Sprint(*value)
 	}
-	// appended checks that the events after the first `from` are one deploy.written of deploy on
-	// DLVY and one on ELSE, in that order, each quiet.
 	appended := func(from int, deploy displaymodel.Deploy) {
 		t.Helper()
 		got := read()
@@ -309,8 +292,6 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		t.Fatalf("record the rerun = %d, %v, want 1", recorded, err)
 	}
 	rerun := stored(300)
-	// The rerun built the same commit, so its row keeps the first attempt's deploy time (03:00), and
-	// the deploy.written it appends carries the row as the rerun left it.
 	if rerun.ID != run.ID || !rerun.DeployedAt.Equal(run.DeployedAt) || !rerun.DeployedAt.Equal(base.Add(3*time.Hour)) || attempt(rerun.RunAttempt) != "2" {
 		t.Fatalf("the rerun's row is %+v, want row %d moved to attempt 2 with its deploy time %s kept", rerun, run.ID, base.Add(3*time.Hour))
 	}

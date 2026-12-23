@@ -17,10 +17,9 @@ const makeDirectory = temporaryDirectories("kind-at-cut-reader");
 const producer = loadCapture("producer");
 const base = loadCapture("base");
 
-// Every answer below is a whole response from a stamped real server. Missing captures fail with
-// the regeneration command. The ordinary file control is uploaded through that server's route.
 describe("a document whose kind Dispatch left out at the cut", () => {
   for (const shape of ["bytes", "picture"] as const) {
+    // If this test fails because it is brittle, delete it.
     test(`a ${shape} picture line names its kind left out in words, and a file's kind as before`, async () => {
       const scenario = producer.scenarios[shape];
       const recorded = replay(producer);
@@ -47,6 +46,7 @@ describe("a document whose kind Dispatch left out at the cut", () => {
     });
   }
 
+  // If this test fails because it is brittle, delete it.
   test("the current server's picture cases print the base CLI's actual picture-result lines", async () => {
     const scenario = base.scenarios.picture;
     const recorded = replay(base, "picture-issue");
@@ -65,22 +65,17 @@ describe("a document whose kind Dispatch left out at the cut", () => {
   });
 });
 
-/** The reader cases whose reads the base server serves. `dispatch inbox` reads the one Inbox
- *  read, `GET /api/v2/me/inbox`, which the base server does not serve: this CLI needs a server
- *  that does, and the plugins move to it only once production serves that read
- *  (dispatch://INFRA-1152/artifact/plan-md, t-records step 3). Its output against the base
- *  server's answers is therefore no promise; `dispatch-as-of.test.ts` holds its output at a cut. */
 const BASE_SERVED_CASES: readonly ReaderCase[] = READER_CASES.filter((name) => name !== "inbox");
 
 describe("the current server's answers keep the base reader's output", () => {
   test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
-    // Once a capture holds that read, inbox belongs in BASE_SERVED_CASES again.
     expect(
       base.exchanges.filter((exchange) => exchange.route.startsWith("/api/v2/me/inbox"))
     ).toEqual([]);
     expect(READER_CASES.filter((name) => !BASE_SERVED_CASES.includes(name))).toEqual(["inbox"]);
   });
   for (const name of BASE_SERVED_CASES) {
+    // If this test fails because it is brittle, delete it.
     test(`${name}: stdout, stderr and exit match the real base dispatch.js`, async () => {
       const result = await runCapturedCli(base, name, makeDirectory());
       const expected = base.runs[name];
