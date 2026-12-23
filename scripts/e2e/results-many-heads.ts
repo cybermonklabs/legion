@@ -225,7 +225,9 @@ type HangKind =
   | "compare"
   | "check-runs"
   | "compares"
-  | "repository";
+  | "repository"
+  | "access-token"
+  | "installation";
 
 interface ReadSpec {
   readonly client: string;
@@ -639,10 +641,10 @@ function historyCellsOf(): Cell[] {
       );
     }
   }
-  for (const hang of hangKinds) {
+  for (const hang of [...hangKinds, ...testerHangKinds]) {
     const reads =
       hang === "commit-list" || hang === "compare" ? [historyRead("y3")] : [mainRead("json")];
-    const servers = hangControlled.includes(hang)
+    const servers = hangControlled.includes(hang) || testerHangKinds.includes(hang)
       ? (["before", "head"] as const)
       : (["head"] as const);
     for (const server of servers) {
@@ -703,6 +705,7 @@ function historyCellsOf(): Cell[] {
   return cells;
 }
 
+const testerHangKinds: readonly HangKind[] = ["access-token", "installation"];
 const hangKinds: readonly HangKind[] = [
   "commit-pulls",
   "pull-unproven",
@@ -1610,6 +1613,10 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
         checks: manifest.checks.filter((check) => check.issue === "main").map((check) => check.id),
         fault: never({ route: "repository" }),
       };
+    case "access-token":
+      return { causes: [], chained: [], checks: [], fault: never({ route: "access_token" }) };
+    case "installation":
+      return { causes: [], chained: [], checks: [], fault: never({ route: "installation" }) };
   }
 }
 

@@ -1671,7 +1671,7 @@ const fake = {
       bootstrap.token_mint++;
       return Response.json(
         {
-          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          expires_at: new Date(Date.now() + 60 * 1000).toISOString(),
           token: `ghs_fake_${url.pathname.split("/")[3]}`,
         },
         { status: 201 }
