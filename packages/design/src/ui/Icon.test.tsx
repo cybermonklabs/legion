@@ -3,9 +3,9 @@ import { render } from "@testing-library/react";
 import { Icon } from "./Icon";
 import { ICON_NAMES } from "./icons";
 
-test("the set holds INFRA-6758's icons", () => {
+test("the set holds INFRA-6758's icons and the Row copy mark", () => {
   expect([...ICON_NAMES].sort() as string[]).toEqual(
-    ["assign", "chevron-down", "clock", "close-issue", "decline", "more", "order"].sort()
+    ["assign", "chevron-down", "clock", "close-issue", "copy", "decline", "more", "order"].sort()
   );
 });
 

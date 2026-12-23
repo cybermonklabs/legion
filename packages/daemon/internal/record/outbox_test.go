@@ -247,6 +247,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		SuperviseRequest{Op: "retire_look", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, CheckLook: 1, CheckOpenedAt: now},
 		CheckWakeDue{Look: 2, OpenedAt: now, WakeAt: now.Add(2 * time.Hour), Reason: "the tester's own wake"},
 		CheckWakeDue{Look: 3, Reason: "a look nobody reported"},
+		CheckWakeDue{Look: 2, OpenedAt: now, Reason: "the check's start hold cleared", RecheckHold: true},
 		CheckLook{Look: 2, OpenedAt: now},
 		CheckLook{Look: 1},
 		CheckBound{},
@@ -534,8 +535,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass)
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -696,6 +697,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateChange:    "",
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
+		OutboxKindWorkerEvent:    "",
 		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
 		// no turn, so a project's pause never holds it.
 		OutboxKindGatewayClass: "",
@@ -930,6 +932,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a news-only boot resume", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, RuleResume: true, News: true}, reason: newsOnlyRefusal},
 		{name: "a check wake without a look", payload: CheckWakeDue{Reason: "the tester's own wake"}, reason: "check wake requires the look it was named at"},
 		{name: "a check wake without a reason", payload: CheckWakeDue{Look: 1}, reason: "check wake requires the reason it wakes the check"},
+		{name: "a check hold recheck without its opening", payload: CheckWakeDue{Look: 1, Reason: "the start hold cleared", RecheckHold: true}, reason: "must name its opening"},
 		{name: "a phase-ended message to an architect", payload: PhaseEnded{Role: claim.RoleArchitect, From: phase.Accepting, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "never to an architect"},
 		{name: "a phase-ended message to no role", payload: PhaseEnded{From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "never to an architect"},
 		{name: "a phase-ended message without the phase that ended", payload: PhaseEnded{Role: claim.RoleTester, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
@@ -1293,6 +1296,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 			Payload: json.RawMessage(`{"task":"a","branch":"legion/LEGION-208"}`)}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal with an unknown field", row: OutboxRow{ID: 70, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
 			Payload: json.RawMessage(`{"task":"b","branch":"legion/LEGION-208.b","dir":"/tmp"}`)}, reason: "unknown field"},
+		{name: "a release's teardown naming the scope only its line uses", row: OutboxRow{ID: 74, Kind: OutboxKindIssueRelease, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"podUid":"pod-a","readScope":"unrecorded"}`)}, reason: "names the scope of its workspace read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(tc.row)
@@ -1383,9 +1387,9 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 
 // droppedMergeForwardRoleRefusal is the validation's words for a phase-ended message whose
 // dropped merge forward names no role, or a role no merge forward is asked of: the role is the
-// one the message names the merge forward to, the implementer, the merger or a role the deployment
-// or the plan defines (MergeForwardReaches).
-const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines"
+// one the message names the merge forward to, the implementer, the merger or a role the issue's
+// plan defines (MergeForwardReaches).
+const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines"
 
 // A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
@@ -2009,6 +2013,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
+		{Kind: "worker-restarts-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+			Reason: "the tester's session of task a of LEGION-208, the claim legion-legion-legion-208-tester at run 1 of the step at place 3, ended at least 3 times, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim legion-legion-legion-208-tester (legion claims retry) once that is fixed."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
 		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
 		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
@@ -2301,7 +2307,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // At step the worker a merge forward's hold reaches is the role of the running step, which the
 // issue names (Issue.RunWorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
 // implementer made after implementing, in step or carried into it, holds the checker of a task at
-// the checker's step and no other role, another role of the deployment and Legion's tester
+// the checker's step and no other role, another role of the issue's plan and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
 // they hold no worker of any other phase; and an issue at step that runs no step there
 // holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
@@ -2527,6 +2533,41 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 			must(t, err)
 			if _, err := DecodeOutboxPayload(OutboxRow{ID: 81, Kind: OutboxKindStepRecord, Payload: payload}); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("DecodeOutboxPayload of the stored row = %v, want a refusal naming %q", err, tc.reason)
+			}
+		})
+	}
+}
+
+// SuperviseRequest.ClaimOf and UpdateAsk.ClaimOf share one reading of a row's claim: the named
+// claim when set, else the role's own token.
+func TestClaimOfReadsNamedClaimOrRolesOwnToken(t *testing.T) {
+	const (
+		issue = "LEGION-208"
+		keyed = claim.Token("legion-legion-legion-208-implementer-2")
+		own   = claim.Token("legion-legion-legion-208-implementer")
+	)
+	for _, tc := range []struct {
+		name  string
+		claim func() (claim.Token, error)
+		want  claim.Token
+	}{
+		{"supervise named", func() (claim.Token, error) {
+			return SuperviseRequest{Role: claim.RoleImplementer, Claim: keyed}.ClaimOf("legion", issue)
+		}, keyed},
+		{"supervise unnamed", func() (claim.Token, error) {
+			return SuperviseRequest{Role: claim.RoleImplementer}.ClaimOf("legion", issue)
+		}, own},
+		{"update_ask named", func() (claim.Token, error) {
+			return UpdateAsk{Role: claim.RoleImplementer, Claim: keyed}.ClaimOf("legion", issue)
+		}, keyed},
+		{"update_ask unnamed", func() (claim.Token, error) {
+			return UpdateAsk{Role: claim.RoleImplementer}.ClaimOf("legion", issue)
+		}, own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.claim()
+			if err != nil || got != tc.want {
+				t.Fatalf("ClaimOf = %q, %v; want %q", got, err, tc.want)
 			}
 		})
 	}

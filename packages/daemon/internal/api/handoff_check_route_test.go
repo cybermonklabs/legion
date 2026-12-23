@@ -37,6 +37,13 @@ import (
 // fact the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
+	return newWorkflowHarnessWith(t, cfg, nil)
+}
+
+// newWorkflowHarnessWith is newWorkflowHarness whose server options with, where given, changes
+// before the server is made: a test's reader of a repository's role files (Options.RepositoryRoles).
+func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Options)) (*harness, *workflow.Engine, *factRecorder) {
+	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newHandoffGitHub(t)
@@ -44,14 +51,18 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 	records := record.NewStore()
 	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	options := Options{
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
-	}).Handler
+	}
+	if with != nil {
+		with(&options)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
 	return h, engine, facts
 }
 
@@ -392,9 +403,8 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			t.Fatalf("start the retro's turn: %v", err)
 		}
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
-		want := intake.RetroReport{Issue: "LEGION-208", Claim: implementer.token, Generation: 1,
-			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-		if got := since(); len(got) != 1 || got[0] != want {
+		want := ratedReport("LEGION-208", implementer.token, 1)
+		if got := since(); !oneRetroReport(got, want) {
 			t.Fatalf("facts after the retro's own turn = %#v, want the one report %#v", got, want)
 		}
 	})

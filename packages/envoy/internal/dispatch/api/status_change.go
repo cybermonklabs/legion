@@ -447,7 +447,7 @@ func (s *server) planStatusChangeUnderLocks(
 	callerProject := writer.callerProject
 	var credential access.Credential
 	if callerProject != "" {
-		credential = access.Credential{Listed: []string{callerProject}}
+		credential = listedCredential(ctx, callerProject)
 		project, private, err := issueProject(ctx, tx, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
@@ -492,9 +492,13 @@ func (s *server) planStatusChangeUnderLocks(
 	// (statusChangeRead.leftOut). The call does not move or unlink those issues, and neither its
 	// answer nor its dry run names them. The parent status rule still judges each issue below an
 	// issue that the plan closes, a left-out issue included (parentStatusConflictOf reads it as it
-	// stands).
+	// stands). A caller whose viewer does not see every row (viewerHidesRows) is held the same way
+	// to the projects it sees, whatever its credential names, so a cascade neither moves nor names
+	// an issue of a project it does not see.
+	viewer, _ := viewerFrom(ctx)
+	hides := viewerHidesRows(ctx)
 	var keys []string
-	if callerProject != "" {
+	if callerProject != "" || hides {
 		keys = again.walked()
 	} else {
 		keys = make([]string, 0, len(steps))
@@ -507,10 +511,11 @@ func (s *server) planStatusChangeUnderLocks(
 		return statusChangePlan{}, nil, err
 	}
 	var leftOut map[string]bool
-	if callerProject != "" {
+	if callerProject != "" || hides {
 		leftOut = again.leftOut(func(key string) bool {
 			row := rows[key]
-			return !access.CredentialCovers(credential, row.project, row.private)
+			return callerProject != "" && !access.CredentialCovers(credential, row.project, row.private) ||
+				hides && !slices.Contains(viewer.Sees, row.project)
 		})
 	}
 	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps))}
@@ -626,7 +631,7 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 			}
 		}
 		ran = append(ran, answeredStatusChangeEntry(written.issue, written.previousLastSeq))
-		ran = written.reopenedAbove.appendEntries(ran, run.writer.callerProject, nil)
+		ran = written.reopenedAbove.appendEntries(ctx, ran, run.writer.callerProject, nil)
 		if written.moved != nil {
 			run.moved = append(run.moved, *written.moved)
 		}

@@ -51,10 +51,10 @@ import (
 // that field, so a record below 56 admits two values where this daemon's own admits three, and a
 // body carrying the third below 56 is red here. The other is the roles' band
 // (withoutDeploymentRoleClaims, withoutDeploymentRoles). Below deploymentRolesContract's entry it
-// drops each entry of a role of the deployment and serves an issue at `step` as `implementing`.
-// The table declares those role fields with Legion's six and the phase fields with `step` from
-// that entry (answers.go's EnumeratedFields). So a body carrying such a role, or `step` below the
-// entry, is red here too.
+// drops each entry of a role that is none of Legion's six and serves an issue at `step` as
+// `implementing`. The table declares those role fields with Legion's six and the phase fields with
+// `step` from that entry (answers.go's EnumeratedFields). So a body carrying such a role, or
+// `step` below the entry, is red here too.
 // state_caller_test.go and state_deployment_roles_test.go hold the dropping itself, entry by
 // entry.
 //
@@ -374,10 +374,9 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		// This fixture carries both kinds of configured role prompts. Only the built-in step
-		// roles' prompt files need to exist at load.
-		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+
-			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n"),
+		// This fixture carries the built-in step roles' prompt files (role_prompt_files), which
+		// need to exist at load, a type of the deployment's own and a listed model.
+		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n"),
 	}
 }
 
@@ -411,9 +410,10 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
-// settings are that file with `dispatch_token_broker` turned on and the checker, the role their
-// issues at step name, added to `roles`, and stay so because the state golden is written from
-// them, and operatorClaimState's and
+// settings are that file with `dispatch_token_broker` turned on and the model of the checker, the
+// role of the plan their issues at step name, listed under `models` (internal/daemon's
+// populatedDeployment), and stay so because the state golden is written from them, and
+// operatorClaimState's and
 // stateCarryingTheRestOfTheShape's are a tmux file's. They carry `dispatch_token_broker` too,
 // turned on in the loaded configuration, since the file names `dispatch_token_file`, which the
 // loader refuses beside the setting.
@@ -560,6 +560,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	}
 	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
 	settings.DispatchTokenBroker = true
+	settings.BlockerMergeEndsWait = true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
 	for _, state := range cacheWords {
@@ -778,10 +779,10 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// every answer that is not a success, so the fixture holds each and the record is the keys
 		// of the four read as one set. The pause refusals are the three the goldens hold
 		// (TestPauseRouteGoldens): the setting that turns the pause off, the pause that stands,
-		// and the last pause, ended, which between them carry every key of a PauseFailure. Their
-		// pause is the controller's, richer than the goldens' operator's (controllerPause). The
-		// plan refusal names a cause of the whole plan and a cause of one task, the two kinds a
-		// reason takes.
+		// and the last pause, ended, which between them carry every key the numbered entries gave
+		// a PauseFailure. Their pause is the controller's, richer than the goldens' operator's
+		// (controllerPause). The plan refusal names a cause of the whole plan and a cause of one
+		// task, the two kinds a reason takes.
 		AnswerRefusal: {
 			roots: typesOf(claim.Refusal{}, Failure{}, PauseFailure{}, PlanRefusal{}),
 			bodies: []any{
@@ -2118,7 +2119,7 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 		}
 	})
 
-	t.Run("a deployment role served below the entry, its drop taken away", func(t *testing.T) {
+	t.Run("a role of an issue's plan served below the entry, its drop taken away", func(t *testing.T) {
 		// The control of the drop (shaping.go's withoutDeploymentRoleClaims): this build's own
 		// entries, with the band of deploymentRolesContract's entry keeping every stranded claim,
 		// waiting wake and pause stop, as a daemon that opened the four role rows and left the drop
@@ -2403,6 +2404,9 @@ type answerField struct {
 // whose `cycle` blockedCycleAndMergeReadContract added for the state's `admission.blocked`, which
 // realises it, but release_children judges its children's blocked_by links alone
 // (releaseOutcome) and builds each held row from them, so no body of that answer carries one.
+//
+// An exclusion a contract entry needs is a row of that entry's own test file
+// (entryTestRows.exclusions), which the case below reads after these, in the build's order.
 var excludedDeclaredFields = map[answerField]string{
 	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
 	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
@@ -2471,18 +2475,22 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 		t.Fatal("the walk declared no field at all; this proves nothing")
 	}
 
+	exclusions := maps.Clone(excludedDeclaredFields)
+	for _, rows := range entriesTestRows() {
+		maps.Copy(exclusions, rows.exclusions)
+	}
 	for _, key := range sortedAnswerFields(declared) {
 		if realised[key] {
 			continue
 		}
-		if reason, excluded := excludedDeclaredFields[key]; excluded {
+		if reason, excluded := exclusions[key]; excluded {
 			t.Logf("the %s answer declares %s (`%s`) and no fixture realises it: %s", key.answer, key.field, paths[key], reason)
 			continue
 		}
 		t.Errorf("the %s answer declares %s and no fixture body realises it (`%s`): give the fixture a value for it, so the bodies every record is taken from carry every field the daemon can write, and a key a later reader types is one they already carry, rather than leaving the field out of the walk",
 			key.answer, key.field, paths[key])
 	}
-	for _, key := range sortedAnswerFields(excludedDeclaredFields) {
+	for _, key := range sortedAnswerFields(exclusions) {
 		if !declared[key] {
 			t.Errorf("an exclusion names %s of the %s answer and the walk declares no such field: the field is gone or renamed, so the exclusion goes with it",
 				key.field, key.answer)

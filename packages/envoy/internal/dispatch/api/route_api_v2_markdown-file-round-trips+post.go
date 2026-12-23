@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Auth: authAny, Versions: onlyV2,
+		Sight: sightDeployment,
 		Description: fmt.Sprintf("The markdown Dispatch would store for file, base64, the bytes of a file an upload "+
 			"sends as its file part and Dispatch stores as a markdown document: the checks, the parse and the render "+
 			"the upload of that file makes of its bytes alone, answered 200 markdown. The route writes nothing and "+

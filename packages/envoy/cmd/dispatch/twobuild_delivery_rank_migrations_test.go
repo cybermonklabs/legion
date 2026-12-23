@@ -31,11 +31,15 @@ var deliveryRankForwardFiles = []string{
 // deliveryRankMigrationFiles takes every up file of the store at the head from the package's
 // validated disk loader, cached once per binary. MigrateSet applies those bytes, so the lock
 // measurement and the forward-file read cover the same files, not a second spelling of their SQL.
-// Rollback scripts are run separately by the cutover row, never by the migration runner.
+// Rollback scripts are run separately by the cutover row, never by the migration runner. It takes
+// no baseline, since the databases the fixture stands for applied each file.
 func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
 	t.Helper()
 	set := fstest.MapFS{}
 	for _, migration := range loadStoreMigrations(t) {
+		if migration.Baseline != nil {
+			continue
+		}
 		set["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
 	}
 	return set
@@ -237,7 +241,7 @@ func deliveryRankForwardRisks(t *testing.T, q pgmigrate.Querier, forward []pgmig
 func proveDeliveryRankMigrationLocks(t *testing.T, earlier previousBuild) {
 	t.Helper()
 	database := storetest.OpenFrom(t, "delivery-rank locks after "+earlier.commit, func(url string) error {
-		migrateInOrder(t, url, earlier.executable())
+		migrateInOrder(t, url, laneStep{earlier.executable(), "boot"})
 		return migrateAllButDeliveryRank(t, url)
 	})
 	forward := deliveryRankForwardMigrations(t, loadStoreMigrations(t))

@@ -14,7 +14,7 @@ package main
 //
 // It serves https with a certificate it generates, because Dispatch refuses an endpoint that is
 // not an absolute https URL with a host and no query or fragment
-// (cmd/dispatch/embedder.go:resolveAzureEmbedder). The certificate is its own root, written as
+// (cmd/dispatch/embedder.go:collectAzureEmbedder). The certificate is its own root, written as
 // PEM where -cert-out names, so whoever starts Dispatch points SSL_CERT_FILE at that file and
 // Dispatch trusts the stub with no other change.
 //

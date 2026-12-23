@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,14 +104,72 @@ func TestTheMemoryInstructionsAreTheLastFragmentOfTheSystemPrompt(t *testing.T) 
 	if err := os.WriteFile(memory, []byte("Read the tree's memory.\n\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec.Prompt.VariantInstructionsPaths = []string{memory}
+	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "memory", Arm: "memory", Path: memory}}
 	want := "You are the tester.\n\n" + spec.Prompt.Addressing + "\n\nDeployment instructions.\n\nRead the tree's memory."
-	if _, got := systemPromptOf(t, spec.Role, launcherCommand(launchOf(t, r, spec), r)); got != want {
+	start := launcherCommand(launchOf(t, r, spec), r)
+	_, got := systemPromptOf(t, spec.Role, start)
+	if got != want {
 		t.Errorf("the memory-group role's system prompt =\n%q\nwant\n%q", got, want)
 	}
-	spec.Prompt.VariantInstructionsPaths = nil
-	if _, got := systemPromptOf(t, spec.Role, launcherCommand(launchOf(t, r, spec), r)); got != strings.TrimSuffix(want, "\n\nRead the tree's memory.") {
+	name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
+	if slices.ContainsFunc(start.Env, func(pair string) bool {
+		return strings.HasPrefix(pair, runtime.SystemPromptArmsVariable+"=")
+	}) {
+		t.Error("the legacy memory role was given an arm manifest")
+	}
+	if _, ok := start.Files[name]; ok {
+		t.Error("the legacy memory launch carried an arm manifest")
+	}
+	spec.Prompt.VariantInstructions = nil
+	start = launcherCommand(launchOf(t, r, spec), r)
+	if _, got := systemPromptOf(t, spec.Role, start); got != strings.TrimSuffix(want, "\n\nRead the tree's memory.") {
 		t.Errorf("a launch told no memory instructions = %q, want the prompt to end at the deployment's own", got)
+	}
+	if _, ok := start.Files[name]; ok {
+		t.Fatal("the launch with no arm text carried a manifest")
+	}
+}
+
+func TestTheSandboxLaunchBindsTheLiveTrialManifestToItsClaimGeneration(t *testing.T) {
+	t.Parallel()
+	r := memoryRuntime(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 7
+	const trialText = "Trial instructions."
+	trialFile := filepath.Join(t.TempDir(), "trial.md")
+	if err := os.WriteFile(trialFile, []byte(trialText+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec.Prompt.VariantInstructions = []runtime.VariantInstruction{
+		{Experiment: "trial", Arm: "rewrite", Path: trialFile, LiveTrial: true},
+	}
+	start := launcherCommand(launchOf(t, r, spec), r)
+	path, prompt := systemPromptOf(t, spec.Role, start)
+	want := "You are the tester.\n\n" + spec.Prompt.Addressing + "\n\nDeployment instructions."
+	if prompt != want {
+		t.Errorf("the launch's system prompt = %q, want %q", prompt, want)
+	}
+	if !slices.Contains(start.Env, runtime.SystemPromptArmsVariable+"="+path+runtime.SystemPromptArmsSuffix) {
+		t.Fatal("the launch did not point to the manifest beside its system prompt")
+	}
+	manifest := start.Files[runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix]
+	var envelope struct {
+		Claim      claim.Token
+		Generation uint64
+		Issue      string
+		Arms       []struct {
+			Experiment, Arm, Text string
+		}
+	}
+	if err := json.Unmarshal([]byte(manifest), &envelope); err != nil {
+		t.Fatalf("reading the launch's manifest: %v", err)
+	}
+	if envelope.Claim != spec.Claim || envelope.Generation != 7 || envelope.Issue != spec.Issue {
+		t.Fatalf("manifest = %s, want claim %s, generation 7, issue %s", manifest, spec.Claim, spec.Issue)
+	}
+	if len(envelope.Arms) != 1 || envelope.Arms[0].Experiment != "trial" || envelope.Arms[0].Arm != "rewrite" ||
+		envelope.Arms[0].Text != trialText {
+		t.Fatalf("manifest = %s, want only the trial rewrite with text %q", manifest, trialText)
 	}
 }
 

@@ -93,8 +93,7 @@ type DaemonRefusal = { readonly status: number; readonly code: string; readonly 
  * record route names (`claims`). `state` is what `GET /legion/v1/state` answers, and the record
  * route answers that state's issues, with the phase `completionPhases` names for the claim the
  * read names, by claim token, and whether `retroReports` says that claim serves a retro of no
- * phase; `ratingRefusal`, when given, is what the daemon answers a completion
- * that carries `planRating`, and `report` what the pane sends for the phase it finds: `REPORT`,
+ * phase; `report` is what the pane sends for the phase it finds: `REPORT`,
  * or the commit alone that a phase with no handoff record sends (handoff-record's
  * standingReport). Each lookup is recorded as the issue's phase and the role, and the phase the
  * daemon named for the claim's completion after `of` where it named one, and `with a report`
@@ -105,13 +104,11 @@ function runtime(
   claim: ClaimCapability = implementer,
   state: Record<string, unknown> = daemonFixture("state.json"),
   {
-    ratingRefusal,
     report = REPORT,
     completionPhases = {},
     retroReports = {},
     daemonContract = CONTRACT,
   }: {
-    ratingRefusal?: DaemonRefusal;
     report?: HandoffReport;
     completionPhases?: Readonly<Record<string, LegionPhase>>;
     retroReports?: Readonly<Record<string, boolean>>;
@@ -144,17 +141,6 @@ function runtime(
     const body: Record<string, unknown> | undefined =
       typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     if (body !== undefined) posted.push(body);
-    if (
-      route === "/legion/v1/handoff/complete" &&
-      ratingRefusal !== undefined &&
-      body !== undefined &&
-      "planRating" in body
-    ) {
-      return Response.json(
-        { code: ratingRefusal.code, error: ratingRefusal.error },
-        { status: ratingRefusal.status }
-      );
-    }
     const named = RECORD_ROUTE.exec(route);
     let answer: Response;
     if (named === null) {
@@ -229,6 +215,41 @@ test("a look's report names its check and its look and is posted as it is, with 
       lookId: LOOK_ID,
     });
   }
+});
+
+test.each([40, 64])("a merger reports %i-character GitHub commits", async (length) => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "merger" },
+    stateAtPhase("merging")
+  );
+  const head = "1".repeat(length);
+  const mergeCommit = "2".repeat(length);
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).resolves.toEqual({});
+  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Merged",
+    verdict: "",
+    commit: head,
+    mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
+  });
+
+  const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
+  await expect(
+    executePhaseOp(control.ops, {
+      op: "handoff_complete",
+      summary: "Merged",
+      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+    })
+  ).rejects.toThrow("Only the merger");
+  expect(control.routes).toEqual([]);
 });
 
 test.each(["done", "verifying"] as const)(
@@ -421,10 +442,7 @@ test("the description ends HANDOFF_STALE_ENTRY's clause with the instruction the
   expect(clause).toEndWith(STALE_ENTRY_INSTRUCTION);
 });
 
-// The daemon refuses a completion read against a run that a later owed start supersedes (a start
-// refused because the deployment lost its step's role or model) HANDOFF_RUN_SUPERSEDED and ends
-// that refusal with an instruction of its own (`RunSupersededInstruction` in
-// packages/daemon/internal/core/workflow/words.go). The daemon's golden test
+// A later refused start can supersede the run a completion names. The daemon's golden test
 // (`packages/daemon/internal/api`, TestRunSupersededInstructionGolden) writes its code and its
 // constant to `run-superseded.json`: this case holds the tool's constant to the daemon's, and the
 // description to ending that code's clause, `HANDOFF_RUN_SUPERSEDED (` up to its `), `, with the
@@ -926,11 +944,10 @@ test("submit_review refuses each argument the route would refuse, by its name, b
 });
 
 // The agent that does the retro rates the plan the issue ran in the completion that ends the
-// retro. Which completion that is, is the daemon's to say (PLAN_RATING_UNEXPECTED,
-// PLAN_RATING_REQUIRED), so the tool sends the two fields as given, under the daemon's names. The
-// retro here is the phase retro, the phase of the implementer's run the daemon names, and the
-// claim serves no retro of no phase, so the call takes the step path and posts the commit the pane
-// reports for that phase.
+// retro, and the daemon records it there. The tool sends the two fields as given, under the
+// daemon's names. The retro here is the phase retro, the phase of the implementer's run the daemon
+// names, and the claim serves no retro of no phase, so the call takes the step path and posts the
+// commit the pane reports for that phase.
 test("the retro's completion sends plan_rating and plan_reason as planRating and planReason", async () => {
   const { ops, routes, posted, lookups } = runtime(implementer, stateAtPhase("retro"), {
     report: RETRO_REPORT,
@@ -982,9 +999,9 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
 // (`completionRetroReport`), is that retro's report, a task of no phase, so it is posted with no
 // commit and no handoff lookup, as the report of the retro after a close is; and a completion of
 // implementing that carries one, whose record says the claim serves no such retro, is the
-// daemon's to refuse (PLAN_RATING_UNEXPECTED). So the tool sends a rating on a completion at any
-// phase, since a filter on the record's phase would drop a rating the agent believes it gave.
-test("a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
+// daemon's to take and not record. So the tool sends a rating on a completion at any phase, since
+// a filter on the record's phase would drop a rating the agent believes it gave.
+test("a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing, which the daemon takes", async () => {
   // The pane would report the commit the workspace stands on for the implementer in merging; the
   // retro beside the merge's report sends none, so the tool asks the pane nothing.
   const besideMerge = runtime(implementer, stateAtPhase("merging"), {
@@ -1010,12 +1027,6 @@ test("a rating is sent on a completion at any phase: the retro beside the merge'
   });
 
   const early = runtime(implementer, stateAtPhase("implementing"), {
-    ratingRefusal: {
-      status: 400,
-      code: "PLAN_RATING_UNEXPECTED",
-      error:
-        "this completion of phase implementing of LEGION-208 names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded",
-    },
     completionPhases: { [implementer.claimToken]: "implementing" },
     retroReports: { [implementer.claimToken]: false },
   });
@@ -1027,7 +1038,7 @@ test("a rating is sent on a completion at any phase: the retro beside the merge'
       plan_rating: 3,
       plan_reason: earlyReason,
     })
-  ).rejects.toThrow("400 PLAN_RATING_UNEXPECTED");
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
   expect(early.posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Implemented.",
@@ -1035,16 +1046,6 @@ test("a rating is sent on a completion at any phase: the retro beside the merge'
     ...REPORT,
     planRating: 3,
     planReason: earlyReason,
-  });
-  // The same completion with no rating is taken, so the refusal above is the rating's.
-  await expect(
-    executePhaseOp(early.ops, { op: "handoff_complete", summary: "Implemented." })
-  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(early.posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "Implemented.",
-    verdict: "",
-    ...REPORT,
   });
 });
 
@@ -1126,17 +1127,14 @@ test("a tester's fail sends return_to as returnTo", async () => {
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
 });
 
-/** The claim of a role of the deployment, `checker`, on LEGION-208 (the deployment roles' contract
- * entry). */
+/** The claim of a role of the issue's plan, `checker`, on LEGION-208. */
 const checker: ClaimCapability = {
   ...implementer,
   role: "checker",
   claimToken: "legion-legion-legion-208-checker",
 };
 
-// A role of the deployment ends its step with its verdict and the commit its workspace stands on,
-// `@-`; its step ends with no handoff record, so it sends no report.
-test("a deployment role's completion sends its verdict and the commit it stands on, and no report", async () => {
+test("a plan role's completion sends its verdict and the commit it stands on, and no report", async () => {
   const standing = "c".repeat(40);
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"), {
     completionPhases: { [checker.claimToken]: "step" },
@@ -1168,9 +1166,7 @@ test("a deployment role's completion sends its verdict and the commit it stands 
   });
 });
 
-// The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
-// on the wire as the daemon's `returnTo`, as a failed completion's does; a move that names none
-// sends none.
+// Like a failed completion, a move back can choose a step by sending the wire field returnTo.
 test("request_backward_move sends return_to as returnTo", async () => {
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
   await expect(
@@ -1439,38 +1435,160 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   ]);
 });
 
-test("a root architect's handoff_complete with no plan rating is refused as unavailable before its own fields are checked, after any field it never takes", async () => {
-  const root = runtime({ ...implementer, role: "architect" });
-  const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
-  for (const input of [
-    { op: "handoff_complete" },
-    { op: "handoff_complete", summary: "x" },
-    { op: "handoff_complete", summary: " ", verdict: "maybe" },
-    { op: "handoff_complete", summary: "x", plan_rating: 4 },
-    { op: "handoff_complete", summary: "x", plan_reason: "The plan fit the work." },
-  ]) {
-    await expect(executePhaseOp(root.ops, input)).rejects.toThrow(new Error(refusal));
+/** What a root architect's `handoff_complete` is refused with, unless its claim serves a retro or
+ * its record names the phase retro for it. */
+const ROOT_REFUSAL =
+  "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
+
+// A root architect serves no production check, and runs no phase but the phase retro of a run of
+// the line before the retro of no phase. It completes only the retro it does as the owner of a
+// task that merges with no step of the type implementation, and the daemon's record of the issue,
+// read for its claim, says when its claim serves that retro (`completionRetroReport`). So every
+// completion of a root architect whose record says false, or says nothing, and names a phase other
+// than retro is refused after that read, rated or not, with no grant minted and nothing posted;
+// and a report on a production check is refused before any request, whatever the record says.
+// Its control: the gate deciding on the rating again, under which the rated call is posted.
+test("a root architect's completion whose record says its claim serves no retro is refused, rated or not, with nothing minted", async () => {
+  for (const served of [false, undefined]) {
+    for (const input of [
+      { op: "handoff_complete", summary: "Done." },
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      {
+        op: "handoff_complete",
+        summary: "Retro done.",
+        plan_rating: 4,
+        plan_reason: "The plan fit the work.",
+      },
+    ]) {
+      const root = runtime({ ...implementer, role: "architect" }, stateAtPhase("merging"), {
+        completionPhases: { [implementer.claimToken]: "merging" },
+        retroReports: served === undefined ? {} : { [implementer.claimToken]: served },
+      });
+      await expect(executePhaseOp(root.ops, input), `${served}`).rejects.toThrow(
+        new Error(ROOT_REFUSAL)
+      );
+      expect(root.routes, `${served}`).toEqual(["/legion/v1/issues/LEGION-208/record"]);
+      expect(root.claims, `${served}`).toEqual([implementer.claimToken]);
+    }
   }
-  await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
-    new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`
-    )
-  );
+  const check = runtime({ ...implementer, role: "architect" }, stateAtPhase("done"), {
+    retroReports: { [implementer.claimToken]: true },
+  });
+  await expect(
+    executePhaseOp(check.ops, {
+      op: "handoff_complete",
+      summary: "Looked.",
+      verdict: "pass",
+      check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
+    })
+  ).rejects.toThrow(new Error(ROOT_REFUSAL));
+  expect(check.routes).toEqual([]);
+});
+
+// On a run of the line before the retro of no phase, the retro is a phase, and on a task that
+// merges with no step of the type implementation the issue's own root architect does it: the
+// daemon's record names the phase retro for its claim's completion and says the claim serves no
+// retro of no phase. That completion takes the step path, rated or not, as any agent's completion
+// of the phase retro does, and posts the commit the pane reports for that phase. Its control: the
+// gate refusing every completion of a root architect whose record says false, whatever phase the
+// record names, under which both calls are refused and nothing is posted.
+test.each([
+  ["unrated", {}],
+  ["rated", { plan_rating: 4, plan_reason: "The plan fit the work." }],
+] as const)(
+  "a root architect's %s completion of the phase retro, whose record names that phase and no retro it serves, takes the step path",
+  async (_, rating) => {
+    const { ops, routes, posted, lookups } = runtime(
+      { ...implementer, role: "architect" },
+      stateAtPhase("retro"),
+      {
+        report: RETRO_REPORT,
+        completionPhases: { [implementer.claimToken]: "retro" },
+        retroReports: { [implementer.claimToken]: false },
+      }
+    );
+    await expect(
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Retro done.", ...rating })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(lookups).toEqual(["retro architect of retro"]);
+    expect(routes).toEqual([
+      "/legion/v1/issues/LEGION-208/record",
+      "/legion/v1/grants",
+      "/legion/v1/handoff/complete",
+    ]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro done.",
+      verdict: "",
+      ...RETRO_REPORT,
+      ...("plan_rating" in rating
+        ? { planRating: rating.plan_rating, planReason: rating.plan_reason }
+        : {}),
+    });
+  }
+);
+
+// A root architect's call is refused for its own fields as any session's is, before any request:
+// the gate reads the record, and a call the tool cannot parse reads nothing.
+test("a root architect's handoff_complete with a field problem is refused for that field before any request", async () => {
+  const root = runtime({ ...implementer, role: "architect" });
+  for (const [input, message] of [
+    [{ op: "handoff_complete" }, "handoff_complete requires summary"],
+    [{ op: "handoff_complete", summary: "x", plan_rating: 4 }, "plan_rating without plan_reason"],
+    [
+      { op: "handoff_complete", phase: "plan" },
+      'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
+    ],
+  ] as const) {
+    await expect(executePhaseOp(root.ops, input)).rejects.toThrow(message);
+  }
   expect(root.routes).toEqual([]);
 });
 
 // The owner of a task that merges with no step of the type implementation does that task's retro
-// itself; on a root that owner is the root
-// architect, so its completion of the retro, which carries plan_rating and plan_reason, goes to
-// the daemon, which judges it. The fault is the tool refusing it before the daemon sees it (its
-// control: rootCompletion without its `!(... plan_reason ...)` term, under which this report is
-// refused as unavailable).
-test("a root architect's report of the retro it owns, carrying plan_rating and plan_reason, goes to the daemon", async () => {
+// itself; on a root that owner is the root architect, and the daemon's record says its claim
+// serves that retro. Its completion with no verdict is that retro's report, rated or not: the
+// retro asks for a rating with its reason, and the daemon takes the report without one. The
+// report is posted with no commit and no handoff lookup, as every retro report of no phase is,
+// though the record names a phase for the architect's claim (the phase its task stands in). The
+// fault is the tool refusing the unrated report before the daemon sees it (its control: the gate
+// deciding on the rating again, under which the unrated report is refused as unavailable).
+test("a root architect's retro report with no plan rating, whose record says its claim serves that retro, is posted with no commit", async () => {
   const { ops, routes, posted, lookups } = runtime(
     { ...implementer, role: "architect" },
-    stateAtPhase("retro"),
-    { report: RETRO_REPORT }
+    stateAtPhase("merging"),
+    {
+      report: RETRO_REPORT,
+      completionPhases: { [implementer.claimToken]: "merging" },
+      retroReports: { [implementer.claimToken]: true },
+    }
+  );
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Retro done." })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro done.",
+    verdict: "",
+  });
+});
+
+test("a root architect's rated retro report, whose record says its claim serves that retro, is posted with its rating and no commit", async () => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "architect" },
+    stateAtPhase("merging"),
+    {
+      report: RETRO_REPORT,
+      completionPhases: { [implementer.claimToken]: "merging" },
+      retroReports: { [implementer.claimToken]: true },
+    }
   );
   const reason = "The plan fit the work.";
   await expect(
@@ -1481,7 +1599,7 @@ test("a root architect's report of the retro it owns, carrying plan_rating and p
       plan_reason: reason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(lookups).toEqual(["retro architect"]);
+  expect(lookups).toEqual([]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -1491,7 +1609,6 @@ test("a root architect's report of the retro it owns, carrying plan_rating and p
     grantId: "grant-for-one-command",
     summary: "Retro done.",
     verdict: "",
-    ...RETRO_REPORT,
     planRating: 4,
     planReason: reason,
   });
@@ -1514,7 +1631,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -1677,15 +1794,10 @@ test("a named check absent from the record is still posted for the daemon's CHEC
 });
 
 // A rating belongs to the completion that ends the retro alone, and a report on a production check
-// is not that completion. The tool sends it all the same, so the daemon refuses it by its code,
-// rather than the tool dropping a rating the agent believes it gave.
-test("a rating on a production check's report is sent, and the daemon's PLAN_RATING_UNEXPECTED reaches the agent", async () => {
-  const { ops, posted } = closedRuntime(implementer, checkRecord(), {
-    status: 400,
-    code: "PLAN_RATING_UNEXPECTED",
-    error:
-      "this report on look 2 of LEGION-208's production check names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded",
-  });
+// is not that completion. The tool sends it all the same, and the daemon takes the report and does
+// not record the rating, rather than the tool dropping a rating the agent believes it gave.
+test("a rating on a production check's report is sent as given", async () => {
+  const { ops, posted } = closedRuntime(implementer, checkRecord());
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",
@@ -1696,7 +1808,7 @@ test("a rating on a production check's report is sent, and the daemon's PLAN_RAT
       plan_rating: 4,
       plan_reason: "The plan fit the work.",
     })
-  ).rejects.toThrow("400 PLAN_RATING_UNEXPECTED");
+  ).resolves.toEqual({});
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Look 2: pass.",
@@ -1803,6 +1915,31 @@ test("a retro report on a done issue with an open check posts the rating and no 
       verdict: "",
       planRating: 4,
       planReason: reason,
+    });
+  }
+});
+
+// The retro Legion runs after a close asks for a rating with its reason, and the daemon takes its
+// report without one. The daemon names no `completionPhase` for the implementer there, since its
+// claim runs no run on the closed issue, so the step path could only refuse the call: it reads the
+// handoff of the phase the record names (handoff-record's completionPhaseOf), and the record names
+// none. So an unrated completion with no verdict, whose record says the claim serves a retro of no
+// phase and names no phase, is posted as that retro's report, with no commit and no lookup (its
+// control: the condition asking for a rating again, under which the call takes the step path and
+// the handoff lookup throws).
+test("an unrated retro report on a done issue, whose record names no completionPhase, is posted with no verdict and no commit", async () => {
+  for (const role of ["implementer", "tester"]) {
+    const { ops, posted } = closedRuntime(implementer, {
+      ...checkRecord({ role }),
+      completionRetroReport: true,
+    });
+    await expect(
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Retro after the close done." })
+    ).resolves.toEqual({});
+    expect(posted.at(-1), role).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro after the close done.",
+      verdict: "",
     });
   }
 });
@@ -1984,13 +2121,13 @@ test("the report of a retro beside the merge is no route for a parent held for i
   });
 });
 
-// Without check_opened_at, a completion on a done issue with neither a verdict nor a rating is no
-// retro report and no check report, even from a claim whose record says it serves the retro after
-// the close: only a rating with no verdict sends that report, and an unrated call after the report
-// takes the phase path. It follows the step completion path, looking up the handoff report of the
-// phase the daemon names for the claim's run and posting to the daemon, which refuses it
-// PLAN_RATING_REQUIRED from the agent of an open retro after the close and CHECK_LOOK_NOT_SERVED
-// from any other session.
+// Without check_opened_at, a completion on a done issue with neither a verdict nor a rating, from
+// a claim whose record says it serves the retro after the close and names the phase of a run of
+// its own, is no retro report and no check report: once that retro's report is recorded, the
+// unrated call is the agent's next phase completion, which needs the commit the step path
+// attaches. It follows the step completion path, looking up the handoff report of the phase the
+// daemon names for the claim's run and posting to the daemon, which judges it from its own
+// snapshot.
 test("a completion with neither a verdict nor a rating on a done issue follows the step completion path", async () => {
   for (const role of ["implementer", "tester"] as const) {
     const { ops, lookups, posted } = runtime(
