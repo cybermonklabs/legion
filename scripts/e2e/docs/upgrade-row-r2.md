@@ -25,6 +25,8 @@ Every released bridge is one, `legion-v30.48.0`'s among them, and so is `main`'s
 Run each case on both pins, 2.1.310 and 2.1.311.
 In a build Job the old checkout goes in as the second ref, as [`upgrade-row.md`](./upgrade-row.md#in-a-build-job) says, here `--second-ref <legion-v30.48.0's commit>` with only the tmux sources as an input.
 TC, TG and VG end their session for real, so the run gives its listener and Dispatch short session windows when it runs any of them, and refuses to run a daemon case beside them, whose server beats too seldom for those windows.
+TW and TC need a host that holds a stopped process: gVisor takes the SIGSTOP and runs Claude Code on, so its mod polls on and takes the Send, and the case fails at the stop, which it checks reads state `T`.
+In a build Job run them on a native class, `--class build-nosandbox --one-shot`.
 
 ## The cases
 
@@ -119,4 +121,5 @@ TW records what Claude Code does with W once it continues in the row's facts and
 Under `UPGRADE_ROW_EVIDENCE`, each R2 case's `case-<name>/` holds `case.json`, `sends/`, `dispatch-proxy.jsonl` (every write request through the proxy), `restart.json` (each restart's kill, what the hold held then, and the resume), `killed.txt`, `plugin-data-before-restart-<n>/`, `plugin-data/`, `transcript.jsonl`, `dispatch-thread.json`, `mcp.json.txt` and `plugin-stderr-<pid>.log`.
 T adds `terminal.log`, the pane's output; B0 to B3 add `bridge.log`, both bridges' stdout and stderr in B3, and B2 `queued.json`.
 TW, TC and TG keep T's files but `restart.json` and `plugin-data-before-restart-<n>/`, and VN, VB and VG B0's but those, and each adds `facts.json` (what the driver recorded: the stop, the Send, the continue, the end, when Dispatch stopped listing the session, the bridge's hold and F's release), `watch/attempt-<label>.jsonl`, each `snapshot-<label>-<point>.json`, and in TW and TC `procs.jsonl`, the samples of Claude Code and the server.
+VN, VB and VG also keep `claude-stream.jsonl`, Claude Code's stream-json output as the bridge read it, copied by a wrapper that execs Claude Code: its replayed user rows, command rows and results say which of them ended a Send's step.
 Where a case ends its session, the evidence's root holds `session-windows.json`, the windows the listener and Dispatch each ran with.
