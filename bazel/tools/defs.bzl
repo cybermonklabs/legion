@@ -56,7 +56,6 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
-    # Declares the same publisher and install, but leaves publication to the test that uses it.
     "bun_checkout_lazy": struct(
         path = ["@tar//:tar"],
         files = {
