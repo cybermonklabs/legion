@@ -4,7 +4,7 @@ namespace Engine.V7.Contracts.Proofs.R12a2.SettledTail
 
 open Engine.V6 TimedFleet
 open Engine.V7.Proofs.R12b (atClock QuietAt daemonSelected dispatchSelected senderSelected
-  settledClockStep temporalFromQuietTail)
+ scopedDispatchSelected settledClockStep temporalFromQuietTail)
 open RuleRunner (SenderState RequestRef DurableReply SenderStep)
 
 /-- A stopped or closed cut can keep its old rows, attempt history, and
@@ -69,9 +69,9 @@ private theorem noWorkReady (closed : Settled s mail) (n : Nat) (duty : Dispatch
   | deliver id =>
     rintro ⟨_, _, authored, _⟩
     exact impossibleValue (closed.noReport id) authored
-  | commit i req =>
-    rintro ⟨id, _, _, _, _, _, _, _, present, _⟩
-    exact impossibleValue (closed.noWorkChoice id) present
+  | commit obligation decision =>
+    rintro ⟨_, _, _, _, _, _, present, _⟩
+    exact impossibleValue (closed.noWorkChoice obligation) present
 
 private theorem noDuty (closed : Settled s mail) (n : Nat) (duty : NativeDuties.Duty) (id : SessionId) (next f z) :
     ¬ NativeDuties.Step s.native.duties (atClock s n).fleet s.native.finalization .daemon (.delivery duty id) next f z := by
@@ -199,6 +199,9 @@ private theorem dispatchBase (closed : Settled s mail) {n : Nat} {action : Fleet
       expose_names
       exact impossibleValue (closed.noParentPending _) sent
     case refuseStaleDuty =>
+      expose_names
+      exact impossibleValue (closed.noParentPending _) sent
+    case rearmDuty =>
       expose_names
       exact impossibleValue (closed.noParentPending _) sent
     case commitParentChoice =>
@@ -347,6 +350,11 @@ private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : N
     obtain ⟨_, found⟩ : ∃ cursor, s.gap = some cursor := ⟨_, by assumption⟩
     rw [closed.ungapped] at found
     cases found
+  case gapDropChildFailureDuty =>
+    expose_names
+    have impossible : s.gap = some cursor := tracked
+    rw [closed.ungapped] at impossible
+    cases impossible
   case request =>
     obtain ⟨_, found⟩ : ∃ cursor, s.request = some cursor := ⟨_, by assumption⟩
     rw [closed.untracked] at found
@@ -443,8 +451,10 @@ private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n :
       exact (defaultLedgerIsLive (sc := atClock s n) (closed.drainControlEmpty _)).2 _ _ (by assumption)
   case openChoice =>
     expose_names
-    obtain ⟨_, id, _, found⟩ := ready
-    exact noRunning closed n id key .architect found
+    obtain ⟨reservation, held, _⟩ := idle.2.1
+    change reservation ∈ (fleet s).occupied at held
+    rw [closed.noSlots] at held
+    cases held
   case creditWrongDelivery =>
     expose_names
     cases profile <;> simp [Profile.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
@@ -480,7 +490,7 @@ def quietRun (closed : Settled s mail) (profile : Profile) : Runner profile.rule
     · simpa only [Nat.add_assoc] using settledClockStep (rules := profile.rules) s (s.fleet.now + n)
         closed.unattached closed.ungapped closed.unbuffered closed.unqueued
         (fun id key => noRunning closed _ id key .worker)
-    · unfold NativeUrgency.permits
+    · unfold RuleRunner.NativeUrgency.permits
       split <;> exact .inr (.inl (by simp [atClock, RuleRunner.Rules.allowsNormal, closed.unbuffered]))
 
 theorem quietRunTemporal (closed : Settled s mail) (profile : Profile)

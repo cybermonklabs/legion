@@ -2161,8 +2161,8 @@ private structure LivePause (s : RuleRunner.State) (episode : Nat) : Prop where
 private theorem livePauseCanStart {s : RuleRunner.State} {ep : Nat} (h : LivePause s ep) :
     (gapAfter (elapsed s) ep).fleet.canPauseForRelease := by
   right; right
-  rintro (⟨id, clock, pending, unsent, _⟩ | ⟨k, wanted, blocked, _⟩ |
-    ⟨k, req, work, _, _, found, _, _⟩)
+  rintro (⟨id, clock, pending, unsent, _⟩ | ⟨k, _, wanted, blocked, _⟩ |
+    ⟨k, req, work, _, _, _, found, _, _⟩)
   · exact h.sentAlready id clock pending unsent
   · exact blocked (h.heldLive k wanted)
   · change (world s).dispatch.work k.issue req = some work at found
@@ -2173,7 +2173,7 @@ private theorem livePauseTick (s : RuleRunner.State) (ep : Nat) (h : LivePause s
     RuleRunner.Step Original s .daemon (.fleet .tick) (elapsed s) := by
   refine .fleet _ (.native (.tick _)) (by intro i missing; rw [h.unattached] at missing; cases missing)
     h.ungapped trivial (.inl rfl) ?_ ?_
-  · rw [Rules.permitsNativeFleet, h.limits]
+  · simp only [Rules.permitsNativeFleet, h.limits]
     exact ⟨by simp [Rules.allowsNormal, h.quiet], trivial⟩
   · rw [Rules.permitsDrainFleet, h.limits]
     refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩

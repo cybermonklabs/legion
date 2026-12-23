@@ -89,9 +89,10 @@ theorem unreservedTurnBreaksDirectWorking {rules : Rules} {r : Runner rules} {b 
 
 theorem missedStartBreaksSessionRecovery {rules : Rules} {r : Runner rules} {b : Boundary} {n key}
     (missed : MissedOwedStart r b n key)
+    (available : JointLaunchAvailability r b (.architect key))
     (noOpenWait : ∀ m ≥ n, ¬ (world (r.state m)).openPersonWait key) : ¬ SessionRecovery r b := by
   intro recovery
-  obtain ⟨m, after, outcome⟩ := recovery.1.1 n key missed.1
+  obtain ⟨m, after, outcome⟩ := recovery.1.1 n key missed.1 available
   have frame := missed.2 m after
   rcases outcome with started | replaced | wait | paused | switched
   · exact frame.2.2.2.2 started
@@ -125,11 +126,14 @@ theorem prematureTimeoutBreaksReadyService {rules : Rules} {r : Runner rules} {b
     (kept : ∀ k, arrival ≤ k → k ≤ timeout → ¬ Seen r k (.connected id) ∧ ¬ StartNoLongerOwed r b k id ticket.key) :
     ¬ SessionRecovery r b := by
   intro recovers
-  have served := recovers.2.2.1 send arrival id ticket written sent causal ready timely unsettled current
-    timeout afterArrival (fun k fromArrival before => kept k fromArrival (Nat.le_of_lt before))
-  rcases served with cancelled | ⟨_, notTimeout, _, _⟩
-  · exact (kept timeout afterArrival (Nat.le_refl _)).2 cancelled
-  · exact notTimeout expired
+  obtain ⟨settled, later, outcome, untilSettled⟩ :=
+    recovers.2.2.1 send arrival id ticket written sent causal ready timely unsettled current
+  have beforeSettlement : timeout < settled := by
+    by_cases early : settled ≤ timeout
+    · have impossible := kept settled later early
+      exact (outcome.elim impossible.1 impossible.2).elim
+    · exact Nat.lt_of_not_ge early
+  exact (untilSettled timeout afterArrival beforeSettlement).1.1 expired
 
 /-- A completed release owes the exact pending ticket until it is sent or lawfully cancelled. -/
 theorem undrainedTicketBreaksReleaseProgress {rules : Rules} {r : Runner rules} {b : Boundary}

@@ -362,11 +362,11 @@ private def retirement (s : RuleRunner.State) : RuleRunner.State :=
 
 private theorem retireGood (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (stopGood merge) .daemon (.retireOlder 3) (retirement (stopGood merge)) :=
-  .retireOlder _ 3 oldArchitect stopped rfl rfl (Nat.zero_lt_succ _) (by intro impossible; cases impossible)
+  .retireOlder _ 3 oldArchitect stopped rfl rfl (.inl (Nat.zero_lt_succ _)) (by intro impossible; cases impossible)
 
 private theorem retireBad (merge : OpaqueMerge.State) :
     RuleRunner.Step mutant (stopBad merge) .daemon (.retireOlder 3) (retirement (stopBad merge)) :=
-  .retireOlder _ 3 oldArchitect closed rfl rfl (Nat.zero_lt_succ _) (by intro impossible; cases impossible)
+  .retireOlder _ 3 oldArchitect closed rfl rfl (.inl (Nat.zero_lt_succ _)) (by intro impossible; cases impossible)
 
 private def reservation : Admission.Reservation := ⟨3, close.key, ⟨1, 0⟩, .needsGrant⟩
 private def slotRelease : TimedFleet.Event := .base (.admission (.release 3))

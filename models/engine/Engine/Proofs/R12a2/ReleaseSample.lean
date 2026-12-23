@@ -21,8 +21,8 @@ theorem releaseSampleStep {rules : Rules} {s : RuleRunner.State}
     cases kind <;> rfl
   have native : rules.permitsNativeFleet s releaseSample s.fleet := by
     unfold Rules.permitsNativeFleet
-    cases configured : s.native.limits <;>
-      simp [configured, releaseSample, Rules.allowsNormal, quiet]
+    cases s.native.limits <;>
+      simp [releaseSample, Rules.allowsNormal, quiet]
   have drain : rules.permitsDrainFleet s releaseSample s.fleet := by
     unfold Rules.permitsDrainFleet
     split
@@ -48,7 +48,7 @@ theorem releaseSampleStep {rules : Rules} {s : RuleRunner.State}
     cases limits <;> cases queued <;> cases phase : s.fleet.fleet.release <;>
       simp [releaseSample, NativeState.captureFleet, NativeState.afterFleet, NativeChoice.observesFleet,
         NativeDuties.State.captureFleet, metering, drainFrame, phase] <;>
-      exact ⟨rfl, rfl⟩
+      first | exact ⟨rfl, rfl, rfl⟩ | exact ⟨rfl, rfl⟩ | rfl
   have keep : s.keepsModeAt (.fleet releaseSample) s.fleet := by
     intro i missing
     rw [attachment] at missing

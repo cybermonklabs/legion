@@ -41,7 +41,7 @@ private theorem noAttachment {s : RuleRunner.State} (missing : s.modeIssue = non
 private theorem nativeAllowed {rules : Rules} {s : RuleRunner.State} (ctx : Context rules s) (f : TimedFleet.State) :
     rules.permitsNativeFleet s submit f ∧ rules.permitsNativeFleet s answer f := by
   have quiet : rules.allowsNormal s.native := by simp [Rules.allowsNormal, ctx.quiet]
-  constructor <;> rw [Rules.permitsNativeFleet, ctx.cfg] <;> exact ⟨quiet, trivial⟩
+  constructor <;> simp [Rules.permitsNativeFleet, ctx.cfg, submit, answer, quiet]
 
 /-- Authoring queues an epoch-zero terminal request on the real issue row. -/
 theorem submitStop {rules : Rules} {s : RuleRunner.State} {x : Issue}
