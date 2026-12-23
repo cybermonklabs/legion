@@ -89,7 +89,7 @@ private theorem protectedThroughout (r : Runner Original) (input : InputTrace) (
         cases frame
         cases equalStamp
         rfl
-      simpa only [← sameFrame] using exact
+      simpa only [← sameFrame, Nat.add_assoc] using exact
   obtain ⟨offset, eq⟩ := Nat.exists_eq_add_of_le firstLe
   exact eq.symm ▸ since offset (by omega)
 
@@ -183,8 +183,8 @@ theorem readyFrameService (r : Runner Original) (input : InputTrace) (boot : Boo
       witness ⟨witness, Nat.le_refl _, lower, settles⟩
     refine ⟨first, by omega, picked, ?_⟩
     intro n lower before
-    by_cases prefix : n ≤ arrival + 1
-    · obtain ⟨safe, early⟩ := timelyReadyPrefixSafe r input cfg arrival id saved.ticket raw timely n lower prefix
+    by_cases stillTimelyPrefix : n ≤ arrival + 1
+    · obtain ⟨safe, early⟩ := timelyReadyPrefixSafe r input cfg arrival id saved.ticket raw timely n lower stillTimelyPrefix
       exact ⟨safe, Or.inl early⟩
     · have remembered := protectedThroughout r input boot causal cfg send (arrival+2) n id saved stored sent (by omega)
         cached validSaved (by omega) (fun m lo hi settle => minimal m (by omega) ⟨lo, settle⟩)
