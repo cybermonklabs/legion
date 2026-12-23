@@ -179,6 +179,8 @@ export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
         finishInboxFetch(client, fetch, asks);
       }
     },
+    refetchOnWindowFocus: false,
+    meta: { inboxListHalf: true },
   });
 
 /** The exact key of every read of the Inbox's asks: the reader's own list, read yet or not, and
@@ -445,6 +447,8 @@ export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
     queryFn: async ({ client }) => inboxThreadsOf(await readMyInbox(client)),
+    refetchOnWindowFocus: false,
+    meta: { inboxListHalf: true },
   });
 
 /** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:

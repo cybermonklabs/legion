@@ -1,5 +1,5 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { reaskHeldCredentialList } from "../features/credentials/pending";
@@ -311,9 +311,24 @@ export function useEventFeed({
         queueRefresh(targets);
       },
     });
+    const stopFocus = focusManager.subscribe((focused) => {
+      if (!focused) return;
+      const targets: RefreshTarget[] = [];
+      for (const query of queryClient.getQueryCache().findAll({ type: "active" })) {
+        if (query.meta?.inboxListHalf !== true || query.state.fetchStatus !== "idle") continue;
+        const { queryKey } = query;
+        const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
+        const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
+        if (query.state.status === "error" || query.isStaleByTime(maxAge)) {
+          targets.push({ exact: true, queryKey });
+        }
+      }
+      if (targets.length !== 0) refreshQueries(queryClient, targets);
+    });
 
     return () => {
       stop();
+      stopFocus();
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];

@@ -103,6 +103,7 @@ interface SchedulerState {
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
+  inboxTimer: number | undefined;
   unhold: (() => void) | undefined;
 }
 
@@ -132,6 +133,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   }
   const state: SchedulerState = {
     deferred: new Map(),
+    inboxTimer: undefined,
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
@@ -188,7 +190,8 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     // A query that owes a refresh settled: drive it, outside this notification, since the cache
     // is still dispatching the action that settled it.
     if (query.state.fetchStatus === "idle" && state.owed.has(hash) && !state.timers.has(hash)) {
-      driveAfter(state, queryClient, hash, 0);
+      if (query.meta?.inboxListHalf === true) scheduleInboxRefresh(state, queryClient);
+      else driveAfter(state, queryClient, hash, 0);
     }
   });
   return state;
@@ -269,23 +272,20 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
 
-/** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
- *  it. */
-function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
+/** Whether this debt still needs a fetch and no request or timer is driving it. */
+function canRefresh(state: SchedulerState, query: Query): boolean {
+  const { queryHash: hash } = query;
   const requestedAt = state.owed.get(hash);
-  const query = queryClient.getQueryCache().get(hash);
-  if (requestedAt === undefined || query === undefined) {
-    return;
-  }
+  if (requestedAt === undefined) return false;
   const started = state.started.get(hash);
   if (started !== undefined && started > requestedAt) {
     // A fetch begun after the request already answers it, whoever started it.
     forgive(state, hash);
-    return;
+    return false;
   }
   if (query.state.fetchStatus !== "idle" || state.timers.has(hash)) {
     // In flight: the cache subscription drives it again when it settles. Or already scheduled.
-    return;
+    return false;
   }
   if (
     (!query.isActive() && !state.owners.has(hash)) ||
@@ -299,27 +299,75 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     // fetches when the reader asks for it again.
     forgive(state, hash);
     query.invalidate();
-    return;
+    return false;
   }
+  return true;
+}
+
+/** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
+ *  it. */
+function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
+  const query = queryClient.getQueryCache().get(hash);
+  if (query === undefined || !canRefresh(state, query)) return;
   if (!focusManager.isFocused()) {
     // The page is hidden: the query keeps its debt, and the page shown again fetches it.
     holdUntilShown(state, queryClient);
     return;
   }
-  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  const wait =
-    started === undefined
-      ? 0
-      : Math.min(
-          MIN_REFETCH_INTERVAL_MS,
-          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-        );
+  if (query.meta?.inboxListHalf === true) {
+    scheduleInboxRefresh(state, queryClient);
+    return;
+  }
+  const wait = refreshIntervalLeft(state.started.get(hash), Date.now());
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
   }
-  forgive(state, hash);
+  startRefresh(state, query);
+}
+
+function refreshIntervalLeft(started: number | undefined, now: number): number {
+  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
+  return started === undefined
+    ? 0
+    : Math.min(MIN_REFETCH_INTERVAL_MS, Math.max(0, started + MIN_REFETCH_INTERVAL_MS - now));
+}
+
+function startRefresh(state: SchedulerState, query: Query): void {
+  forgive(state, query.queryHash);
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+}
+
+/** Inbox asks and threads share one HTTP read when their queries start together. Collect the
+ *  debts on the next turn, after the event batch or focus listeners have marked them all. */
+function scheduleInboxRefresh(state: SchedulerState, queryClient: QueryClient, delay = 0): void {
+  if (state.inboxTimer !== undefined) return;
+  state.inboxTimer = window.setTimeout(() => {
+    state.inboxTimer = undefined;
+    if (!focusManager.isFocused()) {
+      if (state.owed.size !== 0) holdUntilShown(state, queryClient);
+      return;
+    }
+    const cache = queryClient.getQueryCache();
+    const now = Date.now();
+    const ready: Query[] = [];
+    let wait = 0;
+    for (const hash of state.owed.keys()) {
+      const query = cache.get(hash);
+      if (query?.meta?.inboxListHalf !== true || !canRefresh(state, query)) continue;
+      ready.push(query);
+      wait = Math.max(wait, refreshIntervalLeft(state.started.get(hash), now));
+    }
+    if (wait > 0) {
+      scheduleInboxRefresh(state, queryClient, wait);
+      return;
+    }
+    for (const query of ready) {
+      if (cache.get(query.queryHash) === query && canRefresh(state, query)) {
+        startRefresh(state, query);
+      }
+    }
+  }, delay);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page

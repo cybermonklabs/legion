@@ -1,6 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
-import { focusManager, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -231,6 +236,24 @@ test("an answer's event reads both halves again in one request, and both show th
   }
 });
 
+// Two separately started reads have different cooldowns even if they both settled before the
+// event or visibility change. Offset only their start clock; no real sleep sets up the pair.
+async function readInboxHalvesApart(client: QueryClient) {
+  const asks = inboxQuery("bob");
+  const threads = inboxThreadsQuery();
+  trackQueryFetches(client);
+  const now = Date.now.bind(Date);
+  const clock = spyOn(Date, "now").mockImplementation(() => now() - 600);
+  try {
+    const oldAsks = await client.fetchQuery(asks);
+    clock.mockImplementation(() => now() - 300);
+    const oldThreads = await client.fetchQuery(threads);
+    return { asks, oldAsks, oldThreads, threads };
+  } finally {
+    clock.mockRestore();
+  }
+}
+
 test("showing the Inbox joins its stale threads with an ask refresh owed while hidden", async () => {
   const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
     answer: answerOf([issueAsk({ id: "ask-bob" })], [replyRow("thread-1")]),
@@ -240,12 +263,7 @@ test("showing the Inbox joins its stale threads with an ask refresh owed while h
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
-  const asks = inboxQuery("bob");
-  const threads = inboxThreadsQuery();
-  const [oldAsks, oldThreads] = await Promise.all([
-    client.fetchQuery(asks),
-    client.fetchQuery(threads),
-  ]);
+  const { asks, oldAsks, oldThreads, threads } = await readInboxHalvesApart(client);
   const old = Date.now() - 31_000;
   client.setQueryData(asks.queryKey, oldAsks, { updatedAt: old });
   client.setQueryData(threads.queryKey, oldThreads, { updatedAt: old });
@@ -276,6 +294,7 @@ test("showing the Inbox joins its stale threads with an ask refresh owed while h
     feed.unmount();
     stopAsks();
     stopThreads();
+    client.clear();
     focusManager.setFocused(undefined);
   }
 });
@@ -287,18 +306,9 @@ test("an event gap joins the Inbox halves even when their last reads started apa
   });
   restores.push(getMyInbox);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  trackQueryFetches(client);
-  const asks = inboxQuery("bob");
-  const threads = inboxThreadsQuery();
-  const now = Date.now.bind(Date);
-  const clock = spyOn(Date, "now").mockImplementation(() => now() - 150);
-  try {
-    await client.fetchQuery(asks);
-  } finally {
-    clock.mockRestore();
-  }
-  await client.fetchQuery(threads);
-  const before = [asks, threads].map(({ queryKey }) => client.getQueryState(queryKey)?.dataUpdatedAt);
+  const { asks, threads } = await readInboxHalvesApart(client);
+  const asksBefore = client.getQueryState(asks.queryKey)?.dataUpdatedAt ?? 0;
+  const threadsBefore = client.getQueryState(threads.queryKey)?.dataUpdatedAt ?? 0;
   const stopAsks = new QueryObserver(client, { ...asks, refetchOnMount: false }).subscribe(
     () => {}
   );
@@ -309,10 +319,9 @@ test("an event gap joins the Inbox halves even when their last reads started apa
   try {
     refreshQueries(client);
     await waitFor(() => {
-      for (const [{ queryKey }, old] of [[asks, before[0]], [threads, before[1]]] as const) {
-        expect(client.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(old ?? 0);
-      }
-    }, { timeout: 3_000 });
+      expect(client.getQueryState(asks.queryKey)?.dataUpdatedAt).toBeGreaterThan(asksBefore);
+      expect(client.getQueryState(threads.queryKey)?.dataUpdatedAt).toBeGreaterThan(threadsBefore);
+    });
     expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "bob" }]]);
   } finally {
     stopAsks();
