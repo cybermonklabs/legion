@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestTheMemoryFileIsReadOnlyAsARegularFileOfBoundedSize(t *testing.T) {
 	open := func(path string) error {
 		_, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{

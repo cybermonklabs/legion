@@ -1,11 +1,8 @@
 package intake
 
-import (
-	"strings"
-)
+import "strings"
 
-// droppedDuplicateLine is the line logDuplicate writes for a fact ApplyFact answers
-// Result{Duplicate: true} for, which the rows below are here for.
+// droppedDuplicateLine is the log message for a fact that was already applied.
 const droppedDuplicateLine = "an intake fact was delivered again and dropped as already applied"
 
 // logValue is what a slog text line holds for key: what follows " key=" up to the next space, or

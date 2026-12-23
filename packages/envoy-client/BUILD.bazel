@@ -35,7 +35,11 @@ _RUNTIME_READS = {
         "src/__tests__/comment-mention.live.test.ts",
         "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
+        "src/__tests__/dispatch-config-cli.test.ts",
+        "src/__tests__/dispatch-config-shapes.test.ts",
+        "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
+        "src/__tests__/dispatch-next-issue.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
@@ -97,6 +101,15 @@ _DISPATCH_CLI = [
     "src/__tests__/dispatch-proxy-process.test.ts",
 ]
 
+_DISPATCH_IO = [
+    "src/__tests__/dispatch-api.test.ts",
+    "src/__tests__/dispatch-bin.test.ts",
+    "src/__tests__/dispatch-config-cli.test.ts",
+    "src/__tests__/dispatch-config-shapes.test.ts",
+    "src/__tests__/dispatch-delivery-rank.test.ts",
+    "src/__tests__/dispatch-next-issue.test.ts",
+]
+
 _DISPATCH_PROXY = [
     "src/__tests__/dispatch-job-result.test.ts",
     "src/__tests__/dispatch-keyed-writes.test.ts",
@@ -107,7 +120,7 @@ _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
 )
 
 _CONNECTION_TESTS = glob(
@@ -116,10 +129,9 @@ _CONNECTION_TESTS = glob(
         "src/__tests__/envoy-*.test.ts",
         "src/__tests__/nats-*.test.ts",
         "src/__tests__/transport*.test.ts",
-        "src/token-file-credential.test.ts",
     ],
     exclude = _LONG + _NATS_LIVE + _STACK_TESTS,
-)
+) + ["src/token-file-credential.test.ts"]
 
 _DELIVERY_TESTS = [
     "src/__tests__/consumer-delivery.test.ts",
@@ -147,13 +159,14 @@ _DELIVERY_TESTS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DISPATCH_CLI + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
+        ("bun_test_dispatch_io", _DISPATCH_IO),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
     ]
 ]

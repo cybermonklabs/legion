@@ -587,6 +587,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_board_telemetry_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
@@ -601,11 +603,9 @@ go_test_part(
         "postgres",
     ],
     shared = True,
-    size = "medium",
     tags = [
         "resources:memory:5500",
     ],
-    timeout = "moderate",
 )
 
 # CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with

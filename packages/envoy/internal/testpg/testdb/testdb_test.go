@@ -9,15 +9,10 @@ import (
 	"testing"
 )
 
-// plantedPart is the first part of a password that holds an unescaped '#'. url.Parse ends the
-// URL's authority at the '#', reads the user, a colon and this part as host:port, and refuses the
-// port, quoting this part, in the error it wraps too.
 const plantedPart = "plantedfirstpart"
 
 const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/postgres"
 
-// fatalRecorder is a testing.TB whose Fatal, Fatalf, Skip and Skipf record their words and end the
-// goroutine, as the real ones do, so a row can read what a helper did to its test.
 type fatalRecorder struct {
 	testing.TB
 	messages []string
@@ -46,10 +41,6 @@ func (r *fatalRecorder) Skipf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// A server URL that does not parse fails DatabaseOn with no part of the URL in the message: not
-// the password's first part, which even the error url.Parse wraps quotes. The refusal it reads
-// comes from WithConnectDeadline, the first thing DatabaseOn does. Control: that wrapped error
-// does quote it, so a DatabaseOn that printed it would fail this test.
 func TestAServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 	t.Parallel()
 	_, err := url.Parse(unparsableDSN)

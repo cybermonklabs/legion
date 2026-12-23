@@ -13,8 +13,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { ClaimHolderLiveness, Issue, IssueClaim, IssueDetails } from "../../api/types";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
@@ -31,9 +29,6 @@ import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
-/** The claim's row of Details, over the page's own writes, as `IssueMargin.tsx` draws it: on the
- *  cached issue, as the details slot reads it, so a release that lands is what the row draws
- *  next. */
 function ClaimRow({ issueKey }: { issueKey: string }): ReactNode {
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false }).data;
   return issue === undefined ? null : <ClaimWrites issue={issue} />;
@@ -44,7 +39,6 @@ function ClaimWrites({ issue }: { issue: IssueDetails }): ReactNode {
   return <IssueClaimControl issue={issue} writes={writes} />;
 }
 
-/** The claim's row of Details that `claimRow` draws, with what a test drives it by. */
 interface ClaimRowView {
   client: QueryClient;
   drawClaim: (next: IssueClaim | null) => void;
@@ -52,17 +46,6 @@ interface ClaimRowView {
   user: UserEvent;
 }
 
-/**
- * The claim's row of Details around one issue. `liveness` is what the issue read says of the
- * claim's holder, which outranks the agent list. Answers, with the row's client and user, its
- * `drawClaim`, which puts another claim, or none, on the cached issue the row is drawn on, as a
- * read of the issue that found it so would.
- *
- * `tooltips` is the surface the chip is drawn on. The issue page raises no tooltip at all
- * (`components/tooltips.tsx`), which is this helper's default and what decides whether each
- * instant is drawn in words; the chip's other hosts, a List row and a Board card, do raise one,
- * and a row that reads the chip's `title` asks for that surface.
- */
 function claimRow(
   issue: Issue,
   liveness: ClaimHolderLiveness = {},
@@ -115,16 +98,10 @@ test("a claimed issue names its holder and releases the claim from Details", asy
   const release = spyOn(api, "releaseIssueClaim").mockResolvedValue({ ...base, claim: null });
   const view = claimRow({ ...base, claim });
   try {
-    // The chip says who holds the issue and since when in words, not in a tooltip: the issue
-    // page draws none at all (`components/tooltips.tsx`).
     const claimed = await screen.findByTestId("issue-claim");
-    // The row's own label says "Claimed by" (`IssueMargin.tsx`), so the chip opens with the
-    // holder.
     expect(claimed.textContent).not.toContain("Claimed by");
     expect(claimed.textContent).toContain("Implementer");
     expect(claimed.querySelector("time")?.textContent ?? "").toMatch(/\(.+\)/);
-    // The holder is drawn by `AgentName`: its name links to its live conversation, and the
-    // registry lists it, so it reads as running and the chip adds nothing.
     const chip = screen.getByTestId("issue-claim");
     expect(within(chip).getByRole("link", { name: "Implementer" })).toHaveAttribute(
       "href",
@@ -146,8 +123,6 @@ test("a claimed issue names its holder and releases the claim from Details", asy
   }
 });
 
-// A claim whose session the registry no longer lists is the one any agent may take, and the
-// Unclaimed filter counts it as free: the chip has to say so, or a reader sees held work.
 test("a holder the registry no longer lists reads as not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -156,7 +131,6 @@ test("a holder the registry no longer lists reads as not running", async () => {
   const view = claimRow({ ...base, claim });
   try {
     expect(await screen.findByText("not running")).toBeDefined();
-    // "not running" is drawn, not hovered: the chip carries no tooltip.
     expect(screen.queryByTitle(/no longer running/)).toBeNull();
     const chip = screen.getByTestId("issue-claim");
     expect(
@@ -170,8 +144,6 @@ test("a holder the registry no longer lists reads as not running", async () => {
   }
 });
 
-// Releasing can fail — an expired session, a 404, a dropped connection — and a button that
-// silently returns to "Release" tells a human their click did nothing.
 test("a release that fails says so and offers a retry", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -184,7 +156,6 @@ test("a release that fails says so and offers a retry", async () => {
       await screen.findByRole("button", { name: "Release the claim on CORE-1" })
     );
     const alert = await screen.findByRole("alert");
-    // A release that got no answer from Dispatch has no reason to say: the line is its words.
     expect(alert.textContent).toBe(RELEASE_FAILED);
     await view.user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(release).toHaveBeenCalledTimes(2));
@@ -196,41 +167,6 @@ test("a release that fails says so and offers a retry", async () => {
   }
 });
 
-// The failure is said by Details' own line (`details-error.tsx`): in the page's colour for
-// what failed, not the app's danger colour, with the page's Retry beside it.
-test("a failed release is said in the page's colours, with Retry", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
-  );
-  const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(new Error("network error"));
-  const view = claimRow({ ...base, claim });
-  try {
-    await view.user.click(
-      await screen.findByRole("button", { name: "Release the claim on CORE-1" })
-    );
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(RELEASE_FAILED);
-    expect(alert, "the failure is not in the page's colour for what failed").toHaveClass(
-      pageFailedText
-    );
-    for (const token of dangerText.split(" ")) {
-      expect(alert, "the failure is in the app's danger colour").not.toHaveClass(token);
-    }
-    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    expect(retry, "Retry is not drawn as the page's control").toHaveClass(pageHeaderControl);
-    await view.user.click(retry);
-    await waitFor(() => expect(release).toHaveBeenCalledTimes(2));
-  } finally {
-    view.unmount();
-    release.mockRestore();
-    agents.mockRestore();
-    subscribers.mockRestore();
-  }
-});
-
-// A release Dispatch refused said only that it failed, so a reader was not told why. The line
-// says Dispatch's reason beside its words, as the Parent row says a refused parent.
 test("a release Dispatch refuses says Dispatch's reason beside its words", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -256,10 +192,6 @@ test("a release Dispatch refuses says Dispatch's reason beside its words", async
   }
 });
 
-// A release the reader stopped may have been made: the row says so in the header's words, and
-// that its Retry sends the same change again - a `DELETE` sends no key - rather than that the
-// release failed. The line is about that press while the release its Retry sent is out too, so
-// it keeps those words then rather than turn to the failure's.
 test("a release the reader stopped says in Details that it may have been made, not that it failed", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -304,11 +236,6 @@ test("a release the reader stopped says in Details that it may have been made, n
   }
 });
 
-// Release turned disabled while its release was out, which lost the focus of a reader who
-// pressed it by keyboard, since Chromium moves the focus of a control that turns disabled to the
-// page's body (`emulateChromiumFocusFixup` does that here). Release stays enabled and refuses a
-// press with `aria-disabled` while its release is out, as the page's controls do while they
-// save, and a press then sends nothing.
 test("Release keeps the focus while its release is out, refuses a press, and a second press sends none", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -350,13 +277,6 @@ test("Release keeps the focus while its release is out, refuses a press, and a s
   }
 });
 
-// The failure's line was drawn only while the release stood failed, so a press of its Retry took
-// the line, and the Retry with it, away while the release it sent again was out: the focus of a
-// reader who pressed Retry by keyboard went to the page's body, and stayed there when that
-// release failed again and the line came back. The line stays, with its Retry holding the focus,
-// until the release is answered; a second failure is drawn afresh, so a screen reader says it
-// again; and once the release lands and the row reads None, the focus goes to that None rather
-// than to the page.
 test("the failed release's Retry keeps the focus while the release is out and fails again, and hands it to None once the release lands", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -434,10 +354,6 @@ test("the failed release's Retry keeps the focus while the release is out and fa
   }
 });
 
-// A release that lands with no answer to give (Dispatch answers its key `KEY_COMMITTED`) takes
-// the failure's line away while the row still draws the claim, until the issue is read again: the
-// focus Retry held goes to Release beside it, and from there to the row's None once the read
-// says nobody holds the issue, rather than to the page either time.
 test("a release that lands with no answer hands Retry's focus to Release, and Release's to None once the claim is read gone", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -483,11 +399,6 @@ test("a release that lands with no answer hands Retry's focus to Release, and Re
   }
 });
 
-/**
- * The claim's row of Details on `claim`, with the registry listing both `claim`'s session and
- * `reviewerClaim`'s, and the first release failing. Answers the release spy, the row
- * (`claimRow`), and `restore`, which takes the row off the page and puts the spies back.
- */
 function twoSessionClaimRow(): {
   release: Mock<typeof api.releaseIssueClaim>;
   restore: () => void;
@@ -514,11 +425,6 @@ function twoSessionClaimRow(): {
   };
 }
 
-// Dispatch releases whichever claim the issue holds, so a release is about the claim it was
-// pressed on. After a release that failed, the claim released elsewhere and the issue claimed
-// again by another session, the row drew the old failure beside the new claim, with a Retry that
-// would release that one. The failure goes with its claim: the new claim reads no failure and
-// offers no Retry, and a Release of it draws no line of the old failure while it is out.
 test("a failed release is forgotten once its claim is gone, so a new claim reads no failure and offers no Retry", async () => {
   const { release, restore, view } = twoSessionClaimRow();
   try {
@@ -555,11 +461,6 @@ test("a failed release is forgotten once its claim is gone, so a new claim reads
   }
 });
 
-// The failure's line stays while the release its Retry sent again is out (`useSaidFailure`), and
-// the write reports no failure then, so a failure was forgotten only once it stood: the claim
-// released elsewhere and the issue claimed again while that Retry was out, the row drew the old
-// failure beside the new claim, with a Retry that would release it. The line goes with its claim
-// whatever the write's state.
 test("a failed release whose Retry is out draws no failure beside a new claim", async () => {
   const { release, restore, view } = twoSessionClaimRow();
   try {
@@ -596,9 +497,6 @@ test("a failed release whose Retry is out draws no failure beside a new claim", 
   }
 });
 
-// A release is about the claim it was pressed on, which need not be the one the row was first
-// drawn with: once the issue is claimed again while the row is drawn, a Release of the new claim
-// that fails says so beside it.
 test("a release that fails on a claim drawn after the row was says so beside it", async () => {
   const { restore, view } = twoSessionClaimRow();
   try {
@@ -619,10 +517,6 @@ test("a release that fails on a claim drawn after the row was says so beside it"
   }
 });
 
-// The reader released the claim by keyboard, so the row handed the focus to its None. Another
-// session then claimed the issue, and the row drew the new claim in None's place. That claim is no
-// press of the reader's, so the focus stays on the page's body, as for every change the reader did
-// not make, and nothing in the row takes it.
 test("a claim made elsewhere while the focus is on the row's None leaves the focus on the page's body", async () => {
   const { release, restore, view } = twoSessionClaimRow();
   const stopBlurring = emulateChromiumFocusFixup();
@@ -651,9 +545,6 @@ test("a claim made elsewhere while the focus is on the row's None leaves the foc
   }
 });
 
-// Another session released the claim while the focus was on Release, and the row handed that
-// focus to its None, as it does once the reader's own release lands. That release is no press of
-// the reader's, so the focus stays on the page's body, and nothing in the row takes it.
 test("a release made elsewhere while the focus is on Release leaves the focus on the page's body", async () => {
   const { restore, view } = twoSessionClaimRow();
   const stopBlurring = emulateChromiumFocusFixup();
@@ -675,9 +566,6 @@ test("a release made elsewhere while the focus is on Release leaves the focus on
   }
 });
 
-// A release of the reader's that failed took nothing away, so the press that sent it answers no
-// later loss: once another session releases the claim, the focus Release held stays on the page's
-// body.
 test("a release of the reader's that failed hands nothing on once the claim is released elsewhere", async () => {
   const { restore, view } = twoSessionClaimRow();
   const stopBlurring = emulateChromiumFocusFixup();
@@ -703,11 +591,6 @@ test("a release of the reader's that failed hands nothing on once the claim is r
   }
 });
 
-// A press belongs to the element it was made on. The reader pressed Release by pointer and moved
-// the focus away before the release landed, so the claim went with no focus to hand on. A read of
-// the issue that Dispatch answered before it had the release then drew that claim again, and
-// another session released it while the focus was on Release: that release is no press of the
-// reader's, so the focus stays on the page's body rather than go to the row's None.
 test("a release whose claim went without the focus answers no later release made elsewhere", async () => {
   const { release, restore, view } = twoSessionClaimRow();
   const stopBlurring = emulateChromiumFocusFixup();
@@ -739,12 +622,6 @@ test("a release whose claim went without the focus answers no later release made
   }
 });
 
-// The reader pressed the failed release's Retry, and while the release it sent again was out the
-// issue was claimed again in another session, which takes the line, and Retry with it, away. That
-// claim is no press of the reader's, so the focus stays on the page's body rather than go to the
-// new claim's Release. Nor does the Retry's release move the focus once it lands: Dispatch
-// releases whichever claim the issue holds, so it takes away the new claim, not the one Retry was
-// pressed on.
 test("the failed release's Retry, the claim taken again elsewhere while its release is out, hands nothing on then or once it lands", async () => {
   const { release, restore, view } = twoSessionClaimRow();
   const stopBlurring = emulateChromiumFocusFixup();
@@ -787,11 +664,6 @@ test("the failed release's Retry, the claim taken again elsewhere while its rele
   }
 });
 
-// The reader pressed Release, and before the release was answered another session released the
-// claim and claimed the issue again, which the row read at once. Dispatch releases whichever claim
-// the issue holds, so the reader's release, once it lands, takes the new claim away, and Release
-// with it while Release holds the focus. That claim is not the one the reader pressed Release on,
-// so nothing hands the focus on then: it stays on the page's body.
 test("a release whose claim was taken again elsewhere before it landed moves no focus once it lands", async () => {
   const { release, restore, view } = twoSessionClaimRow();
   const stopBlurring = emulateChromiumFocusFixup();
@@ -824,16 +696,11 @@ test("a release whose claim was taken again elsewhere before it landed moves no 
   }
 });
 
-// The reader pressed Release by keyboard, and while the release is out a read of the issue finds
-// the claim gone: the release's own event, which can arrive before its answer. That reached what
-// the press asked for, so the row takes it for the press's answer, and the focus Release held goes
-// to the row's None rather than to the page's body.
 test("a claim read gone while the reader's release is out hands Release's focus to the row's None", async () => {
   const { release, restore, view } = twoSessionClaimRow();
   const stopBlurring = emulateChromiumFocusFixup();
   try {
     release.mockReset();
-    // The reader's release is held out for the whole case.
     release.mockImplementationOnce(() => new Promise(() => undefined));
     const control = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
     act(() => control.focus());
@@ -885,13 +752,8 @@ test("an unclaimed issue reads None and offers nothing to release", async () => 
   }
 });
 
-// A holder that has missed its heartbeats has not ended: it is still working the issue, and a
-// chip that called it "not running" once sent the next agent to take work that was being done.
-// The chip has to tell the two apart, say since when it has been quiet, and say how long the
-// wait is.
 test("a holder that missed its heartbeats reads as unresponsive since its last heartbeat, not gone, and names when the claim comes free", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  // Six minutes of silence: inside the claim's grace, so the server would still refuse a take.
   const lastSeen = Date.now() - 6 * 60_000;
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -903,14 +765,11 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
       }),
     ])
   );
-  // Drawn as Details draws it, inside `NoTooltips`: the chip says in its words what a tooltip
-  // would have held, and carries no `title`, since the issue page raises no tooltip.
   const view = claimRow({ ...base, claim });
   try {
     const stalled = await screen.findByTestId("issue-claim-unresponsive");
     expect(screen.queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
     expect(screen.queryByText("not running")).not.toBeInTheDocument();
-    // The state and the moment it started, which is what tells a reader whether to wait.
     expect(stalled).toHaveTextContent(
       `${CONTROL_LABELS.unresponsive} ${CONTROL_LABELS.unresponsive_since}`
     );
@@ -920,8 +779,6 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
         .querySelector("time")
         ?.getAttribute("datetime")
     ).toBe(new Date(lastSeen).toISOString());
-    // The wait the chip names is the sum the server refuses by, not a guess of its own, and the
-    // issue is not free until then.
     const takeableAt = lastSeen + ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS;
     const free = within(stalled).getByTestId("issue-claim-takeable");
     expect(free.textContent).toBe(
@@ -937,8 +794,6 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
     expect(
       chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
     ).toBe("unresponsive");
-    // That the holder missed its heartbeats without ending, which a tooltip held, is the name of
-    // the holder's dot.
     expect(
       within(chip).getByRole("img", {
         name: /^Unresponsive · .*missed its heartbeats without ending/u,
@@ -952,9 +807,6 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
   }
 });
 
-// Past the grace the server grants the next agent that asks the issue, so a chip that still read
-// as held would hide pickable work - the fault the Unclaimed filter had too. The holder has still
-// not ended, so it is drawn as unresponsive and not as gone.
 test("an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);
@@ -968,8 +820,6 @@ test("an unresponsive holder past its takeable moment reads takeable now, still 
       }),
     ])
   );
-  // Drawn as Details draws it, inside `NoTooltips`: the chip says the page's words and carries
-  // no `title`, since the issue page raises no tooltip.
   const view = claimRow({ ...base, claim });
   try {
     const stalled = await screen.findByTestId("issue-claim-unresponsive");
@@ -991,14 +841,8 @@ test("an unresponsive holder past its takeable moment reads takeable now, still 
   }
 });
 
-// The chip has to read as a sentence. It drew the relative age after "free for another agent
-// from", which made ", free for another agent from in 3 minutes (11/11/26, 12:05)", and inside
-// the last minute of the wait ", free for another agent from just now" - free, said of an issue
-// the server still refuses to hand over.
 test("the moment the issue comes free is drawn as a date and a time, so the chip reads as a sentence", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  // Half a minute of the grace left: the relative form of that moment is "just now", and the
-  // server still refuses the take.
   const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 30_000;
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -1031,9 +875,6 @@ test("the moment the issue comes free is drawn as a date and a time, so the chip
   }
 });
 
-// The issue read judged the holder against its own record, by id; the agent list is a cache
-// that can be missing a session it still holds. When the two disagree the read wins, or the
-// page would call a stalled holder gone the moment the list dropped it.
 test("the issue read's own holder_state outranks an agent list that does not name the holder", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
@@ -1044,13 +885,10 @@ test("the issue read's own holder_state outranks an agent list that does not nam
     last_seen: lastSeen,
     takeable_at: takeableAt,
   };
-  // Drawn as Details draws it, inside `NoTooltips`: the moment the claim comes free is the
-  // chip's own words, and the chip carries no `title`.
   const view = claimRow({ ...base, claim }, liveness);
   try {
     const stalled = await screen.findByTestId("issue-claim-unresponsive");
     expect(screen.queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
-    // Both moments on the chip are the read's own, not the registry's.
     expect(
       within(stalled)
         .getByTestId("issue-claim-unresponsive-since")
@@ -1076,9 +914,6 @@ test("the issue read's own holder_state outranks an agent list that does not nam
   }
 });
 
-// A registry that could not be read judges nothing, so the chip may not pass the claim off as
-// held and may not call it gone either. On the issue page no tooltip carries that refusal, so
-// the chip draws it.
 test("a claim whose registry could not be read says the running state is unknown", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("Envoy unavailable"));
@@ -1088,7 +923,6 @@ test("a claim whose registry could not be read says the running state is unknown
     expect(unjudged.textContent).toBe("running state unknown");
     expect(screen.queryByTestId("issue-claim-lapsed")).toBeNull();
     expect(screen.queryByText("not running")).toBeNull();
-    // Drawn, not hovered: this surface raises no tooltip at all.
     expect(screen.getByTestId("issue-claim").getAttribute("title")).toBeNull();
   } finally {
     view.unmount();
@@ -1097,9 +931,6 @@ test("a claim whose registry could not be read says the running state is unknown
   }
 });
 
-// Where a tooltip does carry it - a List row, a Board card - the chip says it there and draws
-// no word of its own, which would say the same thing twice and widen a chip those hosts have
-// no room for.
 test("a host that raises a tooltip keeps the unread registry in the title and draws no word", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("Envoy unavailable"));

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// requirementOne is the block of the spec task a stands under in these tests, as its block's
-// `parent` names it.
 const requirementOne = "dispatch://ACME-1/spec#b-r1"
 
 // A running task's parent is read from the plan document, never from a row: register_plan reads

@@ -2,8 +2,8 @@
 
 Dispatch test binaries that use one Postgres server and one budget directory share one budget of that server's connections, so `go test -p N` over many packages, or one package split into several binaries, cannot run the server out of connections.
 `packages/envoy/internal/testpg/testdb`'s `TakeSlots` holds it, and a binary takes its slots in `TestMain`, before its first test.
-`storetest.Main` and `Run`, and each `MainEager…` and `RunEager…` form, take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
-`internal/dispatch/store`, `internal/pgmigrate`, `consumernames/pgstore` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
+`storetest.Main` and `Run`, and each `MainEager…` and `RunEager…` form, take them for every package that runs them, and `cmd/dispatch` and `infra/core`'s natslive tests take them through `storetest.RunProcesses`.
+`internal/dispatch/store`, `internal/pgmigrate` and `consumernames/pgstore`, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
 
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
 `api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.
@@ -40,7 +40,7 @@ At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gav
 Either way the binary exits 1 and runs no test.
 The exception is a server that nothing listens at: where each attempt of the take's connect is refused at its dial (`ECONNREFUSED`) or finds no route there (`EHOSTUNREACH`, `ENETUNREACH`), the binary writes `testdb: nothing listens at <host:port> (<dial error>), …`, takes no slot and runs its tests.
 Every other failure of the connect still ends the binary: a dial that times out, whether the connect's deadline or the system's own connect timeout ends it, as at a server whose listen queue drops connections because it is busy; a dial that is reset; a connection that fails after its dial; and a server that answers the connect and refuses it, a full one (SQLSTATE 53300) among them.
-A server URL that does not parse (`testdb.Server`'s error) ends the binary before the take in the four packages that call `testdb.MainSlots` themselves: it writes `testdb: <variable> does not parse`, exits 1 and runs no test.
+A server URL that does not parse (`testdb.Server`'s error) ends the binary before the take in the three packages that call `testdb.MainSlots` themselves: it writes `testdb: <variable> does not parse`, exits 1 and runs no test.
 A binary under `storetest`'s `Main` or `Run`, or any of their forms, takes nothing on such a URL, and each test that opens a database fails on it.
 A run under `go test -list`, whatever the URL, or with no server set (neither `DISPATCH_TEST_DATABASE_URL` nor the variable `DISPATCH_TEST_DATABASE_URL_FROM` names), takes nothing.
 
