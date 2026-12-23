@@ -43,12 +43,12 @@ private theorem lawfulCommit (s : TimedFleet.State) (w : DecisionIntentProbe)
     change put s.fleet.workReplies w.transport (some .committed) w.transport = _
     simp [put]
   · rw [result]
-    change put before.dispatch.decided w.obligation (some d.work) w.obligation = _
+    change put before.dispatch.decided w.obligation (some d.work) w.obligation = some d.work
     simp [put]
   · rw [result]
     have atRow : before.dispatch.work d.key.issue d.request = none := pending.freshWork
-    change (if d.key.issue = owed.key.issue then work else before.dispatch.work d.key.issue) d.request = _
-    rw [if_pos (congrArg EscalationKey.issue answers.symm)]
+    change (if d.key.issue = owed.key.issue then work else before.dispatch.work d.key.issue) d.request = some d.work
+    rw [ite_eq_left (congrArg EscalationKey.issue answers.symm)]
     unfold V3.writeWork at writes
     rw [atRow] at writes
     split at writes
