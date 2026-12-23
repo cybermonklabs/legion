@@ -1,4 +1,5 @@
 import Engine.Proofs.R9Wake.WakeCycle
+import Engine.Proofs.R9Wake.WakeReplayScope
 
 namespace Engine.V7.Contracts.Proofs.R9.WakeTail
 

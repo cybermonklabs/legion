@@ -1,6 +1,7 @@
 import Engine.Proofs.R9Wake.WakeFair
 import Engine.Proofs.R9Wake.WakeInputs
 import Engine.Proofs.R9Wake.WakeReplayObstruction
+import Engine.Proofs.R9.PersonWake
 
 namespace Engine.V7.Contracts.Proofs.R9
 
