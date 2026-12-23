@@ -155,6 +155,8 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
       · exact same
       · simp [NativeDrain.captureCommit, answerEvent, Ne.symm same] at recorded
     subst id
+    cases bad
+    · cases recorded
     have issue : i = 0 := by
       change decide (0 = i) = true at recorded
       simpa [eq_comm] using recorded
@@ -167,7 +169,7 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
 
 /-- A configured prefix reserves revision 1, reparents the issue, and publishes
 an eligible verdict at revision 2. Only the stale-revision mutant commits the
-request for revision 1; both arms consume the actual mode-stamped grant. -/
+request for revision 1, recording the mode-stamped grant receipt. -/
 theorem configuredStaleGrantFork (merge : OpaqueMerge.State) :
     ∃ cut good bad : RuleRunner.State,
       RuleRunner.Path Original (grantLaunchState merge 0) cut ∧
