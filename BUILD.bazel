@@ -136,6 +136,7 @@ filegroup(
         "go.work.sum",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
+        "//packages/daemon/stockgit:go.mod",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
