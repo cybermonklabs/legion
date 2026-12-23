@@ -15,12 +15,6 @@ ALONE = [
     "TestTheOutboxDoesNotScanWhileIdle",
 ]
 
-# The one test of outbox_test that reads source files outside this package:
-# TestNoDispatchServerPathWritesExpectsReplyFalse (expects_reply_never_false_test.go) reads the API
-# modules of packages/contracts/src. outbox_test skips it, and outbox_expects_reply_test runs it
-# with those files, so an edit there runs this test again, not outbox_test.
-EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
-
 go_library(
     name = "outbox",
     srcs = [
@@ -153,11 +147,10 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
-    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
+    # outbox_alone_test runs the rows that need to run alone.
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY),
+        anchored(ALONE),
     ],  # keep
     data = [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
@@ -169,9 +162,6 @@ go_test(
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # Its inner keeps no args, so outbox_expects_reply_test (go_test_part's shared) runs this one
-    # binary with its own args, compiled and linked once.
-    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/engineevent",
         "//packages/envoy/internal/bus",
@@ -238,21 +228,4 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
-)
-
-# The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
-# this test reads: the API modules of packages/contracts/src. The test opens no database, so the
-# part starts no Postgres: with DISPATCH_TEST_DATABASE_URL unset, TestMain's storetest.Main makes
-# nothing before the tests.
-# keep
-go_test_part(
-    name = "outbox_expects_reply_test",
-    of = "outbox_test",
-    args = [
-        "-test.run",
-        anchored(EXPECTS_REPLY),
-    ],
-    data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
-    services = [],
-    shared = True,
 )

@@ -4,6 +4,7 @@ import {
   CHECK_CI_CASES_NOT_ENDED,
   DELETED_POST_DELIVERY_ERROR,
 } from "@legion/contracts";
+import engineFixtures from "../../../../../contracts/fixtures/engine-events/events.json";
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";
@@ -935,24 +936,27 @@ test.each([
   ]);
 });
 
-// The issue's history reads its events with no check of the type, so an event a later build of
-// Dispatch added reaches its line too. It reads as its type, as the server wrote it, in parts a
-// pinned event spreads after its actor (`IssuePins`).
-test("an event of a type this build does not know reads as its type", () => {
-  const event = {
-    actor: { id: "alice", kind: "user" },
-    created_at: "2026-11-02T09:15:00Z",
-    id: 12,
-    issue_key: "CORE-1",
-    notify: false,
-    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
-    project: "CORE",
-    seq: 12,
-    type: "artifact.archived",
-  } as unknown as DispatchEvent;
-  expect([{ actor: event.actor }, " ", ...eventDescription(event)]).toEqual([
-    { actor: event.actor },
-    " ",
-    "Event recorded: artifact.archived",
-  ]);
-});
+test.each(["artifact.archived", "work.report_recorded"])(
+  "%s reads as its type without a custom description",
+  (type) => {
+    const event = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-11-02T09:15:00Z",
+      id: 12,
+      issue_key: "CORE-1",
+      notify: false,
+      payload:
+        type === "work.report_recorded"
+          ? engineFixtures["work.report_recorded.architect"][0].payload
+          : { artifact: { id: "artifact-3", name: "Launch notes" } },
+      project: "CORE",
+      seq: 12,
+      type,
+    } as unknown as DispatchEvent;
+    expect([{ actor: event.actor }, " ", ...eventDescription(event)]).toEqual([
+      { actor: event.actor },
+      " ",
+      `Event recorded: ${type}`,
+    ]);
+  }
+);

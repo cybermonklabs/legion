@@ -1348,21 +1348,34 @@ export const QUESTION_MAP_RULES: Record<
   "comment.reopened": "none",
   "comment.resolved": "none",
   "decision.kept": "none",
+  "defect.recorded": "none",
+  "defect.withdrawn": "none",
   "deploy.recorded": "none",
   "deploy.written": "none",
   "document.retired": "none",
+  "evidence.standing_changed": "none",
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
+  "issue.approval_changed": "none",
   "issue.claimed": "none",
+  "issue.close_basis": "none",
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.eligibility_changed": "none",
+  "issue.goal_closed": "none",
+  "issue.goal_opened": "none",
+  "issue.labels_changed": "none",
+  "issue.mode_changed": "none",
+  "issue.parent_changed": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
+  "issue.status_changed": "none",
   "issue.updated": "none",
   "merge_bot.group_recorded": "none",
+  "merge_queue.entry_changed": "none",
   "merge_window.stack_lending_changed": "none",
   "message.accepted": "none",
   "message.answered": "none",
@@ -1377,10 +1390,16 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
+  "pull_request.independent_pass_changed": "none",
+  "rank.committed": "none",
   "references.published": "none",
+  "request.answered": "none",
   "result.recorded": "none",
   "result.retracted": "none",
+  "review.ready_changed": "none",
   "role.undelivered": "none",
+  "session.fact_recorded": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
@@ -1395,6 +1414,16 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "work.ci_failure": "none",
+  "work.obligation_cancelled": "none",
+  "work.obligation_decided": "none",
+  "work.obligation_opened": "none",
+  "work.plan_selected": "none",
+  "work.report_recorded": "none",
+  "work.round_outcome": "none",
+  "work.session_cancelled": "none",
+  "work.session_requested": "none",
+  "work.task_terminal": "none",
 };
 
 /** Every question-map read, a document's own and each source's (`questionsQuery`, keyed
@@ -1856,6 +1885,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
+  if (
+    event.issue_key === null &&
+    (event.type === "rank.committed" || event.type === "request.answered")
+  ) {
+    return [];
+  }
   if (event.issue_key === null) {
     return documentTargets(event, viewer);
   }
@@ -2181,8 +2216,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "child.status") {
     return targets;
   }
-  // The branches above name every type an issue owns, so only a type added later reaches here,
-  // and it refreshes what any issue write could have moved.
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
   return targets;
 }
