@@ -4463,6 +4463,7 @@ func identifierJSONHoldsLoneCR(text string) bool {
 // raw or JSON-escaped, as \r or \u000d, whole or embedded, where a query value is JSON holding one,
 // and where a JSON body spells one as \u000d; never for LF, CRLF or a literal backslash-r there.
 func TestIdentifierLoneCRLayerReportsEverySpellingOfALoneCR(t *testing.T) {
+	t.Parallel()
 	const literal = `LITAA\rLITBB`
 	type spelled struct{ name, text string }
 	type surface struct {

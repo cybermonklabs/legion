@@ -548,9 +548,9 @@ func (rig *loneCRFieldRig) subscribe(session, key string) {
 // the write, before the access log names the caller and before any row, event, tuple, blob or
 // listener send. The bound branch of a broker token keeps its trim and compare, and a route-specific
 // writer check that already refuses every lone-CR spelling keeps its answer.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) to read each request's access-log line.
 func TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read each
-	// request's access-log line.
 	logs := captureLog(t)
 
 	live := &liveRegistry{}
@@ -1066,9 +1066,9 @@ func loneCRActReadCase(method string, broker bool) loneCRFieldCase {
 // is refused on every write that reads it, for a personal token and for a broker token naming its
 // own session with a CR around it; a broker token naming another session keeps its 403. The reads
 // answer as they did. The equal-answer no-op compare, which skips the write, still refuses it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) to read each request's access-log line, where noteActingAgent would name the act's session.
 func TestAnActSessionWithALoneCRIsRefusedOnWritesAndReadOnReads(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read each
-	// request's access-log line, where noteActingAgent would name the act's session.
 	logs := captureLog(t)
 	broker := newFakeBrokerRig(t)
 	rig := newLoneCRBrokerFieldRig(t, testServerOptions{agentSecretsURL: broker.server.URL},

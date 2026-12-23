@@ -52,8 +52,8 @@ func assertLogLineSafe(t *testing.T, label string, line map[string]any, sideA, s
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestALogLineNamesNoLoneCRIdentifier(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 

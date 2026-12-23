@@ -859,8 +859,9 @@ var loneCRSessionGateFieldCases = []loneCRFieldCase{
 // An interrupt's turn, a design gate's document and a project controller's session refuse a
 // lone CR before the relay, the stop request and its log line, and before any gate or controller
 // row. A controller session the existing trim check refuses keeps its answer.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) to read the stop log line.
 func TestSessionAndGateIdentifierWritesRefuseALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) to read the stop log line.
 	stream := agentstream.NewMemory()
 	listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
 	rig := newLoneCRControllerFieldRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url})
