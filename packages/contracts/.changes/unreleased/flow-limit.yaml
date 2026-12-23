@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Daemon state can report each repository's flow target, limit and current hold. State responses and incremental admission events can carry recorded flow decisions. Older daemon responses remain readable.
+time: 2026-12-23T20:14:49Z
+custom:
+    Issue: INFRA-5899
