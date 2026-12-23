@@ -14,12 +14,20 @@ import (
 
 // baseWriteMarkerScanSkipped says which files of the module TestNoProductionFileCarriesTheBaseWriteMarker
 // leaves out: tests and their fixtures, which send statements in a base process's place on purpose,
-// and installed packages.
+// installed packages, and every file that is not source a statement can be written in, among them
+// the test binaries Bazel places in the tree the test reads, which hold the marker's value.
 func baseWriteMarkerScanSkipped(path string, entry fs.DirEntry) bool {
 	if entry.IsDir() {
 		return entry.Name() == "node_modules" || entry.Name() == "testdata"
 	}
-	return strings.HasSuffix(path, "_test.go") || strings.Contains(entry.Name(), ".test.")
+	if strings.HasSuffix(path, "_test.go") || strings.Contains(entry.Name(), ".test.") {
+		return true
+	}
+	switch filepath.Ext(path) {
+	case ".go", ".sql", ".sh", ".py", ".ts", ".js":
+		return false
+	}
+	return true
 }
 
 // carriesBaseWriteMarker reports whether text names the marker or holds its value.
@@ -29,9 +37,9 @@ func carriesBaseWriteMarker(text string) bool {
 
 // TestNoProductionFileCarriesTheBaseWriteMarker holds baseWriteMarker to test code:
 // TestReleaseOneSendsNoStatementThatNamesAMessageTable leaves out every statement that carries
-// it, so a production statement that carried it would name a message table unseen. Every file of
-// the envoy module but its tests and their fixtures is read, Go, SQL and scripts alike. The scan's
-// predicate and skip rule are first held to what they must and must not count.
+// it, so a production statement that carried it would name a message table unseen. Every source
+// file of the envoy module but its tests and their fixtures is read: Go, SQL and scripts. The
+// scan's predicate and skip rule are first held to what they must and must not count.
 func TestNoProductionFileCarriesTheBaseWriteMarker(t *testing.T) {
 	t.Parallel()
 	if !carriesBaseWriteMarker("insert into messages " + baseWriteMarker + " values ($1)") {
@@ -44,9 +52,10 @@ func TestNoProductionFileCarriesTheBaseWriteMarker(t *testing.T) {
 		t.Error("the guard counts a statement that holds no marker")
 	}
 	if !baseWriteMarkerScanSkipped("post_readers_test.go", fakeFile("post_readers_test.go")) ||
+		!baseWriteMarkerScanSkipped("api_norace_test_inner", fakeFile("api_norace_test_inner")) ||
 		baseWriteMarkerScanSkipped("comment_create.go", fakeFile("comment_create.go")) ||
 		baseWriteMarkerScanSkipped("20261221163005_comments_direct_posts.up.sql", fakeFile("20261221163005_comments_direct_posts.up.sql")) {
-		t.Error("the scan reads a test file, or leaves out a Go source file or a migration")
+		t.Error("the scan reads a test file or a binary, or leaves out a Go source file or a migration")
 	}
 	if t.Failed() {
 		return
