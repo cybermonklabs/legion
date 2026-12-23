@@ -369,9 +369,15 @@ func TestV2RouteTour(t *testing.T) {
 						}
 						return
 					}
-					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
-						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
-							response.Code, response.Body.String(), missing.Code.Name())
+					wantStatus := http.StatusNotFound
+					if route.PrivacyStoresReach && route.Method == http.MethodPut {
+						// A store's acknowledgement of a missing project is stale. A store can
+						// never write an acknowledgement under a different store's name.
+						wantStatus = missing.Code.Status()
+					}
+					if code, _ := refusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
+						t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
+							response.Code, response.Body.String(), wantStatus, missing.Code.Name())
 					}
 				})
 			}

@@ -107,6 +107,10 @@ func accessTourSteps() []tourStep {
 					As:   tourBearer(tour.serviceTokens.mintAs(t, privacyTestStoreSubject)),
 				}
 			},
+			Missing: []tourMissing{
+				{Param: "key", Value: "NOPE", Code: apicode.PrivacyRevisionStale},
+				{Param: "store", Value: "unlisted", Code: apicode.PrivacyStoreRequired},
+			},
 		},
 	}
 }
