@@ -14,6 +14,7 @@ import type { AdvancesListing, IssueListing } from "../features/project/issues-t
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
+  ApiError,
   api,
   isFinalGitHubProxyError,
   REFERENCE_TARGETS_MAX,
@@ -22,6 +23,7 @@ import {
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
+import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
@@ -433,6 +435,26 @@ export const projectsQuery = () =>
   queryOptions({
     queryKey: ["projects"],
     queryFn: () => api.listProjects(),
+  });
+
+export const projectAccessQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-access", project],
+    queryFn: () => api.getProjectAccess(project),
+  });
+
+export const membersQuery = (limit: number, offset = 0) =>
+  queryOptions({
+    queryKey: ["members", limit, offset],
+    queryFn: () => api.listMembers({ limit, offset }),
+    retry: (count, error) =>
+      !(error instanceof ApiError && error.status === 403) && queryRetry(count, error),
+  });
+
+export const meQuery = () =>
+  queryOptions({
+    queryKey: ["me"],
+    queryFn: () => api.getMe(),
   });
 
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the

@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
   primaryButton,
@@ -149,6 +150,7 @@ export function EditTokenDialog({
 export interface NewTokenInput {
   readonly expiresAt: Date;
   readonly name: string;
+  readonly projects: readonly string[];
   readonly scopes: readonly DispatchTokenScope[];
 }
 
@@ -163,24 +165,36 @@ export interface NewTokenInput {
  * mint's refusal, drawn above the buttons. `onLabelChange` runs on each edit of the label.
  */
 export function NewTokenDialog({
+  callerPending,
+  limited,
   minting,
   offered,
   onCancel,
   onLabelChange,
   onMint,
+  projectError,
+  projectKeys,
   refusal,
 }: {
+  callerPending: boolean;
+  limited: boolean;
   minting: boolean;
   offered: readonly DispatchScopeChoice<DispatchTokenScope>[];
   onCancel: () => void;
   onLabelChange: () => void;
   onMint: (input: NewTokenInput) => void;
+  projectError: boolean;
+  projectKeys: readonly string[] | undefined;
   refusal: ReactNode;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
+  const [projects, setProjects] = useState<string[]>([]);
+  const [choosingProjects, setChoosingProjects] = useState(false);
+  const projectRequired = limited && projects.length === 0;
+  const createHeld = minting || callerPending || projectRequired;
   const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
   const [date, setDate] = useState("");
   // The dates the date input takes, and the expiry the choice gives, read against the clock as
@@ -191,7 +205,7 @@ export function NewTokenDialog({
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A held Create token is only `aria-disabled`, so its press still submits.
-    if (name.trim() === "" || minting) return;
+    if (name.trim() === "" || createHeld) return;
     const expiresAt = expiryOf(choice, date, Date.now());
     if (expiresAt === undefined) {
       dateRef.current?.reportValidity();
@@ -201,7 +215,7 @@ export function NewTokenDialog({
     // read of whoami named no p0 is no longer drawn, so the reader no longer sees it, and it is
     // not sent.
     const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
-    onMint({ expiresAt, name, scopes: drawn });
+    onMint({ expiresAt, name, projects, scopes: drawn });
   };
   return (
     <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
@@ -228,6 +242,23 @@ export function NewTokenDialog({
           subject="new token"
         />
       </fieldset>
+      {!limited && scopes.includes("read") ? null : (
+        <div className="space-y-1">
+          {limited ? <p className="text-sm">Choose at least one project.</p> : null}
+          <MultiSelect
+            ariaDisabled={minting}
+            emptyMessage={projectKeys === undefined ? "Loading projects…" : "No matching project."}
+            error={projectError ? "Could not load projects." : null}
+            label={limited ? "Projects for new token" : "Projects for private access"}
+            onChange={setProjects}
+            onOpenChange={setChoosingProjects}
+            open={choosingProjects}
+            options={projectKeys ?? []}
+            searchLabel="Search projects"
+            selected={projects}
+          />
+        </div>
+      )}
       <fieldset className="space-y-2">
         <legend className={groupLegend}>Expires</legend>
         <div className="flex flex-wrap gap-2">
@@ -280,7 +311,7 @@ export function NewTokenDialog({
         <button className={secondaryButton} onClick={onCancel} type="button">
           Cancel
         </button>
-        <button aria-disabled={minting || undefined} className={submitButton} type="submit">
+        <button aria-disabled={createHeld || undefined} className={submitButton} type="submit">
           Create token
         </button>
       </div>
