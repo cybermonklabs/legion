@@ -17,7 +17,7 @@ import (
 func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
+		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
 		"key.ts":        "export const key = 'known', importKey = 'known';\n",
 		"use.ts": "import { key, importKey } from './key';\n" +
 			"import { generatedKey } from './generated';\n" +
@@ -62,7 +62,7 @@ func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["use.ts"]}` + "\n",
+		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["use.ts"]}` + "\n",
 		"mine.ts":       "export interface Values { mine: number }\n",
 		"other.ts":      "export interface Values { theirs: number }\n",
 	})
@@ -126,7 +126,7 @@ func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.T) {
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
+		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
 		"value.ts":      "export const value: number = 'first';\n",
 	})
 	ctx := context.Background()

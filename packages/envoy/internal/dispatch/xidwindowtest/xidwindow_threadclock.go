@@ -7,25 +7,13 @@ import (
 	"sync"
 )
 
-// XidRequireGapsEnv makes a run fail if the tracer cannot judge gaps between
-// statements, rather than checking only the transaction window's shape.
 const XidRequireGapsEnv = "DISPATCH_XID_REQUIRE_GAP_JUDGMENT"
 
-// xidThreadClockAvailability is what this process can give the rig to judge gaps with: whether
-// it can read an OS thread's scheduler clocks (read), and whether it can hold a thread, and the
-// memory every thread touches, out of NUMA balancing (hold, xidHoldMemory). Linux does not promise
-// either: gVisor, for example, exposes no /proc/thread-self/schedstat, and a container's seccomp
-// profile may refuse get_mempolicy, set_mempolicy and mbind. The first caller probes once while
-// locked to an OS thread, as a marked transaction's goroutine is; every later caller reads that
-// same fact, so a kernel that cannot give the rig either follows the race build and judges window
-// shape alone.
 var xidThreadClockAvailability struct {
-	once sync.Once
-	// unavailable is why the probe found gaps cannot be judged, empty when they can.
+	once        sync.Once
 	unavailable string
 }
 
-// xidThreadClocksUnavailable is why this process cannot judge a window's gaps, empty when it can.
 func xidThreadClocksUnavailable() string {
 	probe := &xidThreadClockAvailability
 	probe.once.Do(func() {
@@ -43,15 +31,12 @@ func xidThreadClocksUnavailable() string {
 	return probe.unavailable
 }
 
-// xidHoldOnce holds the calling thread and puts it back, answering whether it could.
 func xidHoldOnce() bool {
 	release, held := xidHoldThread()
 	release()
 	return held
 }
 
-// XidNoGapJudgment is why this build judges no window's statement-free gaps, empty when it judges
-// them (XidJudgesGaps): the race detector, or what the thread-clock probe could not do.
 func XidNoGapJudgment() string {
 	if raceDetector {
 		return "the race detector is on, and its scheduling stretches a gap past any bound, so the race build judges window shape alone"
@@ -59,11 +44,8 @@ func XidNoGapJudgment() string {
 	return xidThreadClocksUnavailable()
 }
 
-// xidGapsRequired reports whether this run must judge gaps (XidRequireGapsEnv).
 func xidGapsRequired() bool { return os.Getenv(XidRequireGapsEnv) != "" }
 
-// xidUnjudgedGapsProblem is the rig problem of a run that sets XidRequireGapsEnv and cannot judge
-// gaps, naming why (XidNoGapJudgment); empty when the run judges gaps or does not require them.
 func xidUnjudgedGapsProblem() string {
 	reason := XidNoGapJudgment()
 	if reason == "" || !xidGapsRequired() {

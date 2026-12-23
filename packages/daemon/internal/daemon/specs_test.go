@@ -26,13 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// noAppOwners is the owner supplier of a daemon with no GitHub App installed anywhere: every
-// role is told its App reaches no owner.
 func noAppOwners(appauth.AppRole, claim.Role) []string { return nil }
 
-// planRoleOn is the reader of a role of a plan (planRoleReader) over a store whose one role of a
-// plan is defined, of the plan in force of issue: it answers defined, with issue as its issue, for
-// the role defined names on issue, and no role for any other role or issue.
 func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
 	defined.Issue = issue
 	return func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
@@ -395,8 +390,6 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 		})
 	}
 
-	// The owners composed are the role's own App's: an implementer's and a reviewer's addressing
-	// differ where their Apps' installations do.
 	s.appOwners = func(app appauth.AppRole, _ claim.Role) []string {
 		return []string{string(app) + "-owner"}
 	}
@@ -466,8 +459,6 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	if !strings.Contains(corrected, "Your issue's repository is zeta/tools (default branch main); "+reach) {
 		t.Fatalf("the addressing of a corrected issue = %q, want the repository it works now named before the correction", corrected)
 	}
-	// The second launch of the same claim is told it again: the branch and the pull request stay
-	// on acme/widgets for the life of the issue, so nothing stops saying so.
 	if again := launch(); again != corrected {
 		t.Fatalf("the second launch's addressing = %q, want the first's %q", again, corrected)
 	}
@@ -481,8 +472,6 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 		t.Fatalf("the addressing of an issue no correction has reached = %q, want it to end with the repositories clause", got)
 	}
 
-	// The one read is the launch's repository read, so a store that cannot answer refuses the
-	// launch rather than costing it a sentence.
 	s.repository = func(context.Context, string) (launchRepository, error) {
 		return launchRepository{}, errors.New("read the record of S1-2: the store is closed")
 	}
@@ -504,8 +493,6 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	// The controller's Env is empty only for a daemon holding none of the stall limits every
-	// launch is told (stallLimitVariables): this test's daemon holds none.
 	fixtureenv.Unset(t, stallLimitVariables...)
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(), appOwners: noAppOwners,
@@ -604,8 +591,6 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 	}{
 		{"two owners", []string{"acme", "sjawhar"}, "Your role's GitHub App is installed on the owners acme, sjawhar, and its token reaches every repository its installation holds there."},
 		{"one owner", []string{"acme"}, "Your role's GitHub App is installed on the owner acme, and its token reaches every repository its installation holds there."},
-		// A deployment with no installation is a state a running project reaches, never a
-		// refusal to launch.
 		{"no installation", nil, "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -776,8 +761,6 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		spec, err := s.SpawnSpec(context.Background(), c)
 		return c, spec, err
 	}
-	// composed is the prompt spec's agent starts with, and whether it carries text after its role
-	// text and before its addressing.
 	composed := func(t *testing.T, spec runtime.SpawnSpec, text string) {
 		t.Helper()
 		prompt, err := runtime.ComposePrompt(spec.Prompt)
@@ -949,14 +932,11 @@ func TestASpecStampsTheIssueKeyOnlyOnARepositoryTheProjectNames(t *testing.T) {
 			}
 		})
 	}
-	// A project that names no repository stamps nothing, whatever its launches work.
 	none := s
 	none.commitIssueTrailerRepos = nil
 	if got := stamp(t, none, "ACME-2"); got != "" {
 		t.Errorf("a project naming no repository carries IssueTrailer %q, want \"\"", got)
 	}
-	// The controller works no repository and no issue, so it stamps nothing and every runtime
-	// refuses a controller spec that says otherwise (runtime.validateControllerShape).
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("acme"), Project: "acme", Role: claim.RoleController})
 	if err != nil {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
@@ -1120,13 +1100,10 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Setenv(name, value)
 	}
 	held[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
-	// A name the list does not hold reaches no launch, whatever the daemon's own environment says.
 	t.Setenv("LEGION_STALL_NOT_A_LIMIT_MS", "7")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MAX_MS", "20000")
 	t.Setenv("LEGION_STALL_WAITING_MS", "900000")
-	// The sixth stall limit is one this daemon does not hold: fixtureenv.Unset takes it out of
-	// this process and puts the shell's own value, if it had one, back after the test.
 	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER")
 
 	bot := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "9+legion-implement[bot]@users.noreply.github.com"}
@@ -1155,14 +1132,10 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	if !maps.Equal(spec.Env, want) {
 		t.Errorf("the worker's Env = %v, want the five stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
 	}
-	// One identity per App, the claim's own first: the implement App's, then the review App's for
-	// its four roles (specs.roleIdentities).
 	if want := []appauth.AppRole{appauth.Implement, appauth.Review}; !slices.Equal(asked, want) {
 		t.Errorf("identity asked for the Apps %q, want %q: the claim's own App, then the other App", asked, want)
 	}
 
-	// The controller's launch is told the same five, after the fork, and nothing of a worker's git
-	// identity: it works no repository and commits nothing (controllerSpawnSpec).
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 	if err != nil {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
@@ -1171,7 +1144,6 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Errorf("the controller's Env = %v, want the five stall limits the daemon holds, %v", controller.Env, held)
 	}
 
-	// A daemon with no GitHub Apps builds no identity, and the variables still reach the launch.
 	s.identity = nil
 	if spec, err = s.SpawnSpec(context.Background(), c); err != nil {
 		t.Fatalf("SpawnSpec with no identity: %v", err)
@@ -1195,7 +1167,6 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-	// `worker_backends: {implementer: claude}`: every other role, and the controller, on Oh My Pi.
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: "kubernetes", plugins: pair,
 		appOwners: noAppOwners,
 		backendFor: func(role claim.Role) runtime.Backend {

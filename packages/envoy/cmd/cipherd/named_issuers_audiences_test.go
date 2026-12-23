@@ -1,8 +1,3 @@
-// named_issuers_audiences_test.go drives the REAL compiled broker trusting two named Kubernetes
-// issuers with BROKER_K8S_OIDC_AUDIENCE listing two audiences, on a real Postgres and over HTTP
-// alone, as named_issuers_test.go drives it: the one audience list serves every issuer
-// BROKER_K8S_OIDC_ISSUER names, so the second issuer's token of either listed audience is taken
-// and its token of an audience the setting does not list is refused.
 package main
 
 import (

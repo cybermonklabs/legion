@@ -1,7 +1,3 @@
-// restricted_member_test.go drives a restricted member's machine login through the real broker
-// binary: the person an access list admitted from outside the sign-in domain, whom Dispatch calls
-// a restricted member, logs a machine in and approves that login, and the broker enrolls no
-// session under it and releases no secret to any session that acts for that person.
 package main
 
 import (

@@ -1,11 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/config_unix_test.go
-//
-// The settings file is read only when it is a regular file: a directory is not settings, and a
-// FIFO someone left at the path would hold every command that opens it until somebody writes to
-// it. The read's answer is waited for with no span of its own (testwait.Receive), so a read that
-// waits on the FIFO fails by name before the test binary's deadline, and a slow read passes.
 package main
 
 import (

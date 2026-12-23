@@ -83,9 +83,6 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 		r.givePlan("implementer", "tester")
 		r.openGate(phase.Implementing)
 		r.walkSteps([]string{"implementer", "tester"})
-		// The read of the checks the merge queues opens the issue's production check, whose look then
-		// holds its close in verifying (lookOpens), or closes the issue, so the issue standing done
-		// is that read, run without opening a check.
 		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after "+r.key+"'s merge", func() bool {
 			return r.checkOpened() || string(r.d.state().Issues[r.key].Phase) == string(phase.Done)
 		})
@@ -95,7 +92,6 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	})
 }
 
-// checkOpened is whether the walk's issue has a production check in the daemon's store.
 func (r *ownerStepsRig) checkOpened() bool {
 	r.t.Helper()
 	var open bool
@@ -105,12 +101,6 @@ func (r *ownerStepsRig) checkOpened() bool {
 	return open
 }
 
-// lookOpens waits for the merge of the walk's issue to open its production check, the first look
-// open for the tester while the issue stands in verifying, its close waiting for the check, and
-// for c, the tester's claimant, to be told that look, which its turn then takes up. It answers the
-// check's opening time and the look's id, each as the look's task gives it. A launch of c's claim
-// after the one its pane came up in is the look's start resuming the claim, which the close had
-// suspended: that launch must resume c's own session, and its pane comes up in it (reattach).
 func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	t := r.t
 	t.Helper()
@@ -127,7 +117,6 @@ func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 		t.Fatalf("%s's tester was told nothing within %s: its claim is %s, and the daemon launched it %v",
 			r.key, stepRecordsWait, held.State, r.launchesOfRole(claim.RoleTester))
 	}
-	// A resumed session is first told why its process ended, and the check's task follows.
 	if lead := "Production check of " + r.key + ":"; !strings.HasPrefix(prompt.Message, lead) && !strings.Contains(prompt.Message, "\n\n"+lead) {
 		t.Fatalf("%s's tester was told %q, want the first look of the production check", r.key, prompt.Message)
 	}
@@ -144,8 +133,6 @@ func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	return opened, lookID
 }
 
-// lookIDOf is the look id that the task of a look of a production check gives (intake.LookIDLine),
-// which the look's report gives back, or why the task gives none.
 func lookIDOf(task string) (string, error) {
 	_, value, found := strings.Cut(task, intake.LookIDLineOpen)
 	id, _, closed := strings.Cut(value, intake.LookIDLineClose)
@@ -155,8 +142,6 @@ func lookIDOf(task string) (string, error) {
 	return id, nil
 }
 
-// checkOpenedAt is the check's opening that the task of a look of a production check names
-// (check_opened_at), which the look's report names, or why the task names none.
 func checkOpenedAt(task string) (time.Time, error) {
 	_, value, found := strings.Cut(task, "check_opened_at `")
 	value, _, closed := strings.Cut(value, "`")
@@ -170,8 +155,6 @@ func checkOpenedAt(task string) (time.Time, error) {
 	return opened, nil
 }
 
-// reattach is c's pane coming up in its claim's latest launch (attach), which must resume c's own
-// session.
 func (r *ownerStepsRig) reattach(c *stepClaimant) {
 	t := r.t
 	t.Helper()
@@ -182,9 +165,6 @@ func (r *ownerStepsRig) reattach(c *stepClaimant) {
 	c.attach(launch)
 }
 
-// reportLook is c's report of pass on the look its turn took up, which ends the check, and the wait
-// for the check to end and for the read of the checks its close queues to close the issue. opened
-// and lookID are the check's opening time and the look's id, as the look's task gives them.
 func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID string) {
 	t := r.t
 	t.Helper()
@@ -249,8 +229,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					return ""
 				}
 			}
-			// A result can queue close_read before its report starts the change. Defer that
-			// work without a lease while both acknowledged writes precede the fail report.
 			hold.hold(r.key, record.OutboxKindCloseRead)
 			ownFail := deferred.deferResult(t, checks, "c-sibling", observe())
 			siblingPass := deferred.deferResult(t, checks, doneByChecksCheck, "pass")
@@ -342,8 +320,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			readOnly := func(label string) {
 				t.Helper()
-				// An artifact.version of the Verification document queues a close read without
-				// recording a result. Append only prose, leaving every check block unchanged.
 				artifact, versions, err := checks.documentListing(r.key, "verification-md")
 				if err != nil || len(versions) == 0 {
 					t.Fatalf("find the Verification document for %s: versions %v, error %v", label, versions, err)
@@ -421,18 +397,12 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			hold.release(r.key)
 			unchangedByLateResults("original failed generation's delayed own and sibling results", ownFail, siblingPass)
-			// An adversarial legacy pass belongs to this generation but predates the failure.
-			// Plant only this input; the daemon still consumes the real result and read.
 			old := readCheckOpenedAt(t, r.st.Pool(), r.records, record.ProductionCheck{Issue: r.key, OpenedAt: oldOpening})
 			stale := old
 			stale.Generation, stale.OpenedGeneration = generation, generation
 			stale.OpenedAt = old.OpenedAt.Add(-time.Microsecond)
 			stale.Outcome = record.CheckRecorded
 			putProductionCheck(t, r.st.Pool(), r.records, stale)
-			// The real ordering probe must not add an independent CHECK reason to the
-			// production-only refusals. Retract it through Dispatch, keeping its event.
-			// The stale assessment suppresses a new look while that check gains its pass;
-			// neither action resolves the reported production failure or clears the fault.
 			retractProductionResults(t, checks, ownFail)
 			neutral := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
 			neutralAt := checks.awaitResultFact(neutral)
@@ -458,7 +428,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			checks.reportRefused(tester, oldOpening, 1, "pass")
 			preserved("different-assessment refusal")
 
-			// A newer pass of another merge cannot answer this failure at M.
 			wrong := readProductionCheck(t, r.st.Pool(), r.records, r.key)
 			wrong.OpenedAt = time.Now().UTC().Truncate(time.Microsecond)
 			wrong.MergeSHA = doneByChecksSecondMerge
@@ -474,7 +443,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			tester.endTurn()
 			pendingResult := freshRead("pending")
 			preserved("pending preservation")
-			// Bring forward only the durable timer, as the existing look-ID proof does.
 			wakeNow := func() {
 				t.Helper()
 				if _, err := r.st.Pool().Exec(t.Context(), "update outbox set next_at = now() where issue = $1 and kind = 'check_wake'", r.key); err != nil {
@@ -492,8 +460,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			preserved("superseded-look refusal")
 
-			// The fake runtime loses the actual checking process. Its one-death budget makes the
-			// real supervisor emit ClaimFailedOf with this look's opening.
 			r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 			tester.closeConn()
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the checking claim to fail", func() bool {
@@ -521,14 +487,11 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the current look's timeout", func() bool {
 				return !readProductionCheck(t, r.st.Pool(), r.records, r.key).LookOpen
 			})
-			// A timed-out current look still reports until a later look replaces it.
 			checks.reportLook(tester, retryOpening, 3, retryID, "pending", &wake)
 			tester.endTurn()
 			readOnly("claim-failure retry report preservation")
 			preserved("claim-failure retry report preservation")
 
-			// Make the existing whole-check bound due, with no look open. Its own outbox row
-			// must deliver the final look, not apply an ordinary rerun's not_run shortcut.
 			if _, err := r.st.Pool().Exec(t.Context(), `update production_checks set bound_at = now()
 				where issue = $1 and opened_at = $2`, r.key, opened); err != nil {
 				t.Fatal(err)
@@ -572,8 +535,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			tester.endTurn()
 			checks.awaitCloseRead(r.key, "failed reassessment", reported, eachPasses(doneByChecksCheck))
 			unchangedByLateResults("failed reassessment's delayed own and sibling results", laterFail, laterSibling)
-			// Keep the delayed-failure proof above, then remove only its code-check reason.
-			// With both checks passing, the failed production report alone must hold work.
 			retractedAt := retractProductionResults(t, checks, laterFail)
 			checks.awaitCloseRead(r.key, "the later ordering probe no longer masks the failed assessment", retractedAt,
 				eachPasses(doneByChecksCheck, "c-sibling"))
@@ -603,8 +564,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if pending := r.d.claim(tester.token).Pending; pending == nil || pending.Phase != "" {
 				t.Fatalf("fresh-session held reassessment: the claim holds no pending look task: %+v", pending)
 			}
-			// The operator's view of the claim withholds the look id (api's withheldTask), so the
-			// claim's stored task is where it is read.
 			current := readProductionCheck(t, r.st.Pool(), r.records, r.key).CurrentLookID()
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the claim's stored task to name the current look and carried failure's text", func() bool {
 				var task string
@@ -651,8 +610,6 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				!strings.Contains(taskState(r.key, generation), `"done"`) {
 				t.Fatalf("fresh-recovery end: generation %d, change %d of %d, tasks %s", ended.Generation, ended.NextChange, ended.NextChanges, taskState(r.key, generation))
 			}
-			// A merge's end marks the carried failure merged (workflow's changeMerged); the end with no
-			// pull request leaves it unmerged and the retained merge as it stood.
 			var carried *record.Defect
 			if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				var err error
@@ -682,17 +639,8 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 	}
 }
 
-// productionOutboxSweep is how often the daemon of productionRecoveryRig sweeps its outbox lanes
-// (overrides.outboxSweep, outboxLease in production). The tests on that rig bring a look's wake,
-// timeout or bound due by SQL, which wakes no lane, and the lane's own timer still waits for the
-// time the row was queued for, so the row runs at the next sweep: each such row waits up to this
-// long.
 const productionOutboxSweep = 100 * time.Millisecond
 
-// productionRecoveryRig walks the existing owner-plan rig through a real merge and delivers its
-// production task. The extra unobserved check keeps verifying visible after a no-PR recovery.
-// Its daemon sweeps its outbox lanes every productionOutboxSweep, and then takes any tune
-// configure sets.
 func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ownerStepsRig, *doneByChecksRig, *stepClaimant, time.Time, string) {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -748,7 +696,6 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	checks.reportLook(tester, opening, 1, id, "fail", nil)
 	tester.endTurn()
 	r.waitPhase(phase.Planning)
-	// The next change uses the default line: its planner hands off to implementing.
 	r.runStep("planner", answerPass, phase.Implementing)
 	result := checks.record("pass", doneByChecksMergeCommit)
 	at := checks.awaitResultFact(result)
@@ -758,7 +705,6 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	checks.reportLook(tester, opening, 1, id, "pending", &wake)
 	tester.endTurn()
 	before := readProductionCheck(t, r.st.Pool(), r.records, r.key)
-	// Open the corrective PR only after the assessment began.
 	r.number++
 	checks.standIn.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
 	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
@@ -781,8 +727,6 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	if after := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(after, before) {
 		t.Fatalf("same-role phase failure was charged to the retired assessment: before %+v, after %+v", before, after)
 	}
-	// A death takes the confirmed task back under a fresh delivery ID before failing the claim
-	// (supervise.takeBackInterrupted). Keep that durable held task as the wake's no-retry baseline.
 	phaseWork := r.d.claim(tester.token).Pending
 	if phaseWork == nil || phaseWork.Phase != takenWork.Phase || phaseWork.Task != takenWork.Task ||
 		!phaseWork.QueuedAt.Equal(takenWork.QueuedAt) || phaseWork.ConfirmedAt != nil || !phaseWork.Interrupted {
@@ -796,8 +740,6 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the assessment wake to open its next look", func() bool {
 		return readProductionCheck(t, r.st.Pool(), r.records, r.key).Looks == 2
 	})
-	// Observe the start's attempted delivery or a new process, not a delay in which it might
-	// simply not have run yet. A faulty retry is then an immediate state assertion failure.
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the reassessment start to be attempted", func() bool {
 		var attempted bool
 		if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from outbox
@@ -854,8 +796,6 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			work := checks.issueRow(r.key)
 			plan := r.storedPlan(r.key, work.Generation)
 			hold.hold(r.key, record.OutboxKindCloseRead)
-			// Drain in-flight work before arming the issue-row hold, so no leased outbox
-			// reader can take the report's response barrier. Held rows are deferred unleased.
 			pauseOutbox.Store(true)
 			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the report's outbox readers to be unleased", func() bool {
 				var unleased bool
@@ -973,8 +913,6 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			recovered, recoveryID, _ := checks.lookOf(tester, nextLook, stepRecordsWait)
 			at = retractProductionResults(t, checks, concurrent)
 			checks.awaitCloseRead(r.key, "the concurrent failure is retracted", at, eachPasses(doneByChecksCheck))
-			// A production reason also needs every check the look runs to pass in a fresh read
-			// (workflow's productionChecksPass), and c-sibling is one of them.
 			sibling := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
 			checks.awaitCloseRead(r.key, "every check the look runs passes", checks.awaitResultFact(sibling),
 				eachPasses(doneByChecksCheck, "c-sibling"))
@@ -985,8 +923,6 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 	}
 }
 
-// The proxy holds only the next explicitly armed issue-row response, after Dispatch produced its
-// snapshot. It changes no bytes and holds no daemon transaction or outbox lease.
 func productionPrefixProxy(t *testing.T, r *ownerStepsRig, watched *watchedKey, hook *atomic.Pointer[func(*http.Response) error]) {
 	t.Helper()
 	target, err := url.Parse(r.dispatch.base)
@@ -1017,19 +953,13 @@ func productionPrefixProxy(t *testing.T, r *ownerStepsRig, watched *watchedKey, 
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
 	r.cfg.DispatchURL = server.URL
-	// The daemon signs its broker token's proof for the proxy's URL, which Dispatch takes once told.
 	r.dispatch.acceptProofsAt(server.URL)
 }
 
-// watchedKey is the issue a proxy of the rig's Dispatch reads requests of, set once the rig's
-// construction has chosen it (watch): the proxy serves Dispatch on goroutines of its own from
-// before then, while the construction writes the rig's issue (stepRecordsRig.on), so a proxy
-// that read the rig's field there raced that write.
 type watchedKey struct{ key atomic.Pointer[string] }
 
 func (w *watchedKey) watch(key string) { w.key.Store(&key) }
 
-// load is the watched issue, and false before the rig names it.
 func (w *watchedKey) load() (string, bool) {
 	if key := w.key.Load(); key != nil {
 		return *key, true
@@ -1037,10 +967,6 @@ func (w *watchedKey) load() (string, bool) {
 	return "", false
 }
 
-// productionEventGate refuses only the read-back of each selected result until release. Unlike
-// dropping a workflow handler, the failed read leaves the stored event unmarked and unacknowledged,
-// so its canonical replay still reaches the real consumer and workflow. Other facts, including
-// Verification document versions, pass through unchanged.
 type productionEventGate struct {
 	mu             sync.Mutex
 	check, verdict string
@@ -1069,9 +995,6 @@ func (g *productionEventGate) release(id int64) {
 	g.held[id] = false
 }
 
-// deferResult records check's result as verdict at the merge commit with its first delivery
-// refused (arm), and answers the result once that delivery was refused: it stays stored in
-// Dispatch but unapplied, so the workflow's result floor sees its first delivery at the replay.
 func (g *productionEventGate) deferResult(t *testing.T, checks *doneByChecksRig, check, verdict string) string {
 	t.Helper()
 	before := g.count()
@@ -1083,8 +1006,6 @@ func (g *productionEventGate) deferResult(t *testing.T, checks *doneByChecksRig,
 	return result
 }
 
-// replay lets event's read-back through and replays it with its stored event and canonical
-// envelope identity (replayProductionEvent), answering when the consumer applied it.
 func (g *productionEventGate) replay(t *testing.T, checks *doneByChecksRig, event doneByChecksEvent) time.Time {
 	t.Helper()
 	g.release(event.ID)
@@ -1167,11 +1088,9 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 		g.check, g.verdict, g.held = "", "", nil
 	})
 	r.cfg.DispatchURL = server.URL
-	// The daemon signs its broker token's proof for the proxy's URL, which Dispatch takes once told.
 	r.dispatch.acceptProofsAt(server.URL)
 }
 
-// A pass at the same commit does not supersede a code check's earlier failure.
 func productionConflict(check string) func(doneByChecksRead) error {
 	return func(read doneByChecksRead) error {
 		block, held := read.check(check)
@@ -1182,8 +1101,6 @@ func productionConflict(check string) func(doneByChecksRead) error {
 	}
 }
 
-// Withdraw a completed result-ordering probe as standing code evidence, not its historical event
-// or the unresolved production report. Consume its real retraction before reading the new state.
 func retractProductionResults(t *testing.T, checks *doneByChecksRig, results ...string) time.Time {
 	t.Helper()
 	var applied time.Time
@@ -1219,9 +1136,6 @@ func productionResultEvent(t *testing.T, checks *doneByChecksRig, result string)
 	return event
 }
 
-// replayProductionEvent republishes the exact stored event, including its original actor and
-// time, under Dispatch's canonical envelope ID. Intake still reads it back and applies it once.
-// A replay of an applied event waits for the consumer's duplicate log, not its old processed row.
 func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByChecksEvent) time.Time {
 	t.Helper()
 	var stored []json.RawMessage
@@ -1280,7 +1194,6 @@ func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	planner := r.worker(claim.RolePlanner)
 	checks.taskOf(planner)
 	work := checks.issueRow(r.key)
-	// This row alone models the older release, which wrote no result_floor column.
 	if _, err := r.st.Pool().Exec(t.Context(), `update production_checks set result_floor = 0
 		where issue = $1 and opened_at = $2`, r.key, oldOpening); err != nil {
 		t.Fatal(err)

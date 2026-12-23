@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/airlock.go
-// airlock.go is the command side of the airlock: what `agent-secrets NAME -- command` gives the
-// command when the broker holds NAME's value back and answers with a proxy to reach it through
-// (client.go's AirlockRelease). The command gets a placeholder where the secret was, the proxy in
-// HTTPS_PROXY with that grant's proxy password, a NO_PROXY that keeps the bound hosts going
-// through the proxy and everything else direct, and a trust bundle that holds the trust it would
-// have had plus the proxy's own certificate — unless the command already reaches the proxy with
-// the trust it has (proxyRootsTrusted), where it keeps that trust and nothing is written. The
-// broker side is internal/cipher/proxy and internal/cipher/requests/airlock.go.
 package main
 
 import (
