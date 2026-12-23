@@ -413,8 +413,6 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 	return &decision{status: "success", outputs: outputs, steps: observed}
 }
 
-// Replay the real relay command. The GitHub substitute records the requested inputs; the
-// caller supplies the SHA GitHub would resolve main to when creating the dispatch.
 func (r gitReceipts) admitted(t *testing.T, ctx object, d *decision, id int64, receiving string) (slot, object) {
 	t.Helper()
 	doc := r.w.docs[arrivalFile]

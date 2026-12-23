@@ -37,12 +37,6 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. Automatic arrivals prove the exact receiving SHA outside the production queue. A separate job
-#    can only dispatch release.yaml on main with that SHA. The packages workflow gives only a
-#    matching automatic dispatch or a manual dispatch the production slot, and calls both other
-#    publishers with the successful intake's pin, only their existing scopes, and exactly the
-#    release Environment secrets their jobs read. The read-only intake has no Environment,
-#    secret, triggering checkout, or cache.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its

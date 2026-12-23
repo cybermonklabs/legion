@@ -24,10 +24,6 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #
 # A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
 # --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
-# main's head. Release Packages builds and tags the worker image only for an admitted tested
-# source that reaches the image's inputs. The tag may not exist when the nightly starts.
-# A proof that uses its checkout's own image (shared-clone-kind.sh) therefore needs a dispatch.
-# A proof that holds the head's whole answer to a frozen baseline commit's (results-many-heads.sh) also needs a
 # dispatch. An intended change of that answer on main is not a defect.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
@@ -175,6 +171,7 @@ jobs:
         image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
@@ -303,6 +300,7 @@ jobs:
         image: ${{ matrix.fixtures.enabled && 'ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6' || '' }}
         env:
           POSTGRES_PASSWORD: ci
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
         ports: ["5432:5432"]
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-

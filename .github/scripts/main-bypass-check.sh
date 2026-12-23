@@ -2,8 +2,6 @@
 # main-bypass-check is the decision half of the bypass check
 # (.github/workflows/main-bypass-check.yaml) and performs none of it: given the head of a push to
 # main, the ci.yaml merge-group runs at that head and its ci-ok check runs, the tree the head names
-# and the ci.yaml dispatch runs of that tree with their own ci-ok check runs, GitHub's associated
-# pull requests, and the run named by the head's Train-Run trailer, it says whether the head reached main
 # untested. The workflow's step starts ci.yaml on that line; this script makes no GitHub call and
 # reads every fact from its environment. It runs git only to parse the head's message for its
 # trailers, and ci-route.sh beside it only to route the accounts that started a dispatch's
@@ -23,9 +21,6 @@
 # it passes as the run's migration-base: main's tip, or the head of the group before it. It tests
 # that head with a workflow_dispatch of ci.yaml, and once the run passes it squash-merges the
 # group's pull requests onto main one by one, a push each, so the landing's commits on main name
-# the trees of the group's merges, in order. The hand train writes `Train-Run` and `Train-Member`
-# trailers on the squashes for named-run verification. The merge bot writes the same trailers
-# from cutover. A bot App check alone does not establish the staging run or its landing sequence.
 #
 # When the head counts as tested, any of:
 #   A. both of:
@@ -65,14 +60,6 @@
 #      18. concluded success,
 #      19. has a check run in its own check suite, named ci-ok (dispatch) for a dispatch and
 #          ci-ok for a push, that concluded success,
-#      20. and recorded the member above the common first-parent base: as a non-first parent
-#          of a hand-train merge, or as a member of the bot's single-parent staging chain,
-#      21. and this push moved main forward to the head, continuing the named run's landing.
-#          Each hand-train squash above the base claims a distinct ancestor of the tested
-#          head, which may come from an earlier group. Bot squashes match the same-run
-#          staging prefix in order.
-#          GitHub's merge record verifies each earlier landing too. An earlier run must
-#          be passing group CI on staging in the current run's tested graph.
 # Neither 1 nor 2 alone is enough: a merge-group run that failed or was cancelled leaves no
 # passing ci-ok, and a passing ci-ok on a commit that is the head of no merge-group run came from
 # somewhere else. Each part of B is there for a run that would otherwise count:
@@ -113,8 +100,6 @@
 #     trailers under it as none.
 #   * 15: a trailer can name a member the squash did not land: another member of the same run,
 #     or the head the run tested when the pull request's head moved after the run and the squash
-#     took the later one. GitHub's merge record ties the squash to the member head the run merged.
-#     The merge bot's lander merges most
 #     members from a pin it makes at landing time, a commit whose parents are the member head and
 #     then main's tip, so GitHub's merge record names the pin; its first parent is still the
 #     member head, and a pin with the member head as another parent is no member's. Part 20 then
@@ -141,19 +126,9 @@
 #     force-march/, which GitHub reports with the bare tag name as its branch. It refuses no
 #     re-run, since ci-ok runs again in any attempt a train actor starts; part 17 reads every
 #     attempt for that.
-#   * 20: a train can merge its members along a first-parent chain, in one octopus merge, or
-#     on the other side of a bridge whose first parent names main.
-#     In each case a merge above the common base must have the member as a non-first parent.
-#     A train built on the preceding group holds that group's merges too, which its run tested.
-#     Below main's commit, a merge's other parents are
 #     work main already holds, which this run did not merge. A run head GitHub no longer serves,
 #     or a run head history that holds no commit of the push's head's history, bounds nothing and
 #     does not count. The workflow reads both histories as deep as it takes them to meet, from
-#     100 commits and doubling, so the read can find both the base and the claimed member;
-#     at TRAIN_HISTORY_LIMIT commits (3,200) it stops.
-#   * 21: a push must advance main, and an intervening commit without a matching member
-#     claim stops the proof. A trailer-free stack follows the ordinary main CI route
-#     unless its tree already has queue or group evidence.
 # The bypass check's own dispatched run never counts: its commit is the head of no merge-group run
 # and its branch is main. That is deliberate, and it starts no second dispatch, because this check
 # runs on a push alone and the run it dispatches pushes nothing.
@@ -254,15 +229,12 @@
 #                 only where it meets B.
 #   HEAD_PULLS_FILE path to a JSON array of the pull requests GitHub associates with HEAD_SHA, each
 #                 {"number": …, "mergedAt": "…" or null, "mergeCommitSha": "…" or null,
-#                 "headSha": "…", "headParents": ["…", …]}; no associated pull requests is [].
 #                   gh api --paginate -H 'X-GitHub-Api-Version: 2022-11-28' "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls?per_page=100" \
 #                     --jq '.[] | {number, mergedAt: .merged_at, mergeCommitSha: .merge_commit_sha, headSha: .head.sha}'
-#                 then its head's parents, [] when GitHub no longer serves the head:
 #                   git fetch --filter=tree:0 --depth=2 origin <headSha>
 #                   git log -1 --format=%P <headSha>
 #                 The version is named because REST API version 2026-03-10 removed
 #                 merge_commit_sha from pull requests (docs.github.com, "Breaking changes"), and
-#                 2022-11-28 still serves it.
 #   TRAIN_HISTORY_LIMIT  the most commits the workflow reads of the run's head's history and of
 #                 HEAD_SHA's (its step's env, 3,200): a run head history read to it that holds no
 #                 commit of the push's head's history is refused as read to its limit.
@@ -270,8 +242,6 @@
 #                 "path": "…", "event": "…", "headBranch": "…", "headSha": "…", "conclusion":
 #                 "success|failure|…|null", "triggeringActor": "…", "ciOk": [{"name": "…",
 #                 "conclusion": "…"}, …], "inputs": {…} or null, "attempts": […], "latestJobs": […]
-#                 or null, "history": [{"sha": "…", "parents": ["…", …]}, …],
-#                 "memberEvidence": {"base": "…", "member": "…", "contiguous": true} or null}, or null for a message with no
 #                 trailer `Train-Run: <digits>` or more than one, and for a run GitHub answers 404
 #                 for. From:
 #                   git interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE"
@@ -281,9 +251,6 @@
 #                   git fetch --filter=tree:0 --depth=<n> origin <headSha>
 #                   git log --first-parent -n <n> --format='%H %P' <headSha>
 #                 n is 100, doubled, with HEAD_HISTORY_FILE read again as deep, until the two
-#                 histories hold a commit in common and the member is found, or until
-#                 TRAIN_HISTORY_LIMIT. memberEvidence records a non-first merge parent
-#                 found in the Git range from the run head excluding the base.
 #                 It also reads the ci-ok check runs of its own check suite, at its head, by the name ci-ok
 #                 takes on its event (`ci-ok` on a push, `ci-ok (dispatch)` on a dispatch):
 #                   gh api "repos/$GITHUB_REPOSITORY/commits/<headSha>/check-runs?check_name=<name>&filter=all&per_page=100" \
@@ -297,8 +264,6 @@
 #                 so a run this read lets through counts only where it meets D.
 #
 # It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
-# a head the queue or a group run tested, a verified squash continuing a train landing, or a head
-# carrying a skip marker prints nothing. The reasoning — what was read of the
 # head and what that made of it, and which rule counted it as tested — goes to stderr, which the
 # workflow puts in the job log and the job summary. It exits 0 whenever it could decide, and
 # non-zero only on a bad input, which it names.
@@ -307,7 +272,6 @@
 #   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... \
 #     HEAD_HISTORY_FILE=... TREE_RUNS_FILE=... HEAD_PULLS_FILE=... TRAIN_RUN_FILE=... TRAIN_HISTORY_LIMIT=... \
 #     .github/scripts/main-bypass-check.sh
-# Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -588,8 +552,6 @@ def train_base($history; $main):
 
 # Whether a pull request of HEAD_PULLS is the member's, for part 15: GitHub merged it at the head,
 # from the member head, or from a pin over it: a commit whose parents are the member head and then
-# the immediate first parent of the landing. A later head whose only parent is the
-# member head, and a pin over any other main commit, do not count.
 def member_merged($member; $sha; $main):
   (.number | tostring) == $member.number and
   (.mergedAt | type == "string" and length > 0) and .mergeCommitSha == $sha

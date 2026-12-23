@@ -42,7 +42,6 @@ jobs:
       actions: write
     cache-mode: none
     steps:
-      # Dispatch uses a branch, so the publisher must compare its receiving SHA before queuing.
       - name: Dispatch the tested main source
         env:
           GH_TOKEN: ${{ github.token }}

@@ -4,16 +4,12 @@ name: CI (main bypass check)
 # direct push, a ruleset bypass. ci.yaml runs on no push to main, since the queue tests a tree
 # before it lands, and its daily scheduled run tests such a commit only when it next runs, and
 # GitHub can start that run hours after its cron time; it tests main's tip then; this check
-# tests it at its push. A passing group run that merged a member accounts for
-# that member's squash. Only a tree the group tested can release.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by
 # pushing that group's own tested head onto main. The merge train tests its group on a
 # force-march/ branch and squash-merges the group's pull requests onto main, so the landing's
 # commits name the trees of the group's merges, the last one the tree the group run passed. The
-# merge bot tests a staging ref of main and its batch. The bypass rules verify
-# those runs and the pull request GitHub merged at the push's head.
 #
 # A workflow_dispatch made with this job's GITHUB_TOKEN does create a run, unlike most events that
 # token causes (docs.github.com, "Triggering a workflow from a workflow"), and `actions: write` is
@@ -48,9 +44,6 @@ on:
 jobs:
   bypass-check:
     runs-on: ubuntu-24.04-arm
-    # Each history fetch doubles its depth up to 3,200 commits. The decision
-    # reads the push's claims once. If CI is needed, use the previous dispatch
-    # to select its comparison base and start at most one run.
     timeout-minutes: 10
     cache-mode: none
     env:
@@ -68,7 +61,6 @@ jobs:
       checks: read
       pull-requests: read
     steps:
-      # The decision reads scripts and commit metadata, not package files.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -81,8 +73,7 @@ jobs:
       # what keeps that true of a pipeline a later change adds: a `gh` that GitHub answered with a
       # 502 or a rate limit at the head of a pipeline must end the step, because the alternative
       # is a decision handed an empty reading, going green having started nothing — the one
-      # outcome this backstop exists to prevent. main-bypass-check.test.sh holds every `run:` step
-      # of this workflow to that shell.
+      # outcome this backstop exists to prevent.
       - name: Start ci.yaml when this push's head was never tested
         shell: bash
         env:
@@ -95,8 +86,6 @@ jobs:
           # goes to; the decision names it when a run's history read to it holds no commit of main's.
           TRAIN_HISTORY_LIMIT: 3200
         run: |
-          # Leave time within the job for a CI dispatch if the evidence read stalls.
-          # Do not put the dispatch itself in the timed subprocess.
           decision="$RUNNER_TEMP/bypass-dispatch"
           export decision
           rm -f "$decision"
@@ -117,8 +106,6 @@ jobs:
           CI_OK=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
             --jq '[.check_runs[] | {name, conclusion}]')
           export CI_OK
-          # Read GitHub's merge record and the parent of a pinned pull-request head.
-          # The older API version exposes merge_commit_sha.
           HEAD_PULLS_FILE="$RUNNER_TEMP/main-bypass-head-pulls.json"
           head_pulls_rows="$RUNNER_TEMP/main-bypass-head-pulls.jsonl"
           : > "$head_pulls_rows"
@@ -236,8 +223,6 @@ jobs:
           # neither and does not count.
           TRAIN_RUN_FILE="$RUNNER_TEMP/main-bypass-train-run.json"
           echo null > "$TRAIN_RUN_FILE"
-          # Batch the earlier pull requests so a pipelined train does not make one API
-          # request per earlier landing, per push.
           read_landing_pulls() {
             local claims=$1 roster=$2 query queries needs_future
             queries=$(jq -nrc --slurpfile claims "$claims" --slurpfile roster "$roster" '
@@ -257,8 +242,6 @@ jobs:
                 -f 'query=query($owner:String!, $repo:String!) { repository(owner:$owner, name:$repo) {'"$query"'} }' \
                 --jq '.data.repository' || return 1
             done <<<"$queries" >> "$RUNNER_TEMP/prior-pulls.jsonl"
-            # The check can start after another member has merged. Only count it as
-            # outstanding at the push if its merge is proved later on main's spine.
             needs_future=$(jq -n --slurpfile roster "$roster" --slurpfile main "$HEAD_HISTORY_FILE" \
               --slurpfile batches "$RUNNER_TEMP/prior-pulls.jsonl" '
               ($batches | add // {}) as $pulls |
@@ -270,8 +253,6 @@ jobs:
             if [[ "$needs_future" == true && ! -e "$RUNNER_TEMP/fetched-bypass-main" ]]; then
               local lineage_repo="$RUNNER_TEMP/bypass-main.git" origin_url
               origin_url=$(git remote get-url origin) || return 1
-              # Main and staging have independent shallow boundaries. Never deepen
-              # or shorten the staging checkout while reading this window.
               git init --quiet --bare "$lineage_repo" || return 1
               git -C "$lineage_repo" fetch --quiet --no-tags --filter=tree:0 --depth="$TRAIN_HISTORY_LIMIT" \
                 "$origin_url" refs/heads/main </dev/null || return 1
@@ -326,8 +307,6 @@ jobs:
 
           run_fields='{id, path, event, headBranch: .head_branch, headSha: .head_sha, headTree: .head_commit.tree_id, conclusion, triggeringActor: .triggering_actor.login, runAttempt: .run_attempt, checkSuiteId: .check_suite_id}'
 
-          # An earlier named run must also be group CI. Its staging and the members it
-          # accounts for must occur in the tested graph. Read each distinct run once.
           read_prior_runs() {
             local claims=$1 id run older_head branch event name checks reads member ids members
             ids=$(jq -r --arg run "$train_run_id" '[.[1:][] | .run | select(. != $run)] | unique[]' "$claims") || return 2
@@ -362,8 +341,6 @@ jobs:
             done <<<"$ids"
           }
 
-          # Follow the staging spine, not member branches. A verified bridge can
-          # move the spine onto the other parent without changing the tested tree.
           hand_member_roster() {
             local base=$2 cursor rows commit first second extra tree subject parents base_trees=''
             local regular='^Merge #([1-9][0-9]*) into the group$'
@@ -402,10 +379,8 @@ jobs:
                 elif [[ "$subject" =~ $stack_top && "$second" == "${BASH_REMATCH[1]}"* ]]; then
                   printf '%s\t%s\n' "${BASH_REMATCH[2]}" "$second"
                 elif [[ "$subject" =~ $join ]]; then
-                  # The actual second parent is authoritative; the subject labels the join.
                   work+=("$second")
                 elif [[ "$subject" == reach:*"a test tree only (INFRA-7964)" ]]; then
-                  # The cutover labels its rehearsal dependencies explicitly.
                   continue
                 elif [[ "$subject" == "Merge the P0 chain "* || "$subject" == "Merge the landing stack's tested line "* ||
                   "$subject" == "Merge the landing stack's tested tree "* ||
@@ -440,7 +415,6 @@ jobs:
             done
           }
 
-          # The cutover's octopus merge lists each PR and its pinned parent in the body.
           cutover_members() {
             local commit=$1 parents=$2
             git show -s --format=%B "$commit" | jq -nRer --arg parents "$parents" '
@@ -484,8 +458,6 @@ jobs:
                 .incomplete = $proof.rosterOpen
               else . end
             ' <<<"$member_evidence")
-            # A new group cannot carry an untested prefix from the preceding run
-            # unless it was built on that exact main base.
             if predecessor=$(jq -en --arg run "$train_run_id" --arg before "$BASE_SHA" --arg base "$train_base" \
               --slurpfile claims "$claims" --slurpfile main "$HEAD_HISTORY_FILE" '
               $claims[0][1] as $previous | $main[0][1].tree as $tip |
@@ -553,9 +525,6 @@ jobs:
                   jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]'
               }
               if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$train_head" </dev/null; then
-                # A shallow fetch can reach the main base before it reaches a member on the
-                # other side of the staging bridge. Double both histories until the base and
-                # member are visible, or stop at TRAIN_HISTORY_LIMIT and leave the claim unproved.
                 depth=100
                 train_history=$(train_parents "$depth")
                 while :; do
@@ -574,7 +543,6 @@ jobs:
                           ((.[2] | capture("^#(?<number>[1-9][0-9]*) (?<head>[0-9a-f]{40})$")) + {sha: .[0], run: .[1]}) // null
                         else null end]
                       ' > "$RUNNER_TEMP/train-landing-members.json"
-                    # The merge window records its linear staging members in order.
                     if [[ $(jq -r .event <<<"$train_run") == push ]] &&
                       jq -e --arg base "$train_base" '
                         (map(.sha) | index($base)) as $k |
@@ -692,13 +660,9 @@ jobs:
             echo "::warning::$reason; dispatching main CI for $sha" >&2
             printf '\n%s; dispatching main CI for `%s`.\n' "$reason" "$sha" >> "$GITHUB_STEP_SUMMARY"
           fi
-          # Resolve the range on both dispatch paths. If it cannot be read, leave any
-          # waiting run in place instead of replacing it with a narrower comparison.
           cat > "$RUNNER_TEMP/bypass-comparison-base.sh" <<'COMPARISON_BASE'
             source .github/scripts/gh-read.sh
             sha=$1
-            # GITHUB_TOKEN starts full bypass runs as github-actions[bot]. Replaced
-            # pending runs can appear as completed/cancelled; do not use their heads.
             migration_base=$BASE_SHA
             for ((page = 1; ; page++)); do
               runs=$(gh_wait_reset gh api \

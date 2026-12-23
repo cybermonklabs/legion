@@ -278,13 +278,11 @@ func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 		wantNames(t, w.reachedBuilds(t, verifiedCtx, gates, roots, gate), roots)
 		wantNames(t, w.reachedBuilds(t, stoppedCtx, gates, builds, stopped), nil)
 		wantFinished(t, q, production)
-		// A rerun keeps the original publisher's event SHA, not the current main tip.
 		retry := repo.preflight(t, older, publisherCtx, gateEvidence{untestedTip: true})
 		want(t, "manual rerun pin", retry.outputs["release_sha"], any(older))
 		wantNames(t, w.reachedBuilds(t, publisherCtx, gates, roots, retry), roots)
 	})
 	t.Run("main moves between admission and dispatch", func(t *testing.T) {
-		// Both trees have passing tests. A dispatcher missing the pin would publish latest.
 		_, unpinned := w.productionSlot(t, finalDispatch.at(latest), nil, nil)
 		control := repo.preflight(t, latest, unpinned, gateEvidence{})
 		want(t, "unpinned control can release the new tip", control.outputs["release_sha"], any(latest))

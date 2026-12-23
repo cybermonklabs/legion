@@ -28,11 +28,6 @@ func docsFiles(t *testing.T, s split, rev string) map[string]string {
 	return files
 }
 
-// A split whose destination is a glob beside the shared file carries as a split into a
-// directory does: entry by entry where the entry boundaries agree, and merged whole where main
-// moves one inside lines the branch changes. The directory's other files are no entries: the
-// carry merges them as any other file. A later map that writes a path the glob selects may change
-// what the split's files are, so the map then keeps the merge entry by entry.
 func TestCarryAcrossABesideSplit(t *testing.T) {
 	testrepo.Isolate(t)
 	m := besideGuideMap()

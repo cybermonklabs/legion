@@ -20,39 +20,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// prepushGURL is G, the repository of github.com that the trusted list names beside Q for every
-// case that pushes to it (serveGitHub).
 const prepushGURL = "https://github.com/acme/widgets.git"
 
-// prepushGitHubToken is the credential the GitHub stand-in takes (fixturegit.GitHubStandIn).
 const prepushGitHubToken = "prepush-harness-installation-token"
 
-// prepushGitHub is G as a rig serves it, and what a push to it carries.
 type prepushGitHub struct {
-	// path is G's bare repository: its main is Q's, and it takes a push over HTTPS
-	// (http.receivepack), which the stand-in's http-backend refuses an anonymous user by default.
-	path string
-	// bin is the directory a push's PATH holds first: the stand-in gh and legion (serveGitHub).
-	bin string
-	// env is what a push carries to reach G: the stand-in's proxy and certificate, and the ssh
-	// program (GIT_SSH_COMMAND), of git's simple variant, so git hands it the host and the command
-	// alone.
-	env []string
-	// sshLog is the file the ssh program appends each command it is handed to.
-	sshLog string
-	// standIn is the GitHub stand-in, whose Presented says which requests reached G.
+	path    string
+	bin     string
+	env     []string
+	sshLog  string
 	standIn *fixturegit.GitHubStandIn
 }
 
-// serveGitHub serves G for the rig and puts it on the kit's trusted list beside Q until the test
-// ends. A push reaches G as https://github.com/acme/widgets.git through the GitHub stand-in, and in
-// any ssh spelling through the ssh program, which runs git-receive-pack on G for any path on
-// github.com. The stand-in gh of bin answers the leak guard's read of a repository's visibility as
-// GitHub answers it for a private one, so the guard reads nothing more of GitHub (Guard.Push reads
-// no refs and no fork parent of a private destination); the stand-in legion of bin is the
-// credential helper the runtime's git settings name for github.com (`!legion git-credential`,
-// sandbox.GitConfigPairs), and answers with the stand-in's token, as `legion git-credential`
-// answers with the role's.
 func (r *prepushRig) serveGitHub(t *testing.T) *prepushGitHub {
 	t.Helper()
 	g := &prepushGitHub{path: filepath.Join(r.root, "g.git"), bin: filepath.Join(r.root, "github-bin"), sshLog: filepath.Join(r.root, "ssh.log")}
@@ -100,14 +79,10 @@ func (r *prepushRig) serveGitHub(t *testing.T) *prepushGitHub {
 	return g
 }
 
-// pushing is a push of args to G, which also carries env: G's environment, the stand-ins of bin
-// first on its PATH, and the transports of its URLs.
 func (g *prepushGitHub) pushing(args []string, env ...string) prepushPush {
 	return prepushPush{args: args, env: slices.Concat(g.env, env), path: []string{g.bin}, protocols: "https:ssh"}
 }
 
-// gitHubRepo is a new repository (repo) whose remote origin is G by its URL, fetched from G's own
-// path first, so it holds G's main and, with head, refs/remotes/origin/HEAD naming it.
 func (r *prepushRig) gitHubRepo(t *testing.T, g *prepushGitHub, name string, head bool) string {
 	t.Helper()
 	dir := r.repo(t, name, g.path, head)
@@ -115,9 +90,6 @@ func (r *prepushRig) gitHubRepo(t *testing.T, g *prepushGitHub, name string, hea
 	return dir
 }
 
-// newGitHubRig is a rig that serves G (serveGitHub) and its repository repo, whose remote origin
-// is G and whose refs/remotes/origin/HEAD names G's main (gitHubRepo): the setup of every case that
-// pushes one repository to G.
 func newGitHubRig(t *testing.T, kit *prepushKit) (r *prepushRig, g *prepushGitHub, repo string) {
 	t.Helper()
 	r = newPrepushRig(t, kit)
@@ -125,33 +97,14 @@ func newGitHubRig(t *testing.T, kit *prepushKit) (r *prepushRig, g *prepushGitHu
 	return r, g, r.gitHubRepo(t, g, "repo", true)
 }
 
-// prepushRoute is an operator's route of github.com to a cache of G, as admission gives a pod's
-// container: one numbered Git configuration pair that names an include file. The role's Git
-// environment is the launcher's (workspace.RoleGitEnvironment) of that pair and the runtime's own
-// pairs (sandbox.GitConfigEnv), and the role's GitHub credential is the kit's `legion
-// git-credential`, which reads the token from the owner's hosts.yml in the role's bundle.
 type prepushRoute struct {
-	// cached is the cache's bare repository: G's main, and refs/heads/cached-only, which G lacks,
-	// so a fetch that wrote that ref was served by the cache. It takes no push: git http-backend
-	// refuses receive-pack where the CGI request names no user, and Go's CGI handler names none.
-	cached string
-	cache  *fixturegit.HTTPOrigin
-	// file is the include file the container's pair names, and helper the route's credential
-	// helper (prepushRouteHelper).
+	cached       string
+	cache        *fixturegit.HTTPOrigin
 	file, helper string
-	// bin holds the kit's legion and G's gh, and no other program: the runtime's helper names
-	// legion by its name alone, and the stand-in legion of G's bin must answer no credential.
-	bin string
-	// env is what a push carries after G's environment: the role's Git environment, a certificate
-	// file that trusts G and the cache, no proxy for the cache, whose address G's proxy would
-	// tunnel to G, and the role's bundle.
-	env []string
+	bin          string
+	env          []string
 }
 
-// prepushRouteHelper is the route's credential helper. The cache takes the role's GitHub token,
-// so the helper asks git for github.com's credential for the same path, which the role's own
-// helpers answer. Only the username and the password go back: any other attribute a helper prints
-// replaces the request's, and the credential must stay the cache's.
 const prepushRouteHelper = "#!/bin/sh\n" +
 	"[ \"$1\" = get ] || { cat >/dev/null; exit 0; }\n" +
 	"path=\n" +
@@ -207,7 +160,6 @@ func (r *prepushRig) serveRoute(t *testing.T, g *prepushGitHub, helper bool) *pr
 	return route
 }
 
-// A fixture path may have spaces, so the helper must stay one shell word.
 func (route *prepushRoute) writeRoute(t *testing.T, helper bool) {
 	t.Helper()
 	body := "[url \"" + route.cache.Base + "/\"]\n\tinsteadOf = https://github.com/\n" +
@@ -247,7 +199,6 @@ func (r *prepushRig) remoteRef(t *testing.T, repo, name string) string {
 	}
 }
 
-// A user-defined push step may run Git again. It must not reload the fetch route.
 func (r *prepushRig) sawNoRoute(t *testing.T, res prepushResult) {
 	t.Helper()
 	for _, run := range res.runs {
@@ -267,7 +218,6 @@ func (r *prepushRig) sawNoRoute(t *testing.T, res prepushResult) {
 	}
 }
 
-// sshCommands is each command the ssh program was handed so far.
 func (g *prepushGitHub) sshCommands(t *testing.T) []string {
 	t.Helper()
 	read, err := os.ReadFile(g.sshLog)
@@ -280,10 +230,6 @@ func (g *prepushGitHub) sshCommands(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(read), "\n"), "\n")
 }
 
-// prepushDestination is a destination off the trusted list (untrustedDestinations): its bare
-// repository, the repository a case pushes to it from, what git push names for it (target: a
-// remote's name, or a path) and the remote jj pushes to, which is also the remote whose
-// remote-tracking refs a push writes, and what a push to it carries.
 type prepushDestination struct {
 	name, label    string
 	bare, repo     string
@@ -291,12 +237,9 @@ type prepushDestination struct {
 	env            []string
 	protocols      string
 
-	// trust is the directory of the host's system-trust-store stand-in for the guard's ref read,
-	// which takes no trust store from the environment.
 	trust string
 }
 
-// push is the command line of a push of refs to d through client.
 func (d prepushDestination) push(client prepushClient, refs ...string) []string {
 	if client == gitClient {
 		return append([]string{"git", "push", d.target}, refs...)
@@ -308,8 +251,6 @@ func (d prepushDestination) push(client prepushClient, refs ...string) []string 
 	return args
 }
 
-// tracking is the remote whose remote-tracking refs a push to d through client writes, "" for
-// git's push by path.
 func (d prepushDestination) tracking(client prepushClient) string {
 	if client == gitClient && d.target != d.remote {
 		return ""
@@ -317,9 +258,6 @@ func (d prepushDestination) tracking(client prepushClient) string {
 	return d.remote
 }
 
-// untrustedDestinations is the destinations off the trusted list that
-// TestPushStepTrustsNoUnlistedDestination pushes to, each with a repository of its own whose
-// commits fork from Q's main.
 func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 	t.Helper()
 	local := filepath.Join(r.root, "local.git")
@@ -340,8 +278,6 @@ func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 		repo := r.repo(t, host.label, r.qURL, false)
 		r.jj(t, repo, "git", "remote", "add", "dest", url)
 		ca, _ := prepushLookup(served.Env, "GIT_SSL_CAINFO")
-		// The guard's ref read inherits no trust store from the environment, so git supplies the
-		// fixture's CA as the system's.
 		bin := standInBin(t, filepath.Join(r.root, host.label+"-bin"), map[string]func(string) string{"git": func(real string) string {
 			return "#!/bin/sh\n" +
 				"if [ -z \"${GIT_SSL_CAINFO:-}\" ]; then\n" +
@@ -367,9 +303,6 @@ func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 	r.pinMaintenance(t, selfListedBare)
 	selfListed := r.repo(t, "self-listed", r.qURL, false)
 	r.jj(t, selfListed, "git", "remote", "add", "dest", selfListedURL)
-	// The role's own lists, each naming that repository: in its config home, beside its gh
-	// configuration (the default one and one GH_CONFIG_DIR names), by a variable naming one of them
-	// and a variable naming the URL, and in its git configuration.
 	ghDir := filepath.Join(r.root, "role-gh")
 	lists := []string{
 		filepath.Join(r.home, ".config", "legion", ghconfig.PrepushRepositoriesFile),
@@ -393,10 +326,6 @@ func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 	return dests
 }
 
-// unpush takes the push of branches back for its next run: each branch out of the bare repository
-// dest, and out of repo the ref of remote (none where remote is empty) the push wrote, which jj
-// then reads as the remote bookmark deleted and deletes the bookmark it tracked with it; each
-// branch is then made again at its commit, so the same push again pushes the same refs, new.
 func (r *prepushRig) unpush(t *testing.T, repo, dest, remote string, branches map[string]string) {
 	t.Helper()
 	for name := range branches {
@@ -411,10 +340,6 @@ func (r *prepushRig) unpush(t *testing.T, repo, dest, remote string, branches ma
 	}
 }
 
-// withoutVisibilityReads is programs less the leak guard's own reads of a repository's visibility
-// through gh (leakguard.VisibilityReadWithHeadersArgs): the guard keeps a private answer in the
-// kit's role state and reads it there in place of gh for a while after, so which of two pushes to
-// one destination runs that gh says which came first, not what the step did.
 func withoutVisibilityReads(programs []prepushExec) []prepushExec {
 	return slices.DeleteFunc(slices.Clone(programs), func(program prepushExec) bool {
 		if filepath.Base(program.argv[0]) != "gh" || len(program.argv) < 6 {

@@ -4,18 +4,12 @@
 #
 # Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
 # as new squash commits, not as the commit its run tested.
-# A single Train-Run claim can qualify through its named run's tested tree.
-# If it does not, or the claim is split or invalid, only passing full main CI
-# on the receiving commit itself can qualify it.
 #
 # A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
-# records its route. A named job, release comparison or deep formal-models
-# comparison can show a passing check without running the full suite.
 #
 # Under force-march/ the account of every attempt is read because each test job's `if:` and
 # ci-ok's read the account that started their attempt, so another account's re-run can skip a
 # failed leg that a later train attempt's ci-ok passes over; no job's `if:` reads it on main.
-# For any rerun the latest jobs must also account for successful test legs.
 #
 # The branch is compared exactly because ci.yaml's conditions ignore case and would read
 # Force-March/x as the train.
@@ -164,7 +158,6 @@ for source in "${sources[@]}"; do
     listed=$(jq -c "$run_fields" <<<"$named_run")
   else
     if [[ "$claim" != none ]]; then
-      # A split or invalid claim must not borrow another branch or commit's run.
       query="head_sha=$COMMIT_SHA"
       match=".head_branch == \"main\" and .head_sha == \"$COMMIT_SHA\" and .head_commit.tree_id == \"$COMMIT_TREE\""
     elif [[ "$event" == merge_group ]]; then
