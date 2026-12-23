@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b2.EmptyFleetServices
+import Engine.Proofs.Ownership.ModeFence
 import Engine.Proofs.R12b2.ModeControl
 import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.R12b2.ModeDutyFrame
@@ -242,7 +243,7 @@ private theorem unattachedTick (rules : Rules) (s : RuleRunner.State)
     exact ⟨by unfold RuleRunner.Rules.allowsNormal; rw [empty]; trivial, trivial⟩
   exact .fleet s (.native (.tick _))
     (by intro i h; rw [unattached] at h; cases h) gap trivial
-    (Or.inr (by cases rules.parent <;> trivial)) native drain
+    (Or.inr (by cases h : rules.parent <;> simp [h, TimedFleet.ParentCapacityControls.removedRule])) native drain
 
 private theorem tailTick (merge : OpaqueMerge.State) (n : Nat) :
     RuleRunner.Step unchecked (tail merge n) .daemon (.fleet .tick) (tail merge (n + 1)) := by
