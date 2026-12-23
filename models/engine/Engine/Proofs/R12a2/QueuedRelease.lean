@@ -3233,11 +3233,11 @@ private noncomputable def paddedRepeatedRun (merge : OpaqueMerge.State) : Runner
     simp only [Nat.not_lt_zero, ite_false]
     split
     · rename_i selected
-      rw [if_pos selected] at advance
-      simp only [advance, Nat.not_lt_zero, ite_false]
+      rw [ite_eq_left selected] at advance
+      rw [advance]
       simpa only [repeatedRun, Nat.not_lt_zero, ite_false] using (repeatedRun merge).valid (releaseSampleIndex n)
     · rename_i waiting
-      rw [if_neg waiting, Nat.add_zero] at advance
+      rw [ite_eq_right waiting, Nat.add_zero] at advance
       rw [advance]
       let k := releaseSampleIndex n
       have safe := repeatedQuietUnattached merge k
@@ -3362,7 +3362,11 @@ private theorem steppedReleaseData (s : RuleRunner.State) (n : Nat) :
   | succ _ ih => exact ih
 
 private theorem firstOriginalRetryCut (merge : OpaqueMerge.State) (since : Nat) :
-    ReleaseRetry.RetryCut (firstRetryGap merge since) key 4 issue := by
+    let t := firstRetryGap merge since
+    ReleaseRetry.RetryCut t key 4 issue ∧
+      (∀ id clock, ¬ t.fleet.pending id clock) ∧
+      (∀ k, (fleet t).admission.wanted k → k = key) ∧
+      (∀ i request, (world t).dispatch.work i request = none) := by
   let p := steppedClock (readReleaseChoice merge since) (since + 1)
   let due := elapsed (nudgedReleaseState p p.fleet.now)
   let s := choiceReplacementCut merge since
@@ -3390,7 +3394,7 @@ private theorem firstOriginalRetryCut (merge : OpaqueMerge.State) (since : Nat) 
     let r := ((fleet due).engine.retries key).getD {}
     change ((put (fleet due).engine.retries key (some (r.failed due.fleet.now due.fleet.backoffCap)) key).getD {}).nextAt ≤
       due.fleet.now + 1
-    simp only [put, if_pos rfl, Option.getD_some, Retry.failed, cap]
+    simp only [put, ite_eq_left rfl, Option.getD_some, Retry.failed, cap]
     exact Nat.add_le_add_left (Nat.min_le_left _ _) _
   have cfg : t.native.limits = some {} := by
     change (gapAfter (elapsed s) 2).native.limits = some {}
@@ -3404,7 +3408,7 @@ private theorem firstOriginalRetryCut (merge : OpaqueMerge.State) (since : Nat) 
     have running : (fleet (elapsed s)).release = .active 2 := active
     simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
       NativeState.recordReleaseEnd, setRelease, running, kept]
-  refine {
+  refine ⟨{
     configured := cfg
     quiet := clear
     ungapped := ungapped
@@ -3424,7 +3428,7 @@ private theorem firstOriginalRetryCut (merge : OpaqueMerge.State) (since : Nat) 
     openMode := ?_
     notWorking := ?_
     notWaiting := ?_
-    due := awake }
+    due := awake }, ?_, ?_, ?_⟩
   · have listed : (world t).daemon.slots = [0] :=
       congrArg (fun f => f.fleet.engine.world.daemon.slots) snapshot
     change 0 ∈ (world t).daemon.slots
@@ -3443,12 +3447,42 @@ private theorem firstOriginalRetryCut (merge : OpaqueMerge.State) (since : Nat) 
     by_cases old : id = 3
     · subst id
       have phase : AttemptPhase.ended = attempt.phase := congrArg Attempt.phase (Option.some.inj found)
-      rcases live with running | pending <;> cases phase.trans (by assumption)
+      rcases live with running | pending
+      · cases phase.trans running
+      · cases phase.trans pending
     · simp [put, old] at found
   · rintro ⟨id, _, found, _⟩
     have absent : (world t).daemon.personWaits 0 = none :=
       congrArg (fun f => f.fleet.engine.world.daemon.personWaits 0) snapshot
     exact vacantAt absent found
+  · intro id clock pending
+    have found := pending.2.2
+    change (world t).daemon.attempts id = some ⟨clock.key, clock.role, .pending⟩ at found
+    rw [endedAttempts] at found
+    by_cases old : id = 3
+    · subst id
+      cases congrArg Attempt.phase (Option.some.inj found)
+    · simp [put, old] at found
+  · intro k wanted
+    obtain ⟨_, res, held, atKey, _⟩ := wanted
+    change res ∈ (fleet t).occupied at held
+    rw [hasSlot] at held
+    obtain rfl := List.mem_singleton.mp held
+    exact atKey.symm
+  · intro i request
+    exact congrArg (fun f => f.fleet.engine.world.dispatch.work i request) snapshot
+
+private theorem firstRetryEdges (merge : OpaqueMerge.State) (since : Nat) :
+    let t := firstRetryGap merge since
+    let intent := ReleaseRetry.allocated t key 4
+    RuleRunner.Step Original t .daemon (.fleet (.start key 4)) intent ∧
+      RuleRunner.Step Original intent .daemon (.fleet (.send 4)) (ReleaseRetry.transmitted intent key 4) := by
+  let s := choiceReplacementCut merge since
+  obtain ⟨active, _, _, _, _, _, _, drain⟩ := choiceReplacementFacts merge since
+  have same : (firstRetryGap merge since).native.drain = (readReleaseChoice merge since).native.drain :=
+    (gapKeepsDrain (elapsed s) 2 active).trans ((passiveDrain (.inl rfl)).trans drain)
+  exact ReleaseRetry.retryThenSend (firstOriginalRetryCut merge since).1 rfl rfl rfl rfl
+    (by rw [same]; rfl) (by rw [same]; rfl) (by rw [same]; rfl)
 
 /-- Once the first reader is replaced, its old slot authorizes a genuinely
 fresh retry in the next release gap. It uses no outside stop command. -/
@@ -3460,13 +3494,139 @@ theorem configuredOriginalFirstRetry (merge : OpaqueMerge.State) :
       RuleRunner.Step Original t .daemon (.fleet (.start key 4)) intent ∧
       RuleRunner.Step Original intent .daemon (.fleet (.send 4)) (ReleaseRetry.transmitted intent key 4) := by
   obtain ⟨since, opened⟩ := opensReleaseChoice merge
-  let s := choiceReplacementCut merge since
-  obtain ⟨active, _, _, _, _, _, _, drain⟩ := choiceReplacementFacts merge since
-  have same : (firstRetryGap merge since).native.drain = (readReleaseChoice merge since).native.drain :=
-    (gapKeepsDrain (elapsed s) 2 active).trans ((passiveDrain (.inl rfl)).trans drain)
-  exact ⟨since, opened, ReleaseRetry.retryThenSend (firstOriginalRetryCut merge since) rfl rfl rfl rfl
-    (by rw [same]; rfl) (by rw [same]; rfl) (by rw [same]; rfl)⟩
+  exact ⟨since, opened, firstRetryEdges merge since⟩
 
 #print axioms configuredOriginalFirstRetry
+
+private def firstRetrySent (merge : OpaqueMerge.State) (since : Nat) : RuleRunner.State :=
+  ReleaseRetry.transmitted (ReleaseRetry.allocated (firstRetryGap merge since) key 4) key 4
+
+private def originalBeginsQueued (s : RuleRunner.State) (ep : Nat) : RuleRunner.State :=
+  capture s (.beginRelease ep) (setRelease s.fleet (.active ep) (some actor))
+
+private theorem readyToQueuedRelease {s : RuleRunner.State} {last ep : Nat}
+    (configured : s.native.limits = some {}) (detached : s.modeIssue = none)
+    (ungapped : s.gap = none) (quiet : s.native.pendingInput = none)
+    (ready : (fleet s).release = .ready last) (queued : s.native.pendingRelease = some (ep, actor))
+    (newer : last < ep) (drained : s.fleet.canPauseForRelease) :
+    RuleRunner.Step Original s .daemon (.fleet (.beginRelease ep)) (originalBeginsQueued s ep) := by
+  refine .fleet _ (.native (.beginRelease _ _ actor _ drained (.releaseBegan _ _ _ ready newer)))
+    (by intro i missing; rw [detached] at missing; cases missing) ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, configured]
+    exact ⟨by simp [Rules.allowsNormal, quiet], .inr ⟨actor, queued, rfl⟩⟩
+  · rw [Rules.permitsDrainFleet, configured]
+    exact releaseFrame (.inl ⟨ep, rfl⟩) rfl
+
+private theorem firstRetryLetsReleaseBegin (merge : OpaqueMerge.State) (since : Nat) :
+    let sent := firstRetrySent merge since
+    RuleRunner.Step Original sent .daemon (.fleet (.beginRelease 3)) (originalBeginsQueued sent 3) := by
+  let t := firstRetryGap merge since
+  let sent := firstRetrySent merge since
+  obtain ⟨cut, settled, one, noWork⟩ := firstOriginalRetryCut merge since
+  have scheduled : t.native.pendingRelease = some (3, actor) := by
+    have active : (fleet (elapsed (choiceReplacementCut merge since))).release = .active 2 :=
+      (choiceReplacementFacts merge since).1
+    change (gapAfter (elapsed (choiceReplacementCut merge since)) 2).native.pendingRelease = some (3, actor)
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, active]
+  have queued : sent.native.pendingRelease = some (3, actor) :=
+    ReleaseRetry.transmittedKeepsQueued (last := 2) rfl scheduled
+  exact readyToQueuedRelease cut.configured cut.unattached cut.ungapped cut.quiet rfl queued (by decide)
+    (ReleaseRetry.canReenterAfterSend settled one noWork)
+
+#print axioms firstRetryLetsReleaseBegin
+
+private def repeatedCommands (n : Nat) : Option Input :=
+  match n with
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility grantLaunchVerdict)
+  | 6 => some (.senderAccepted (.grant 3))
+  | 8 => some (.releaseBegin 1)
+  | 9 => some (.releaseQueued 2 actor)
+  | 10 => some (.releaseEnd 1)
+  | 14 => some (.ready 3)
+  | 17 => some (.dutyTaken (.work 30) 3)
+  | n => if n < 13 then none else
+      match (n - 13) % 16 with
+      | 10 => some (.releaseQueued (3 + (n - 13) / 16) actor)
+      | 11 => some (.releaseEnd (2 + (n - 13) / 16))
+      | _ => none
+
+private def repeatTakes (original : Bool) (n : Nat) : Bool :=
+  original || (decide (n ≠ 14) && decide (n ≠ 17))
+
+private def repeatedInputs (original : Bool) : InputTrace :=
+  FairContinuation.sampleScript repeatedCommands (repeatTakes original) {}
+
+private theorem repeatTakesMandatory (original : Bool) (n : Nat) (entry : Input)
+    (scripted : repeatedCommands n = some entry) (required : ¬ ResponseInput entry) :
+    repeatTakes original n = true := by
+  by_cases ready : n = 14
+  · subst n
+    have response : ResponseInput entry := by
+      have same : Input.ready 3 = entry := Option.some.inj scripted
+      subst entry
+      trivial
+    exact (required response).elim
+  by_cases read : n = 17
+  · subst n
+    have response : ResponseInput entry := by
+      have same : Input.dutyTaken (.work 30) 3 = entry := Option.some.inj scripted
+      subst entry
+      trivial
+    exact (required response).elim
+  simp [repeatTakes, ready, read]
+
+private theorem repeatedMatches : MatchedArrivals (repeatedInputs true) (repeatedInputs false) 11 true := by
+  apply FairContinuation.sampleScriptMatches
+  · intro n before
+    have notReady : n ≠ 14 := by omega
+    have notRead : n ≠ 17 := by omega
+    simp [repeatTakes, notReady, notRead]
+  · intro n entry scripted required
+    rw [repeatTakesMandatory true n entry scripted required, repeatTakesMandatory false n entry scripted required]
+
+#print axioms repeatedMatches
+
+private theorem noChoiceWithoutReader {choice : NativeChoice.State} {before after : TimedFleet.State}
+    {k : EscalationKey} {since : Nat} (old : ¬ choice.candidate k since)
+    (noReader : ¬ NativeChoice.ready after k) : ¬ (choice.capture before after).candidate k since := by
+  rintro (⟨older, _⟩ | ⟨ready, _⟩)
+  · exact old older
+  · exact noReader ready
+
+private theorem grantBeforeReader (merge : OpaqueMerge.State) (n : Nat) (pre : n < 5) :
+    ¬ NativeChoice.ready (grantLaunchState merge n).fleet key := by
+  rintro ⟨_, id, _, found⟩
+  rcases n with _ | _ | _ | _ | _ | n
+  all_goals first | omega | cases found
+
+private theorem grantBeforeChoice (merge : OpaqueMerge.State) (n since : Nat) (pre : n ≤ 5) :
+    ¬ (grantLaunchState merge n).native.choice.candidate key since := by
+  induction n with
+  | zero => exact id
+  | succ n ih =>
+    have earlier := ih (by omega)
+    have kind : n = 0 ∨ n = 1 ∨ n = 2 ∨ n = 3 ∨ n = 4 := by omega
+    rcases kind with rfl | rfl | rfl | rfl | rfl
+    · exact noChoiceWithoutReader earlier (grantBeforeReader merge 1 (by decide))
+    · exact noChoiceWithoutReader earlier (grantBeforeReader merge 2 (by decide))
+    · exact noChoiceWithoutReader earlier (grantBeforeReader merge 3 (by decide))
+    · exact noChoiceWithoutReader earlier (grantBeforeReader merge 4 (by decide))
+    · exact earlier
+
+private theorem firstReleaseOpensChoiceAtZero (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (connectedAtPause merge) .dispatch (.openChoice key 30) (openReleaseChoice merge 0) := by
+  let s := connectedAtPause merge
+  have ready : NativeChoice.ready s.fleet key := ⟨liveIdleScope merge, 3, rfl, rfl⟩
+  have old (since : Nat) : ¬ (readyAtPause merge).native.choice.candidate key since :=
+    grantBeforeChoice merge 5 since (by decide)
+  have event : s.native.choice.candidate key 0 := .inr ⟨ready, notReadyAtPause merge, old, rfl⟩
+  have configured : s.native.limits = some ({} : NativeTiming.Limits) := rfl
+  have fresh : NativeDuties.FreshOwed s.native.duties s.fleet 30 := ⟨rfl, rfl⟩
+  have undecided : (world s).dispatch.decided 30 = none := rfl
+  exact .openChoice s key 30 0 {} configured event ready fresh undecided
+
+#print axioms firstReleaseOpensChoiceAtZero
 
 end Engine.V7.Contracts.Proofs.R12a2

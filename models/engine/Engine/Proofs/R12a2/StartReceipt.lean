@@ -37,7 +37,7 @@ theorem send {s : RuleRunner.State} {t : TimedFleet.State} {x : Issue} {key : Es
       · exact same
       · simp [NativeDrain.captureQueue, same] at captured
     subst j
-    simp only [NativeDrain.captureQueue, if_pos (rfl : id = id)] at captured
+    simp only [NativeDrain.captureQueue] at captured
     change (match (world s).daemon.attempts id, (s.native.drain.rows i).effects (.start, id) with
       | some a, some pending => if a.key.issue = i ∧ t.sent id = some () then
           some { pending with kind := .executionGrant } else none

@@ -247,6 +247,61 @@ theorem retryThenSend {s : RuleRunner.State} {key id row} (cut : RetryCut s key 
 
 #print axioms retryThenSend
 
+theorem oldTicketsStaySettled {s : RuleRunner.State} {key : EscalationKey} {id : SessionId}
+    (settled : ∀ j ticket, ¬ s.fleet.pending j ticket) :
+    let t := transmitted (allocated s key id) key id
+    ∀ j ticket, t.fleet.pending j ticket → t.fleet.sent j = some () := by
+  intro t j ticket pending
+  by_cases same : j = id
+  · subst j
+    change put _ id (some ()) id = some ()
+    simp [put]
+  have prior : s.fleet.pending j ticket := by
+    rcases pending with ⟨written, result, found⟩
+    change put s.fleet.starts id (some (startTicket s key)) j = some ticket at written
+    change put (world s).daemon.attempts id (some ⟨key, .architect, .pending⟩) j =
+      some ⟨ticket.key, ticket.role, .pending⟩ at found
+    exact ⟨by simpa [put, same] using written, result, by simpa [put, same] using found⟩
+  exact (settled j ticket prior).elim
+
+theorem transmittedIsLive (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) :
+    LiveOrReplacing (world (transmitted (allocated s key id) key id)) key := by
+  refine ⟨id, ⟨key, .architect, .pending⟩, ?_, rfl, rfl, .inr rfl⟩
+  change put (world s).daemon.attempts id (some ⟨key, .architect, .pending⟩) id = _
+  simp [put]
+
+theorem canReenterAfterSend {s : RuleRunner.State} {key : EscalationKey} {id : SessionId}
+    (settled : ∀ j ticket, ¬ s.fleet.pending j ticket)
+    (one : ∀ k, (fleet s).admission.wanted k → k = key)
+    (noWork : ∀ i request, (world s).dispatch.work i request = none) :
+    (timed (transmitted (allocated s key id) key id)).canPauseForRelease := by
+  let t := transmitted (allocated s key id) key id
+  right; right
+  rintro (⟨j, ticket, pending, unsent, _⟩ | ⟨k, wanted, without, _⟩ |
+    ⟨k, request, _, _, _, found, _, _⟩)
+  · exact (by
+      have sent : t.fleet.sent j = some () := oldTicketsStaySettled (id := id) settled j ticket pending
+      rw [sent] at unsent
+      cases unsent)
+  · have fixed : k = key := one k wanted
+    subst k
+    exact without (transmittedIsLive s key id)
+  · change (world s).dispatch.work k.issue request = some _ at found
+    rw [noWork] at found
+    cases found
+
+#print axioms oldTicketsStaySettled
+#print axioms transmittedIsLive
+#print axioms canReenterAfterSend
+
+theorem transmittedKeepsQueued {s : RuleRunner.State} {key id last queued}
+    (ready : (fleet s).release = .ready last) (next : s.native.pendingRelease = some queued) :
+    (transmitted (allocated s key id) key id).native.pendingRelease = some queued := by
+  change s.fleet.fleet.release = .ready last at ready
+  simp [transmitted, sendFleet, allocated, beginFleet, NativeState.captureFleet, NativeState.afterFleet, ready, next]
+
+#print axioms transmittedKeepsQueued
+
 #print axioms allocated
 #print axioms retry
 
