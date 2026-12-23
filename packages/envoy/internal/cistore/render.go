@@ -144,9 +144,23 @@ type Summary struct {
 	// each App's newest runs. check_runs, the groups and failing_checks are as without it, each
 	// name once, so a consumer of the release before, which ignores the field, decides as it did.
 	CheckRunsByApp []CheckRunRef `json:"check_runs_by_app,omitempty"`
-	// VerificationUpdates orders marked verification results that can arrive in settlements
-	// with different primary runs. Keys are run IDs, values are recorder Unix microseconds.
-	VerificationUpdates map[uint64]int64 `json:"verification_updates,omitempty"`
+	// VerificationUpdates orders marked verification results for each run ID, independent of
+	// the primary run's App and the generation of a different record.
+	VerificationUpdates map[uint64]VerificationUpdate `json:"verification_updates,omitempty"`
+}
+
+// VerificationUpdate carries the facts of one marked run and its record-local generation.
+// Repo is the spelling used for the physical CI record, not a window row key.
+type VerificationUpdate struct {
+	Repo       string `json:"repo"`
+	Generation uint64 `json:"generation"`
+	ObservedAt string `json:"observed_at,omitempty"`
+	UpdatedAt  int64  `json:"updated_at"`
+}
+
+// Compare orders the run's observations without comparing generations from different records.
+func (u VerificationUpdate) Compare(v VerificationUpdate) int {
+	return compareRunUpdate(u.ObservedAt, v.ObservedAt, u.UpdatedAt, v.UpdatedAt)
 }
 
 // ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
@@ -319,16 +333,20 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
 	const verification = checknames.DispatchVerificationCheck
-	if run := s.Checks[verification]; run.VerificationUpdatedAt > 0 {
-		sum.VerificationUpdates = map[uint64]int64{uint64(run.CheckRunID): run.VerificationUpdatedAt}
-	}
-	for _, run := range s.ChecksByApp[verification] {
-		if run.VerificationUpdatedAt > 0 {
-			if sum.VerificationUpdates == nil {
-				sum.VerificationUpdates = make(map[uint64]int64)
-			}
-			sum.VerificationUpdates[uint64(run.CheckRunID)] = run.VerificationUpdatedAt
+	addVerificationUpdate := func(run AppRun) {
+		if run.VerificationUpdatedAt <= 0 {
+			return
 		}
+		if sum.VerificationUpdates == nil {
+			sum.VerificationUpdates = make(map[uint64]VerificationUpdate)
+		}
+		sum.VerificationUpdates[uint64(run.CheckRunID)] = VerificationUpdate{
+			Repo: sum.Repo, Generation: s.Generation, ObservedAt: run.ObservedAt, UpdatedAt: run.VerificationUpdatedAt,
+		}
+	}
+	addVerificationUpdate(s.Checks[verification].appRun())
+	for _, run := range s.ChecksByApp[verification] {
+		addVerificationUpdate(run)
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))

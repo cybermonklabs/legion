@@ -275,9 +275,9 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 
 // mergeWindowAppRuns is held's runs by App with incoming's, the highest id of each name and App
 // kept, in the order of name and then App. At the same ID a marked verification result uses
-// its own update time: the primary run for its name can be another App's newer run. Other
-// results use the aggregate order. A run named with no App and also with an App is one run.
-func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]cistore.CheckRunRef, map[uint64]int64) {
+// its own observation order. Generations fence results from the same physical CI record only.
+// Other results use the aggregate order. A run named with no App and also with an App is one run.
+func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]cistore.CheckRunRef, map[uint64]cistore.VerificationUpdate) {
 	heldRuns, incomingRuns := windowAppRuns(held), windowAppRuns(incoming)
 	type run struct {
 		name string
@@ -302,21 +302,8 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		return key{ref.Name, ref.AppID}, ref
 	}
 	type result struct {
-		ref     cistore.CheckRunRef
-		updated int64
-	}
-	const verification = checknames.DispatchVerificationCheck
-	primary := func(summary cistore.Summary) uint64 {
-		for _, ref := range summary.CheckRuns {
-			if ref.Name == verification {
-				return ref.ID
-			}
-		}
-		return 0
-	}
-	var heldPrimary, incomingPrimary uint64
-	if len(held.VerificationUpdates)+len(incoming.VerificationUpdates) != 0 {
-		heldPrimary, incomingPrimary = primary(held), primary(incoming)
+		ref   cistore.CheckRunRef
+		order cistore.VerificationUpdate
 	}
 	runs := make(map[key]result, len(heldRuns)+len(incomingRuns))
 	for _, ref := range heldRuns {
@@ -330,15 +317,9 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		next := result{ref, incoming.VerificationUpdates[ref.ID]}
 		kept, found := runs[k]
 		newer := incomingNewer
-		if found && ref.ID == kept.ref.ID && ref.Name == verification && (next.updated > 0 || kept.updated > 0) {
-			// For the one primary run the generation still fences an expired, recreated record.
-			// A secondary run's later update need not advance the primary run's generation.
-			mayReplace := incomingNewer || ref.ID != heldPrimary || ref.ID != incomingPrimary
-			newer = mayReplace && next.updated > kept.updated
-			if mayReplace && next.updated == kept.updated {
-				// Equal timestamps can come from separate records. Do not turn a non-pass into a pass.
-				newer = ref.Conclusion != "success" && kept.ref.Conclusion == "success"
-			}
+		if found && ref.ID == kept.ref.ID && ref.Name == checknames.DispatchVerificationCheck &&
+			(next.order.UpdatedAt > 0 || kept.order.UpdatedAt > 0) {
+			newer = newerVerificationResult(next.ref, kept.ref, next.order, kept.order)
 		}
 		if !found || ref.ID > kept.ref.ID || ref.ID == kept.ref.ID && newer {
 			runs[k] = next
@@ -348,20 +329,45 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		return nil, nil
 	}
 	merged := make([]cistore.CheckRunRef, 0, len(runs))
-	var updates map[uint64]int64
+	var updates map[uint64]cistore.VerificationUpdate
 	for _, run := range runs {
 		merged = append(merged, run.ref)
-		if run.updated > 0 {
+		if run.order.UpdatedAt > 0 {
 			if updates == nil {
-				updates = make(map[uint64]int64)
+				updates = make(map[uint64]cistore.VerificationUpdate)
 			}
-			updates[run.ref.ID] = run.updated
+			updates[run.ref.ID] = run.order
 		}
 	}
 	slices.SortFunc(merged, func(a, b cistore.CheckRunRef) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID))
 	})
 	return merged, updates
+}
+
+func newerVerificationResult(next, kept cistore.CheckRunRef, order, prior cistore.VerificationUpdate) bool {
+	if order.UpdatedAt <= 0 || order.Repo == "" {
+		return false
+	}
+	if prior.UpdatedAt <= 0 {
+		return true
+	}
+	// The window's repository key is lowercase; both spellings describe the same logical head,
+	// but each physical bucket record has its own generation fence.
+	if strings.ToLower(order.Repo) != strings.ToLower(prior.Repo) {
+		return false
+	}
+	if order.Repo == prior.Repo && order.Generation < prior.Generation {
+		return false
+	}
+	if cmp := order.Compare(prior); cmp != 0 {
+		return cmp > 0
+	}
+	if next.Conclusion != kept.Conclusion {
+		// Equal observations cannot turn a non-pass into a pass.
+		return next.Conclusion != "success" && kept.Conclusion == "success"
+	}
+	return order.Repo == prior.Repo && order.Generation > prior.Generation
 }
 
 // windowViewAppRuns is appRuns, a view's runs by App in the order of name and then App, as the

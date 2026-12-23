@@ -39,10 +39,10 @@ func windowChecksAnswers() []windowChecksAnswer {
 
 func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 	t.Parallel()
-	report := func(repo, conclusion string, id, app, generation uint64, updated int64) cistore.Summary {
+	report := func(repo, conclusion string, id, app, generation uint64, observed string, updated int64) cistore.Summary {
 		t.Helper()
-		raw := fmt.Sprintf(`{"repo":%q,"generation":%d,"check_runs":[{"name":"Dispatch verification","id":%d,"app_id":%d,"conclusion":%q}],"verification_updates":{"%d":%d}}`,
-			repo, generation, id, app, conclusion, id, updated)
+		raw := fmt.Sprintf(`{"generation":%d,"check_runs":[{"name":"Dispatch verification","id":%d,"app_id":%d,"conclusion":%q}],"verification_updates":{"%d":{"repo":%q,"generation":%d,"observed_at":%q,"updated_at":%d}}}`,
+			generation, id, app, conclusion, id, repo, generation, observed, updated)
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			t.Fatal(err)
@@ -53,11 +53,12 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 		}
 		return summary
 	}
-	first := report("o/R", "success", 200, 5341305, 2, 100)
-	second := report("o/r", "success", 300, 5341240, 9, 200)
+	const before, after = "2026-11-22T00:05:00Z", "2026-11-22T00:06:00Z"
+	first := report("o/R", "success", 200, 5341305, 2, before, 100)
+	second := report("o/r", "success", 300, 5341240, 9, before, 200)
 	view := reduceWindowChecks(nil, first)
 	view = reduceWindowChecks(&view, second)
-	failed := report("o/R", "failure", 200, 5341305, 3, 300)
+	failed := report("o/R", "failure", 200, 5341305, 3, after, 300)
 	view = reduceWindowChecks(&view, failed)
 	want := cistore.CheckRunRef{Name: "Dispatch verification", ID: 200, AppID: 5341305, Conclusion: "failure"}
 	if !slices.Contains(windowAppRuns(view), want) || !slices.Equal(view.CheckRuns, second.CheckRuns) {
@@ -72,7 +73,7 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 		t.Fatalf("delayed success overwrote the pinned failure: %+v", view)
 	}
 	// For a single current run, a recreated record still cannot displace its older generation fence.
-	recreated := report("o/R", "success", 200, 5341305, 0, 400)
+	recreated := report("o/R", "success", 200, 5341305, 0, after, 400)
 	view = reduceWindowChecks(nil, failed)
 	view = reduceWindowChecks(&view, recreated)
 	if !slices.Contains(windowAppRuns(view), want) {
@@ -81,18 +82,26 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 
 	// A generation is local to one CI record. Another spelling of the repository can report
 	// the same run failing at an independently lower generation.
-	olderCasing := report("o/R", "success", 200, 5341305, 9, 100)
-	newerCasing := report("o/r", "failure", 200, 5341305, 3, 300)
+	olderCasing := report("o/R", "success", 200, 5341305, 9, before, 100)
+	newerCasing := report("o/r", "failure", 200, 5341305, 3, after, 300)
 	view = reduceWindowChecks(nil, olderCasing)
 	view = reduceWindowChecks(&view, newerCasing)
 	if !slices.Contains(windowAppRuns(view), want) {
 		t.Fatalf("another spelling's generation fenced a newer failure for the same primary run: %+v", view)
 	}
-	view = reduceWindowChecks(&view, olderCasing)
-	recreated = report("o/r", "success", 200, 5341305, 0, 400)
+	// The old GitHub observation cannot win merely because a writer received it later.
+	delayed := report("o/R", "success", 200, 5341305, 10, before, 500)
+	view = reduceWindowChecks(&view, delayed)
+	recreated = report("o/r", "success", 200, 5341305, 0, after, 400)
 	view = reduceWindowChecks(&view, recreated)
 	if !slices.Contains(windowAppRuns(view), want) {
 		t.Fatalf("a replay or a recreated record restored the pinned success: %+v", view)
+	}
+	// GitHub can update a conclusion without changing the reported completion time.
+	corrected := report("o/R", "success", 200, 5341305, 11, after, 600)
+	view = reduceWindowChecks(&view, corrected)
+	if !slices.Contains(windowAppRuns(view), corrected.CheckRuns[0]) {
+		t.Fatalf("a later update of the same GitHub completion was not applied: %+v", view)
 	}
 }
 

@@ -2788,13 +2788,16 @@ func checkOrder(a, b Check) int {
 func appRunOrder(a, b AppRun) int {
 	return cmp.Or(
 		cmp.Compare(a.CheckRunID, b.CheckRunID),
-		observedOrder(a.ObservedAt, b.ObservedAt),
-		cmp.Compare(a.VerificationUpdatedAt, b.VerificationUpdatedAt),
+		compareRunUpdate(a.ObservedAt, b.ObservedAt, a.VerificationUpdatedAt, b.VerificationUpdatedAt),
 		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt))
+}
+
+func compareRunUpdate(observed, heldObserved string, updated, heldUpdated int64) int {
+	return cmp.Or(observedOrder(observed, heldObserved), cmp.Compare(updated, heldUpdated))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:
