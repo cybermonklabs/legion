@@ -33,14 +33,15 @@ import (
 // And a decision with hidden inputs stops ordering the line at its deadline (RankDecision.Expired),
 // which the expiry fact then writes (intake.RankExpired).
 type AdmissionBlock struct {
-	Cap       int            `json:"cap"`
-	P0Holders int            `json:"p0Holders"`
-	Active    []string       `json:"active"`
-	Waiting   []string       `json:"waiting"`
-	Trees     []string       `json:"trees"`
-	Blocked   []BlockedIssue `json:"blocked"`
-	Held      []HeldIssue    `json:"held"`
-	Rank      AdmissionRank  `json:"rank"`
+	Cap         int            `json:"cap"`
+	P0Holders   int            `json:"p0Holders"`
+	Active      []string       `json:"active"`
+	Waiting     []string       `json:"waiting"`
+	Trees       []string       `json:"trees"`
+	Blocked     []BlockedIssue `json:"blocked"`
+	Held        []HeldIssue    `json:"held"`
+	Rank        AdmissionRank  `json:"rank"`
+	FlowEntries []FlowEntry    `json:"flowEntries,omitempty"`
 }
 
 // MarshalJSON keeps every list an array on the wire, empty rather than `null`, as api.Admission
@@ -92,14 +93,25 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 	if err != nil {
 		return false, fmt.Errorf("queue the admission block of %s: encode it: %w", project, err)
 	}
-	row, err := NewOutboxRow(project, StateAdmission{Project: project, Run: state.run, Admission: encoded}, time.Time{})
+	event := encoded
+	hasEntries := len(block.FlowEntries) != 0
+	if hasEntries {
+		block.FlowEntries = nil
+		encoded, err = json.Marshal(block)
+		if err != nil {
+			return false, fmt.Errorf("queue the admission block of %s without flow entries: %w", project, err)
+		}
+	}
+	row, err := NewOutboxRow(project, StateAdmission{Project: project, Run: state.run, Admission: event}, time.Time{})
 	if err != nil {
 		return false, fmt.Errorf("queue the admission block of %s: %w", project, err)
 	}
-	err = tx.QueryRow(ctx, `insert into state_admission_blocks as stored (project, block) values ($1, $2::jsonb)
+	err = tx.QueryRow(ctx, `with changed as (
+		insert into state_admission_blocks as stored (project, block) values ($1, $2::jsonb)
 		on conflict (project) do update set block = excluded.block
 			where stored.block is distinct from excluded.block
-		returning now()`, project, string(encoded)).Scan(&row.NextAt)
+		returning 1)
+		select now() where $3 or exists (select 1 from changed)`, project, string(encoded), hasEntries).Scan(&row.NextAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

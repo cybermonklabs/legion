@@ -41,24 +41,18 @@ func (a *Admission) reportFlowWake(ctx context.Context, gate *flowPassGate) {
 	afterCommit(ctx, func() { wake(pass, next) })
 }
 
-type flowPosition struct {
-	inFlight int
-	limit    int
-}
-
 type flowPassGate struct {
-	names     record.FlowSnapshot
-	positions map[string]flowPosition
-	openings  map[string]record.FlowOpening
-	deadline  time.Time
+	names    record.FlowSnapshot
+	readings map[string]record.FlowReading
+	openings map[string]record.FlowOpening
+	deadline time.Time
+	holds    bool
+	held     map[string]struct{}
 }
 
 func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (*flowPassGate, error) {
-	if len(a.flow.targets) == 0 {
-		return nil, nil
-	}
 	holds, err := store.FlowHoldsTx(ctx, tx, a.project)
-	if err != nil || (!holds && a.flow.wake == nil) {
+	if err != nil {
 		return nil, err
 	}
 	var reasons map[string][]string
@@ -86,23 +80,19 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 			}
 		}
 	}
-	gate := &flowPassGate{deadline: deadline}
-	if !holds {
-		return gate, nil
-	}
-	gate.positions = make(map[string]flowPosition, len(targets))
+	gate := &flowPassGate{deadline: deadline, holds: holds, names: snapshot}
+	gate.readings = make(map[string]record.FlowReading, len(snapshot.Readings))
+	snapshot.SetTargetHours(a.flow.targets)
+	needsOpenings := false
 	for _, reading := range snapshot.Readings {
-		repo := strings.ToLower(reading.Repo)
-		if target := targets[repo]; target != nil && len(reading.Reasons) == 0 {
-			gate.positions[repo] = flowPosition{inFlight: reading.InFlight, limit: signals.FlowLimit(reading.Delivered, target)}
-		}
+		gate.readings[strings.ToLower(reading.Repo)] = reading
+		needsOpenings = needsOpenings || holds && reading.Limit != nil && len(reading.Reasons) == 0
 	}
-	if len(gate.positions) != 0 {
+	gate.names.Runs, gate.names.Readings = nil, nil
+	if needsOpenings {
 		if gate.openings, err = a.store.FlowOpeningsTx(ctx, tx, a.project); err != nil {
 			return nil, err
 		}
-		snapshot.Runs, snapshot.Readings = nil, nil
-		gate.names = snapshot
 	}
 	return gate, nil
 }
@@ -115,11 +105,11 @@ func (g *flowPassGate) hold(entry record.LineEntry, kind signals.PassKind) recor
 	if g == nil || entry.Issue.Repo == "" || (!promotedFlowKind(entry.Kind) && entry.Kind != record.LineMemberRestart) {
 		return ""
 	}
-	position, on := g.positions[g.repository(entry.Issue.Repo)]
-	if !on || !g.openings[entry.Issue.Key].Opens(entry.Issue, entry.Holds) {
+	reading := g.readings[g.repository(entry.Issue.Repo)]
+	if !g.holds || reading.Limit == nil || len(reading.Reasons) != 0 || !g.openings[entry.Issue.Key].Opens(entry.Issue, entry.Holds) {
 		return ""
 	}
-	if position.inFlight >= position.limit {
+	if reading.InFlight >= *reading.Limit {
 		return record.PassedFlow
 	}
 	if kind == signals.PassTick {
@@ -141,16 +131,87 @@ func (a *Admission) openPromotedFlowRun(ctx context.Context, tx pgx.Tx, gate *fl
 
 func (a *Admission) openAdmissionFlowRun(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue, now time.Time, holds bool) error {
 	id, err := a.store.OpenFlowRun(ctx, tx, issue, now, "admission", holds)
-	if err != nil || id == 0 || gate == nil {
+	if err != nil || id == 0 || issue.Repo == "" {
+		return err
+	}
+	return a.recordFlowStart(ctx, tx, gate, issue, id, now)
+}
+
+// RecordResumedFlowRun records the verification resume's direct start. The new run is already
+// present in this transaction, so the reading taken now subtracts that start from its own count.
+func (a *Admission) RecordResumedFlowRun(ctx context.Context, tx pgx.Tx, issue record.Issue, id int64, at time.Time) error {
+	if issue.Repo == "" {
+		return nil
+	}
+	return a.recordFlowStart(ctx, tx, nil, issue, id, at)
+}
+
+func (a *Admission) recordFlowStart(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue, id int64, at time.Time) error {
+	if gate == nil {
+		gate = new(flowPassGate)
+	}
+	if gate.readings == nil {
+		read, err := a.readFlowGate(ctx, tx, at)
+		if err != nil {
+			return err
+		}
+		*gate = *read
+		repo := gate.repository(issue.Repo)
+		reading := gate.readings[repo]
+		reading.InFlight = max(0, reading.InFlight-1)
+		gate.readings[repo] = reading
+	}
+	repo := gate.repository(issue.Repo)
+	reading := gate.readings[repo]
+	if reading.Repo == "" {
+		reading.Repo = gate.names.Repository(issue.Repo)
+	}
+	if err := a.writeFlowDecision(ctx, tx, gate.holds, reading, issue.Key, "start", &id, at); err != nil {
 		return err
 	}
 	delete(gate.openings, issue.Key)
-	repo := gate.repository(issue.Repo)
-	if position, on := gate.positions[repo]; on {
-		position.inFlight++
-		gate.positions[repo] = position
-	}
+	delete(gate.held, issue.Key)
+	reading.InFlight++
+	gate.readings[repo] = reading
 	return nil
+}
+
+func (a *Admission) recordFlowHold(ctx context.Context, tx pgx.Tx, gate *flowPassGate, issue record.Issue, at time.Time) error {
+	if _, seen := gate.held[issue.Key]; seen {
+		return nil
+	}
+	if gate.held == nil {
+		gate.held = make(map[string]struct{})
+	}
+	gate.held[issue.Key] = struct{}{}
+	reading := gate.readings[gate.repository(issue.Repo)]
+	first, err := record.MarkFlowHeld(ctx, tx, a.project, issue.Key, reading.Repo, at)
+	if err != nil || !first {
+		return err
+	}
+	return a.writeFlowDecision(ctx, tx, gate.holds, reading, issue.Key, "hold", nil, at)
+}
+
+func (a *Admission) writeFlowDecision(ctx context.Context, tx pgx.Tx, holds bool, r record.FlowReading, issue, kind string, run *int64, at time.Time) error {
+	entry, err := record.WriteFlowEntry(ctx, tx, a.project, record.FlowEntry{
+		At: at, Kind: kind, Issue: issue, RunID: run, Repo: r.Repo, InFlight: r.InFlight, Delivered: r.Delivered,
+		TargetHours: r.TargetHours, Limit: r.Limit, HoldsOn: holds, Known: len(r.Reasons) == 0, Reasons: r.Reasons,
+	})
+	if err != nil {
+		return err
+	}
+	a.logOnCommit(ctx, "admit: flow "+kind, "entry_id", entry.ID, "issue", entry.Issue, "run_id", flowLogValue(entry.RunID),
+		"repo", entry.Repo, "at", entry.At, "in_flight", entry.InFlight, "delivered", entry.Delivered,
+		"target_hours", flowLogValue(entry.TargetHours), "flow_limit", flowLogValue(entry.Limit), "holds_on", entry.HoldsOn,
+		"known", entry.Known, "reasons", entry.Reasons, "force", entry.Force)
+	return nil
+}
+
+func flowLogValue[T any](value *T) any {
+	if value == nil {
+		return nil
+	}
+	return *value
 }
 
 type memberReturnPolicy struct {
@@ -162,8 +223,8 @@ func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
 	if g == nil || issue.Repo == "" {
 		return false
 	}
-	_, on := g.positions[g.repository(issue.Repo)]
-	return on && g.openings[issue.Key].Opens(issue, false)
+	reading := g.readings[g.repository(issue.Repo)]
+	return g.holds && reading.Limit != nil && len(reading.Reasons) == 0 && g.openings[issue.Key].Opens(issue, false)
 }
 
 func (a *Admission) FlowPendingVersion() uint64 {

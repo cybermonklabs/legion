@@ -69,7 +69,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
 			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
-			blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration, flowHoldsMigration:
+			blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration, flowHoldsMigration, flowEntriesMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

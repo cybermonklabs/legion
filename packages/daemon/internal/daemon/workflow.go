@@ -767,6 +767,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
+	w.engine.UseFlowResume(w.admission.RecordResumedFlowRun)
 	flowTargets := cfg.Projects[cfg.Project].FlowTargetHours
 	w.admission.UseFlowTargets(flowTargets, w.flowReadingReasons)
 	if len(flowTargets) != 0 {

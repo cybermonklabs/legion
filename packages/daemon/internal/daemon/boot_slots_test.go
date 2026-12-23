@@ -257,6 +257,7 @@ const workerEventsFenceMigration = 20261223023410
 // flowRunsMigration installs triggers that depend on the write fence.
 const flowRunsMigration = 20261223063823
 const flowHoldsMigration = 20261223185352
+const flowEntriesMigration = 20261223192637
 
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
 // migration except versions and their fence dependencies, each applied as
@@ -277,7 +278,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 	}
 	if len(versions) > 0 {
 		versions = append(slices.Clone(versions), treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration,
-			workerEventsFenceMigration, flowRunsMigration, flowHoldsMigration)
+			workerEventsFenceMigration, flowRunsMigration, flowHoldsMigration, flowEntriesMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)

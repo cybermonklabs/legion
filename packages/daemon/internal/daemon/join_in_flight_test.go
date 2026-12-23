@@ -39,7 +39,7 @@ import (
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
 	"_attestation_block_identity.up.sql", "_tree_fence.up.sql", "_shared_return_reports_fence.up.sql",
-	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql", "_flow_runs.up.sql", "_flow_holds.up.sql"}
+	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql", "_flow_runs.up.sql", "_flow_holds.up.sql", "_flow_entries.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second

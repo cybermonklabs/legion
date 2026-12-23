@@ -763,7 +763,22 @@ func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.F
 	if err != nil {
 		return nil, err
 	}
-	return &api.FlowAdmission{Holds: holds, Repositories: snapshot.Readings, Runs: snapshot.Runs}, nil
+	since, err := record.FlowHeldSinceTx(ctx, tx, s.project)
+	if err != nil {
+		return nil, err
+	}
+	for i := range snapshot.Readings {
+		reading := &snapshot.Readings[i]
+		reading.Holding = holds && len(reading.Reasons) == 0 && reading.Limit != nil && reading.InFlight >= *reading.Limit
+		if at, ok := since[reading.Repo]; reading.Holding && ok {
+			reading.Since = &at
+		}
+	}
+	entries, err := record.FlowEntriesTx(ctx, tx, s.project, at)
+	if err != nil {
+		return nil, err
+	}
+	return &api.FlowAdmission{Holds: holds, Repositories: snapshot.Readings, Runs: snapshot.Runs, Entries: entries}, nil
 }
 
 func (s *source) StateSnapshotVersion() [2]uint64 {

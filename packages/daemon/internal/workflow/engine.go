@@ -283,9 +283,14 @@ type Engine struct {
 	// coreEvents is the door to the workflow core the engine's handlers and its settle of each fact
 	// raise the core's events through, which New builds (CoreDoor).
 	coreEvents CoreEvents
+	flowResume func(context.Context, pgx.Tx, record.Issue, int64, time.Time) error
 }
 
 var _ intake.Handler = (*Engine)(nil)
+
+func (e *Engine) UseFlowResume(record func(context.Context, pgx.Tx, record.Issue, int64, time.Time) error) {
+	e.flowResume = record
+}
 
 // New constructs a workflow engine, taking the shipped production check bound, default steps,
 // deployment and clock for every one of them a caller omits, and the daemon's own slot rule

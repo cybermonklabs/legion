@@ -19,6 +19,7 @@ type issueWrites struct {
 	// does not name (RecordsWritten).
 	records         bool
 	flowOpportunity bool
+	flowEntries     []FlowEntry
 }
 
 // WithIssueWrites answers ctx in which the store keeps each issue a write touches — its record

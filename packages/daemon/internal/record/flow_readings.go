@@ -39,12 +39,14 @@ func (s *Postgres) FlowRunsTx(ctx context.Context, tx pgx.Tx, project string, at
 }
 
 type FlowReading struct {
-	Repo        string   `json:"repo"`
-	InFlight    int      `json:"inFlight"`
-	Delivered   int      `json:"delivered"`
-	Reasons     []string `json:"reasons"`
-	TargetHours *string  `json:"targetHours"`
-	Limit       *int     `json:"limit"`
+	Repo        string     `json:"repo"`
+	InFlight    int        `json:"inFlight"`
+	Delivered   int        `json:"delivered"`
+	Reasons     []string   `json:"reasons"`
+	TargetHours *string    `json:"targetHours"`
+	Limit       *int       `json:"limit"`
+	Holding     bool       `json:"holding"`
+	Since       *time.Time `json:"since"`
 }
 
 type FlowSnapshot struct {

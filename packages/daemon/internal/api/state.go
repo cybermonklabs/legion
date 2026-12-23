@@ -700,12 +700,16 @@ type FlowAdmission struct {
 	Holds        bool                 `json:"holds"`
 	Repositories []record.FlowReading `json:"repositories"`
 	Runs         []record.FlowRun     `json:"runs"`
+	Entries      []record.FlowEntry   `json:"entries"`
 	beforeLimit  bool
 }
 
 func (f FlowAdmission) MarshalJSON() ([]byte, error) {
 	if !f.beforeLimit {
 		type wire FlowAdmission
+		if f.Entries == nil {
+			f.Entries = []record.FlowEntry{}
+		}
 		return json.Marshal(wire(f))
 	}
 	type repository struct {

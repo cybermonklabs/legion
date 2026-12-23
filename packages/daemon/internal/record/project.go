@@ -678,11 +678,8 @@ const (
 )
 
 // String is the word the wire carries for this kind (api.WaitingLineView.Kind): `returning`,
-// `answered`, `queued_root`, `first_phase` and `waiting_on_issue`. These five are the line's
-// whole vocabulary on the wire, which a reader of the state branches on, so a kind added to the
-// list above needs its word here, and a new contract with it, since a reader before it refuses
-// a word it does not name (api's waitingOnIssueContract); anything else gives the empty string,
-// which is no word at all.
+// `answered`, `queued_root`, `first_phase`, `waiting_on_issue`, and `member_restart`.
+// A new word needs a contract entry in the daemon API so older callers never get it.
 func (k LineKind) String() string {
 	switch k {
 	case LineReturning:

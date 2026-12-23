@@ -418,8 +418,15 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		if _, err := e.store.OpenFlowRun(ctx, tx, issue, e.now(), "resume", false); err != nil {
+		at := e.now()
+		id, err := e.store.OpenFlowRun(ctx, tx, issue, at, "resume", false)
+		if err != nil {
 			return false, err
+		}
+		if id != 0 && e.flowResume != nil {
+			if err := e.flowResume(ctx, tx, issue, id, at); err != nil {
+				return false, err
+			}
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 			return false, err

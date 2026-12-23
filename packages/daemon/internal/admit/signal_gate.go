@@ -47,13 +47,15 @@ func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKin
 	if err != nil {
 		return passGate{}, err
 	}
-	gate := passGate{p0Bound: bound, kind: kind}
+	gate := passGate{p0Bound: bound, kind: kind, flow: new(flowPassGate)}
 	if a.signalRead == nil && len(a.flow.targets) == 0 {
 		return gate, nil
 	}
 	at := a.now()
-	if gate.flow, err = a.readFlowGate(ctx, tx, at); err != nil {
-		return passGate{}, err
+	if len(a.flow.targets) != 0 {
+		if gate.flow, err = a.readFlowGate(ctx, tx, at); err != nil {
+			return passGate{}, err
+		}
 	}
 	if a.signalRead == nil {
 		return gate, nil

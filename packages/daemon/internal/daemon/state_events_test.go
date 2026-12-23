@@ -929,7 +929,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			if len(before) == 0 {
 				t.Fatal("the first pass published no admission event")
 			}
-			if got, want := before[len(before)-1], r.servedBlock(t); !reflect.DeepEqual(got, want) {
+			if got, want := eventAdmissionBlock(before[len(before)-1]), r.servedBlock(t); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the first pass's event carries the block %v, want the block the state serves, %v", got, want)
 			}
 			tc.change(t, r)
@@ -938,8 +938,8 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			if len(after) != len(before)+1 {
 				t.Fatalf("the change published %d admission events, want one", len(after)-len(before))
 			}
-			got := after[len(after)-1]
-			if reflect.DeepEqual(got, before[len(before)-1]) {
+			got := eventAdmissionBlock(after[len(after)-1])
+			if reflect.DeepEqual(got, eventAdmissionBlock(before[len(before)-1])) {
 				t.Fatalf("the change's event carries the block %v it carried before the change", got)
 			}
 			if want := r.servedBlock(t); !reflect.DeepEqual(got, want) {
@@ -947,6 +947,12 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func eventAdmissionBlock(value any) map[string]any {
+	fields := maps.Clone(value.(map[string]any))
+	delete(fields, "flowEntries")
+	return fields
 }
 
 // listenerEnvelope is the envelope the Envoy listener's publish route stores for one publish

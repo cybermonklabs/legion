@@ -435,7 +435,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		}
 		released = append(released, more...)
 	}
-	block := op.last != nil
+	block := op.last != nil || len(record.FlowEntriesWritten(ctx)) != 0
 	switch fact.(type) {
 	case intake.ControllerTick, intake.LingerDeadline:
 		block = true
@@ -546,7 +546,9 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	if err != nil {
 		return err
 	}
-	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, judged.admission(a.cap).Block); err != nil {
+	block := judged.admission(a.cap).Block
+	block.FlowEntries = record.FlowEntriesWritten(ctx)
+	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, block); err != nil {
 		return err
 	}
 	if a.lingerWake != nil {
@@ -3383,6 +3385,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	a.reportFlowWake(ctx, gate.flow)
+	defer func() {
+		if err == nil {
+			err = record.ClearFlowHoldsOutside(ctx, tx, a.project, slices.Collect(maps.Keys(gate.flow.held)))
+		}
+	}()
 	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
 	if err != nil {
 		return 0, nil, err
@@ -3651,6 +3658,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			// what the cap lets through (capLets).
 			takes := slotFor(candidate, facts)
 			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
+				if reason == record.PassedFlow {
+					if err := a.recordFlowHold(ctx, tx, gate.flow, issue, now); err != nil {
+						return admitted, released, err
+					}
+				}
 				// A full cap gives no further slot below P0, and the scan goes on. This is not the
 				// hold above and must not be read as one: a hold is an answer for every candidate
 				// behind it, because it says the pass does not yet know what this candidate is;
