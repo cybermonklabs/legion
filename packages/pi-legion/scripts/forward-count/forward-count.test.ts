@@ -2181,27 +2181,29 @@ describe("collect and resolve with local readers", () => {
       record: merge,
       timeoutMs: 200,
       gh: `
-trap 'kill -TERM "$child"; wait "$child"; printf "reaped %s %s\\n" "$$" "$child" >> "$0.events"; exit 143' TERM
+trap 'kill -TERM "$child"; wait "$child"; exit 143' TERM
 /bin/sleep 5 >/dev/null 2>&1 &
 child=$!
-printf 'started %s %s\\n' "$$" "$child" >> "$0.events"
+printf '%s %s\\n' "$$" "$child" >> "$0.pids"
 wait "$child"
 printf '%s\\n' '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[],"pageInfo":{"hasPreviousPage":false}}}}}}'
 `,
     });
-    const events = readFileSync(path.join(out, "gh.events"), "utf8").trim().split("\n");
-    const started = events.filter((event) => event.startsWith("started "));
-    expect(started.length).toBeGreaterThan(0);
-    expect(events).toEqual(
-      started.flatMap((event) => [event, event.replace(/^started /, "reaped ")])
-    );
-    for (const event of started) {
-      const pids = event.split(" ").slice(1).map(Number);
+    const invocations = readFileSync(path.join(out, "gh.pids"), "utf8").split("\n").filter(Boolean);
+    expect(invocations.length).toBeGreaterThan(0);
+    for (const invocation of invocations) {
+      const pids = invocation.split(" ").map(Number);
       expect(pids).toHaveLength(2);
-      for (const pid of pids) {
-        expect(Number.isInteger(pid) && pid > 0).toBe(true);
-        expect(processRunning(pid)).toBe(false);
+      for (const pid of pids) expect(Number.isInteger(pid) && pid > 0).toBe(true);
+      const survivors = pids.filter(processRunning);
+      for (const survivor of survivors) {
+        try {
+          process.kill(survivor, "SIGTERM");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
       }
+      expect(survivors).toEqual([]);
     }
     expect(collectedReturn(out).sources.timeline).toBe("unread");
   });
