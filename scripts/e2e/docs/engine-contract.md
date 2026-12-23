@@ -22,7 +22,7 @@ It exits 1 on the extra `evidence` field inside an engine report or a nonempty `
 
 ### `hold-control`
 
-An issue update holds its events for 10 seconds.
+An issue update holds its events and the issue's later comment for 10 seconds.
 After restart, the held event precedes the later event on both issue subjects.
 A restart with the gate unset publishes another update even though the hold setting is present.
 

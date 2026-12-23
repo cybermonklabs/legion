@@ -421,6 +421,12 @@ export interface ActivityInput {
   today: string;
 }
 
+export const ENGINE_COPY_TYPES = {
+  "issue.status_changed": true,
+  "issue.labels_changed": true,
+  "issue.parent_changed": true,
+} as const;
+
 /**
  * The issue's ordinary history, newest first. Engine projections of an ordinary
  * issue write do not add a second row. Descriptions are made in sequence order
@@ -431,13 +437,7 @@ export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput
   let previousIssueStatus: string | undefined;
 
   for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
-    if (
-      event.type === "issue.status_changed" ||
-      event.type === "issue.labels_changed" ||
-      event.type === "issue.parent_changed"
-    ) {
-      continue;
-    }
+    if (Object.hasOwn(ENGINE_COPY_TYPES, event.type)) continue;
     lines.push({
       kind: "event",
       id: `activity:${event.id}`,

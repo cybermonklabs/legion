@@ -487,4 +487,5 @@ test("engine copies do not add rows to an issue's ordinary activity", () => {
   expect(items.flatMap((item) => (item.kind === "event" ? [item.event.type] : []))).toEqual([
     "message.created",
   ]);
+  expect(items.some((item) => item.kind === "unread-divider")).toBe(false);
 });
