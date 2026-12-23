@@ -326,6 +326,7 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly plugin: { readonly name: string; readonly version: string };
   readonly place?: TmuxPlace;
+  readonly fenced?: () => boolean;
 };
 
 export function newClientInstanceID(): string {
@@ -638,16 +639,13 @@ export class EnvoyUnreachedError extends Error {
   override readonly name = "EnvoyUnreachedError";
 }
 
-const unansweredCalls = new WeakSet<object>();
-
-function mayHaveReached<E extends object>(error: E): E {
-  unansweredCalls.add(error);
-  return error;
+export class EnvoyUnansweredError extends Error {
+  override readonly name = "EnvoyUnansweredError";
 }
 
 export function mayHaveReachedListener(error: unknown): boolean {
   if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
-  return typeof error === "object" && error !== null && unansweredCalls.has(error);
+  return error instanceof EnvoyUnansweredError;
 }
 
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
@@ -668,6 +666,7 @@ type RequestOptions = {
   readonly actingSession?: string;
   readonly readsKeyTaken?: boolean;
   readonly lastWord?: boolean;
+  readonly fenced?: () => boolean;
 };
 
 type AttemptOutcome =
@@ -760,7 +759,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     } catch (error) {
       if (reachedNothing(error)) return { reachedNothing: error };
       withoutNotice?.();
-      return { unanswered: mayHaveReached(noAnswer(init.method, url, error)) };
+      return { unanswered: noAnswer(init.method, url, error, EnvoyUnansweredError) };
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
@@ -777,7 +776,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       if (response.status >= 400 && response.status < 500) {
         return { response, body: `(its body did not arrive: ${errorClass(error)})` };
       }
-      return { unanswered: mayHaveReached(noAnswer(init.method, url, error)) };
+      return { unanswered: noAnswer(init.method, url, error, EnvoyUnansweredError) };
     }
   };
 
@@ -790,7 +789,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     const url = `${baseUrl}${path}`;
     const tries = options.retry === false ? 1 : attempts;
     const gated = STOP_GATE[call] === "refused";
-    const refusedByStop = (): boolean => gated && config.stopping?.() === true;
+    const refusedByStop = (): boolean =>
+      (gated && config.stopping?.() === true) || options.fenced?.() === true;
     let busUnanswered: EnvoyApiError | undefined;
     let sent = false;
     let unanswered = options.afterUnanswered === true;
@@ -821,20 +821,24 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       } else if ("reachedNothing" in outcome) {
         end = () => {
           options.onNotSent?.();
-          const ended =
+          return (
             busUnanswered ??
             noAnswer(
               init.method,
               url,
               outcome.reachedNothing,
-              reachedNothingOnly ? EnvoyUnreachedError : Error
-            );
-          return unanswered ? mayHaveReached(ended) : ended;
+              unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
+            )
+          );
         };
       } else if ("notSent" in outcome) {
         end = () => {
           options.onNotSent?.();
-          return busUnanswered ?? outcome.notSent;
+          if (busUnanswered !== undefined) return busUnanswered;
+          const notSent = outcome.notSent;
+          return unanswered
+            ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
+            : notSent;
         };
       } else {
         const { response, body } = outcome;
@@ -944,6 +948,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
             actingSession: input.sessionID,
             busUnansweredStands: true,
+            ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
           }),
           "POST",
           "/v1/interests/subscribe"

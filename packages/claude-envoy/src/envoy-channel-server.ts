@@ -55,7 +55,11 @@ import {
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { machineID } from "@legion/envoy-client/machine"
-import { type RegistrationSend, registrationLane } from "@legion/envoy-client/registration-lane"
+import {
+  type RegistrationSend,
+  registrationLane,
+  settledWithin,
+} from "@legion/envoy-client/registration-lane"
 import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
 import {
   type SessionConfigFile,
@@ -1240,16 +1244,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   const shutdownSettleMs = Math.min(settleMs, SHUTDOWN_SETTLE_MS)
 
-  const settledOrGivenUp = async (settling: Promise<unknown>, ms = settleMs): Promise<void> => {
-    const { promise, resolve } = Promise.withResolvers<void>()
-    const timer = setTimeout(resolve, ms)
-    try {
-      await Promise.race([settling.catch(() => undefined), promise])
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
   const deregister = async (
     sessionID: string,
     settleFor = settleMs,
@@ -1791,6 +1785,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
           delivery: deliveryRequest,
+          fenced: sent.fenced,
         }),
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(sessionID, asking, result)
@@ -1811,7 +1806,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         })
       },
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
-      stopping: () => shuttingDown,
+      stopping: () => shuttingDown || sent.fenced(),
     })
   }
 
@@ -2041,6 +2036,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
+    const began = registrations.sent()
     try {
       const handedOffFrom = await serialized(async () => {
         if (shuttingDown) return undefined
@@ -2070,7 +2066,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       })
       registrationFailed = false
       outageReported = false
-      registrations.heartbeatSettled()
+      registrations.heartbeatSettled(began)
     } catch (error) {
       if (shuttingDown) return
       if (!fromRetry) registrations.heartbeatFailed()
@@ -2338,7 +2334,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
       closeRelay()
       const settleBy = Date.now() + shutdownSettleMs
-      const deregistered = settledOrGivenUp(registryWrites, shutdownSettleMs)
+      const deregistered = settledWithin(registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
             process.stderr.write(
@@ -2358,7 +2354,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           () => undefined,
           (error: unknown) => ({ error }),
         )
-      await settledOrGivenUp(
+      await settledWithin(
         Promise.all(Array.from(closingRelays.values(), ({ closed }) => closed)),
         Math.max(0, settleBy - Date.now()),
       )

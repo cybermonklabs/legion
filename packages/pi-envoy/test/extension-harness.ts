@@ -741,6 +741,11 @@ export async function withEnvoyTimings<T>(
   }
 }
 
+export function capAttemptTimeout(ms: number): void {
+  AbortSignal.timeout = (requested: number) =>
+    originalAbortTimeout.call(AbortSignal, Math.min(requested, ms));
+}
+
 export const UNRACED_PASS_DEADLINE_MS = 3_600_000;
 
 export function sessionRoleLines(): { readonly lines: string[]; readonly stop: () => void } {

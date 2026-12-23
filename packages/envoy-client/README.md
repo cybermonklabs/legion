@@ -757,14 +757,16 @@ not as a session that receives nothing. Each host looks up the words of its own 
 
 A call each attempt of which met a name that did not resolve or a connection nothing took throws
 `EnvoyUnreachedError`, with the message such a call has always had: the listener saw none of it.
-A call that may have reached the listener, a timeout or a 5xx, throws as before. A conditional
-`setRole` decides the class where every call does, in the request that ends the claim: it throws
-`EnvoyUnreachedError` only when no attempt of any round reached the listener.
-`mayHaveReachedListener` says whether a call's error may have reached the listener: a timeout, a
-5xx or a 408. `inboundUnavailable` sorts a registration that failed so into the kind `unreached`,
-told as a refused one is, that the session receives nothing, except that its notice says the
-session registers again within 15 s until a registration is accepted (`UNREACHED_RETRY_TEXT`, the
-one wording of that promise every host's line takes) rather than at every heartbeat.
+A call an attempt of which may have reached the listener throws `EnvoyUnansweredError` when it got
+no answer, or the listener's own error when it answered 5xx: the call decides the class as it ends,
+from whether any attempt went unanswered. A conditional `setRole` decides the class where every
+call does, in the request that ends the claim: it throws `EnvoyUnreachedError` only when no attempt
+of any round reached the listener. `mayHaveReachedListener` says whether a call's error may have
+reached the listener: `EnvoyUnansweredError`, a 5xx or a 408. `inboundUnavailable` sorts a
+registration that reached no listener into the kind `unreached`, told as a refused one is, that
+the session receives nothing, except that its notice says the session registers again within 15 s
+until a registration is accepted (`UNREACHED_RETRY_TEXT`, the one wording of that promise every
+host's line takes) rather than at every heartbeat.
 
 `registrationLane` (`@legion/envoy-client/registration-lane`) is the one path by which a session
 process registers. It sends one registration at a time, in the order they were asked for. A
@@ -775,26 +777,31 @@ wait, the lane sends them as one registration through the host's own register fu
 reads the session, its topics, its roles and its delivery modes as it is sent. A request with
 inputs or answers of its own (`register({ send, fence })`: a pass's registration, a tool's
 registration that collects the topics the edge refused) is sent by itself and gets its own answer.
-The lane reads its fence as it is about to send it and drops it unsent, with the fence's error, when
-the fence has ended; it drops one made for a session the host has since left with
-`RegistrationSessionChangedError`. A host whose send waits, or sends again inside one
-registration, checks its fence again at each send. The registration in flight holds the lane
-until it ends, however long the host's send takes; the transport bounds each listener call in it
-(`LISTENER_CALL_ATTEMPTS` × `LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s).
-So a state-only request waits for at most the registration in flight, and a request of its own for
-that one and for each request of its own ahead of it; a host's chain adds the steps ahead in it.
-Each registration hands `registerWithRelay` `counts`, which says whether its outcome is still the
-newest of the host's current session; one that is not tells the outage report nothing. A host that
-orders every registry write in a chain of its own gives it as `serialize`, and the lane sends
-inside it.
+The lane reads the host's session at each step it takes. When the session has changed, it drops the
+requests of the old session that still wait, with `RegistrationSessionChangedError`, and ends the
+old session's short retry, backoff and acceptance, keeping an extra tick owed; the outcome of a
+registration sent before the change counts for nothing. Just before it sends a request of its own,
+inside the host's chain, the lane reads its fence and drops it unsent, with the fence's error, when
+the fence has ended. A host whose send waits, or sends again inside one registration, checks its
+fence again at each send. The registration in flight holds the lane until it ends, however long
+the host's send takes; the transport bounds each listener call in it (`LISTENER_CALL_ATTEMPTS` ×
+`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s). So a state-only request
+waits for at most the registration in flight, and a request of its own for that one and for each
+request of its own ahead of it; a host's chain adds the steps ahead in it. Each registration hands
+the host a `RegistrationSend`: `counts` says whether its outcome is still the newest of the host's
+current session, and one that is not tells the outage report nothing; `fenced` says whether the
+DELETE of its session has begun, and the host passes it to `subscribe` and to `registerWithRelay`'s
+`stopping`, so no attempt and no resend of that registration follows the DELETE. A host that orders
+every registry write in a chain of its own gives it as `serialize`, and the lane sends inside it.
 
-`deregister` sends a session's DELETE once that session's registrations on the wire have ended,
-or at the settle bound (`REGISTRATION_SETTLE_MS` unless the host gives its own) while one is still
-on the wire, whose answer can then come after the DELETE. It drops the requests of that session
-that still wait, with `RegistrationSessionChangedError`, and holds a later registration of that
-session until the DELETE has ended, so the lane sends none of that session after its DELETE.
-`stop` drops every request that still waits, with `RegistrationStoppingError`, and what is owed;
-the host's DELETE after it waits only for the registration in flight.
+`deregister` fences the session's registration and, when that registration has started, sends the
+session's DELETE once it has ended, or at the settle bound (`REGISTRATION_SETTLE_MS` unless the
+host gives its own, through `settledWithin`) while it is still on the wire, whose answer to an
+attempt already sent can then come after the DELETE; a registration still waiting in the host's
+chain is not waited for, and is not sent for that session. It holds a later registration of that
+session until the DELETE has ended, so the lane sends none of that session after its DELETE. `stop`
+drops every request that still waits, with `RegistrationStoppingError`, and what is owed; the
+host's DELETE after it waits only for the registration in flight.
 
 The lane reads outcomes in the order it sent the registrations, so the last outcome is always the
 newest, and keeps what is owed. A registration that reached no listener (`EnvoyUnreachedError`)
@@ -802,15 +809,15 @@ owes a short retry after half to all of 1 s, and each retry that fails so waits 
 long, to 15 s (`unreachedRetryDelayMs`). The retry is one registration and nothing else: it takes
 the registration in flight when it comes as its own, and otherwise the lane sends one; with no
 session current, nothing is owed. It is owed for one session: an accepted registration and a
-change of session end it. A retry that may have reached the listener (`mayHaveReachedListener`:
-a timeout or a 5xx) owes the heartbeat's one extra tick 20 to 40 s later (`heartbeatRetryDelayMs`)
-and ends the chain; one that ends any other way owes nothing. The host reports an interval tick
-that failed, at its registration or at a later step (`heartbeatFailed`), which owes that extra
-tick unless a short retry is owed, and a tick that settled (`heartbeatSettled`), which drops it.
-Any other path's timeout or 5xx owes nothing. `retryingText` words when the session registers
-again, for a host's failure lines, and `acceptedAfter(mark)` says whether a registration of the
-current session sent after `mark` (`sent()`) was accepted since the host last came to that
-session.
+change of session end it. The extra tick is owed by an interval tick's failure, at its registration
+or at a later step (`heartbeatFailed`), and by a short retry that ends in a timeout or a 5xx
+(`mayHaveReachedListener`); it comes 20 to 40 s later (`heartbeatRetryDelayMs`), once. From that
+moment until it fires, no short retry is owed or sent. Every path's own registration still goes,
+and any other path's timeout or 5xx owes nothing. A tick that settled drops an extra tick owed
+before it began (`heartbeatSettled(mark)`, with `mark` read from `sent()` as the tick begins).
+`retryingText` words when the session registers again, for a host's failure lines, and
+`acceptedAfter(mark)` says whether a registration of the current session sent after `mark` was
+accepted since the host last came to that session.
 
 ## envoy.json
 

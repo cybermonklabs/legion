@@ -47,7 +47,6 @@ import {
   githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   isAgentStreamTurnFrame,
-  LISTENER_CALL_TIMEOUT_MS,
   legacyDispatchIssueSubject,
   parseAgentStreamInterruptAnswer,
   type SessionAnswer,
@@ -145,6 +144,7 @@ import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   ANY_CLIENT_INSTANCE,
+  capAttemptTimeout,
   configDirectory,
   contextTimers,
   createPi,
@@ -203,7 +203,8 @@ const LISTENER_TOKEN = fixtureSecret("listener");
 const FILE_LISTENER_TOKEN = fixtureSecret("listener");
 const PANE_LISTENER_TOKEN = fixtureSecret("listener");
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
-const UNDER_ONE_ATTEMPT_MS = LISTENER_CALL_TIMEOUT_MS - 1_000;
+const HELD_ATTEMPT_MS = 1_000;
+const UNDER_ONE_ATTEMPT_MS = HELD_ATTEMPT_MS - 200;
 
 const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -12441,6 +12442,7 @@ describe("envoy OMP extension", () => {
 
   test("a settle abandoned mid-hand-back leaves the hold a session event inserted behind it", async () => {
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
+      capAttemptTimeout(HELD_ATTEMPT_MS);
       const {
         fixture,
         live,
@@ -14710,6 +14712,58 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a tool subscription queued behind a heartbeat pass names the topic the pass's registration was refused", async () => {
+    const refusedRoot = "notifications.github.acme.priv";
+    let holding = false;
+    let release: (() => void) | undefined;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (url.pathname === "/v1/interests/subscribe") {
+        if (holding) {
+          holding = false;
+          const { promise, resolve } = Promise.withResolvers<void>();
+          release = resolve;
+          await promise;
+        }
+        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
+        const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
+        if (refused.length > 0) return Response.json(projectRefusal(refused), { status: 403 });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?edge-refused-behind-pass"
+    );
+    const fixture = createPi();
+    const intervals: (() => void)[] = [];
+    const context: SessionContext = {
+      ...sessionContext("ses_edge_refused_behind_pass"),
+      setInterval: (callback) => intervals.push(callback),
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
+    try {
+      holding = true;
+      const first = subscribeTool.execute("", {
+        topics: ["notifications.dispatch.issue.PRIV-2.>"],
+      });
+      await until("the first registration held", () => release !== undefined);
+      intervals[0]?.();
+      await settle();
+      const subscribing = subscribeTool.execute("", { topics: [`${refusedRoot}.>`] });
+      await settle();
+      release?.();
+      await first;
+      const subscribed = await subscribing;
+      expect(subscribed.details).toMatchObject({ refused: [refusedRoot, `${refusedRoot}.>`] });
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   test("a topic unsubscribed while the tool's registration is in flight is reported subscribed, not refused", async () => {
     const kept = "notifications.dispatch.issue.PRIV-1";
     const held: (() => void)[] = [];
@@ -15243,6 +15297,7 @@ describe("envoy OMP extension", () => {
 
   test("the first healthy tick after a stall re-asserts the role once as a re-registration", async () => {
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
+      capAttemptTimeout(HELD_ATTEMPT_MS);
       const role = "legion-controller";
       let wedgeRegistration = false;
       const answered = Promise.withResolvers<void>();
@@ -23348,6 +23403,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a stale subagent registration cannot drop the address installed after a parent switch", async () => {
+    capAttemptTimeout(HELD_ATTEMPT_MS);
     const fixture = transcriptFixture();
     const standIn = rowFetch();
     const entered = Promise.withResolvers<void>();

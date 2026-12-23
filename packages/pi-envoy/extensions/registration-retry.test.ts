@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import {
   OUTAGE_MS,
+  outageRunEnd,
   restoredAfter,
   retryGaps,
   type Sent,
@@ -24,6 +25,7 @@ import {
   withEnvoyTimings,
 } from "../test/extension-harness";
 import {
+  claimGranted,
   inRow,
   pushNatsStatus,
   response,
@@ -69,7 +71,8 @@ async function withOutageHost<T>(
 ): Promise<T> {
   const timeline = new Timeline(options.startMs);
   const sent: Sent[] = [];
-  let failedAttempts = 0;
+  const failedAttempts = new Map<string, number>();
+  let hostID = options.firstID;
   globalThis.fetch = standInFetch(async (input, init) => {
     if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") {
       return responseWithRegistration(input, init, {});
@@ -89,7 +92,9 @@ async function withOutageHost<T>(
       sent.push({ atMs, sessionID: registration.sessionID, accepted: true });
       return responseWithRegistration(input, init, {});
     }
-    if (failedAttempts++ % LISTENER_CALL_ATTEMPTS === 0) {
+    const failed = failedAttempts.get(registration.sessionID) ?? 0;
+    failedAttempts.set(registration.sessionID, failed + 1);
+    if (failed % LISTENER_CALL_ATTEMPTS === 0) {
       sent.push({ atMs, sessionID: registration.sessionID, accepted: false });
     }
     if (answer === "unreached") throw unresolvedName();
@@ -99,7 +104,6 @@ async function withOutageHost<T>(
   try {
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${options.query}`);
     const fixture = createPi();
-    let hostID = options.firstID;
     const notes: { atMs: number; message: string }[] = [];
     const base = sessionContext(options.firstID);
     const context: SessionContext = {
@@ -120,6 +124,7 @@ async function withOutageHost<T>(
       notes,
       switchTo: (id) => {
         hostID = id;
+        failedAttempts.delete(id);
         return Promise.resolve(fixture.handlers.get("session_switch")?.({}, context));
       },
       subscribe: (topics) =>
@@ -132,7 +137,11 @@ async function withOutageHost<T>(
           await settle();
           await until(
             "the registration under way to send its last attempt",
-            rowProbe(() => failedAttempts % LISTENER_CALL_ATTEMPTS === 0)
+            rowProbe(() =>
+              [...failedAttempts].every(
+                ([session, failed]) => session !== hostID || failed % LISTENER_CALL_ATTEMPTS === 0
+              )
+            )
           );
           await settle();
         }),
@@ -161,12 +170,7 @@ async function registrationsThroughOutage(
     async (host) => {
       for (const event of events) host.timeline.at(event.atMs, () => event.run(host));
       await host.start();
-      await host.run(() => {
-        const restored = restoredAfter(host.sent);
-        return restored === undefined
-          ? OUTAGE_MS + SESSION_HEARTBEAT_MS * 2
-          : restored + SESSION_HEARTBEAT_MS;
-      });
+      await host.run(() => outageRunEnd(restoredAfter(host.sent)));
       return host.sent.filter((each) => each.atMs >= 0);
     }
   );
@@ -314,12 +318,7 @@ describe("envoy OMP extension", () => {
             void host.switchTo(B);
           });
           host.timeline.at(OUTAGE_MS - 500, () => release.resolve());
-          await host.run(() => {
-            const restored = restoredAfter(host.sent, B);
-            return restored === undefined
-              ? OUTAGE_MS + SESSION_HEARTBEAT_MS * 2
-              : restored + SESSION_HEARTBEAT_MS;
-          });
+          await host.run(() => outageRunEnd(restoredAfter(host.sent, B)));
           return { sent: host.sent, notes: host.notes, B };
         }
       );
@@ -469,6 +468,47 @@ describe("envoy OMP extension", () => {
     );
 
     test(
+      "a start that failed at its registration sends nothing more once a short retry's registration is accepted while the start's pass waits",
+      inRow(async () => {
+        const HELD_AT_MS = 7_500;
+        const hold = Promise.withResolvers<void>();
+        let held = false;
+        await withOutageHost(
+          {
+            query: "start-after-retry-accepted",
+            firstID: "ses_start_after_retry",
+            startMs: 0,
+            answer: async (_registration, timeline) => {
+              if (timeline.now === HELD_AT_MS && !held) {
+                held = true;
+                await hold.promise;
+                return "accept";
+              }
+              return timeline.now < HELD_AT_MS ? "unreached" : "accept";
+            },
+          },
+          async (host) => {
+            await host.start();
+            host.timeline.at(START_CADENCE_MS + 1_000, () => hold.resolve());
+            await host.run(() => START_CADENCE_MS * 2);
+            expect(host.sent.filter((each) => each.accepted)).toEqual([
+              {
+                atMs: START_CADENCE_MS + 1_000,
+                sessionID: "ses_start_after_retry",
+                accepted: true,
+              },
+            ]);
+            expect(
+              host.notes.filter(({ message }) => message === "envoy: this session is registered")
+            ).toEqual([
+              { atMs: START_CADENCE_MS + 1_000, message: "envoy: this session is registered" },
+            ]);
+          }
+        );
+      })
+    );
+
+    test(
       "a pass's registration refused a topic for its project after the host left its session is not sent again",
       inRow(async () => {
         const SLOW = "notifications.team.slow";
@@ -508,6 +548,51 @@ describe("envoy OMP extension", () => {
                 .filter((each) => each.sessionID === A && each.atMs >= 10_000)
                 .map(({ atMs, accepted }) => ({ atMs, accepted }))
             ).toEqual([{ atMs: 11_000, accepted: false }]);
+          }
+        );
+      })
+    );
+
+    test(
+      "a tool's registration on the wire when the host leaves its session sends no resend after its project refusal, since that session's DELETE has begun",
+      inRow(async () => {
+        const SLOW = "notifications.team.slow";
+        const A = "ses_fenced_resend_a";
+        const release = Promise.withResolvers<void>();
+        let held = false;
+        await withOutageHost(
+          {
+            query: "fenced-resend",
+            firstID: A,
+            startMs: 0,
+            answer: async (registration) => {
+              if (registration.sessionID === A && registration.topics.includes(SLOW) && !held) {
+                held = true;
+                await release.promise;
+                return Response.json(projectRefusal([SLOW], "topic_not_in_project"), {
+                  status: 403,
+                });
+              }
+              return "accept";
+            },
+          },
+          async (host) => {
+            await host.start();
+            host.timeline.at(1_000, () => {
+              void host.subscribe([SLOW]);
+            });
+            host.timeline.at(2_000, async () => {
+              const switched = host.switchTo("ses_fenced_resend_b");
+              await settle();
+              release.resolve();
+              await switched;
+            });
+            await host.run(() => 10_000);
+            expect(
+              host.sent
+                .filter((each) => each.sessionID === A && each.atMs >= 1_000)
+                .map(({ atMs, accepted }) => ({ atMs, accepted }))
+            ).toEqual([{ atMs: 2_000, accepted: false }]);
           }
         );
       })
@@ -579,12 +664,7 @@ describe("envoy OMP extension", () => {
                   { status: 409 }
                 );
               }
-              return response({
-                session_id: sessionID,
-                machine_id: "test",
-                dir: "/tmp",
-                topics: [`notifications.role.${role}`],
-              });
+              return claimGranted(sessionID, role);
             }
             if (url.pathname === "/v1/interests/subscribe") {
               const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
@@ -660,12 +740,7 @@ describe("envoy OMP extension", () => {
           return response({ role, holder: sessionID, last_seen: 1 });
         }
         if (url.pathname === "/v1/roles/set") {
-          return response({
-            session_id: sessionID,
-            machine_id: "test",
-            dir: "/tmp/envoy-omp-test",
-            topics: [`notifications.role.${role}`],
-          });
+          return claimGranted(sessionID, role);
         }
         if (url.pathname === "/v1/interests/subscribe") {
           if (!resolving) {

@@ -1,3 +1,5 @@
+import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
+
 export const OUTAGE_MS = 35_000;
 export const WITHIN_MS = 15_000;
 
@@ -26,6 +28,12 @@ export function restoredAfter(sent: readonly Sent[], sessionID?: string): number
 export function sentAfterRestored(sent: readonly Sent[]): number[] {
   const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY;
   return sent.filter((each) => each.atMs > restored).map(({ atMs }) => atMs);
+}
+
+export function outageRunEnd(restored: number | undefined): number {
+  return restored === undefined
+    ? OUTAGE_MS + SESSION_HEARTBEAT_MS * 2
+    : restored + SESSION_HEARTBEAT_MS;
 }
 
 export function retryGaps(atMs: readonly number[]): number[] {

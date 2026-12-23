@@ -147,6 +147,7 @@ function laneOnHand(
         dropped.push(...topics);
       },
       log: () => undefined,
+      stopping: () => sent.fenced?.() === true,
     });
   const lane: RegistrationLane<Answer> = registrationLane<Answer>({
     session: () => current,
@@ -256,7 +257,7 @@ describe("registrationLane", () => {
       const lane = laneOnHand();
       lane.own("pass");
       await lane.calls[0]?.refuse(unreached());
-      lane.lane.heartbeatSettled();
+      lane.lane.heartbeatSettled(lane.lane.sent());
       expect(lane.live().map(({ delayMs }) => delayMs)).toEqual([1_000]);
 
       await lane.advance(1_000);
@@ -415,7 +416,7 @@ describe("registrationLane", () => {
 
       const settled = laneOnHand();
       settled.lane.heartbeatFailed();
-      settled.lane.heartbeatSettled();
+      settled.lane.heartbeatSettled(settled.lane.sent());
       expect(settled.live()).toEqual([]);
       await settled.advance(40_000);
       expect(settled.extraTicks()).toBe(0);
@@ -556,34 +557,26 @@ describe("registrationLane", () => {
       }
     });
 
-    test("a short retry owed for the session the host left owes nothing when it comes, so the new session's first registration owes no extra tick for its 503", async () => {
-      const lane = laneOnHand();
-      lane.state();
-      await lane.calls[0]?.refuse(unreached());
-      lane.own("tool");
-      await flush();
-      lane.switchTo(B);
-      lane.own("pass");
-      await lane.advance(1_000);
-      await lane.calls[1]?.accept();
-      expect(lane.calls.at(-1)).toMatchObject({ by: "pass", session: B });
-      await lane.calls[2]?.refuse(unavailable());
-      expect(lane.live()).toEqual([]);
-    });
-
-    test("a short retry owed for the session the host left owes nothing when it comes, so the new session's backoff starts at its first step", async () => {
-      const lane = laneOnHand();
-      lane.state();
-      await lane.calls[0]?.refuse(unreached());
-      lane.own("tool");
-      await flush();
-      lane.switchTo(B);
-      lane.own("pass");
-      await lane.advance(1_000);
-      await lane.calls[1]?.accept();
-      await lane.calls[2]?.refuse(unreached());
-      expect(lane.live().map(({ delayMs }) => delayMs)).toEqual([1_000]);
-    });
+    test.each([
+      ["the new session's first registration owes no extra tick for its 503", unavailable, []],
+      ["the new session's backoff starts at its first step", unreached, [1_000]],
+    ] as const)(
+      "a short retry owed for the session the host left owes nothing when it comes, so %s",
+      async (_then, ending, owed) => {
+        const lane = laneOnHand();
+        lane.state();
+        await lane.calls[0]?.refuse(unreached());
+        lane.own("tool");
+        await flush();
+        lane.switchTo(B);
+        lane.own("pass");
+        await lane.advance(1_000);
+        await lane.calls[1]?.accept();
+        expect(lane.calls.at(-1)).toMatchObject({ by: "pass", session: B });
+        await lane.calls[2]?.refuse(ending());
+        expect(lane.live().map(({ delayMs }) => delayMs)).toEqual([...owed]);
+      }
+    );
 
     test("a request dropped because the host changed session is told the session changed", async () => {
       const lane = laneOnHand();
@@ -832,7 +825,7 @@ describe("registrationLane", () => {
         RegistrationStoppingError
       );
       lane.lane.heartbeatFailed();
-      expect(lane.scheduled.filter((each) => !each.dropped && !each.ran)).toEqual([]);
+      expect(lane.live()).toEqual([]);
     });
 
     test("the words of a failure's line name the retry owed, else what the host says", async () => {
@@ -851,6 +844,117 @@ describe("registrationLane", () => {
       expect(lane.lane.retryingText("retrying at the next heartbeat")).toBe(
         "retrying once in 40 s, then every heartbeat"
       );
+    });
+  });
+
+  describe("round 4", () => {
+    test("3: a registration of a session that ends after the host went from it and back counts for nothing, so a start does not end on it", async () => {
+      const lane = laneOnHand();
+      const began = lane.lane.sent();
+      lane.state();
+      await flush();
+      lane.switchTo(B);
+      void lane.lane.deregister(A, async () => undefined);
+      lane.switchTo(A);
+      await lane.calls[0]?.accept();
+      expect(lane.calls[0]?.counted).toBe(false);
+      expect(lane.lane.acceptedAfter(began)).toBe(false);
+    });
+
+    test("6: a retry owed for a session whose timer fires while a chain step runs registers nothing once the host has moved to another session", async () => {
+      let chain: Promise<unknown> = Promise.resolve();
+      const serialize = <T>(write: () => Promise<T>): Promise<T> => {
+        const result = chain.then(write);
+        chain = result.catch(() => undefined);
+        return result;
+      };
+      const lane = laneOnHand({ serialize });
+      lane.state();
+      await flush();
+      await lane.calls[0]?.refuse(unreached());
+      const step = Promise.withResolvers<void>();
+      void serialize(() => step.promise);
+      await lane.advance(1_000);
+      lane.switchTo(B);
+      step.resolve();
+      await flush();
+      expect(lane.calls.map(({ by, session }) => `${by}@${session}`)).toEqual(["state@ses_a"]);
+    });
+
+    test("5: a heartbeat's settle drops the extra tick owed before it began, never one a short retry's 503 owed after", async () => {
+      const lane = laneOnHand();
+      const began = lane.lane.sent();
+      lane.state();
+      await lane.calls[0]?.refuse(unreached());
+      await lane.advance(1_000);
+      await lane.calls[1]?.refuse(unavailable());
+      lane.lane.heartbeatSettled(began);
+      expect(lane.live().map(({ delayMs }) => delayMs)).toEqual([40_000]);
+      lane.lane.heartbeatSettled(lane.lane.sent());
+      expect(lane.live()).toEqual([]);
+    });
+
+    test("1: a DELETE fences its session's registration on the wire, so a resend after a project refusal is not sent after it", async () => {
+      const lane = laneOnHand();
+      const tool = lane.relayedOwn("tool");
+      await flush();
+      lane.switchTo(B);
+      void lane.lane.deregister(A, async () => undefined);
+      await lane.calls[0]?.refuse(answered(403, projectRefusal([SLOW], "topic_not_in_project")));
+      expect(lane.calls.map(({ by, session }) => `${by}@${session}`)).toEqual(["tool@ses_a"]);
+      expect(tool.error).toBeInstanceOf(EnvoyApiError);
+    });
+
+    test("1: a DELETE asked for inside a chain step neither waits for nor fences a registration queued behind that step, which goes for the session the step moved to", async () => {
+      let chain: Promise<unknown> = Promise.resolve();
+      const serialize = <T>(write: () => Promise<T>): Promise<T> => {
+        const result = chain.then(write);
+        chain = result.catch(() => undefined);
+        return result;
+      };
+      const lane = laneOnHand({ serialize });
+      const step = Promise.withResolvers<void>();
+      let removed = false;
+      void serialize(async () => {
+        await step.promise;
+        await lane.lane.deregister(A, async () => {
+          removed = true;
+        });
+        lane.switchTo(B);
+      });
+      const rider = lane.state();
+      await flush();
+      step.resolve();
+      await flush();
+      expect(removed).toBe(true);
+      expect(lane.calls.map(({ by, session }) => `${by}@${session}`)).toEqual(["state@ses_b"]);
+      await lane.calls[0]?.accept();
+      expect(rider.value?.session).toBe(B);
+    });
+
+    test("3: a change of session keeps the extra tick an interval tick's failure owes", async () => {
+      const lane = laneOnHand();
+      lane.state();
+      await lane.calls[0]?.accept();
+      lane.lane.heartbeatFailed();
+      lane.switchTo(B);
+      lane.state();
+      expect(lane.live().map(({ delayMs }) => delayMs)).toEqual([40_000]);
+      await lane.advance(40_000);
+      expect(lane.extraTicks()).toBe(1);
+    });
+
+    test("T2: once an interval tick's failure owes the extra tick, a registration that reaches nothing owes and sends no short retry, and the extra tick still comes", async () => {
+      const lane = laneOnHand();
+      lane.lane.heartbeatFailed();
+      lane.state();
+      await lane.calls[0]?.refuse(unreached());
+      expect(lane.live().map(({ delayMs }) => delayMs)).toEqual([40_000]);
+      await lane.advance(39_999);
+      expect(lane.calls).toHaveLength(1);
+      await lane.advance(1);
+      expect(lane.extraTicks()).toBe(1);
+      expect(lane.calls).toHaveLength(1);
     });
   });
 });

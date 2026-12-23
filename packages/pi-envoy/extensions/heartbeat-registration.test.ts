@@ -6,6 +6,7 @@ import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
+  capAttemptTimeout,
   createPi,
   heartbeatTicks,
   onFakeTimers,
@@ -22,6 +23,7 @@ import {
   withEnvoyTimings,
 } from "../test/extension-harness";
 import {
+  claimGranted,
   heldUntilAborted,
   inRow,
   response,
@@ -112,6 +114,7 @@ describe("envoy OMP extension", () => {
       await withEnvoyTimings(
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
+          capAttemptTimeout(200);
           let wedgedAttempts = 0;
           const wedged = Promise.withResolvers<void>();
           const answered = Promise.withResolvers<void>();
@@ -243,12 +246,7 @@ describe("envoy OMP extension", () => {
               return response({ role, holder: "ses_stalled_refresh_refused", last_seen: 1 });
             }
             if (url.pathname === "/v1/roles/set") {
-              return response({
-                session_id: "ses_stalled_refresh_refused",
-                machine_id: "test",
-                dir: "/tmp/envoy-omp-test",
-                topics: [`notifications.role.${role}`],
-              });
+              return claimGranted("ses_stalled_refresh_refused", role);
             }
             if (url.pathname === "/v1/interests/subscribe") {
               ticks.accept();
@@ -350,12 +348,7 @@ describe("envoy OMP extension", () => {
               return response({ role, holder: "ses_stall_once", last_seen: 1 });
             }
             if (url.pathname === "/v1/roles/set") {
-              return response({
-                session_id: "ses_stall_once",
-                machine_id: "test",
-                dir: "/tmp/envoy-omp-test",
-                topics: [`notifications.role.${role}`],
-              });
+              return claimGranted("ses_stall_once", role);
             }
             if (url.pathname === "/v1/interests/subscribe") {
               ticks.accept();

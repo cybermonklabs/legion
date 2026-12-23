@@ -9,6 +9,7 @@ import {
 } from "@legion/contracts"
 import {
   OUTAGE_MS,
+  outageRunEnd,
   restoredAfter,
   retryGaps,
   type Sent,
@@ -572,12 +573,7 @@ async function registrationsThroughOutage(
     )
     let before = sent.length
     await timeline.run(
-      () => {
-        const restored = restoredAfter(sent)
-        return restored === undefined
-          ? OUTAGE_MS + SESSION_HEARTBEAT_MS * 2
-          : restored + SESSION_HEARTBEAT_MS
-      },
+      () => outageRunEnd(restoredAfter(sent)),
       async () => {
         await waitFor(async () => sent.length > before, `a registration at ${timeline.now} ms`)
         await settled()

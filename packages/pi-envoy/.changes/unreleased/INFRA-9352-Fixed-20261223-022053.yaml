@@ -12,15 +12,17 @@ body: |-
   time before the heartbeat began. Every registration goes through one lane, one at a time: a
   registration of the session the host left, answered after the switch, no longer ends the new
   session's retry or tells the session its inbound is back, and the left session's DELETE goes
-  after its registration in flight. A registration asked for while another is on the wire waits
-  for that one to end: against a listener that answers nothing, one call, up to 10.25 s. The
-  start's own retry keeps its 15 s cadence and ends at the first registration of the current
-  session accepted since the session came to it, never at one from before the host left that
-  session and came back, and it says the session is registered only then, never after a pass the
-  host's switch refused. The pane's note says the session registers again within 15 s, as the
-  heartbeat's warning does, rather than at every heartbeat. A heartbeat that fails (a timeout, a
-  5xx, or a later step) is still followed by one extra tick 20 to 40 s later, and so is a retry
-  that ends so.
+  after its registration in flight, which sends no further attempt or resend once that DELETE
+  begins. A registration asked for while another is on the wire waits for that one to end: against
+  a listener that answers nothing, one call, up to 10.25 s. The start's own retry keeps its 15 s
+  cadence and ends at the first registration of the current session accepted since the session
+  came to it, never at one from before the host left that session and came back; it sends nothing
+  more once one is accepted, and it says the session is registered only then, never after a pass
+  the host's switch refused. A tool's subscription names as refused a topic the edge refused on a
+  registration that went before its own. The pane's note says the session registers again within
+  15 s, as the heartbeat's warning does, rather than at every heartbeat. A heartbeat that fails (a
+  timeout, a 5xx, or a later step) is still followed by one extra tick 20 to 40 s later, and so is
+  a retry that ends so; until it comes, no short retry is sent.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

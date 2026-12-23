@@ -357,7 +357,7 @@ import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
-import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
+import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
   type TranscriptBranchPosition,
@@ -2921,6 +2921,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let hasRelayedSubagentTopics = false;
   const parentFollowSince = new Map<string, number>();
   const pendingSubagentRemovals = new Set<string>();
+  const pendingSubscriptions = new Set<string[]>();
   const childRemovalsOnWire = new Map<string, Promise<void>>();
   const childTopicHeld = (topic: string): boolean => {
     const interest = legacyTwin(topic) ?? topic;
@@ -4939,12 +4940,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           plugin: { name: packageName, version: packageVersion },
           delivery,
           ...(place === undefined ? {} : { place }),
+          fenced: sent.fenced,
         }),
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
       },
       drop: (topics, reason) => {
         dropped?.push(...topics);
+        for (const pending of pendingSubscriptions)
+          if (pending !== dropped) pending.push(...topics);
         if (sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
         for (const topic of topics) directSubagents.delete(legacyTwin(topic) ?? topic);
@@ -4969,7 +4973,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
       },
       log: (line) => logger.warn(`envoy: ${line}`),
-      stopping: () => shuttingDown,
+      stopping: () => shuttingDown || sent.fenced(),
     });
   };
 
@@ -5076,12 +5080,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return;
       }
       healing = true;
+      const began = registrations.sent();
       const afterOutage = registrationFailed;
       const settled = (decided: boolean) => {
         if (decided) registrationFailed = false;
         heartbeatOutageNotified = false;
         stallNotified = false;
-        registrations.heartbeatSettled();
+        registrations.heartbeatSettled(began);
       };
       void reconcile(context, { heartbeat: true, afterOutage })
         .then(
@@ -5435,6 +5440,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface PassCause {
     readonly heartbeat?: boolean;
     readonly afterOutage?: boolean;
+    readonly registeredSince?: number;
   }
 
   const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<boolean> =>
@@ -5513,12 +5519,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registration = await registrations
       .register({
         send: (sent) => sendRegistration(handle.register, sent, failureText),
-        fence: handle.check,
+        fence: () => {
+          handle.check();
+          if (
+            cause.registeredSince !== undefined &&
+            registrations.acceptedAfter(cause.registeredSince)
+          ) {
+            refuseStep("a registration of this session was accepted since its start began");
+          }
+        },
       })
       .then(
         () => undefined,
         (error: unknown) => ({ error })
       );
+    if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
     if (shuttingDown) return false;
     if (registration === undefined) handle.markEstablished(host);
@@ -6181,9 +6196,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         attempting = true;
         void registrationState.passes
-          .run((handle) => reconcileNow(context, {}, handle))
+          .run((handle) =>
+            reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
+          )
           .then((completed) => {
-            if (completed !== undefined) registered();
+            if (
+              completed !== undefined ||
+              (failedAtRegistration && registrations.acceptedAfter(began))
+            ) {
+              registered();
+            }
           })
           .catch(() => undefined)
           .finally(() => {
@@ -6833,10 +6855,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
             const dropped: string[] = [];
+            pendingSubscriptions.add(dropped);
             try {
               warnings = warningsForNamedTopics(await registerSession(dropped), named);
             } catch (error) {
               registrationError = messageFor(error);
+            } finally {
+              pendingSubscriptions.delete(dropped);
             }
             if (added.length > 0 || claimed) await ledgerFollowedChanged();
             const refused = added.filter((topic) =>

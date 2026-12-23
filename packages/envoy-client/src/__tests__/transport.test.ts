@@ -41,10 +41,12 @@ import {
   type DeliveryAnswer,
   EnvoyApiError,
   EnvoySendUnconfirmedError,
+  EnvoyUnansweredError,
   EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
   mayActOnRoleRecord,
+  mayHaveReachedListener,
   newClientInstanceID,
   parseSubscribeAnswer,
   type RoleInfo,
@@ -3305,7 +3307,7 @@ describe("EnvoyClient", () => {
     }
   );
 
-  test("a call none of whose attempts reached the listener throws EnvoyUnreachedError, and one an attempt of which may have reached it does not", async () => {
+  test("a call none of whose attempts reached the listener throws EnvoyUnreachedError, and one an attempt of which may have reached it throws EnvoyUnansweredError", async () => {
     const unresolved = () =>
       Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
         code: "ENOTFOUND",
@@ -3336,13 +3338,71 @@ describe("EnvoyClient", () => {
       "GET http://listener/v1/interests/ses_sender got no answer: ECONNREFUSED"
     );
     expect(await failureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
+    expect(mayHaveReachedListener(unreached)).toBe(false);
 
     const mayHaveReached = await failureOf(failing(timedOut, unresolved));
-    expect(mayHaveReached).toBeInstanceOf(Error);
-    expect(mayHaveReached).not.toBeInstanceOf(EnvoyUnreachedError);
+    expect(mayHaveReached).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(mayHaveReached)).toBe(true);
     expect((mayHaveReached as Error).message).toBe(
       "GET http://listener/v1/interests/ses_sender got no answer: getaddrinfo ENOTFOUND"
     );
+    expect(await failureOf(failing(timedOut, timedOut))).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a subscription whose fence closes after its first attempt sends no second attempt", async () => {
+    let attempts = 0;
+    let fenced = false;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: (async () => {
+        attempts += 1;
+        fenced = true;
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }) as unknown as typeof fetch,
+    });
+    const failure = await client
+      .subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: [],
+        port: 0,
+        title: "",
+        driving: false,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        fenced: () => fenced,
+      })
+      .catch((error: unknown) => error);
+    expect(attempts).toBe(1);
+    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a call whose first attempt got no answer and whose last was not sent throws EnvoyUnansweredError", async () => {
+    let minted = 0;
+    const credential: RequestCredential = {
+      ...bearerCredential("listener-token"),
+      allowAnonymousFallback: false,
+      headers: () => {
+        minted += 1;
+        if (minted > 1) throw new Error("the credential could not be minted");
+        return { Authorization: "Bearer listener-token" };
+      },
+    };
+    const failure = await createEnvoyClient({
+      baseUrl: "http://listener",
+      credential,
+      fetch: (async () => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }) as unknown as typeof fetch,
+    })
+      .getInterest("ses_sender")
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    expect(minted).toBe(2);
+    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(failure)).toBe(true);
   });
 
   test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener, and throws the error its last request built", async () => {

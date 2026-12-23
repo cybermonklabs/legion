@@ -9,13 +9,15 @@ body: |-
   the others waited for the next heartbeat, so a resolver that failed for 35 s left the session
   reporting no inbound for up to 70 s after it answered again, and a `/clear` whose registration
   failed so left the session reachable under neither id. The retry is one registration and nothing
-  else, so a `/clear` whose DELETE failed is not repeated by it. Every registration goes through one
+  else, so a `/clear` whose DELETE failed is not repeated by it, and a retry owed for the old id
+  registers nothing once the `/clear` has moved to the new one. Every registration goes through one
   lane inside the session's chain of registry writes, and registrations asked for together are
   sent as one, after the registration on the wire ends: against a listener that answers nothing,
-  one call, up to 10.25 s. The stderr line and the session's notice say the session registers
+  one call, up to 10.25 s. Once the old id's DELETE begins, its registration on the wire sends no
+  further attempt or resend. The stderr line and the session's notice say the session registers
   again within 15 s, as the heartbeat's line does, rather than at every heartbeat. A heartbeat
   that fails (a timeout, a 5xx, or a later step) is still followed by one extra tick 20 to 40 s
-  later, and so is a retry that ends so.
+  later, and so is a retry that ends so; until it comes, no short retry is sent.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352
