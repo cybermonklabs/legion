@@ -128,6 +128,38 @@ theorem durableWorkRequestIsReadyForAnswer (s : WorkState) (id : Nat) (duty : Di
       exact ⟨_, .execute s id duty t sent pending commit⟩
     · exact ⟨_, .refuse s id duty sent pending ready done⟩
 
+/-- An unanswered colliding request takes the ordinary refusal edge. The
+handler records its own envelope and does not alter the accepted work. -/
+theorem collidingWorkIsRefused (s : WorkState) (transport obligation : Nat) (d : AuthoredDecision)
+    (sent : s.requests transport = some (.commit obligation d)) (pending : s.replies transport = none)
+    (authored : s.engine.world.agents.decisions obligation = some d)
+    (notCommitted : s.engine.world.dispatch.decided obligation = none)
+    (notRejected : s.engine.world.dispatch.workRejections obligation = none)
+    (collision : ¬ s.engine.world.canClaimWorker d) :
+    let t := s.refuse transport (.commit obligation d)
+    WorkStep s .dispatch (.answer transport) t ∧
+      t.engine.world.dispatch.workRejections obligation = some ⟨transport, d⟩ ∧
+      t.replies transport = some .preconditionFailed ∧ t.engine.world.dispatch.work = s.engine.world.dispatch.work := by
+  have notReady : ¬ (DispatchDuty.commit obligation d).effect.ready s.engine.world := by
+    rintro ⟨_, _, _, _, _, _, _, ⟨_, _, _, _, _, _, claim⟩, _, _⟩
+    exact collision claim
+  have notDone : ¬ (DispatchDuty.commit obligation d).effect.completed s.engine.world := by
+    intro done
+    cases notCommitted.symm.trans done.2
+  refine ⟨.refuse _ _ _ sent pending notReady notDone, ?_, ?_, rfl⟩
+  · simp [WorkState.refuse, authored, notRejected, put]
+  · simp [WorkState.refuse, put]
+
+/-- A completed exact request replays without taking another claim. -/
+theorem completedWorkReplaysWithoutClaim (s : WorkState) (transport obligation : Nat) (d : AuthoredDecision)
+    (sent : s.requests transport = some (.commit obligation d)) (pending : s.replies transport = none)
+    (completed : (DispatchDuty.commit obligation d).effect.completed s.engine.world) :
+    WorkStep s .dispatch (.answer transport) { s with replies := put s.replies transport (some .committed) } :=
+  .replay _ _ _ sent pending completed
+
+#print axioms collidingWorkIsRefused
+#print axioms completedWorkReplaysWithoutClaim
+
 private theorem answerRegistersReply {s t : WorkState} {p : Part} {id : Nat}
     (step : WorkStep s p (.answer id) t) : ∃ reply, t.replies id = some reply := by
   cases step <;> simp [WorkState.refuse, put]
