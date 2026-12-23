@@ -12,7 +12,8 @@ Each issue is in one class, which the command derives from the rows at each run,
 
 - `ANSWERED`: a row proves the merge.
   The issue's merge snapshot, the merged row of its own pull request or a production check
-  that names its merged pull request can prove the merge. The destination branch does not decide it.
+  that names its merged pull request can prove the merge.
+  The destination branch does not decide it.
 
 - `PARTIAL`: rows name the issue, and none proves a merge.
   They are an unmerged pull request row, a clock that a clear kept, a production check of pull request 0, or a production check of another issue's pull request.
@@ -51,7 +52,9 @@ It reads each issue's links and results from Dispatch and each candidate pull re
 The read uses the pull request that answers for the issue, regardless of its merge destination.
 `--progress` names the private file (`0600`) the reads save their progress in and resume from, and is required with `--read-candidates`.
 The file holds a header of the project, the database the `postgres_dsn` names (its host, port and database name, and no credential) and the repository selection, and a resume refuses a file whose header differs, naming each field that differs and both values, as a file read against another database, project or selection would.
-On the first resume of a file written before merge reads stopped checking the destination, the command reads again any merged pull request the old file marked ineligible. It keeps other answers. For a progress version it does not know, it starts the selected reads again.
+On the first resume of a file written before merge reads stopped checking the destination, the command reads again any merged pull request the old file marked ineligible.
+It keeps other answers.
+For a progress version it does not know, it starts the selected reads again.
 `--max-gets` bounds how many of the candidate reads' GET attempts one run makes, at most one pass's eight, which is also the default; a run that stops short resumes from the progress file at its next run.
 A count, in `--max-gets` and in `gets`, is one attempt, saved before it is sent: a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt, the row read and then the issue's `/api/v2` and `/api/v1` detail reads.
 `token_requests` counts the token leases the candidate reads asked for, which the mint mostly serves from its cache; neither it nor `gets` counts the mint's own requests to GitHub, which are counted nowhere.
