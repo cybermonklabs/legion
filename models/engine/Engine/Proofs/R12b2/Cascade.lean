@@ -618,7 +618,7 @@ private theorem delayNoCandidate (fault : Bool) (merge : OpaqueMerge.State) (n i
 private theorem delayFleetIdle (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (delayTail fault merge n).state := by
   let s := (delayTail fault merge n).state
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, delayNoChoice fault merge n, fun i => (delayPhase fault merge n i).1, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, delayNoChoice fault merge n, fun i => (delayPhase fault merge n i).1, ?_⟩
   · constructor
     case attemptsEnded => exact delayEnded fault merge n
     case noWorkOffer =>
@@ -1417,7 +1417,7 @@ private theorem parentNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n : N
 private theorem parentFleetIdle (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (parentTail fault merge n).state := by
   let s := (parentTail fault merge n).state
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, parentNoChoice fault merge n, fun i => (parentMode fault merge n i).1, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, parentNoChoice fault merge n, fun i => (parentMode fault merge n i).1, ?_⟩
   · constructor
     case attemptsEnded => exact parentEnded fault merge n
     case noWorkOffer =>

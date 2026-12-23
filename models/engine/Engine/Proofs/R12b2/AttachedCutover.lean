@@ -575,7 +575,7 @@ private theorem settledNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n : 
 
 private theorem opaqueSettlementFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (recover : Bool) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (opaqueStaleSettled fault merge n recover) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun key since => settledNoChoice fault merge n key since recover,
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun key since => settledNoChoice fault merge n key since recover,
     fun i => (settledNativeNotDrained fault merge n i recover).1, ?_⟩
   · cases recover <;> cases fault <;> constructor <;>
       first | exact Contracts.Proofs.R12b2.noCandidateWithoutEligibility (fun _ => rfl)
@@ -1292,7 +1292,7 @@ private theorem terminalSettledChoice (fault : Bool) (merge : OpaqueMerge.State)
 
 private theorem terminalSettledWork (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (terminalSettledState fault merge n) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, terminalSettledChoice fault merge n,
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, terminalSettledChoice fault merge n,
     fun i => (terminalSettledControl fault merge n i).1, ?_⟩
   · constructor
     all_goals try (cases fault <;>

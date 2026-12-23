@@ -1,10 +1,11 @@
 import Engine.Proofs.R12b2.WorkerLaunch
+import Engine.Proofs.R12b2.WorkStop
 
 namespace Engine.V7.Proofs.R12b2.RetainedHistory
 
 open Engine.V6 Contracts TimedFleet FairContinuation
 
-private def limits : NativeTiming.Limits := { workerBudget := fun _ => 4 }
+def limits : NativeTiming.Limits := { workerBudget := fun _ => 4 }
 
 private def setNative (s : RuleRunner.NativeState) : RuleRunner.NativeState := { s with limits := some limits }
 private def setBudget (s : RuleRunner.State) : RuleRunner.State := { s with native := setNative s.native }
@@ -134,9 +135,9 @@ theorem configuredWorkerIsRunning (merge : OpaqueMerge.State) :
     s.native.spent 7 = 0 := ⟨rfl, rfl, rfl⟩
 
 private def key : EscalationKey := ⟨0, 0⟩
-private def owed : OwedRecord := ⟨key, 1, 2⟩
-private def retained : NativeTiming.RetentionRecord := ⟨3, 7, 2, "worker is still running"⟩
-private def nudge : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 10)))
+def owed : OwedRecord := ⟨key, 1, 2⟩
+def retained : NativeTiming.RetentionRecord := ⟨3, 7, 2, "worker is still running"⟩
+def nudge : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 10)))
 
 private def afterTick (s : RuleRunner.State) : RuleRunner.State :=
   let f := { s.fleet with now := s.fleet.now + 1 }
@@ -415,6 +416,45 @@ def retentionOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 24 :=
   let p := retentionCutPrefix merge
   Contracts.Proofs.R12b2.appendNative p .daemon (.fleet .tick) (afterTick (p.state 23))
     (tick _ rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+
+def retentionVariant : Bool → Audit.Variant
+  | false => .original
+  | true => .renudgesAfterRetention
+
+def selectedPrefix (fault : Bool) (merge : OpaqueMerge.State) : Prefix { fleet := retentionVariant fault } 24 :=
+  match fault with
+  | false => retentionOriginalPrefix merge
+  | true => retentionMutantPrefix merge
+
+def selectedEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  (selectedPrefix fault merge).state 24
+
+private theorem submitAfterRetention (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanSubmit (selectedEnd fault merge) (limits := limits) := by
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+private theorem answerAfterRetention (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanAnswer (WorkStop.submitted (selectedEnd fault merge)) (limits := limits) := by
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+
+noncomputable def retentionRetiredPrefix (fault : Bool) (merge : OpaqueMerge.State) :
+    Prefix { fleet := retentionVariant fault } 28 :=
+  WorkStop.appendStop (retentionVariant fault) (selectedPrefix fault merge)
+    (submitAfterRetention fault merge) (answerAfterRetention fault merge)
+
+private theorem freeAfterRetention (fault : Bool) (merge : OpaqueMerge.State) :
+    WorkStop.CanFree ((retentionRetiredPrefix fault merge).state 28) limits := by
+  cases fault <;> exact ⟨rfl, rfl, rfl, rfl, List.mem_cons_self .., ⟨_, rfl, rfl⟩⟩
+
+noncomputable def retentionSettledPrefix (fault : Bool) (merge : OpaqueMerge.State) :
+    Prefix { fleet := retentionVariant fault } 35 :=
+  WorkStop.appendExit (retentionVariant fault) (retentionRetiredPrefix fault merge) 21
+    (freeAfterRetention fault merge)
+    (by cases fault <;> exact ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩)
+    (by cases fault <;> rfl)
+
+#print axioms retentionSettledPrefix
 
 #print axioms retentionMutantSharedPrefix
 #print axioms retentionMutantPrefix

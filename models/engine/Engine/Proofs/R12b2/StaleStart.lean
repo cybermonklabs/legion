@@ -1098,7 +1098,7 @@ private theorem finishedGrant (fault : Bool) (merge : OpaqueMerge.State) (n id :
 private theorem finishedFacts (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (finishedAt fault merge n) := by
   let s := finishedAt fault merge n
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, finishedNoChoice fault merge n, fun i =>
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, finishedNoChoice fault merge n, fun i =>
     (finishedControl fault merge n i).1, ?_⟩
   · constructor
     case attemptsEnded =>

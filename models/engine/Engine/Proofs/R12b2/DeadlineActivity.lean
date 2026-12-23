@@ -311,7 +311,7 @@ private theorem activityNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n :
 private theorem activityIdle (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (activityTail fault merge n).state := by
   let s := (activityTail fault merge n).state
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, activityNoChoice fault merge n, fun i => (activityMode fault merge n i).1, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, activityNoChoice fault merge n, fun i => (activityMode fault merge n i).1, ?_⟩
   · constructor
     case attemptsEnded => intro id a found; cases fault <;> cases found
     case noWorkOffer => exact activityNoWork fault merge n

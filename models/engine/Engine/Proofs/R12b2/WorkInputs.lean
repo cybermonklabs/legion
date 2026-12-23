@@ -64,25 +64,38 @@ def Case.exitAt : Case → Nat
   | .duplicate => 18
   | .report => 20
   | .heartbeat => 18
+  | .retention => 24
 
 private def branchEvent (kind : Case) (fault : Bool) : Nat → RuleRunner.Event
   | 16 => match kind with
     | .duplicate => .ingress (.ready 7)
     | .report => .fleet report
     | .heartbeat => .fleet .tick
+    | .retention => .fleet .tick
   | 17 => match kind with
     | .duplicate => if fault then .redeliverReady 7 else .discardReady 7
     | .report => .fleet (.base (.work (.enqueue 12 (.deliver 5))))
     | .heartbeat => .workerClock (.heartbeat 7)
-  | 18 => .fleet (.base (.engine (.engine (.attemptEnded 7))))
-  | _ => .fleet (.base (.work (.answer 12)))
+    | .retention => .workerClock (.due 7 0)
+  | 18 => match kind with
+    | .retention => .workerDueSource (.commit 7 0 10)
+    | _ => .fleet (.base (.engine (.engine (.attemptEnded 7))))
+  | 19 => match kind with | .retention => .fleet .tick | _ => .fleet (.base (.work (.answer 12)))
+  | 20 => .fleet RetainedHistory.nudge
+  | 21 => .workerClock (.retain 10 RetainedHistory.retained)
+  | 22 => .fleet .tick
+  | 23 => if fault then .fleet RetainedHistory.nudge else .fleet .tick
+  | _ => .fleet .tick
 
 def workEvent (kind : Case) (fault : Bool) (n : Nat) : RuleRunner.Event :=
   if n < 16 then bootEvent n else if n < kind.exitAt then branchEvent kind fault n else exitEvent (n - kind.exitAt)
 
 def workOwner (kind : Case) (n : Nat) : Part :=
   if n < 16 then bootOwner n else if n < kind.exitAt then
-    match kind, n with | .report, 16 | .heartbeat, 17 => .agent | .report, 19 => .dispatch | _, _ => .daemon
+    match kind, n with
+    | .report, 16 | .heartbeat, 17 => .agent
+    | .report, 19 | .retention, 18 | .retention, 21 => .dispatch
+    | _, _ => .daemon
   else exitOwner (n - kind.exitAt)
 
 def workSender (kind : Case) (n : Nat) : Option RuleRunner.SenderAction :=
@@ -101,17 +114,17 @@ private def preExitEntries (kind : Case) : Nat → Option Input
   | 6 => some (.ready 3)
   | 9 => some (.agent decision)
   | 14 => some (.ready 7)
-  | 16 => match kind with | .duplicate => some (.ready 7) | .report => some (.agent report) | .heartbeat => none
+  | 16 => match kind with | .duplicate => some (.ready 7) | .report => some (.agent report) | _ => none
   | _ => none
 
 private def entries (kind : Case) (n : Nat) : Option Input :=
   if n < kind.exitAt then preExitEntries kind n else exitEntries (n - kind.exitAt)
 
-def workScript (kind : Case) : InputTrace := sampleScript (entries kind) (fun _ => true) {}
+def workScript (kind : Case) : InputTrace := sampleScript (entries kind) (fun _ => true) kind.limits
 
 local macro "split_work_sample " n:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
-      _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest)
+      _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest)
 
 /-- These labels are read back from the composed steps, not an alternate
 model of a worker trace. The index cases also fix the transport receipts. -/
@@ -127,7 +140,7 @@ ready, stop-feed and sender arrival names the actual earlier production. -/
 theorem workInputsFit {rules : Rules} (r : Runner rules) (kind : Case) (fault : Bool)
     (events : ∀ n, r.event n = workEvent kind fault n) (owners : ∀ n, r.owner n = workOwner kind n)
     (senders : ∀ n, r.senderEvent n = workSender kind n)
-    (configured : (r.state 0).native.limits = some {})
+    (configured : (r.state 0).native.limits = some kind.limits)
     (architect : StartSent r 5 3 key) (worker : StartSent r 13 7 key)
     (stopped : NewStop r (kind.exitAt + 1) WorkStop.stop)
     (grant : RuleRunner.DurableReply (r.state 4) grantRef ≠ none)
@@ -225,7 +238,7 @@ private theorem checkedBootInputs {rules : Rules} (kind : Case) (fault : Bool) (
     rw [atBoot]
     cases kind <;> cases fault <;>
       exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro c h; cases h), (by intro c h; cases h), initialSender, rfl⟩
-  have configured : (r.state 0).native.limits = some {} := by rw [atBoot]; cases kind <;> cases fault <;> rfl
+  have configured : (r.state 0).native.limits = some kind.limits := by rw [atBoot]; cases kind <;> cases fault <;> rfl
   have architect : StartSent r 5 3 key := by
     have sent := states 6 (by cases kind <;> decide)
     unfold StartSent Seen
@@ -311,6 +324,7 @@ def Case.triggerAt : Case → Nat
   | .duplicate => 15
   | .report => 19
   | .heartbeat => 17
+  | .retention => 21
 
 /-- Both runs agree before the selected observation and share all inputs. -/
 theorem WorkPair.controlFrame {kind : Case} {merge : OpaqueMerge.State} (pair : WorkPair kind merge) (temporal : Bool) :
@@ -436,6 +450,65 @@ theorem matchedHeartbeatClock (merge : OpaqueMerge.State) :
     Engine.V7.Proofs.R12b2.changedHeartbeatRefutesDeadlines running beat changed⟩
 
 #print axioms matchedHeartbeatClock
+
+private theorem retentionFromLabels {rules : Rules} (r : Runner rules) (fault : Bool) (merge : OpaqueMerge.State)
+    (states : ∀ n ≤ 35, r.state n = (tracePrefix .retention fault merge).state n)
+    (events : ∀ n, r.event n = workEvent .retention fault n) :
+    RetainedOn r (project r (workScript .retention)) 21 10 RetainedHistory.owed 3 := by
+  have limits : r.limits = RetainedHistory.limits := by
+    unfold Runner.limits
+    rw [states 0 (by decide)]
+    cases fault <;> rfl
+  have before := states 21 (by decide)
+  have after := states 22 (by decide)
+  refine ⟨RetainedHistory.retained, ?_, rfl, rfl, (by decide), ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [project, events 21]
+    rfl
+  · rw [before]; cases fault <;> exact ⟨rfl, rfl⟩
+  · rw [before]; cases fault <;> rfl
+  · rw [before]; cases fault <;> rfl
+  · rw [before]; cases fault <;> rfl
+  · exact ⟨2, by rw [before]; cases fault <;> rfl⟩
+  · refine ⟨18, by decide, 0, ?_⟩
+    simp only [project, events 18, states 19 (by decide)]
+    cases fault <;> rfl
+  · change (r.state 21).native.spent 7 < r.limits.workerBudget 0
+    rw [before, limits]
+    cases fault <;> decide
+  · rw [after]; cases fault <;> rfl
+  · rw [after]; cases fault <;> rfl
+  · rw [before, after]; cases fault <;> rfl
+
+/-- Both runs retain the same worker under the same open deadline.
+Only the selected mutant takes a second nudge. -/
+theorem matchedRetentionNudge (merge : OpaqueMerge.State) :
+    ∃ pair : WorkPair .retention merge,
+      RetainedOn pair.good (project pair.good (workScript .retention)) 21 10 RetainedHistory.owed 3 ∧
+      RetainedOn pair.bad (project pair.bad (workScript .retention)) 21 10 RetainedHistory.owed 3 ∧
+      (∀ m > 21, ¬ Nudged pair.good m 10 ∧ (project pair.good (workScript .retention)).retained m 10 = none) ∧
+      Nudged pair.bad 23 10 ∧
+      (world (pair.bad.state 23)).dispatch.obligations 10 = some RetainedHistory.owed ∧
+      ¬ Deadlines pair.bad (project pair.bad (workScript .retention)) := by
+  obtain ⟨pair⟩ := matchedWorkPair .retention merge
+  have repeat : Nudged pair.bad 23 10 := by unfold Nudged Seen; rw [(pair.labels 23).2.1]; rfl
+  have same : (world (pair.bad.state 23)).dispatch.obligations 10 = some RetainedHistory.owed := by
+    rw [(pair.states 23 (by decide)).2.1]; rfl
+  refine ⟨pair, retentionFromLabels pair.good false merge (fun n le => (pair.states n le).1)
+    (fun n => (pair.labels n).1), retentionFromLabels pair.bad true merge (fun n le => (pair.states n le).2.1)
+    (fun n => (pair.labels n).2.1), ?_, repeat, same, ?_⟩
+  · intro m later
+    unfold Nudged Seen
+    simp only [project, (pair.labels m).1]
+    split_work_sample m <;> first | omega | exact ⟨(by intro h; cases h), rfl⟩
+  · intro deadlines
+    have earlier : Nudged pair.bad 20 10 := by unfold Nudged Seen; rw [(pair.labels 20).2.1]; rfl
+    have owed : (world (pair.bad.state 20)).dispatch.obligations 10 = some RetainedHistory.owed := by
+      rw [(pair.states 20 (by decide)).2.1]; rfl
+    have impossible : (20 : Nat) = 23 :=
+      deadlines.2.1.2.2.2.2.2 _ _ _ _ _ owed same rfl earlier repeat
+    omega
+
+#print axioms matchedRetentionNudge
 
 #print axioms matchedDuplicateReceipts
 #print axioms matchedLateReportEffects

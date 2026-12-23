@@ -26,8 +26,9 @@ noncomputable def stopped (s : RuleRunner.State) (basis : CloseBasis := row.clos
     finalReplies := put s.fleet.fleet.finalReplies 21 (some .committed) } }
   { s with fleet := f, native := s.native.captureFleet s.fleet answer f }
 
-structure CanSubmit (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis) : Prop where
-  configured : s.native.limits = some {}
+structure CanSubmit (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis)
+    (limits : NativeTiming.Limits := {}) : Prop where
+  configured : s.native.limits = some limits
   untracked : s.gap = none
   unattached : s.modeIssue = none
   unbuffered : s.native.pendingInput = none
@@ -39,7 +40,7 @@ structure CanSubmit (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis
 /-- The actual stop request is an agent input. It gets a native terminal
 stamp before any Dispatch answer can consume it. -/
 theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
-    (ready : CanSubmit s basis) :
+    {limits : NativeTiming.Limits} (ready : CanSubmit s basis limits) :
     RuleRunner.Step { fleet := profile } s .agent (.fleet submit) (submitted s) := by
   let t := (submitted s).fleet
   have authorized : request.submittable (world s) :=
@@ -78,8 +79,9 @@ theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : Clo
   exact .fleet s (.native actual) (by intro i h; rw [ready.unattached] at h; cases h) ready.untracked
     trivial (Or.inl rfl) native drain
 
-structure CanAnswer (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis) : Prop where
-  configured : s.native.limits = some {}
+structure CanAnswer (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis)
+    (limits : NativeTiming.Limits := {}) : Prop where
+  configured : s.native.limits = some limits
   untracked : s.gap = none
   unattached : s.modeIssue = none
   unbuffered : s.native.pendingInput = none
@@ -94,7 +96,7 @@ structure CanAnswer (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis
 /-- The current mode and durable request authorize the actual stop commit.
 The request does not fabricate the subsequent daemon stop-feed input. -/
 theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
-    (ready : CanAnswer s basis) :
+    {limits : NativeTiming.Limits} (ready : CanAnswer s basis limits) :
     RuleRunner.Step { fleet := profile } s .dispatch (.fleet answer) (stopped s basis) := by
   let t := (stopped s basis).fleet
   let x := rowWithBasis basis
@@ -187,8 +189,8 @@ private theorem ordinaryInWorkPrefix (profile : Audit.Variant) (s : RuleRunner.S
 /-- Both arms can consume the same committed stop and retire the old attempts
 through the real feed event. Slots and transport receipts are not removed here. -/
 noncomputable def appendStop {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
-    {basis : CloseBasis} (submitReady : CanSubmit (p.state cut) basis)
-    (answerReady : CanAnswer (submitted (p.state cut)) basis) :
+    {basis : CloseBasis} {limits : NativeTiming.Limits} (submitReady : CanSubmit (p.state cut) basis limits)
+    (answerReady : CanAnswer (submitted (p.state cut)) basis limits) :
     Prefix { fleet := profile } (cut + 4) :=
   let s := p.state cut
   let submitCut := appendNative p .agent (.fleet submit) (submitted s) (submitStop profile s submitReady)
@@ -229,15 +231,16 @@ def freed (s : RuleRunner.State) : RuleRunner.State :=
   let f := s.fleet.afterBase (.admission (.release 3)) (s.fleet.fleet.applyAdmission next)
   { s with fleet := f, native := s.native.captureFleet s.fleet release f }
 
-structure CanFree (s : RuleRunner.State) : Prop where
-  configured : s.native.limits = some {}
+structure CanFree (s : RuleRunner.State) (limits : NativeTiming.Limits := {}) : Prop where
+  configured : s.native.limits = some limits
   untracked : s.gap = none
   unattached : s.modeIssue = none
   unbuffered : s.native.pendingInput = none
   held : slot ∈ (fleet s).occupied
   stopped : ∃ x, (world s).dispatch.issues 0 = some x ∧ x.row.status = .backlog
 
-theorem releaseStoppedSlot (profile : Audit.Variant) (s : RuleRunner.State) (ready : CanFree s) :
+theorem releaseStoppedSlot (profile : Audit.Variant) (s : RuleRunner.State) {limits : NativeTiming.Limits}
+    (ready : CanFree s limits) :
     RuleRunner.Step { fleet := profile } s .daemon (.fleet release) (freed s) := by
   let t := (freed s).fleet
   obtain ⟨x, found, backlog⟩ := ready.stopped
@@ -264,7 +267,7 @@ theorem releaseStoppedSlot (profile : Audit.Variant) (s : RuleRunner.State) (rea
     trivial (Or.inl rfl) native drain
 
 def appendSlotRelease {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
-    (ready : CanFree (p.state cut)) : Prefix { fleet := profile } (cut + 1) :=
+    {limits : NativeTiming.Limits} (ready : CanFree (p.state cut) limits) : Prefix { fleet := profile } (cut + 1) :=
   appendNative p .daemon (.fleet release) (freed (p.state cut))
     (releaseStoppedSlot profile (p.state cut) ready)
     (ordinaryInWorkPrefix profile (p.state cut) ready.unbuffered _ (by intro id h; cases h))
@@ -330,7 +333,8 @@ private def collected (req : RuleRunner.RequestRef) (reply : RuleRunner.ReplyPay
     RuleRunner.SenderState := receiveReply (arriveReply (offerReply before req) req) req reply
 
 def appendExit {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut) (terminalId : Nat)
-    (ready : CanFree (p.state cut)) (transport : StoppedTransport terminalId (freed (p.state cut)))
+    {limits : NativeTiming.Limits} (ready : CanFree (p.state cut) limits)
+    (transport : StoppedTransport terminalId (freed (p.state cut)))
     (initialSender : p.sender cut = {}) : Prefix { fleet := profile } (cut + 7) := by
   let freeCut := appendSlotRelease profile p ready
   let s := freed (p.state cut)
@@ -379,7 +383,7 @@ theorem appendReceiptFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { f
 
 /-- Settlement appends actual edges and leaves every earlier cut intact. -/
 theorem appendExitFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
-    (terminalId : Nat) (ready : CanFree (p.state cut))
+    (terminalId : Nat) {limits : NativeTiming.Limits} (ready : CanFree (p.state cut) limits)
     (transport : StoppedTransport terminalId (freed (p.state cut))) (initialSender : p.sender cut = {})
     {n : Nat} (early : n ≤ cut) :
     let q := appendExit profile p terminalId ready transport initialSender
@@ -394,8 +398,8 @@ theorem appendExitFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { flee
     exact Contracts.Proofs.R12b2.appendNativeSender p _ _ early
 
 theorem appendStopFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
-    {basis : CloseBasis} (submitReady : CanSubmit (p.state cut) basis)
-    (answerReady : CanAnswer (submitted (p.state cut)) basis) {n : Nat} (early : n ≤ cut) :
+    {basis : CloseBasis} {limits : NativeTiming.Limits} (submitReady : CanSubmit (p.state cut) basis limits)
+    (answerReady : CanAnswer (submitted (p.state cut)) basis limits) {n : Nat} (early : n ≤ cut) :
     let q := appendStop profile p submitReady answerReady
     q.state n = p.state n ∧ q.sender n = p.sender n := by
   dsimp only [appendStop]
