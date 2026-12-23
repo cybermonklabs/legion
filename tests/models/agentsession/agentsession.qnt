@@ -1048,7 +1048,24 @@ module agentsessionInd {
   // their union is exactly stepOnce; the unsplit proof and TLC still take step.
   action proofAssume = IndInv
   action proofGateway = any { P::gatewayStep, P::expireOrphan }
-  action proofDriver = any { P::driverStep }
+  action proofDriverLog =
+    nondet d = DRIVERS.oneOf()
+    any {
+      P::markMayHaveRun(d),
+      P::startTurn(d),
+      P::reply(d),
+      P::applyCancel(d),
+      P::compact(d),
+    }
+  action proofDriverLease =
+    nondet d = DRIVERS.oneOf()
+    any {
+      P::acquire(d),
+      nondet c = CALLS.oneOf()
+      any { P::sendRun(d, c), P::sendKill(d, c) },
+      P::resendReconcile(d),
+      P::driverFenced(d),
+    }
   action proofExecutor = any { P::executorStep }
   action proofFaults = any { P::gwCrash, P::driverFault, P::machineLost, P::toolwrapFault }
   action proofCrash = any { P::exCrash, P::runCrash }

@@ -64,6 +64,7 @@ _AGENTSESSION_PARTS = {
     "inductive-false-init": ["cpu:2"],
     "inductive-gateway": ["cpu:2"],
     "inductive-driver": ["cpu:2"],
+    "inductive-driver-lease": ["cpu:2"],
     "inductive-executor": ["cpu:2"],
     "inductive-faults": ["cpu:2"],
     "inductive-crash": ["cpu:2"],
