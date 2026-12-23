@@ -3845,12 +3845,6 @@ export function legionReviewBodyMissing(event: string, body: string | undefined)
  * written in lower case; `body` is the review's text, which only an approval may leave blank
  * (`REVIEW_BODY_REQUIRED`); `comments` are its inline findings, each on `line` of the file at
  * `path`, on `side` (`RIGHT`, the head, where none is named; `LEFT`, the base); and `pullRequest`
- * names a target explicitly. With no target, the daemon uses the task's own pull request. An
- * explicit target can be the task's own pull request, an open one linked to the task, or the
- * assigned pull request (`REVIEW_PULL_REQUEST_NOT_ASSIGNED` otherwise). A matching active
- * assignment supplies the built-in reviewer's head for a named target. The daemon clears the
- * exact matching assignment in the transaction that records the confirmed review or returns
- * the review already recorded for the identical request. The daemon also refuses a role that submits
  * no review this way (`REVIEW_ROLE_FORBIDDEN`), an event that is none of the three
  * (`REVIEW_EVENT_INVALID`), a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
  * (`REVIEW_HEAD_MOVED`), ambiguous recovery of a lost create (`REVIEW_SUBMISSION_AMBIGUOUS`) and
@@ -4222,20 +4216,9 @@ export const LegionChildRequest = z.strictObject({
  * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
  * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
  * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
- * the issue's last one, at the issue's generation and its tree's run. The built-in reviewer
- * launches at the assigned head even when the issue's own pull request is open. Recording or
- * linking the target does not change the assignment. Submitting the assigned review clears it.
- * To replace an unfinished side review, assign the reviewer's task pull request at its current head.
- * If the head changes before the reviewer submits, assign the new head. This also retries a
- * reviewer that failed on the moved head (`assigned_head_moved`). A stopping daemon records the
- * assignment but refuses that retry with 503 `DAEMON_STOPPING`. The issue's tree architect alone can assign it
  * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
  * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
- * (`REVIEW_REPOSITORY_MISMATCH`), a pull request GitHub does not know
- * (`PULL_REQUEST_NOT_FOUND`), one from a fork
- * (`PULL_REQUEST_FROM_FORK`) or that GitHub answers at another head (`HEAD_NOT_CURRENT`), a failed
- * GitHub read (`GITHUB_UNREAD`), and an issue that left its generation or whose tree left its run
- * during that read (`REVIEW_ASSIGNMENT_STALE`). It answers the empty object. */
+ */
 export const LegionReviewAssignRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

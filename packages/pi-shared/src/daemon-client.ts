@@ -455,7 +455,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
    * review-assignment): the reviewer of an issue of its tree reviews one pull request of the
-   * issue's repository at one head, even when the issue's own pull request is open. The daemon
    * records it in place of the issue's last assignment and retries the issue's reviewer where its
    * claim failed under cause `assigned_head_moved`, a moved head of an earlier assignment, answering
    * 503 `DAEMON_STOPPING` with the assignment recorded where the daemon's stop refused that retry;

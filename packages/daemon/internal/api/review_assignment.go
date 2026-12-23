@@ -37,12 +37,6 @@ type ReviewAssignRequest struct {
 const reviewAssignCaller = "review_assign"
 
 // reviewAssign records the pull request and head an architect assigns the reviewer of an issue of
-// its tree (record.ReviewAssignment), which takes precedence at that reviewer's launch
-// (the daemon's recordedReviewPR). A link or record of the target does not change the
-// assignment. The route replaces the issue's last assignment and answers the empty object.
-// A push does not update the assignment. A launch at a head GitHub no longer answers waits
-// for the architect's next assignment up to the first message's keep bound, then fails with
-// supervise.CauseAssignedHeadMoved (the daemon's readReviewBase). Once it records the assignment
 // it retries a reviewer of the issue that failed under that cause, and no other failed reviewer
 // (retryFailedReviewer), so the assignment the failure names is the whole fix; it answers once that
 // retry's launch is written, not once its start has ended, and answers 503 DAEMON_STOPPING, the
@@ -104,8 +98,6 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
 		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
-	// Bind the assignment to the issue's own pull request in the write snapshot, even if it
-	// opened while the route read GitHub.
 	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		own, err := s.records.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {

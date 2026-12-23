@@ -523,8 +523,6 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 // no head at its own step before its task's implementer step, where its claim runs no run, and for
 // an issue with no record. Its own step after that implementer step reviews the pull request that
 // the implementer opened (followsItsImplementer), so it is refused a launch with none, as the
-// built-in reviewer without an assignment. A current assignment takes precedence for the
-// built-in reviewer (assignedReviewPR). Its reads are of one snapshot, at repeatable read. Both
 // reviewHead and reviewCommits read it, so the head that fences delivery is the head the launch
 // reviews.
 func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, role claim.Role, token claim.Token) (pr *record.PullRequest, reviews, assigned bool, err error) {
@@ -591,7 +589,6 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 	return pr, reviews, err
 }
 
-// assignedReviewPR keeps the selected pull request unless the architect has an active assignment.
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
 	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
 	if err != nil || assignment == nil {

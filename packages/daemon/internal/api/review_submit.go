@@ -108,12 +108,6 @@ type githubReviewCreate struct {
 // The submission and the IDs listed before its first create are recorded before GitHub is asked
 // to create it, under a key the same request makes again (reviewRequestKey). A retry excludes
 // those earlier reviews and recovers only one exact, unowned review by the review App; ambiguous
-// recovery is refused. The transaction that applies the review to the workflow records its
-// GitHub ID and completes its matching assignment (submissionRecorder). Returning a confirmed
-// review for the same request also completes its matching assignment. A lock on each pull
-// request prevents a submission from mistaking another request's in-flight create for its own.
-// A supplied head must match the selected head. When the reviewer names a pull request, a
-// matching active assignment supplies that head instead of the current own or linked head.
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
@@ -197,8 +191,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
 			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
 			strings.EqualFold(submitted.Repo, assigned.Repo) {
-			// An identical confirmed review fulfills this assignment, even if the architect
-			// recorded it after the review. Delete only the assignment selected by this request.
 			return s.records.CompleteReviewAssignment(ctx, tx, *assigned)
 		}
 		return err
@@ -251,8 +243,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
 }
 
-// completedNamedReview recovers a confirmed submission after the assignment that selected its
-// head is gone. When the request omits head, use the head of the caller's current launch.
 func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
 	head := req.Head
 	if head == "" && c.ReviewLaunchGeneration == c.Generation {
@@ -320,10 +310,6 @@ type reviewSubmissionTarget struct {
 	assignment *record.ReviewAssignment
 }
 
-// reviewTarget selects the task's own pull request when none is named. For a named pull request,
-// the built-in reviewer's active assignment supplies the head in place of the own or linked
-// record's head if both name that pull request. The own record must still permit a review.
-// The target carries the matching assignment, if any, to complete with the confirmed review.
 func (s *server) reviewTarget(ctx context.Context, position completionPosition, role claim.Role, named *ReviewPullRequest) (reviewSubmissionTarget, *intake.Refusal, error) {
 	issue := position.issue
 	own := position.pullRequest
@@ -546,8 +532,6 @@ func sameReviewComments(got, want []ReviewComment) bool {
 	return true
 }
 
-// submissionRecorder records GitHub's confirmed review and completes its matching assignment
-// in the transaction that applies the review, ahead of the workflow.
 type submissionRecorder struct {
 	records    record.Store
 	submitted  record.SubmittedReview
