@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_create_test.go
-//
-// secret create on GCP, against the fake Secret Manager of secret_gcp_test.go: the secret is made,
-// empty and with its tags, before the value is read, so the store's refusal of the create asks for
-// no value; a create that then stores no value deletes the secret it made, and names that secret
-// and the command that clears it when the store refuses the delete too.
 package main
 
 import (

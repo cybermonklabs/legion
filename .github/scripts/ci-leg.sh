@@ -627,7 +627,7 @@ inheritors() {
 # and their direct Go inputs; a failed query fails the leg.
 go_tests() {
   local file="$RUNNER_TEMP/ci-leg-part.query" rules
-  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
+  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test(_binary)? rule\$\", labels(data, \$p)))" > "$file"
   rules=$(bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
     --noproto:locations --proto:output_rule_attrs=data,tags,args) || fail "the query of the part's Go tests failed"
   jq -rn '
@@ -635,7 +635,7 @@ go_tests() {
     def inner: listed("tags") | any(.[]; . == "ci-inner");
     def models_leg: listed("args") | any(.[]; ltrimstr("\u0027") | rtrimstr("\u0027") == "tests/models/matrix-leg.sh");
     [inputs | select(.type == "RULE") | .rule] as $rules
-    | [$rules[] | select(.ruleClass == "go_test" and inner) | .name] as $inners
+  | [$rules[] | select((.ruleClass == "go_test" or .ruleClass == "go_test_binary") and inner) | .name] as $inners
     | $rules[] | select((inner | not) and (models_leg | not))
     | select(.ruleClass == "go_test" or any(listed("data")[]; . as $item | any($inners[]; . == $item)))
     | .name' <<<"$rules"
@@ -1403,12 +1403,9 @@ cmd_restores() {
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
   # A leg that runs its fast tests alone (fast_only) restores no host Go cache and starts no buildx
   # builder. Every test that runs the job's host go over its module cache is external: it runs in
-  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
-  # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
-  # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
-  # each entry by its inputs, and no test key holds the cache's content. Every image the builder
-  # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
-  # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
+  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network).
+  # Every image the builder builds is a long or eternal test (worker_image, smoke_image,
+  # heldport_image, merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
   # listener image, which targets.py leaves out of a pull request.
   # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
   if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then

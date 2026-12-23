@@ -1,14 +1,3 @@
-// packages/envoy/cmd/cipher/secret.go
-//
-// The secret forms: a person or an agent reads and writes agent secrets in the store the broker's
-// `store` setting names, opened from the store registry (AWS Secrets Manager, GCP Secret Manager or
-// a local stack's memory store), under the credential its environment gives it, whatever kind of
-// identity that is, then asks the broker to reread each one written, so the change is served at
-// once. The broker is asked only for its settings (GET /v1/settings: the namespace, key and which
-// store it uses) and for the reread; every read and write is the caller's own call to the store,
-// which the store's own IAM decides. The reread is signed with a broker identity this process
-// already holds (heldSigner), since the broker says what it now serves only to a session; with
-// none, or where that proof fails, it goes unsigned, and the broker takes it all the same.
 package main
 
 import (

@@ -2310,7 +2310,7 @@ query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags,args
-query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
+query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test(_binary)? rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "builds no test2json, and records none" \
   "$(is "$(count "$calls" //bazel/go:test2json) $(test -e "$temp/leg/test2json" && echo record)" "0 ")"
@@ -2354,11 +2354,11 @@ rule() {
   rule //pkg:harness_test sh_test '[]' '["//pkg:harness.test.sh", "//bazel/sh:harness.sh"]'
   rule //pkg:plain_test go_test '[]' '["//pkg:all_files", "//:bazel_pins"]'
   rule //pkg:wrapped_test sh_test '["deadline:900"]' '["//pkg:wrapped_test_inner", "//pkg:all_files", "//:bazel_pins"]'
-  rule //pkg:wrapped_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files", "//:bazel_pins"]'
+  rule //pkg:wrapped_test_inner go_test_binary '["ci-inner"]' '["//pkg:all_files", "//:bazel_pins"]'
   rule //pkg:service_test service_test '[]' '["//pkg:service_test_inner"]'
   rule //pkg:service_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
   rule //pkg:timed_test timed_service_test '["deadline:900"]' '["//pkg:timed_test_inner", "//pkg:timed_test_service"]'
-  rule //pkg:timed_test_inner go_test '["ci-inner", "manual"]' '["//pkg:all_files"]'
+  rule //pkg:timed_test_inner go_test_binary '["ci-inner"]' '["//pkg:all_files"]'
   rule //pkg:model_leg_test sh_test '["deadline:900"]' '["//pkg:model_leg_inner", "//bazel/sh:checkout.sh"]' \
     '["900", "$(rootpath //bazel/sh:checkout.sh)", "--in", ".", "--", "'"'bash'"'", "'"'tests/models/matrix-leg.sh'"'", "'"'run'"'", "'"'model'"'"]'
   rule //pkg:model_leg_inner go_test '["ci-inner", "manual"]' '["//:bazel_pins"]'

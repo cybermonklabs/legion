@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/files.go
 package main
 
 import (

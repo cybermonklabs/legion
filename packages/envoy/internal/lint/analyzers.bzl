@@ -17,6 +17,7 @@ CODE_RULES = [
     "decisionblock",
     "decisionsdoc",
     "deletedwriters",
+    "dispatchboundary",
     "errorbody",
     "eventinsert",
     "eventtypes",
@@ -34,7 +35,6 @@ CODE_RULES = [
     "itemwriters",
     "keyedwrite",
     "livecommits",
-    "newestreview",
     "ownerlocks",
     "projectionwrites",
     "querykeys",
@@ -49,7 +49,6 @@ CODE_RULES = [
     "specgraphimports",
     "storereads",
     "storewriters",
-    "testsleep",
     "threadwrites",
     "v2rawquery",
 ]

@@ -33,12 +33,6 @@ func splitShow(r *gitx.Repo, rev, path string) (string, bool) {
 	return string(out), err == nil
 }
 
-// Each settle rule the map declares settles the one overlap it names on a per-entry file, which
-// git's merge leaves in conflict, and the carry merges clean: removed (one side removed an entry
-// and the other changed only its comment lines), reason (both added one entry and only one wrote
-// comment lines) and appended (one side only added comment lines above the entry's unchanged
-// body). A conflict no rule covers, or one only an undeclared rule covers, stays: exit 2. Under
-// jj, a settled entry is written and the conflict left beside it is jj's own.
 func TestTransformedBaseCarrySettleRules(t *testing.T) {
 	testrepo.Isolate(t)
 	all := []string{"removed", "reason", "appended"}
