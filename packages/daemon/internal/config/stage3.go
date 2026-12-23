@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net/url"
 	"os"
 	"os/exec"
@@ -103,6 +104,7 @@ type Project struct {
 	// each name's shape and refuses two names of one repository; nothing compares them with
 	// anything at boot, since a project works in each repository both role Apps reach.
 	CommitIssueTrailerRepos []ghrepo.Repository
+	FlowTargetHours         map[string]*big.Rat
 	// WatchedWorkflows are `watched_workflows`, the workflows whose completed runs on their
 	// repository's default branch reach the project's controller, each with the trigger events
 	// whose runs count, entries and events in the file's order; nil when the file names none. The
@@ -347,6 +349,11 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	}
 	if repos := fields["commit_issue_trailer_repos"]; repos != nil {
 		if project.CommitIssueTrailerRepos, err = readCommitIssueTrailerRepos(repos, key+".commit_issue_trailer_repos"); err != nil {
+			return Project{}, nil, err
+		}
+	}
+	if targets := fields["flow_target_hours"]; targets != nil {
+		if project.FlowTargetHours, err = readFlowTargetHours(targets, key+".flow_target_hours"); err != nil {
 			return Project{}, nil, err
 		}
 	}

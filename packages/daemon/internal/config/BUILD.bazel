@@ -12,6 +12,7 @@ go_library(
         "daemonkeys.go",
         "experiments.go",
         "files.go",
+        "flow_target.go",
         "git_origin.go",
         "hooks.go",
         "keytable.go",

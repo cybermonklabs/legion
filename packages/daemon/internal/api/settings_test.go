@@ -257,6 +257,7 @@ var settingsExcluded = map[string]string{
 	"Config.ConfigFile":                  "derived: the absolute path of the operator's own legion.yaml on the daemon's host, recorded by the loader only where the file holds a key the daemon must later ask about by path (postgres_dsn or an inline private_key, which the pane user's boot probe reads for), and no legion.yaml key names it",
 	"Config.Warnings":                    "not a setting: the loader's own lines for the operator about a key the file still sets and this daemon no longer reads, the warned keys among them (config.warnedKeys), which `legion start` logs and `legion config check` prints",
 	"Project.CommitIssueTrailerRepos":    "a deployment's own repositories, named by a route every registered session reads (GET /legion/v1/state)",
+	"Project.FlowTargetHours":            "read per repository under admission.flow, not in the deployment settings",
 	"Project.WatchedWorkflows":           "a deployment's own repositories and their workflows, named by a route every registered session reads (GET /legion/v1/state)",
 	"WatchedWorkflow.Repository":         "an entry of projects.<KEY>.watched_workflows, which the settings leave out whole (Project.WatchedWorkflows)",
 	"WatchedWorkflow.File":               "an entry of projects.<KEY>.watched_workflows, which the settings leave out whole (Project.WatchedWorkflows)",

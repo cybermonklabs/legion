@@ -1,7 +1,6 @@
 package config
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -23,14 +22,10 @@ func TestFlowTargetPerRepository(t *testing.T) {
 			{"DEMO", "acme/absent", "unset"},
 			{"OTHER", "acme/widgets", "unset"},
 		} {
-			// Resolve the setting by name so the test runs against a daemon without the field.
-			field := reflect.ValueOf(cfg.Projects[row.project]).FieldByName("FlowTargetHours")
-			if !field.IsValid() {
-				t.Fatalf("%s flow_target_hours: got no setting, want a repository map", row.project)
-			}
+			target := cfg.Projects[row.project].FlowTargetHours[row.repo]
 			got := "unset"
-			if value := field.MapIndex(reflect.ValueOf(row.repo)); value.IsValid() {
-				got = value.Interface().(interface{ RatString() string }).RatString()
+			if target != nil {
+				got = target.RatString()
 			}
 			if got != row.want {
 				t.Errorf("%s/%s flow target: got %s, want %s", row.project, row.repo, got, row.want)

@@ -1861,6 +1861,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
 	}
+	if err := checkFlowTargetRenames(&cfg); err != nil {
+		return Config{}, err
+	}
 	if err := resolveAnswers(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}

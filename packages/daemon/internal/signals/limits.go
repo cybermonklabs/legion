@@ -3,6 +3,7 @@ package signals
 import (
 	"fmt"
 	"math"
+	"math/big"
 )
 
 // limitRange is the legal limits of one signal: a number above 0 and at most max, or, for a signal
@@ -43,4 +44,20 @@ func CheckLimit(name string, limit float64) error {
 		return fmt.Errorf("signals: the limit of %s is %v, which is not above 0 and at most %.0f", name, limit, r.max)
 	}
 	return nil
+}
+
+// FlowLimit is the floor of delivered times a configured positive target in hours divided by 24.
+// Zero deliveries permit one run. A limit beyond the representable count cannot bind.
+func FlowLimit(delivered int, target *big.Rat) int {
+	if delivered == 0 {
+		return 1
+	}
+	var numerator, denominator big.Int
+	numerator.Mul(target.Num(), numerator.SetInt64(int64(delivered)))
+	denominator.Mul(target.Denom(), denominator.SetInt64(24))
+	numerator.Quo(&numerator, &denominator)
+	if !numerator.IsInt64() || numerator.Int64() > math.MaxInt {
+		return math.MaxInt
+	}
+	return max(1, int(numerator.Int64()))
 }

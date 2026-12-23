@@ -660,6 +660,8 @@ var nestedKeys = []memberGroup{
 			Description: "Removed: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; a project that still sets it is warned about once at boot and the key is read for nothing."},
 		{Name: "experiments", Default: "every tree and issue of the project runs on the deployment's own settings", RequiredBy: "no",
 			Description: "The experiments this project draws its trees and issues into, by name, each naming the arms it compares and what an arm gives the units drawn into it."},
+		{Name: "flow_target_hours", Default: "no repository has a flow limit", RequiredBy: "no",
+			Description: "Target run time in hours, by repository (`owner/name`). Each value is a positive decimal. The daemon reads it at boot and uses it to calculate how many runs can be in flight from deliveries in the last 24 hours. A repository named here has no flow limit while its reading is unknown or the project's flow holds are off."},
 		{Name: "memory", Default: "no tree of the project is drawn into a memory group", RequiredBy: "no",
 			Description: "What each tree this project opens runs with: which new trees are drawn into the memory group, and the overlays and instructions a drawn tree's roles then carry."},
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
