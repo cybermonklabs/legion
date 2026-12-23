@@ -13,19 +13,24 @@ private def wakeFleet (s : RuleRunner.State) (i : IssueId) : TimedFleet.State :=
 private def captured (s : RuleRunner.State) (i : IssueId) (t : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := t, native := s.native.captureFleet s.fleet (wake i) t }
 
+/-- Concrete wake end state, including the native capture in each arm. -/
+def wakeResult (s : RuleRunner.State) (i : IssueId) (drops : Bool) : RuleRunner.State :=
+  captured s i (if drops then s.fleet else wakeFleet s i)
+
 /-- The registered wait has a real answer, so the original wake clears it
 and keeps the admitted slot. The selected fault takes the exact same label
 and leaves the wait present; servicing a label alone cannot certify a wake. -/
-theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
+theorem answeredWaitWakeResults (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
     (registered : CurrentWait s key id) (answered : (world s).dispatch.personAnswers id = some ())
     (held : (fleet s).hasAdmittedSlot key) (unattached : s.modeIssue = none)
     (unguarded : s.gap = none) (unbuffered : s.native.pendingInput = none)
     (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key) :
-    ∃ good bad,
-      RuleRunner.Step Original s .daemon (.fleet (wake key.issue)) good ∧
-      RuleRunner.Step dropsWakeRules s .daemon (.fleet (wake key.issue)) bad ∧
-      (world good).daemon.personWaits key.issue = none ∧ (fleet good).hasAdmittedSlot key ∧
-      (world bad).daemon.personWaits key.issue = some id ∧ (fleet bad).hasAdmittedSlot key := by
+    RuleRunner.Step Original s .daemon (.fleet (wake key.issue)) (wakeResult s key.issue false) ∧
+    RuleRunner.Step dropsWakeRules s .daemon (.fleet (wake key.issue)) (wakeResult s key.issue true) ∧
+    (world (wakeResult s key.issue false)).daemon.personWaits key.issue = none ∧
+    (fleet (wakeResult s key.issue false)).hasAdmittedSlot key ∧
+    (world (wakeResult s key.issue true)).daemon.personWaits key.issue = some id ∧
+    (fleet (wakeResult s key.issue true)).hasAdmittedSlot key := by
   obtain ⟨ask, asked, askKey, _, waitAt, _, row, found, current, active⟩ := registered
   have actual : TimedFleet.Step s.fleet .daemon (wake key.issue) (wakeFleet s key.issue) :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.wakePersonWait _ key.issue id waitAt answered) rfl)
@@ -54,13 +59,25 @@ theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : 
         cases kind <;> cases captured
       · rintro i ⟨kind, index⟩ committed
         cases kind <;> cases committed
-  refine ⟨captured s key.issue (wakeFleet s key.issue), captured s key.issue s.fleet, ?_, ?_, ?_, held, waitAt, held⟩
+  refine ⟨?_, ?_, ?_, held, waitAt, held⟩
   · exact .fleet s (.native actual) (RuleRunner.State.keepsModeAtOfKeepsMode (mode _))
       unguarded trivial (Or.inl rfl) (native _ _) (permit _ _ rfl)
   · exact .fleet s (.dropsWake _ _ _ rfl actual) (RuleRunner.State.keepsModeAtOfKeepsMode (mode _))
       unguarded trivial (Or.inl rfl) (native _ _) (permit _ _ rfl)
   · change put (world s).daemon.personWaits key.issue none key.issue = none
     simp [put]
+
+theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
+    (registered : CurrentWait s key id) (answered : (world s).dispatch.personAnswers id = some ())
+    (held : (fleet s).hasAdmittedSlot key) (unattached : s.modeIssue = none)
+    (unguarded : s.gap = none) (unbuffered : s.native.pendingInput = none)
+    (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key) :
+    ∃ good bad,
+      RuleRunner.Step Original s .daemon (.fleet (wake key.issue)) good ∧
+      RuleRunner.Step dropsWakeRules s .daemon (.fleet (wake key.issue)) bad ∧
+      (world good).daemon.personWaits key.issue = none ∧ (fleet good).hasAdmittedSlot key ∧
+      (world bad).daemon.personWaits key.issue = some id ∧ (fleet bad).hasAdmittedSlot key :=
+  ⟨_, _, answeredWaitWakeResults s key id registered answered held unattached unguarded unbuffered owns⟩
 
 /-- Leaving an actual answered wait unwoken refutes the row's wake-progress
 claim, even if the mutant takes the wake label indefinitely. -/
@@ -81,6 +98,8 @@ theorem earlyAnswerWithoutWakeRefutesReplay {rules : Rules} {r : Runner rules} {
     obtain ⟨_, _, _, _, pending, _⟩ := wait
     exact (stuck m later).2 ⟨pending, seen, removed, held⟩
 
+#print axioms wakeResult
+#print axioms answeredWaitWakeResults
 #print axioms answeredWaitWakeFork
 #print axioms earlyAnswerWithoutWakeRefutesReplay
 
