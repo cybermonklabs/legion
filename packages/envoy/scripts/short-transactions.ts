@@ -4826,6 +4826,10 @@ async function runAwaitRead(flags: Flags): Promise<number> {
  *   lock, `for update`, or its uncommitted insert of the row where the list had none (Site.rowMade):
  *   the base's writer waits for it at its commit, the head's outside its transaction
  *   (commentWatermarkWait, commentWatermarkMade);
+ * - message-attempt-row: a message's delivery attempt row (message_deliveries), held `for no key
+ *   update` as a message sender of the release before holds it from its update to its commit: the
+ *   head's relay waits for it outside its transaction (messageAttemptWait), whatever owner it
+ *   holds;
  * - publisher-hold-row: the outbox's publisher hold's row (duty_holds, `dispatch-outbox`), held
  *   `for no key update` as a renewal of duty's holds it: the base's holder transaction waits for it
  *   in its last statement, `for share` (lockPublisherHold), the head's outside its transaction
@@ -4880,6 +4884,7 @@ type LockKind =
   | "watermark-row"
   | "comment-attempt-row"
   | "comment-watermark-unowned"
+  | "message-attempt-row"
   | "publisher-hold-row"
   | "merge-bot-outcome-claim"
   | "meaning-owner"
@@ -5495,11 +5500,11 @@ export function logRefusals(dir: string): () => TryRefusal[] {
  * (legion_settings), each keyed by the project; an issue's row; a merge window pull request's
  * facts and checks rows and a merge group's row; a repository's merge bot judgement marker; an
  * issue's comment-list watermark, keyed by the issue; a comment's delivery attempt, keyed by its
- * comment, target and attempt; and the outbox's publisher hold, keyed by its name. The head's
- * writers take them without waiting and wait for them outside their transaction (legion's
- * lockPosition, writeSetting, awaitPosition; store.HoldStep.AwaitingRows and AwaitingEachRow,
- * outbox.waitForPublisherHoldRow, or a rollback-only probe of a busy insert); the base's wait for
- * them inside it.
+ * comment, target and attempt; a message's delivery attempt, keyed by its message and attempt;
+ * and the outbox's publisher hold, keyed by its name. The head's writers take them without
+ * waiting and wait for them outside their transaction (legion's lockPosition, writeSetting,
+ * awaitPosition; store.HoldStep.AwaitingRows and AwaitingEachRow, outbox.waitForPublisherHoldRow,
+ * or a rollback-only probe of a busy insert); the base's wait for them inside it.
  */
 type RowLockKind =
   | "legion-position"
@@ -5512,6 +5517,7 @@ type RowLockKind =
   | "watermark-row"
   | "comment-attempt-row"
   | "comment-watermark-unowned"
+  | "message-attempt-row"
   | "publisher-hold-row"
   | "head-row"
   | "github-snippet-row"
@@ -5549,6 +5555,11 @@ const ROW_HOLDS: Record<RowLockKind, { table: string; columns: string[]; mode: s
     table: "comment_watermarks",
     columns: ["issue_key"],
     mode: "update",
+  },
+  "message-attempt-row": {
+    table: "message_deliveries",
+    columns: ["message_id", "attempt"],
+    mode: "no key update",
   },
   "publisher-hold-row": { table: "duty_holds", columns: ["name"], mode: "no key update" },
   // A pull request's head row, which the check-states settle's expiry, the CI reconcile's head
@@ -5627,61 +5638,51 @@ export const WATERMARK_MADE_HOLD =
   "insert into comment_watermarks (issue_key, seq) values ($1, 1) returning 1";
 
 /**
- * The copy rule's read of a comment's owner's earlier unpublished events (model.MentionCopyHolderSQL,
- * at the base and the head), as pg_stat_statements holds it, a PostgreSQL ARE (`\m` begins a word;
- * `\b` there is a backspace): each try of a mention's send reads it, a parked one's alone.
- */
-const COPY_RULE_STATEMENT = "\\mfrom\\s+events\\s+c\\s+cross\\s+join\\s+lateral\\s*\\(";
-
-/**
- * The claim lapse past an attempt's created_at after which the delivery sweep takes it, once no
- * claim holds it (model.DeliveryClaimLapse, OwedMentionAttemptSQL, at the base and the head), and
- * the setting that replaces it where a run sets it (model.DeliveryClaimLapseSetting).
+ * The claim lapse past which an attempt's sender no longer holds it (model.DeliveryClaimLapse, at
+ * the base and the head), and the setting that replaces it where a run sets it
+ * (model.DeliveryClaimLapseSetting): owed-old-attempt stages its claim to lapse by it.
  */
 const DELIVERY_CLAIM_LAPSE_S = 60;
 const DELIVERY_CLAIM_LAPSE_SETTING = "dispatch.delivery_claim_lapse";
 
 /**
- * How long before the sweep may take a competitor site's attempt its reach and its delivery's
- * writes must come (competitorProblems). The sweep compares created_at with its own statement's
- * now(), so no pass takes the attempt sooner, whatever its period; the margin is for times the
- * record holds only on the recipe's clock.
- */
-export const SWEEP_ELIGIBILITY_MARGIN_S = 5;
-
-/**
  * SERVER_WRITER_PREFIXES is every writer prefix the server under test names its transactions by
- * under its test hooks (DISPATCH_TEST_HOOKS=1), by its Go constant: the six writers of
- * api.writeHoldingCommentOwners (api/comment_delivery.go), the issue patch (api/issue_patch.go)
- * and the settlement (docs/testhooks.go). Each invocation shows `<prefix>:<boot>:<seq>`
- * (store.TestHookName, hookName); a build before it shows the prefix alone. Every name the recipe
- * reads a writer by is one of these, spelled as the server spells it (serverWriterPrefixProblems).
+ * under its test hooks (DISPATCH_TEST_HOOKS=1), by its Go constant: the delivery relay's writers
+ * of an attempt (api/comment_delivery.go: the claim, the prepare, the resolution, the undo and the
+ * settle), the outbox's claim renewal and adoption (outbox/intents_claims.go), the issue patch
+ * (api/issue_patch.go) and the settlement (docs/testhooks.go). Each invocation shows
+ * `<prefix>:<boot>:<seq>` (store.TestHookName, hookName); a build before it shows the prefix alone.
+ * Every name the recipe reads a writer by is one of these, spelled as the server spells it
+ * (serverWriterPrefixProblems).
  */
 export const SERVER_WRITER_PREFIXES = {
-  CommentResolutionApplicationName: "dispatch-comment-resolution",
-  CommentClaimHoldApplicationName: "dispatch-comment-claim-hold",
-  CommentRoleWaitApplicationName: "dispatch-comment-role-wait",
-  CommentClaimRefreshApplicationName: "dispatch-comment-refresh",
-  CommentClaimReleaseApplicationName: "dispatch-comment-release",
-  CommentClaimQueuedApplicationName: "dispatch-comment-claim-queued",
+  RelayClaimApplicationName: "dispatch-relay-claim",
+  RelayPrepareApplicationName: "dispatch-relay-prepare",
+  RelayResolutionApplicationName: "dispatch-relay-resolution",
+  RelayUndoApplicationName: "dispatch-relay-undo",
+  RelaySettleApplicationName: "dispatch-relay-settle",
+  RenewalApplicationName: "dispatch-relay-renewal",
+  AdoptionApplicationName: "dispatch-relay-adoption",
   IssuePatchApplicationName: "dispatch-issue-patch",
   SettlementApplicationName: "dispatch-settlement",
 } as const;
 
 /**
- * The names a head writer of a comment list's rows carries, one for each caller of
- * api.writeHoldingCommentOwners, as the `<name>` of its test-hook application name (hookName):
- * every wait of its hold shows that application name for as long as it waits
- * (store.WithHoldApplicationName: the owner's hold, the row waits and the insert that makes a
- * list's watermark row), and its transaction sets it as its first statement (`select
- * set_config('application_name', $1, true)`), as a settlement names itself. The base names none:
- * its writers are told by what they run (Site.writer, Site.writerCommits).
+ * The names a head writer of a delivery attempt carries, one for each of the relay's transactions
+ * over the attempt and for the outbox's claim renewal and adoption, as the `<name>` of its
+ * test-hook application name (hookName): every wait of its hold shows that application name for
+ * as long as it waits (store.WithHoldApplicationName: the owner's hold, the row waits and the
+ * insert that makes a list's watermark row), and its transaction sets it as its first statement
+ * (`select set_config('application_name', $1, true)`), as a settlement names itself. The base
+ * names none: its writers are told by what they run (Site.writer, Site.writerCommits).
  */
-export const RESOLUTION_WRITER = SERVER_WRITER_PREFIXES.CommentResolutionApplicationName;
-export const ROLE_WAIT_WRITER = SERVER_WRITER_PREFIXES.CommentRoleWaitApplicationName;
-export const CLAIM_REFRESH_WRITER = SERVER_WRITER_PREFIXES.CommentClaimRefreshApplicationName;
-export const CLAIM_RELEASE_WRITER = SERVER_WRITER_PREFIXES.CommentClaimReleaseApplicationName;
-export const CLAIM_QUEUED_WRITER = SERVER_WRITER_PREFIXES.CommentClaimQueuedApplicationName;
+export const CLAIM_WRITER = SERVER_WRITER_PREFIXES.RelayClaimApplicationName;
+export const PREPARE_WRITER = SERVER_WRITER_PREFIXES.RelayPrepareApplicationName;
+export const RESOLUTION_WRITER = SERVER_WRITER_PREFIXES.RelayResolutionApplicationName;
+export const UNDO_WRITER = SERVER_WRITER_PREFIXES.RelayUndoApplicationName;
+export const SETTLE_WRITER = SERVER_WRITER_PREFIXES.RelaySettleApplicationName;
+export const RENEWAL_WRITER = SERVER_WRITER_PREFIXES.RenewalApplicationName;
+export const ADOPTION_WRITER = SERVER_WRITER_PREFIXES.AdoptionApplicationName;
 
 /**
  * serverWriterPrefixProblems names each writer name the recipe reads (its writer constants and
@@ -5691,11 +5692,13 @@ export const CLAIM_QUEUED_WRITER = SERVER_WRITER_PREFIXES.CommentClaimQueuedAppl
 export function serverWriterPrefixProblems(goSources: string[]): string[] {
   const prefixes = new Set<string>(Object.values(SERVER_WRITER_PREFIXES));
   const read = [
+    CLAIM_WRITER,
+    PREPARE_WRITER,
     RESOLUTION_WRITER,
-    ROLE_WAIT_WRITER,
-    CLAIM_REFRESH_WRITER,
-    CLAIM_RELEASE_WRITER,
-    CLAIM_QUEUED_WRITER,
+    UNDO_WRITER,
+    SETTLE_WRITER,
+    RENEWAL_WRITER,
+    ADOPTION_WRITER,
     SETTLEMENT_APPLICATION,
     ...SITES.flatMap((site) => site.writerName ?? []),
   ];
@@ -5906,6 +5909,10 @@ type SetupName =
   | "premortem-document"
   | "listener-session"
   | "mention"
+  | "second-mention"
+  | "backed-off-retry"
+  | "stopped-lane"
+  | "owed-old-attempt"
   | "block-ask"
   | "deferred-blocks"
   | "backfill-document"
@@ -6008,8 +6015,6 @@ type SetupName =
   | "window-queued-row"
   | "merge-bot-judgement-row"
   | "merge-bot-outcome-claim"
-  | "parked-mention"
-  | "owed-keyed-mention"
   | "owed-expiry"
   | "unmarked-list"
   | "embedded-issue"
@@ -6078,7 +6083,11 @@ interface Site {
   eventual?: boolean;
   /** Read a transient write's proof before the enclosing HTTP operation finishes. */
   proofBeforeAnswer?: boolean;
-  /** A state the holder waits for before it takes the lock, for work whose wait follows a pass. */
+  /**
+   * A state the holder waits for before it takes the lock, for work whose wait follows a pass, or,
+   * on a gated site, for work beside the gated call that must be past its own writes before the
+   * holder takes its lock.
+   */
   holdWhen?: (c: SiteContext) => SiteProof;
   /**
    * The arm of a wait that follows its pass too soon for a hold taken ahead of the pass: the holder
@@ -6142,7 +6151,7 @@ interface Site {
   writer?: string[];
   /**
    * The application name the head's writer carries under its server's test hooks (the
-   * dispatch-comment-* names): at the head only a backend carrying it is the site's writer, its
+   * dispatch-relay-* names): at the head only a backend carrying it is the site's writer, its
    * reach, its waits and its protected write in a transaction carrying the same name (writerReach,
    * watermarkVerdict), and any other waiter on the same hold is the census's.
    */
@@ -6159,15 +6168,6 @@ interface Site {
    * wait pairs only with a write of it (contentionVerdict).
    */
   delivery?: (c: SiteContext) => { comment_id: string; target: string };
-  /**
-   * The delivery sweep can write the site's delivery too, once its attempt is past the claim lapse
-   * and unclaimed: caller names it. The drive records when that attempt was created and the lapse
-   * (WaitRecord.owed_attempt), and the waiting call is told from the sweep only where its intended
-   * writer reached the site while its request was in flight, and that reach and every write of the
-   * delivery came before the sweep could take the attempt; otherwise the drive has no verdict
-   * (watermarkVerdict, competitorProblems).
-   */
-  competitor?: { caller: string };
   /**
    * The outbox_role_copy_expiries row the site's writer settles (event and role): the drive
    * records it and the claim its waiting record held, and its contention drive pairs only with the
@@ -6274,6 +6274,13 @@ type SiteGate =
       path: (c: SiteContext) => string;
       /** What the gate answers the held call in place of the listener (ListenerAnswer). */
       answer?: ListenerAnswer;
+      /**
+       * The call is the delivery relay's, which the outbox makes after the request committed its
+       * intent, at the head while that request answers once the relay's outcome comes or its
+       * one-second wait ends (awaitRelayOutcome): so the call may come after the answer, as a
+       * model call does after a Rewrite's 202, or with no request at all, a pass's.
+       */
+      detached?: true;
     }
   | { door: "model"; reply: "rewrite" | "failure" }
   | {
@@ -6351,19 +6358,6 @@ function asDaemon(c: SiteContext, body: Record<string, unknown>): Record<string,
  */
 const listenerSession = (c: SiteContext) => c.o.listenerSession ?? "";
 
-/**
- * The listener's answer to a send marked with a role that kept nothing (listenerwire.CodeRoleNotKept,
- * dispatchenvoy.ErrRoleNotKept): a 404 naming its reason. Its reason does not start with "no live
- * session", so no take-over tries the send again (retryableDeliveryFailure).
- */
-const ROLE_NOT_KEPT_ANSWER: ListenerAnswer = {
-  status: 404,
-  body: {
-    error: "the role's claim no longer names this session and no daemon took the send",
-    code: "role_not_kept",
-  },
-};
-
 /** A comment mentioning the site's listener session, as an agent writes one, in mode btw. */
 function mentioning(c: SiteContext, body: Record<string, unknown>): Record<string, unknown> {
   return withActor(c, {
@@ -6397,6 +6391,82 @@ function retryPinned(c: SiteContext): SiteProof {
     [c.o.comment ?? ""]
   );
 }
+
+/**
+ * retrySettled is the proof of a mention's Retry whose relay settled its attempt after the hold:
+ * the request answers the attempt as the relay left it within its one-second wait
+ * (awaitRelayOutcome), pending where the relay still waits on the hold, so the proof reads the row.
+ */
+function retrySettled(c: SiteContext): SiteProof {
+  return rowProof(
+    "the Retry's attempt settled by the relay after the release",
+    "select 1 from comment_deliveries where comment_id = $1::uuid and attempt > 1 and state <> 'pending'",
+    [c.o.comment ?? ""]
+  );
+}
+
+/** messageRetrySettled is retrySettled for a message's Retry. */
+function messageRetrySettled(c: SiteContext): SiteProof {
+  return rowProof(
+    "the Retry's attempt settled by the relay after the release",
+    "select 1 from message_deliveries where message_id = $1::uuid and attempt > 1 and state <> 'pending'",
+    [c.o.message ?? ""]
+  );
+}
+
+/** messageRetry is a Retry of the site's message (POST /api/v1/messages/{id}/deliveries). */
+function messageRetry(c: SiteContext): SiteRequest {
+  return {
+    method: "POST",
+    path: `/api/v1/messages/${c.o.message}/deliveries`,
+    as: "agent",
+    body: withActor(c, { delivery: "btw" }),
+  };
+}
+
+/**
+ * The listener's answer to a send while it is down, which a gate gives the relay's send in its
+ * place: a 503, an outage status whatever its body says (dispatchenvoy's listenerResponseError),
+ * so the relay records the try as one a later try may outlast (retryableDeliveryFailure) and keeps
+ * the attempt's claim (recordIntentRetry).
+ */
+const OUTAGE_ANSWER: ListenerAnswer = {
+  status: 503,
+  body: { error: "the listener is restarting", code: "unavailable" },
+};
+
+/**
+ * relayGate holds the delivery relay's listener send, answered with answer where it is given, else
+ * by the listener (SiteGate.detached).
+ */
+function relayGate(answer?: ListenerAnswer): SiteGate {
+  return {
+    door: "listener",
+    method: "POST",
+    path: () => "/v1/messages/send",
+    ...(answer === undefined ? {} : { answer }),
+    detached: true,
+  };
+}
+
+/**
+ * Why the base has none of the waits of the delivery relay's own writers and of the outbox's
+ * renewal and adoption of their claims (Site.baseAbsent).
+ */
+const RELAY_BASE_ABSENT =
+  "the base, 31c9b42d, has no delivery intents and no relay: a mention's or a message's send goes in its own request there, and main's #10316 brings the intents, the relay's claims, turns, undo and fenced settle, and the outbox's renewal and adoption of their claims";
+
+/**
+ * How long stopped-lane backs the lane's first Retry off: long enough for the setup to write the
+ * second Retry and for the drive to arm its gate before the first's next try.
+ */
+const STOPPED_LANE_BACKOFF_S = 15;
+
+/**
+ * How long after owed-old-attempt the staged attempt's claim lapses, so the adoption it becomes
+ * owed to comes after the drive's hold.
+ */
+const OWED_ATTEMPT_LAPSE_S = 10;
 
 /**
  * The role an owed expiry names (owed-expiry), and the stream sequence of the copy it names. No
@@ -8211,52 +8281,68 @@ export const SITES: Site[] = [
     }),
     eventual: true,
   },
+  // A mention's Retry commits its attempt and its delivery intent, and the relay of the server
+  // whose outbox holds the publisher hold sends and settles it: the auxiliary server with NATS,
+  // which keeps the intake stopped (siteResources), so its relay is the one under the hold, named
+  // with its boot (siteBootId). The request answers the attempt as the relay left it within its
+  // one-second wait (awaitRelayOutcome), so each proof reads the row once the relay settled it.
   {
     id: "delivery-claim",
-    site: "api.claimCommentDeliveryAttempt, a mention's Retry (POST /api/v1/comments/{id}/deliveries), on the auxiliary server",
+    site: "api.claimCommentDeliveryAttempt, a mention's Retry (POST /api/v1/comments/{id}/deliveries), on the auxiliary server with NATS",
     lock: "owner",
     key: issueKey,
     setup: ["issue", "listener-session", "mention"],
     on: "aux",
+    nats: true,
+    eventual: true,
     request: (c) => ({
       method: "POST",
       path: `/api/v1/comments/${c.o.comment}/deliveries`,
       as: "agent",
       body: withActor(c, { delivery: "btw" }),
     }),
-    proof: settledAttempt,
+    proof: retrySettled,
   },
   {
     id: "delivery-settle",
-    site: "api.settleDeliveryAttempt, a mention's Retry once the listener answered its send (POST /api/v1/comments/{id}/deliveries), on the auxiliary server",
+    site: "api.settleRelayIntent, the relay's settle of a mention's Retry once the listener answered its send (POST /api/v1/comments/{id}/deliveries; at the base the Retry's own settleDeliveryAttempt), on the auxiliary server with NATS",
     lock: "owner",
     key: issueKey,
     setup: ["issue", "listener-session", "mention"],
     on: "aux",
-    gate: { door: "listener", method: "POST", path: () => "/v1/messages/send" },
+    nats: true,
+    eventual: true,
+    gate: relayGate(),
     request: (c) => ({
       method: "POST",
       path: `/api/v1/comments/${c.o.comment}/deliveries`,
       as: "agent",
       body: withActor(c, { delivery: "btw" }),
     }),
-    proof: settledAttempt,
+    proof: retrySettled,
   },
   // The writers of a comment list's rows that took no owner lock and waited, at their commit, for
-  // the list's watermark row inside their transaction (the base); the head's take the list owner's
-  // lock before BEGIN (writeHoldingCommentOwners). Each holder holds the issue's owner and then
-  // its watermark row in one transaction (rowHoldStatements). Each wait pairs only with a write of
-  // the site's own delivery (Site.delivery).
+  // the list's watermark row inside their transaction (the base); the head's relay takes the list
+  // owner's lock and its rows before BEGIN (writeHoldingCommentOwners). Each holder holds the
+  // issue's owner and then its watermark row in one transaction (rowHoldStatements). Each wait
+  // pairs only with a write of the site's own delivery (Site.delivery).
   {
     id: "delivery-resolution",
-    site: "api.recordCommentDeliveryResolution, then holdCommentDeliveryClaim, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, on the auxiliary server",
+    site: "api.recordCommentIntentResolution, the relay's record of a mention's Retry's resolution once the listener has looked its session up (POST /api/v1/comments/{id}/deliveries; at the base the Retry's own recordCommentDeliveryResolution, then holdCommentDeliveryClaim), on the auxiliary server with NATS",
     lock: "watermark-row",
     key: (c) => c.o.key ?? "",
     setup: ["issue", "listener-session", "mention"],
     on: "aux",
-    // The Retry claims its attempt under the owner first, then looks the session up; the hold
+    nats: true,
+    eventual: true,
+    // The relay claims the attempt under the owner first, then looks the session up; the hold
     // comes during that lookup, so the resolution's write is the first to reach it.
-    gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
+    gate: {
+      door: "listener",
+      method: "GET",
+      path: (c) => `/v1/registry/${listenerSession(c)}`,
+      detached: true,
+    },
     request: mentionRetry,
     proof: retryPinned,
     delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
@@ -8266,152 +8352,164 @@ export const SITES: Site[] = [
     // updates the attempt in a transaction of its own, whose COMMIT waits on the watermark row.
     writerCommits: true,
   },
-  {
-    id: "mention-role-wait",
-    site: "api.awaitMentionRoleHolder, a mention's Retry whose send the listener refuses role_not_kept (POST /api/v1/comments/{id}/deliveries), on the auxiliary server",
-    lock: "watermark-row",
-    key: (c) => c.o.key ?? "",
-    setup: ["issue", "listener-session", "mention"],
-    on: "aux",
-    // The gate holds the send and answers it as the listener answers a marked send that kept
-    // nothing: the attempt gives its claim back to wait for the role's holder.
-    gate: {
-      door: "listener",
-      method: "POST",
-      path: () => "/v1/messages/send",
-      answer: ROLE_NOT_KEPT_ANSWER,
-    },
-    request: (c) => ({
-      method: "POST",
-      path: `/api/v1/comments/${c.o.comment}/deliveries`,
-      as: "agent",
-      body: withActor(c, { delivery: "btw" }),
-    }),
-    proof: (c) =>
-      rowProof(
-        "the Retry's attempt pending with its claim given back after the release",
-        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt > 1 and state = 'pending' and claimed_at is null",
-        [c.o.comment ?? ""]
-      ),
-    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
-    timedLike: "delivery-settle",
-    writerName: ROLE_WAIT_WRITER,
-    // At the base awaitMentionRoleHolder gives the claim back in a transaction of its own, whose
-    // COMMIT waits on the watermark row.
-    writerCommits: true,
-  },
-  // The next three hold a mention's send parked behind an earlier event of its issue that no
-  // publisher publishes (parked-mention), on an auxiliary server with NATS, whose outbox would
-  // publish but stands by: a parked send makes no try and writes nothing, so its attempt's only
-  // writers are the sender's own refresh, its drain's release, a keyed repeat's claim, and the
-  // delivery sweep's once the attempt is owed, and the reach is the intended one's statement at
-  // the base (Site.writer) and its name at the head (Site.writerName).
+  // The relay's own writes of a mention's attempt and the outbox's: each drive's holder holds the
+  // issue's owner and then its watermark row (rowHoldStatements) before the write comes, which a
+  // try the gate answered as an outage (OUTAGE_ANSWER) or a pass of the outbox brings after the
+  // hold, and the reach is that writer by its test-hook name (Site.writerName). The base has no
+  // relay (RELAY_BASE_ABSENT).
   {
     id: "mention-claim-refresh",
-    site: "api.refreshMentionClaims, the mention sender's refresh every 20 s of a send parked behind an earlier event of its issue, on the auxiliary server",
+    site: "outbox.Outbox.renewHeldCommentList, the outbox's renewal of the claim a mention's Retry keeps while its relay backs off from a listener that answered its send 503, the list's owner held by another writer so the renewal of the free lists left it (renewFreeCommentLists), on the auxiliary server with NATS",
     lock: "watermark-row",
     key: (c) => c.o.key ?? "",
-    setup: ["issue", "listener-session", "parked-mention"],
+    setup: ["issue", "listener-session", "mention", "backed-off-retry"],
     on: "aux",
     nats: true,
     reach: "pass",
     eventual: true,
+    baseAbsent: RELAY_BASE_ABSENT,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
     proof: (c) =>
       rowProof(
-        "the parked attempt's claim written again after the hold, the attempt still pending",
-        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at > to_timestamp($2::float8 / 1000000)",
-        [c.o.queuedComment ?? "", c.o.heldUs ?? "0"]
+        "the backed-off Retry's claim renewed on its attempt and its intent after the hold, the attempt still pending",
+        `select 1 from comment_deliveries d
+         join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
+          and i.target = d.target and i.attempt = d.attempt
+         where d.comment_id = $1::uuid and d.attempt = $2::int and d.state = 'pending'
+           and d.claimed_at > to_timestamp($3::float8 / 1000000) and i.claimed_at = d.claimed_at`,
+        [c.o.comment ?? "", c.o.retryAttempt ?? "0", c.o.heldUs ?? "0"]
       ),
-    writer: [
-      "\\bupdate\\s+comment_deliveries\\s+d\\s+set\\s+claimed_at\\s*=\\s*now\\(\\)\\s+from\\s+unnest\\b",
-    ],
-    delivery: (c) => ({
-      comment_id: c.o.queuedComment ?? "",
-      target: `session:${listenerSession(c)}`,
-    }),
+    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
     timedLike: "delivery-settle",
-    writerName: CLAIM_REFRESH_WRITER,
+    writerName: RENEWAL_WRITER,
   },
   {
     id: "mention-claim-release",
-    site: "api.releaseMentionClaims, the mention sender's drain giving back the claim of a send it never started as its server stops, on the auxiliary server",
+    site: "api.undoStoppedMentionResolution, the relay's undo of the resolution it recorded on a mention's Retry once its turn stopped behind the Retry before it on its lane, whose send the listener answered 503, on the auxiliary server with NATS",
     lock: "watermark-row",
     key: (c) => c.o.key ?? "",
-    setup: ["issue", "listener-session", "parked-mention"],
+    setup: ["issue", "listener-session", "mention", "second-mention", "stopped-lane"],
     on: "aux",
     nats: true,
-    request: () => ({ method: "STOP", path: "the auxiliary server's stop", as: "agent" }),
-    // The drain's release runs under its own 5 s bound (mentionReleaseTimeout), so the release
-    // the holder keeps past it gives up, and the claim lapses instead. A parked lane has no
-    // goroutine, so the drain waits for no send before it releases (mentionSender.wait).
+    reach: "pass",
+    eventual: true,
+    baseAbsent: RELAY_BASE_ABSENT,
+    // The lane's first Retry sends first once its back-off ends: the gate holds that send, the
+    // holder takes the list once the second Retry has recorded its resolution and waits for its
+    // turn, and the gate answers the first's send as an outage, so the second's turn stops and its
+    // undo is the next write of the list.
+    gate: relayGate(OUTAGE_ANSWER),
+    holdWhen: (c) =>
+      rowProof(
+        "the lane's second Retry's resolution recorded on its attempt, its relay waiting for its turn",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = $2::int and state = 'pending' and session_id is not null",
+        [c.o.secondComment ?? "", c.o.secondAttempt ?? "0"]
+      ),
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
     proof: (c) =>
       rowProof(
-        "the parked attempt keeps its claim, the drain's release having given up at its bound",
-        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at is not null",
-        [c.o.queuedComment ?? ""]
+        "the stopped Retry's attempt sent and settled by a later try after the release",
+        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = $2::int and state <> 'pending'",
+        [c.o.secondComment ?? "", c.o.secondAttempt ?? "0"]
       ),
-    baseBound: {
-      bound_ms: 5000,
-      bound:
-        "mentionReleaseTimeout: the drain's release of the claims of the sends it never started runs under a 5 s context, at the base and at the head (api/comment_mention_sender.go)",
-    },
-    contention: {
-      release_after_ms: 2000,
-      deadline_ms: 5000,
-      reason:
-        "The holder lets go 2 s after the release is seen waiting, inside its 5 s bound, so the drain gives the parked claim back.",
-    },
-    contentionProof: (c) =>
-      rowProof(
-        "the parked attempt pending with its claim given back by the drain",
-        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at is null",
-        [c.o.queuedComment ?? ""]
-      ),
-    writer: ["\\bupdate\\s+comment_deliveries\\s+d\\s+set\\s+claimed_at\\s*=\\s*null\\b"],
     delivery: (c) => ({
-      comment_id: c.o.queuedComment ?? "",
+      comment_id: c.o.secondComment ?? "",
       target: `session:${listenerSession(c)}`,
     }),
-    timedLike: "undeliverable-mention",
-    writerName: CLAIM_RELEASE_WRITER,
+    timedLike: "delivery-settle",
+    writerName: UNDO_WRITER,
   },
   {
     id: "mention-queued-claim",
-    site: "api.claimQueuedMention, a keyed repeat of a comment create (POST /api/v1/issues/{key}/comments) whose mention's attempt is owed, on the auxiliary server",
+    site: "api.commentRelay.inspectAndClaim, the relay's claim of a mention's Retry for its next try once the listener answered the first 503 (POST /api/v1/comments/{id}/deliveries), on the auxiliary server with NATS",
     lock: "watermark-row",
     key: (c) => c.o.key ?? "",
-    setup: ["issue", "listener-session", "owed-keyed-mention"],
+    setup: ["issue", "listener-session", "mention"],
     on: "aux",
     nats: true,
-    // Once the drain has given the claim back and the attempt is a minute old, the delivery sweep
-    // can claim and resolve it under the issue's owner as the repeat does, after which the repeat
-    // answers 201 with no claim of its own (replayComment).
-    competitor: {
-      caller: "the delivery sweep (api.resumeOwedDeliveries, in the maintenance pass)",
+    eventual: true,
+    baseAbsent: RELAY_BASE_ABSENT,
+    // The Retry and the relay's first claim commit before the hold: the gate holds that try's
+    // send and answers it as an outage once the list is held, so the relay keeps its claim, backs
+    // the intent off and claims the attempt again for its next try a second later.
+    gate: relayGate(OUTAGE_ANSWER),
+    request: mentionRetry,
+    proof: retrySettled,
+    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
+    timedLike: "delivery-claim",
+    writerName: CLAIM_WRITER,
+  },
+  {
+    id: "message-queued-claim",
+    site: "api.messageRelay.inspectAndClaim, the relay's claim of a message's Retry for its next try once the listener answered the first 503 (POST /api/v1/messages/{id}/deliveries), its attempt row held by a sender of the release before, on the auxiliary server with NATS",
+    lock: "message-attempt-row",
+    key: (c) => c.o.message ?? "",
+    // The session-message step's first attempt settled, so the Retry claims and writes the second.
+    rowKey: (c) => [c.o.message ?? "", "2"],
+    setup: ["issue", "listener-session", "session-message"],
+    on: "aux",
+    nats: true,
+    eventual: true,
+    baseAbsent: RELAY_BASE_ABSENT,
+    gate: relayGate(OUTAGE_ANSWER),
+    request: messageRetry,
+    proof: messageRetrySettled,
+    timedLike: "message-pending",
+    writerName: CLAIM_WRITER,
+  },
+  {
+    id: "delivery-settle-fence",
+    site: "api.settleRelayIntent, the relay's settle of a mention's Retry once the listener answered its send, whose last statement takes the outbox's publisher hold's row for share without waiting and, refused, waits for it outside the transaction (intentFence's AwaitHold, waitForPublisherHoldRow) and runs again, on the auxiliary server with NATS",
+    lock: "publisher-hold-row",
+    key: () => OUTBOX_PUBLISHER_HOLD,
+    setup: ["issue", "listener-session", "mention"],
+    on: "aux",
+    nats: true,
+    eventual: true,
+    baseAbsent: RELAY_BASE_ABSENT,
+    // No hold may keep the row from duty's renewals until the relay settles: the holder takes it
+    // as the relay's send comes to the gate, and the send goes on to the listener, so the settle
+    // that follows is the next statement on the row.
+    gate: relayGate(),
+    request: mentionRetry,
+    proof: retrySettled,
+    contention: {
+      release_after_ms: 2000,
+      deadline_ms: 2750,
+      from: "held",
+      reason:
+        "The row stalls duty's renewals of the hold from the holder's take of it, and the hold survives a stall of 2.75 s from any offset to its last renewal (outbox.publisherHoldOptions). So the drive counts its 2.75 s from that take and lets go 2 s after the settle is seen waiting or before that bound, whichever comes first, and the relay still holds the hold when its settle runs again.",
     },
-    request: (c) => ({
-      method: "POST",
-      path: `/api/v1/issues/${c.o.key}/comments`,
-      as: "agent",
-      body: JSON.parse(c.o.queuedBody ?? "{}"),
-      headers: { "Idempotency-Key": c.o.queuedKey ?? "" },
-    }),
+    // Duty's renewals and a standby's take wait on the row too; only the settle's wait for it is
+    // its reach and its pairing, with the settle of its attempt (Site.delivery).
+    writer: [PUBLISHER_HOLD_SHARE_STATEMENT],
+    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
+    timedLike: "expiry-publisher-hold-row",
+  },
+  {
+    id: "mention-adoption",
+    site: "outbox.Outbox.adoptAttempt, the outbox's adoption of a mention's attempt a build before the delivery intents left pending, once its sender's claim lapses, the list's owner held by another writer, on the auxiliary server with NATS",
+    lock: "watermark-row",
+    key: (c) => c.o.key ?? "",
+    setup: ["issue", "listener-session", "mention", "owed-old-attempt"],
+    on: "aux",
+    nats: true,
+    reach: "pass",
+    eventual: true,
+    baseAbsent: RELAY_BASE_ABSENT,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
     proof: (c) =>
       rowProof(
-        "the owed attempt claimed again by the repeat after the hold, still pending behind the earlier event",
-        "select 1 from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'pending' and claimed_at > to_timestamp($2::float8 / 1000000)",
-        [c.o.queuedComment ?? "", c.o.heldUs ?? "0"]
+        "the staged attempt adopted after the release: its intent written and the attempt sent and settled",
+        `select 1 from comment_deliveries d
+         join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
+          and i.target = d.target and i.attempt = d.attempt
+         where d.comment_id = $1::uuid and d.attempt = $2::int and d.state <> 'pending'`,
+        [c.o.comment ?? "", c.o.owedAttempt ?? "0"]
       ),
-    writer: [
-      "\\bupdate\\s+comment_deliveries\\s+set\\s+claimed_at\\s*=\\s*now\\(\\)\\s+where\\s+comment_id\\s*=\\s*\\$1\\s+and\\s+target\\s*=\\s*\\$2\\s+and\\s+attempt\\s*=\\s*\\$3\\s+and\\s+state\\s*=\\s*'pending'\\s+and\\s+\\(\\s*claimed_at\\s+is\\s+null\\b",
-    ],
-    delivery: (c) => ({
-      comment_id: c.o.queuedComment ?? "",
-      target: `session:${listenerSession(c)}`,
-    }),
-    timedLike: "delivery-claim",
-    writerName: CLAIM_QUEUED_WRITER,
+    delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
+    timedLike: "delivery-settle",
+    writerName: ADOPTION_WRITER,
   },
   {
     id: "comment-answer",
@@ -8420,6 +8518,7 @@ export const SITES: Site[] = [
     key: issueKey,
     setup: ["issue", "listener-session", "mention"],
     on: "aux",
+    nats: true,
     request: (c) => ({
       method: "POST",
       path: `/api/v1/comments/${c.o.comment}/reply`,
@@ -8434,18 +8533,20 @@ export const SITES: Site[] = [
   },
   {
     id: "message-pending",
-    site: "api.recordPendingMessageDelivery, a message's Retry (POST /api/v1/messages/{id}/deliveries), on the auxiliary server",
+    site: "api.recordPendingMessageDelivery, a message's Retry (POST /api/v1/messages/{id}/deliveries), on the auxiliary server with NATS",
     lock: "owner",
     key: issueKey,
     setup: ["issue", "listener-session", "session-message"],
     on: "aux",
+    nats: true,
+    eventual: true,
     request: (c) => ({
       method: "POST",
       path: `/api/v1/messages/${c.o.message}/deliveries`,
       as: "agent",
       body: withActor(c, { delivery: "btw" }),
     }),
-    proof: settledAttempt,
+    proof: messageRetrySettled,
   },
   {
     id: "message-answer",
@@ -8454,6 +8555,7 @@ export const SITES: Site[] = [
     key: issueKey,
     setup: ["issue", "listener-session", "session-message"],
     on: "aux",
+    nats: true,
     request: (c) => ({
       method: "POST",
       path: `/api/v1/messages/${c.o.message}/reply`,
@@ -10401,20 +10503,22 @@ export const SITES: Site[] = [
   // which holds no owner lock: it holds the attempt's row from its update to its commit, and the
   // list's watermark row at its commit, where it inserts that row uncommitted if the list had none.
   // The base's Retry waits for each inside its transaction (its update; its commit's deferred
-  // upsert); the head's waits for each outside it, holding the owner, one row a statement
+  // upsert); the head's relay waits for each outside it, holding the owner, one row a statement
   // (writeHoldingCommentOwners: commentAttemptWait, commentWatermarkMade, commentWatermarkWait).
-  // Each holder holds its row alone. As delivery-resolution, the hold comes during the Retry's
+  // Each holder holds its row alone. As delivery-resolution, the hold comes during the relay's
   // lookup of the session, after its claim committed, and each wait pairs only with a write of the
   // site's own delivery (Site.delivery).
   {
     id: "delivery-attempt-row",
-    site: "api.recordCommentDeliveryResolution, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, the attempt's row held by a sender that holds no owner, on the auxiliary server",
+    site: "api.recordCommentIntentResolution, the relay's record of a mention's Retry's resolution once the listener has looked its session up (POST /api/v1/comments/{id}/deliveries; at the base the Retry's own recordCommentDeliveryResolution), the attempt's row held by a sender that holds no owner, on the auxiliary server with NATS",
     lock: "comment-attempt-row",
     key: (c) => c.o.comment ?? "",
     // The mention step's first attempt settled, so the Retry claims and writes the second.
     rowKey: (c) => [c.o.comment ?? "", `session:${listenerSession(c)}`, "2"],
     setup: ["issue", "listener-session", "mention"],
     on: "aux",
+    nats: true,
+    eventual: true,
     gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
     request: mentionRetry,
     proof: retryPinned,
@@ -10429,11 +10533,13 @@ export const SITES: Site[] = [
   },
   {
     id: "delivery-watermark-unowned",
-    site: "api.recordCommentDeliveryResolution, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, the list's watermark row held by a sender that holds no owner, on the auxiliary server",
+    site: "api.recordCommentIntentResolution, the relay's record of a mention's Retry's resolution once the listener has looked its session up (POST /api/v1/comments/{id}/deliveries; at the base the Retry's own recordCommentDeliveryResolution), the list's watermark row held by a sender that holds no owner, on the auxiliary server with NATS",
     lock: "comment-watermark-unowned",
     key: (c) => c.o.key ?? "",
     setup: ["issue", "listener-session", "mention"],
     on: "aux",
+    nats: true,
+    eventual: true,
     gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
     request: mentionRetry,
     proof: retryPinned,
@@ -10445,12 +10551,14 @@ export const SITES: Site[] = [
   },
   {
     id: "delivery-watermark-made",
-    site: "api.recordCommentDeliveryResolution, a mention's Retry (POST /api/v1/comments/{id}/deliveries) once the listener has looked its session up, the list's first watermark row inserted uncommitted by a sender that holds no owner, on the auxiliary server",
+    site: "api.recordCommentIntentResolution, the relay's record of a mention's Retry's resolution once the listener has looked its session up (POST /api/v1/comments/{id}/deliveries; at the base the Retry's own recordCommentDeliveryResolution), the list's first watermark row inserted uncommitted by a sender that holds no owner, on the auxiliary server with NATS",
     lock: "comment-watermark-unowned",
     key: (c) => c.o.key ?? "",
     rowMade: true,
     setup: ["issue", "listener-session", "mention"],
     on: "aux",
+    nats: true,
+    eventual: true,
     gate: { door: "listener", method: "GET", path: (c) => `/v1/registry/${listenerSession(c)}` },
     request: mentionRetry,
     proof: retryPinned,
@@ -12127,15 +12235,6 @@ function claimSite(
   };
 }
 
-/** settledAttempt proves a delivery's write: the attempt its answer names, no longer pending. */
-function settledAttempt(_c: SiteContext, answer: unknown): SiteProof {
-  const state = stringMember(answer, "state") ?? "";
-  return {
-    what: `an attempt the answer names settled (${state || "no state"})`,
-    answered: state !== "" && state !== "pending",
-  };
-}
-
 /** rewritten proves a rewrite's write: the ask's question is the stand-in model's rewrite. */
 function rewritten(c: SiteContext): SiteProof {
   return rowProof(
@@ -12487,10 +12586,6 @@ function siteResources(site: Site): string[] {
         "intake-pull-request",
         "intake-run",
         "change-log-free-write",
-        // A parked mention's site holds the outbox's publisher hold, so no publisher may run
-        // beside it (parked-mention).
-        "parked-mention",
-        "owed-keyed-mention",
       ].includes(step)
     )
   )
@@ -12508,6 +12603,7 @@ function siteResources(site: Site): string[] {
         "approved-spec",
         "closed-browser-spec",
         "mention",
+        "second-mention",
         "session-message",
         "undeliverable-mention",
         "changed-spec",
@@ -12517,12 +12613,9 @@ function siteResources(site: Site): string[] {
     )
   )
     resources.add("aux/listener-gate/model");
-  // The publisher hold's one row: a parked lane holds it for the recipe, an expiry drive needs a
-  // server's outbox to hold it, and the publisher hold row's holder keeps it from every renewal.
-  if (
-    site.lock === "publisher-hold-row" ||
-    steps.some((step) => ["parked-mention", "owed-keyed-mention", "owed-expiry"].includes(step))
-  )
+  // The publisher hold's one row: an expiry drive needs a server's outbox to hold it, and the
+  // publisher hold row's holder keeps it from every renewal.
+  if (site.lock === "publisher-hold-row" || steps.includes("owed-expiry"))
     resources.add("outbox-publisher-hold");
   if (site.readWitness !== undefined || site.id === "counts-reconcile")
     resources.add("postgres-statement-log");
@@ -13524,61 +13617,6 @@ export interface WaitRecord {
    * waiting record's (publisherHoldVerdict).
    */
   expiry_claim?: { claim_us: number; read_us: number } | null;
-  /**
-   * A competitor site's (Site.competitor) earliest attempt of its delivery, read from the
-   * database once the drive ended: its created_at on the database's clock, and the claim lapse
-   * past it after which the delivery sweep may take it, from the run's setting where it set one
-   * (lapse_from, DELIVERY_CLAIM_LAPSE_SETTING) or else the code's default.
-   */
-  owed_attempt?: {
-    created_us: number;
-    lapse_s: number;
-    lapse_from: "setting" | "default";
-  } | null;
-  /**
-   * A parked mention's hold of the outbox's publisher hold (holdOutboxPublisher), on the recipe's
-   * clock: its holder, when taken and given back, how many renewals ran, and whether every
-   * renewal and the release found the row still the recipe's and live.
-   */
-  publisher_hold?: {
-    holder: string;
-    taken_us: number;
-    released_us: number;
-    renewals: number;
-    kept: boolean;
-  } | null;
-  /**
-   * Each copy-rule boot a parked mention's setup retired before its baseline (retireCohort,
-   * COPY_RULE_APPLICATIONS), recorded as its drain ends: the backends named application before
-   * the stop (cohort), those it terminated past the drain's bound, whether none still stood, and
-   * how long the drain took. A drain that did not finish ends the setup there.
-   */
-  retired?: {
-    application: string;
-    cohort: number[];
-    terminated: number[];
-    drained: boolean;
-    drain_ms: number;
-  }[];
-  /**
-   * A parked mention's witness that its probe's own send parked (parkedState): the settle's one
-   * statement took settle_ms and failed the pending attempts listed; then the copy rule's calls
-   * before the probe's comment and when they had risen by three with no other pending attempt,
-   * on the database's clock, and the other pending attempts at the hold. A reach before
-   * witness_us may be the probe's first send. windowed_us is when the issue's documents and the
-   * setup's two comments were seen with their background work done (awaitQuietComments), whose
-   * calls wait in the owner's hold for the same key as the head writer: seen before witness_us,
-   * none of it is left to wait there once the reach is read.
-   */
-  parked?: {
-    settled: { comment_id: string; target: string; attempt: number }[];
-    settle_ms: number;
-    calls_before: number;
-    calls_at_witness: number;
-    witness_us: number;
-    windowed_us: number | null;
-    others_at_hold: number | null;
-  } | null;
   owner_row?: { key: string; advisory: [number, number, number] } | null;
   /**
    * The change-log site's two settings writes, one with no holder and one under the hold, each
@@ -13644,8 +13682,8 @@ interface LockWaitsFile {
   failures: string[];
   /**
    * The measured server's own report of NATS and its outbox (its /healthz), read before the phase
-   * admitted a site (measuredServerNats): a server that runs NATS is a copy-rule producer outside
-   * COPY_RULE_APPLICATIONS, so the phase admits none.
+   * admitted a site (measuredServerNats): a server that runs NATS publishes and relays beside the
+   * boots the phase makes, so the phase admits none.
    */
   measured_server?: MeasuredNats;
   /** The evidence setting's waiver for a base whose source lacks it (evidenceWaiver), or null. */
@@ -13812,6 +13850,7 @@ const CAPTURE_ROW_TABLES = [
   "merge_bot_judgements",
   "comment_watermarks",
   "comment_deliveries",
+  "message_deliveries",
   "outbox_role_copy_expiries",
   "pull_request_heads",
   "github_repository_generations",
@@ -14807,9 +14846,6 @@ export function waitProblems(record: WaitRecord, plan: LockPlan, readOnly = fals
           (problem) => `its contention drive: ${problem}`
         )
       );
-      // The hold's own verdict gives way to its contention drive's, but a parked lane's hold
-      // still answers for its retirements and its witness (contentionVerdict asks the rest).
-      if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
     } else {
       problems.push(
         ...contentionVerdict(record, planned?.read_witness, readOnly).problems.filter(
@@ -15350,13 +15386,7 @@ function vxidOrder(one: string, other: string): "before" | "same" | "after" | nu
  * another invocation and pairs with nothing. A writer's request with no such write, none at all,
  * another backend's write of the delivery before the waiting call's own, or an intended writer
  * that reached the site (WaitRecord.reached.by) that is not its writer or has no pair leaves the
- * drive without a verdict. Where the delivery sweep can write the delivery too
- * (Site.competitor), no write tells the waiting call from the sweep's, so the drive has a verdict
- * only where its intended writer reached the site while the request was in flight and that reach
- * and every write of the delivery came before the sweep could take the attempt
- * (competitorProblems). A parked-lane site has a verdict only where its intended writer came
- * after its probe's send was seen parked, with no other pending attempt at the hold
- * (parkedProblems).
+ * drive without a verdict.
  */
 function watermarkVerdict(
   record: WaitRecord,
@@ -15370,10 +15400,6 @@ function watermarkVerdict(
     problems.push(
       "its drive recorded no writes of its own delivery, so no waiting call's protected write is known"
     );
-  const site = SITES.find((candidate) => candidate.id === record.id);
-  const competitor = site?.competitor;
-  if (competitor !== undefined) problems.push(...competitorProblems(record, competitor));
-  if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
   const head = recordHeadWriter(record);
   const writer = (waiter: {
     pid: number;
@@ -15486,17 +15512,18 @@ function watermarkVerdict(
 
 /**
  * publisherHoldVerdict is contentionVerdict for the publisher hold's row, which duty's renewals and
- * a standby's take wait on as well: only a request of the intended writer, the expiry pass's
- * record reading the row for share (Site.writer, by the statement its backend runs), is the
- * site's, and it pairs with the one committed settle of the site's expiry (Site.expiry,
- * WaitRecord.expiry_rows), the record's protected write. The base's settle stands in the
- * transaction that waited, before its wait, since the row is that transaction's last statement:
- * it pairs by that backend and virtualtransaction. The head's record rolled its first try back and
- * waited outside, so its settle is one at or after its request, in the transaction it began again.
- * In a contention drive either must stand inside the expiry's fence (expiryFence): settled under
- * the claim the waiting record held. No intended request, a request with no settle, a settle in
- * more than one transaction, or an intended writer that reached the site (WaitRecord.reached.by)
- * with no pair leaves the drive without a verdict.
+ * a standby's take wait on as well: only a request of the intended writer reading the row for
+ * share (Site.writer, by the statement its backend runs), the expiry pass's record or the relay's
+ * settle, is the site's, and it pairs with its protected write: the one committed settle of the
+ * site's expiry (Site.expiry, WaitRecord.expiry_rows), or the one committed write that takes the
+ * site's attempt out of pending (Site.delivery, WaitRecord.delivery_rows). The base's settle
+ * stands in the transaction that waited, before its wait, since the row is that transaction's last
+ * statement: it pairs by that backend and virtualtransaction. The head's writer rolled its first
+ * try back and waited outside, so its settle is one at or after its request, in the transaction it
+ * began again. In a contention drive an expiry's settle must stand inside the expiry's fence
+ * (expiryFence): settled under the claim the waiting record held. No intended request, a request
+ * with no settle, a settle in more than one transaction, or an intended writer that reached the
+ * site (WaitRecord.reached.by) with no pair leaves the drive without a verdict.
  */
 function publisherHoldVerdict(
   record: WaitRecord,
@@ -15505,24 +15532,32 @@ function publisherHoldVerdict(
   problems: string[],
   fence: Set<string> | null
 ): ContentionVerdict {
-  const writer = SITES.find((site) => site.id === record.id)?.writer ?? [];
+  const site = SITES.find((candidate) => candidate.id === record.id);
+  const writer = site?.writer ?? [];
   const intended = requests.filter((request) =>
     writer.some((pattern) => new RegExp(pattern, "i").test(request.query ?? ""))
   );
   if (intended.length === 0)
     problems.push(
-      "no read of pg_locks saw the record's read of the publisher hold's row wait on the holder"
+      "no read of pg_locks saw the writer's read of the publisher hold's row wait on the holder"
     );
-  if (record.expiry_rows === undefined || record.expiry_rows === null)
+  const settled = site?.delivery !== undefined ? "delivery" : "expiry";
+  const written = settled === "delivery" ? record.delivery_rows : record.expiry_rows;
+  if (written === undefined || written === null)
     problems.push(
-      "its drive recorded no writes of its expiry, so no waiting call's protected write is known"
+      `its drive recorded no writes of its ${settled}, so no waiting call's protected write is known`
     );
-  const settles = (record.expiry_rows?.rows ?? []).filter(
-    (row) => row.row.settled_at !== null && row.row.settled_at !== undefined
-  );
+  const settles: CapturedRow[] =
+    settled === "delivery"
+      ? (record.delivery_rows?.rows ?? []).filter(
+          (row) => typeof row.row.state === "string" && row.row.state !== "pending"
+        )
+      : (record.expiry_rows?.rows ?? []).filter(
+          (row) => row.row.settled_at !== null && row.row.settled_at !== undefined
+        );
   const transactions = new Set(settles.map(transactionKey));
   if (transactions.size > 1)
-    problems.push(`its expiry was settled in ${transactions.size} transactions, not once`);
+    problems.push(`its ${settled} was settled in ${transactions.size} transactions, not once`);
   const candidates = settles.filter((row) => fence === null || fence.has(transactionKey(row)));
   const pairs: ContentionPair[] = [];
   for (const request of intended) {
@@ -15535,7 +15570,7 @@ function publisherHoldVerdict(
       ) ?? candidates.find((row) => row.at_us >= request.first_us);
     if (write === undefined) {
       problems.push(
-        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no settle of its expiry${fence === null ? "" : " under the claim the waiting record held"}`
+        `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"}) has no settle of its ${settled}${fence === null ? "" : " under the claim the waiting record held"}`
       );
       continue;
     }
@@ -15563,140 +15598,6 @@ function publisherHoldVerdict(
         ? "shared"
         : "separate";
   return { verdict, pairs, samples: evidence.samples, max_gap_ms: evidence.max_gap_ms, problems };
-}
-
-/**
- * competitorProblems is why a drive's waiting call cannot be told from the delivery sweep, its
- * site's competitor (Site.competitor): its intended writer (WaitRecord.reached.by) was not seen
- * reaching the site while its request was in flight, on the recipe's clock; or that reach, or a
- * captured write of the delivery, came later than SWEEP_ELIGIBILITY_MARGIN_S before the sweep
- * could take the attempt (WaitRecord.owed_attempt: its created_at plus the claim lapse), on the
- * database's clock, where the reach is its waiter's first sighting; or the record holds no
- * attempt. The sweep takes no attempt sooner, so where none of these holds it wrote nothing of
- * the delivery during the drive.
- */
-function competitorProblems(
-  record: WaitRecord,
-  competitor: NonNullable<Site["competitor"]>
-): string[] {
-  const problems: string[] = [];
-  const answer = record.answer;
-  const reached = record.reached;
-  const by = reached?.by;
-  if (
-    by === undefined ||
-    reached === null ||
-    answer === null ||
-    reached.t_us < answer.sent_us ||
-    reached.t_us > answer.end_us
-  )
-    problems.push(
-      `its intended writer was not seen reaching the site while its request was in flight, so the waiting call cannot be told from ${competitor.caller}`
-    );
-  const attempt = record.owed_attempt;
-  if (attempt === undefined || attempt === null) {
-    problems.push(
-      `its drive recorded no attempt of its delivery, so when ${competitor.caller} could take it is unknown`
-    );
-    return problems;
-  }
-  const eligibleUs = attempt.created_us + attempt.lapse_s * 1_000_000;
-  const limitUs = eligibleUs - SWEEP_ELIGIBILITY_MARGIN_S * 1_000_000;
-  const eligible = `${competitor.caller} may take its attempt from ${isoOf(eligibleUs)} (created ${isoOf(attempt.created_us)}, plus a ${attempt.lapse_s} s claim lapse from the ${attempt.lapse_from === "setting" ? `run's ${DELIVERY_CLAIM_LAPSE_SETTING}` : "code's default"})`;
-  if (by !== undefined) {
-    const seen = reachSighting(record);
-    if (seen === undefined)
-      problems.push(
-        `its intended writer, pid ${by.pid}, is among no waiters seen, so when it reached the site on the database's clock is unknown`
-      );
-    else if (seen.first_us > limitUs)
-      problems.push(
-        `its intended writer reached the site at ${isoOf(seen.first_us)}, less than ${SWEEP_ELIGIBILITY_MARGIN_S} s before ${eligible}`
-      );
-  }
-  for (const write of record.delivery_rows?.rows ?? [])
-    if (write.at_us > limitUs)
-      problems.push(
-        `pid ${write.pid} wrote its delivery at ${isoOf(write.at_us)}, less than ${SWEEP_ELIGIBILITY_MARGIN_S} s before ${eligible}`
-      );
-  return problems;
-}
-
-/** isParkedSite is whether site id parks a mention for its drive (parked-mention, owed-keyed-mention). */
-function isParkedSite(id: string): boolean {
-  return (
-    SITES.find((site) => site.id === id)?.setup.some(
-      (step) => step === "parked-mention" || step === "owed-keyed-mention"
-    ) === true
-  );
-}
-
-/** reachSighting is the waiter the poll saw as the intended writer (WaitRecord.reached.by). */
-function reachSighting(record: WaitRecord): Waiter | undefined {
-  const by = record.reached?.by;
-  return by === undefined
-    ? undefined
-    : record.waiters.find(
-        (waiter) =>
-          waiter.pid === by.pid &&
-          waiter.backend_start_us === by.backend_start_us &&
-          waiter.vxid === by.vxid
-      );
-}
-
-/**
- * parkedProblems is why a parked-lane site's drive (setup parked-mention or owed-keyed-mention)
- * cannot tell its writer from its probe's own first send, or from another caller of the owner's
- * hold: a copy-rule boot's backends were not all drained before the witness's baseline
- * (WaitRecord.retired, COPY_RULE_APPLICATIONS), it recorded no witness that the probe's send
- * parked (WaitRecord.parked), the issue's documents and the setup's comments were not seen with
- * their background work done before that witness (windowed_us), another pending attempt stood at
- * the hold, or its intended writer was first seen before that witness, on the database's clock.
- * waitProblems asks it of every attempt, a hold whose contention drive passed among them.
- */
-function parkedProblems(record: WaitRecord): string[] {
-  const problems: string[] = [];
-  for (const application of COPY_RULE_APPLICATIONS) {
-    const retired = record.retired?.find((one) => one.application === application);
-    if (retired === undefined)
-      problems.push(
-        `its drive recorded no drain of the stopped ${application} backends, so a copy-rule read of theirs may count among the probe's`
-      );
-    else if (!retired.drained)
-      problems.push(
-        `the stopped ${application} backends did not all end within ${retired.drain_ms} ms, though ${retired.terminated.length} were terminated, so a copy-rule read of theirs may count among the probe's`
-      );
-  }
-  const parked = record.parked;
-  if (parked === undefined || parked === null)
-    return [
-      ...problems,
-      "its drive recorded no witness that its probe's send parked, so its reach may be that send's first try",
-    ];
-  if (parked.others_at_hold !== 0)
-    problems.push(
-      parked.others_at_hold === null
-        ? "its drive read no other pending attempts at the hold"
-        : `${parked.others_at_hold} other pending mention attempts stood at the hold, so another lane could reach the site in the probe's place`
-    );
-  const windowed = parked.windowed_us ?? null;
-  if (windowed === null || windowed > parked.witness_us)
-    problems.push(
-      windowed === null
-        ? "its drive recorded no wait for the issue's documents and comments to finish their background work, so a call of that work may wait in the owner's hold in its writer's place"
-        : `the issue's documents and comments were seen with their background work done at ${isoOf(windowed)}, after its probe's send was seen parked at ${isoOf(parked.witness_us)}, so a call of that work may wait in the owner's hold in its writer's place`
-    );
-  const by = record.reached?.by;
-  const seen = reachSighting(record);
-  if (by !== undefined && seen === undefined)
-    problems.push(
-      `its intended writer, pid ${by.pid}, is among no waiters seen, so whether it came after its probe's send parked is unknown`
-    );
-  if (seen !== undefined && seen.first_us < parked.witness_us)
-    problems.push(
-      `its intended writer was first seen at ${isoOf(seen.first_us)}, before its probe's send was seen parked at ${isoOf(parked.witness_us)}, so the reach may be that send's first try`
-    );
-  return problems;
 }
 
 export function readWitnessMissing(record: WaitRecord, table: string): boolean {
@@ -16047,7 +15948,7 @@ export interface MeasuredNats {
 export function measuredNatsProblem(report: MeasuredNats): string | null {
   return report.nats === null && report.outbox_publisher === false
     ? null
-    : `the measured server's /healthz (${report.status}) reports nats ${JSON.stringify(report.nats ?? "absent")} and outbox_publisher ${JSON.stringify(report.outbox_publisher ?? "absent")}, not null and false: it runs NATS, so its outbox or its sends can read the copy rule outside the boots a parked lane drains`;
+    : `the measured server's /healthz (${report.status}) reports nats ${JSON.stringify(report.nats ?? "absent")} and outbox_publisher ${JSON.stringify(report.outbox_publisher ?? "absent")}, not null and false: it runs NATS, so its outbox can publish and relay beside the boots the phase makes`;
 }
 
 /**
@@ -16614,9 +16515,9 @@ async function runLockWaits(flags: Flags): Promise<number> {
         }
       }
     };
-    // The measured server runs with NATS off (short-transactions.sh st_server_inputs), so neither
-    // its outbox nor its sends read the copy rule; one that reports NATS is a producer no drain
-    // covers, and the phase admits no site.
+    // The measured server runs with NATS off (short-transactions.sh st_server_inputs), so its
+    // outbox neither publishes nor relays; one that reports NATS would beside the boots the phase
+    // makes, and the phase admits no site.
     if (!(await admitMeasuredServer(url, bearer, file))) phaseStopped = true;
     const preparingUs = nowMicros();
     phase.prepared = phaseStopped
@@ -16780,50 +16681,6 @@ async function awaitQuietOwner(
 }
 
 /**
- * awaitQuietComments waits until each of comments has its block index and windows written and no
- * forms owed, records it under name, and answers when it saw that, on the database's clock. A
- * comment's write writes its block index in its own transaction (api.planItemWrite) but leaves
- * its windows to the block-index tick's window arm (refs.ItemIndexing.queueRecordIndexed), which,
- * as the forms drain does, waits in the owner's hold for its issue's key before its transaction
- * (docs.windowItem, refs.ItemOwnerHold): the statement a head writer of the comment's list waits
- * in. A tick that carries the 10-minute object pass ran 434 s in xbkbt, so the wait is a census
- * reach's.
- */
-export async function awaitQuietComments(
-  phase: Pick<Phase, "watch" | "plan">,
-  name: SetupName,
-  comments: string[],
-  record: Pick<WaitRecord, "setup">
-): Promise<number> {
-  const started = performance.now();
-  const by = started + phase.plan.census_reach_limit_s * 1000;
-  const ids = `{${comments.join(",")}}`;
-  while (true) {
-    const rows: { windowed: number; forms: boolean; t_us: number }[] = await phase.watch`
-      select (select count(*)::int from comment_block_state
-              where comment_id = any(${ids}::uuid[]) and revision > 0 and owed_at is null
-                and windows_owed_at is null) as windowed,
-             exists(select 1 from refs_forms_owed
-                    where kind = 'comment' and id = any(${ids}::uuid[])) as forms,
-             (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us`;
-    const seen = rows[0];
-    if (seen !== undefined && seen.windowed === comments.length && !seen.forms) {
-      record.setup.push({
-        name,
-        status: 200,
-        detail: `comments ${comments.join(", ")} indexed and windowed with no forms owed, ${Math.round(performance.now() - started)} ms after the wait began`,
-      });
-      return Math.round(seen.t_us);
-    }
-    if (performance.now() >= by)
-      throw new Error(
-        `${seen?.windowed ?? 0} of comments ${comments.join(", ")} were indexed and windowed${seen?.forms === true ? ", and forms were still owed," : ""} after ${phase.plan.census_reach_limit_s} s`
-      );
-    await Bun.sleep(phase.plan.poll_ms);
-  }
-}
-
-/**
  * prepareQuietOwners makes, before the phase loop, the issue of each planned site that waits for
  * its owner to go quiet before its hold (an afterHold stage, or a quiet-owner step): the "issue"
  * step's own request, one after another, then waits for all of their settlement, indexing and
@@ -16969,6 +16826,74 @@ export async function setupSite(
     if (found === "") throw new Error(`its setup step ${name} answered no id`);
     return found;
   };
+  // refusedRetry sends a Retry of comment's mention to the site's listener session on the
+  // auxiliary server with NATS, whose relay's send the listener gate answers as an outage
+  // (OUTAGE_ANSWER), and answers the attempt the Retry opened once the relay has recorded that try
+  // as one to make again, keeping its claim (recordIntentRetry).
+  const refusedRetry = async (name: SetupName, comment: string): Promise<number> => {
+    if (phase.gate === null) throw new Error(`its setup step ${name} needs the listener gate`);
+    const aux = await auxServer(phase, true);
+    const session = listenerSession(c);
+    const gate = phase.gate.arm("POST", "/v1/messages/send", OUTAGE_ANSWER, (body) =>
+      mentionSend(body, comment, session)
+    );
+    const answered = send(
+      name,
+      "POST",
+      `/api/v1/comments/${comment}/deliveries`,
+      "agent",
+      withActor(c, { delivery: "btw" }),
+      aux.url
+    );
+    const came = await Promise.race([
+      gate.arrived.then(() => true),
+      Bun.sleep(phase.plan.reach_limit_s * 1000).then(() => false),
+    ]);
+    await gate.open();
+    if (!came) {
+      phase.gate.disarm();
+      await answered.catch(() => undefined);
+      throw new Error(
+        `its setup step ${name}'s relay sent nothing within ${phase.plan.reach_limit_s} s`
+      );
+    }
+    await answered;
+    const by = performance.now() + phase.plan.reach_limit_s * 1000;
+    for (;;) {
+      const rows: { attempt: number }[] = await phase.watch`
+        select attempt from delivery_intents
+        where post_kind = 'comment' and post_id = ${comment}::uuid
+          and target = ${`session:${session}`} and state = 'pending' and attempt_count >= 1
+        order by attempt desc limit 1`;
+      const attempt = rows[0]?.attempt;
+      if (attempt !== undefined) return attempt;
+      if (performance.now() >= by)
+        throw new Error(`its setup step ${name}'s Retry was not backed off after its refused send`);
+      await Bun.sleep(phase.plan.poll_ms);
+    }
+  };
+  // backOff puts out to interval from now the back-off of the pending intent of comment's attempt
+  // to the site's listener session.
+  const backOff = async (
+    name: SetupName,
+    comment: string,
+    attempt: number,
+    interval: string
+  ): Promise<void> => {
+    const staged: { id: string }[] = await phase.stage`
+      update delivery_intents set next_attempt_at = now() + ${interval}::interval
+      where post_kind = 'comment' and post_id = ${comment}::uuid
+        and target = ${`session:${listenerSession(c)}`} and attempt = ${attempt}
+        and state = 'pending'
+      returning id::text`;
+    if (staged.length !== 1)
+      throw new Error(`its setup step ${name} backed off ${staged.length} intents, not one`);
+    record.setup.push({
+      name,
+      status: 200,
+      detail: `staged: the intent of comment ${comment}'s attempt ${attempt}, refused once, backed off ${interval}, as a relay leaves one whose listener stays down`,
+    });
+  };
   for (const name of site.setup) {
     if (name === "owned-project") {
       c.o.project = ownProjectKey();
@@ -17006,204 +16931,91 @@ export async function setupSite(
         status: 200,
         detail: `staged: the watermark row of ${c.o.key}'s comment list removed, as a list of a release before watermarks has none`,
       });
-    } else if (name === "parked-mention" || name === "owed-keyed-mention") {
-      // A comment mentioning the site's listener session whose send parks behind an earlier
-      // comment's event (mentionHeldForOrder, model.MentionCopyHolderSQL): an event no outbox has
-      // recorded holds every later copy of its issue's mentions. The copy rule waits only in a
-      // process whose outbox publishes (Deps.OutboxPublishes, on beside NATS), so the auxiliary
-      // server runs with NATS (Site.nats), and the recipe holds the outbox's publisher hold
-      // until the site ends (holdOutboxPublisher), so that server's outbox stands by and nothing
-      // publishes the earlier event; the intake server, the phase's other publisher, is stopped
-      // (siteResources keeps it so). A parked send makes no try and writes nothing: the sender
-      // writes its claim again every 20 s (mentionClaimRefresh) and its drain gives it back
-      // (mentionSender.wait), and no claim of it lapses into the delivery sweep's. The keyed one
-      // is written under an Idempotency-Key, and the auxiliary server is then stopped: its drain
-      // gives the claim back, so the attempt is owed, and a keyed repeat claims it again
-      // (replayComment, claimQueuedMention) on the server booted after it (restartAuxServer).
-      // Every copy-rule boot but the auxiliary server is stopped and its backends drained
-      // (retireIntake), so none ends a copy-rule read after the baseline; a drain that does not
-      // finish ends the setup here.
-      await retireIntake(phase, record);
-      if (phase.gate === null) throw new Error("the parked mention needs the listener gate");
-      // A send of the probe's mention that reaches the listener is a lane that did not park; the
-      // gate forwards every other send, such as a delivery sweep's of an earlier site's attempt.
-      // Its cleanup runs before the publisher hold's, whose release lets the send go on.
-      const tripwire = phase.gate.arm(
-        "POST",
-        "/v1/messages/send",
-        undefined,
-        (body) =>
-          c.o.queuedComment !== undefined && probeSend(body, c.o.queuedComment, listenerSession(c))
-      );
-      let tripped = false;
-      void tripwire.arrived.then(() => {
-        tripped = true;
-        void tripwire.open();
-      });
-      resources.cleanups.push(async () => {
-        phase.gate?.disarm();
-        await tripwire.open();
-        if (tripped)
-          throw new Error(
-            "a send of the parked mention's recipient reached the listener, so its lane did not stay parked"
-          );
-      });
-      // The auxiliary server the drive booted holds the publisher hold; it stops, giving the
-      // hold back, its backends are drained (restartAuxServer, retireCohort), and it boots again
-      // standing by behind the recipe's. While it is down, every pending mention attempt left by
-      // an earlier site is settled as a failed send settles it, so the server boots with no lane
-      // but the probe's to read the copy rule for (parkedState).
-      let publisher = "";
-      let settled: { comment_id: string; target: string; attempt: number }[] = [];
-      let settleMs = 0;
-      const aux = await restartAuxServer(
-        phase,
-        async () => {
-          publisher = await holdOutboxPublisher(
-            phase.stage,
-            phase.plan,
-            record,
-            resources.cleanups
-          );
-          const settleStarted = performance.now();
-          settled = await phase.stage`
-            update comment_deliveries set state = 'failed', claimed_at = null,
-              error = 'short-transactions: settled before a parked mention probe'
-            where state = 'pending'
-            returning comment_id::text, target, attempt`;
-          settleMs = Math.round(performance.now() - settleStarted);
-        },
-        record
-      );
-      record.setup.push({
+    } else if (name === "backed-off-retry" || name === "stopped-lane") {
+      // A Retry of the mention on the auxiliary server, whose relay's send the listener gate
+      // answers as an outage (refusedRetry): the relay records the try as one to make again and
+      // keeps its claim, and the setup then puts that try's back-off out, as a relay leaves an
+      // intent whose listener stayed down try after try (retry.Delay). backed-off-retry puts it
+      // past the drive, so no try of the relay writes the attempt while the outbox's renewal finds
+      // its claim due. stopped-lane puts it out STOPPED_LANE_BACKOFF_S and writes a Retry of the
+      // second comment's mention (second-mention), whose intent the outbox's pass holds behind the
+      // first's back-off, as it holds every later intent of an owner and a target
+      // (earlierUnreadIntentSQL): once the back-off ends, one pass relays the two side by side on
+      // one lane, the first's send before the second's turn.
+      const comment = c.o.comment ?? "";
+      const attempt = await refusedRetry(name, comment);
+      c.o.retryAttempt = String(attempt);
+      await backOff(
         name,
-        status: 200,
-        detail: `the copy-rule boots' backends ended (${(record.retired ?? []).map((one) => `${one.application}: ${one.cohort.length} before the stop, ${one.terminated.length} terminated, ${one.drain_ms} ms`).join("; ")}); the recipe holds the outbox's publisher hold as ${publisher}, settled ${settled.length} pending mention attempts left by earlier sites in ${settleMs} ms, and the auxiliary server booted with NATS behind it`,
-      });
-      const earlier = await send(
-        name,
-        "POST",
-        `/api/v1/issues/${c.o.key}/comments`,
-        "agent",
-        withActor(c, { body: "A comment whose event no publisher publishes." }),
-        aux.url
+        comment,
+        attempt,
+        name === "backed-off-retry" ? "10 minutes" : `${STOPPED_LANE_BACKOFF_S} seconds`
       );
-      const earlierComment = id(stringMember(earlier, "id"), name);
-      // pg_stat_statements is read from a database of its own, so the other pending attempts are
-      // read on both sides of the copy rule's calls.
-      const parkedRead = async (): Promise<ParkedRead & { t_us: number }> => {
-        const probe: { pending: boolean; claimed: boolean; t_us: number }[] = await phase.watch`
-          select coalesce(bool_or(state = 'pending'), false) as pending,
-                 coalesce(bool_or(state = 'pending' and claimed_at is not null), false) as claimed,
-                 (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
-          from comment_deliveries
-          where comment_id::text = ${c.o.queuedComment ?? ""} and target = ${`session:${listenerSession(c)}`}
-            and attempt = 1`;
-        const othersBefore = await parkedOthers(phase.watch, c);
-        const rule: { calls: number }[] = await phase.stats`
-          select coalesce(sum(calls), 0)::float8 as calls from pg_stat_statements
-          where dbid = (select oid from pg_database where datname = ${phase.database})
-            and query ~* ${COPY_RULE_STATEMENT}`;
-        const othersAfter = await parkedOthers(phase.watch, c);
-        return {
-          others: Math.max(othersBefore, othersAfter),
-          calls: Number(rule[0]?.calls ?? 0),
-          pending: probe[0]?.pending ?? false,
-          claimed: probe[0]?.claimed ?? false,
-          t_us: Math.round(probe[0]?.t_us ?? 0),
-        };
-      };
-      const before = await parkedRead();
-      if (before.others > 0)
-        throw new Error(
-          `${before.others} pending mention attempts stood after the settle, so the copy rule's calls are not the probe's alone`
+      if (name === "stopped-lane") {
+        const second = c.o.secondComment ?? "";
+        const aux = await auxServer(phase, true);
+        await send(
+          name,
+          "POST",
+          `/api/v1/comments/${second}/deliveries`,
+          "agent",
+          withActor(c, { delivery: "btw" }),
+          aux.url
         );
-      const keyed = name === "owed-keyed-mention";
-      c.o.queuedKey = keyed ? crypto.randomUUID() : "";
-      c.o.queuedBody = JSON.stringify(
-        mentioning(c, { body: `A comment whose send parks behind the one before it (${site.id}).` })
-      );
-      const written = await send(
-        name,
-        "POST",
-        `/api/v1/issues/${c.o.key}/comments`,
-        "agent",
-        JSON.parse(c.o.queuedBody),
-        aux.url,
-        keyed ? { "Idempotency-Key": c.o.queuedKey } : {}
-      );
-      c.o.queuedComment = id(stringMember(written, "id"), name);
-      const claimed = async (wanted: boolean): Promise<string> => {
-        const by = performance.now() + phase.plan.reach_limit_s * 1000;
-        while (true) {
-          const rows: { claimed_at: string | null }[] = await phase.watch`
-            select claimed_at::text from comment_deliveries
-            where comment_id = ${c.o.queuedComment}::uuid and attempt = 1 and state = 'pending'`;
-          const at = rows[0]?.claimed_at ?? null;
-          if (rows.length === 1 && (at !== null) === wanted) return at ?? "";
-          if (performance.now() >= by)
-            throw new Error(
-              `the parked comment's attempt is not pending ${wanted ? "and claimed" : "and unclaimed"}`
-            );
-          await Bun.sleep(phase.plan.poll_ms);
-        }
-      };
-      // The issue's documents and both comments owe background work that waits in the owner's
-      // hold for the issue's key, the head writer's own statement (awaitQuietOwner,
-      // awaitQuietComments): it is all done before the witness, after which the reach is read.
-      await awaitQuietOwner(phase, c.o.key ?? "", record);
-      const windowedUs = await awaitQuietComments(
-        phase,
-        name,
-        [earlierComment, c.o.queuedComment],
-        record
-      );
-      // Its first try and two parked retries read the copy rule, with no other lane to read it,
-      // and no try sent it.
-      const parkedBy = performance.now() + phase.plan.reach_limit_s * 1000;
-      let witness = await parkedRead();
-      for (;;) {
-        const state = parkedState(witness, before.calls);
-        if (state === "parked") break;
-        if (state !== "waiting")
-          throw new Error(`the probe's park is not witnessed: ${state.problem}`);
-        if (performance.now() >= parkedBy)
+        // The Retry answered once its one-second wait for the relay ended, which a relay of it
+        // would have ended sooner: its intent and its attempt stand untried.
+        const held: { attempt: number }[] = await phase.watch`
+          select i.attempt from delivery_intents i
+          join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target
+           and d.attempt = i.attempt
+          where i.post_kind = 'comment' and i.post_id = ${second}::uuid
+            and i.target = ${`session:${listenerSession(c)}`} and i.state = 'pending'
+            and i.first_tried_at is null and d.state = 'pending' and d.session_id is null
+          order by i.attempt desc limit 1`;
+        const heldAttempt = held[0]?.attempt;
+        if (heldAttempt === undefined)
           throw new Error(
-            "the probe's send was not seen to read the copy rule three times while claimed"
+            `its setup step ${name}'s second Retry was relayed at once, not held behind the first's back-off`
           );
-        await Bun.sleep(phase.plan.poll_ms);
-        witness = await parkedRead();
-      }
-      const events: { published: boolean }[] = await phase.watch`
-        select published_at is not null as published from events
-        where issue_key = ${c.o.key ?? ""} and type = 'comment.created' and payload->>'id' = ${earlierComment}`;
-      if (events.length !== 1 || events[0]?.published !== false)
-        throw new Error("the earlier comment's event is not one unpublished event");
-      if (tripped) throw new Error("the mention's send reached the listener, so it did not park");
-      // A writer of the probe's attempt seen before its send parked may be that send itself.
-      record.parked = {
-        settled,
-        settle_ms: settleMs,
-        calls_before: before.calls,
-        calls_at_witness: witness.calls,
-        witness_us: witness.t_us,
-        windowed_us: windowedUs,
-        others_at_hold: null,
-      };
-      c.o.reachNotBeforeUs = String(witness.t_us);
-      record.setup.push({
-        name,
-        status: 200,
-        detail: `comment ${c.o.queuedComment}'s send parked behind comment ${earlierComment}'s unpublished event: its attempt pending and claimed, the copy rule read ${witness.calls - before.calls} times with no other pending attempt, and no send of it at the listener`,
-      });
-      if (keyed) {
-        await restartAuxServer(phase, () => claimed(false).then(() => undefined));
+        c.o.secondAttempt = String(heldAttempt);
         record.setup.push({
           name,
           status: 200,
-          detail: `the auxiliary server stopped and its drain gave back the parked claim, so the attempt is owed; the server booted again for the keyed repeat`,
+          detail: `comment ${second}'s Retry, attempt ${heldAttempt}, waits untried behind comment ${comment}'s attempt ${attempt}, backed off ${STOPPED_LANE_BACKOFF_S} s`,
         });
       }
+    } else if (name === "owed-old-attempt") {
+      // An attempt of the mention as a build before the delivery intents leaves one whose sender
+      // stopped before its send: pending, with no delivery intent, opened longer ago than the
+      // claim lapse (model.DeliveryClaimLapse, or the run's setting that replaces it) and claimed
+      // so that its claim lapses OWED_ATTEMPT_LAPSE_S after the step. A notice on the intents'
+      // channel then wakes the outbox's intent pass, which arms its adoption for that moment
+      // (nextIntentPass), after the hold. The insert raises the list's watermark at its commit,
+      // which the hold would keep it from, so it is staged before the hold.
+      const target = `session:${listenerSession(c)}`;
+      const staged: { attempt: number }[] = await phase.stage`
+        with lapse as (
+          select coalesce(nullif(current_setting(${DELIVERY_CLAIM_LAPSE_SETTING}, true), '')::interval,
+                          make_interval(secs => ${DELIVERY_CLAIM_LAPSE_S})) as span
+        )
+        insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at, claimed_at)
+        select ${c.o.comment}::uuid, ${target},
+               (select coalesce(max(attempt), 0) + 1 from comment_deliveries
+                where comment_id = ${c.o.comment}::uuid and target = ${target}),
+               'btw', 'pending',
+               now() - span - make_interval(secs => ${OWED_ATTEMPT_LAPSE_S}),
+               now() - span + make_interval(secs => ${OWED_ATTEMPT_LAPSE_S})
+        from lapse
+        returning attempt`;
+      const owed = staged[0]?.attempt;
+      if (owed === undefined) throw new Error(`its setup step ${name} staged no attempt`);
+      c.o.owedAttempt = String(owed);
+      await phase.stage`select pg_notify('dispatch_delivery_intents', '')`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: comment ${c.o.comment}'s attempt ${owed}, pending with no intent, its claim lapsing in ${OWED_ATTEMPT_LAPSE_S} s, and the intent pass woken`,
+      });
     } else if (name === "issue" && phase.prepared?.has(site.id)) {
       // Made and settled before the phase loop (prepareQuietOwners): the same request, earlier.
       const ready = phase.prepared.get(site.id) as { key: string; doc: string };
@@ -18723,12 +18535,14 @@ export async function setupSite(
         status: 200,
         detail: "the session's NATS control subscription is live",
       });
-    } else if (name === "mention" || name === "session-message") {
+    } else if (name === "mention" || name === "second-mention" || name === "session-message") {
       // A comment mentioning the site's listener session, or a message to it, written on the
-      // auxiliary server, whose own send delivers it through the listener; the step ends once
-      // that first attempt has settled, so the site's own request finds it settled.
-      const aux = await auxServer(phase);
-      const mention = name === "mention";
+      // auxiliary server with NATS, whose outbox's relay delivers it through the listener (every
+      // site of these steps runs there, Site.nats); the step ends once that first attempt has
+      // settled, so the site's own request finds it settled. second-mention is a second such
+      // comment of the issue.
+      const aux = await auxServer(phase, true);
+      const mention = name !== "session-message";
       const written = await send(
         name,
         "POST",
@@ -18744,7 +18558,8 @@ export async function setupSite(
         aux.url
       );
       const made = id(stringMember(written, "id"), name);
-      c.o[mention ? "comment" : "message"] = made;
+      c.o[name === "mention" ? "comment" : name === "second-mention" ? "secondComment" : "message"] =
+        made;
       if (site.id === "withdrawals") resources.stops[0]?.queue(made);
       const settledBy = performance.now() + phase.plan.reach_limit_s * 1000;
       let state = "";
@@ -21170,34 +20985,15 @@ const STAND_IN_DEPLOYMENT = "short-transactions-stand-in";
 
 /**
  * The application_name of the auxiliary server's pool backends (PGAPPNAME, which both builds' pool
- * takes, as the maintenance boot's does), so a parked lane can wait for a stopped one's to end.
+ * takes, as the maintenance boot's does), by which a drive tells that server's backends.
  */
 export const AUX_APPLICATION = "short-transactions-aux";
 
 /**
- * Each boot the recipe makes with NATS, whose processes can read the copy rule (the mention
- * sender's, where its outbox publishes, and the outbox's fallback copies, copyrule.Holder at the
- * base and the head), by the application_name its pool takes from PGAPPNAME: the auxiliary
- * server, the intake server, outbox-settle-abandoned's boot and the merge window's boots. No
- * other boot runs NATS, so no other reads the rule. A parked lane drains every one's retiring
- * backends before its copy-rule baseline (retireCohort).
+ * How long a boot that listens has for one backend of its pool to carry its name (confirmCohort),
+ * and how often a boot's pool is read for its backends while it runs, besides once more as it
+ * stops (recordCohort).
  */
-export const COPY_RULE_APPLICATIONS = [
-  AUX_APPLICATION,
-  INTAKE_APPLICATION,
-  ABANDONED_APPLICATION,
-  WINDOW_APPLICATION,
-] as const;
-
-/**
- * How long a parked lane waits for a stopped boot's backends to end before it terminates those
- * left, and then for those to go (drainRetired). An idle backend ends as soon as its client's
- * socket closes; one in a statement ends once that statement does. How long a boot that listens
- * has for one backend of its pool to carry its name (confirmCohort). And how often a boot's pool
- * is read for its backends while it runs, besides once more as it stops (recordCohort).
- */
-const COHORT_DRAIN_MS = 10_000;
-const COHORT_TERMINATE_MS = 5_000;
 const COHORT_CONFIRM_MS = 10_000;
 const COHORT_RECORD_MS = 1_000;
 
@@ -21222,8 +21018,8 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
     throw new Error("the auxiliary server needs --boot-script and --listener-url");
   }
   const logName = `boot-aux-${nats === true ? "nats" : "plain"}-${phase.auxStarts++}`;
-  // A boot with NATS reads the copy rule, so it must show its name (confirmCohort); a stopped
-  // server's backends can stand a while, so the boot's own are those it adds.
+  // A boot with NATS must show its name (confirmCohort); a stopped server's backends can stand a
+  // while, so the boot's own are those it adds.
   const earlier = nats === true ? await namedBackends(phase.watch, AUX_APPLICATION) : [];
   const cohort = recordCohort(phase.watch, AUX_APPLICATION, COHORT_RECORD_MS);
   const booted = cohortBoot(
@@ -21304,8 +21100,7 @@ export async function siteEndpoint(phase: Phase, site: Site, c: SiteContext): Pr
 
 /**
  * siteCaller sends a site's requests, each to the server serving the site when it is sent
- * (siteEndpoint): a setup step may stop the auxiliary server and boot another
- * (owed-keyed-mention), and a request sent to the one it stopped reaches nothing.
+ * (siteEndpoint), booted again where an earlier site's stop left none.
  */
 export function siteCaller(
   phase: Phase,
@@ -21327,187 +21122,21 @@ export function siteCaller(
     );
 }
 
-/**
- * restartAuxServer stops the auxiliary server as a deploy stops it (SIGTERM), runs whileStopped
- * once it has stopped, and boots it again with the same NATS and roots, answering the new one.
- * Given a record, it first drains the stopped server's backends (retireCohort), throwing before
- * whileStopped where one still stood.
- */
-export async function restartAuxServer(
-  phase: Phase,
-  whileStopped: () => Promise<void>,
-  retire?: Pick<WaitRecord, "retired">
-): Promise<AuxServer> {
-  const aux = phase.aux;
-  if (aux === null) throw new Error("no auxiliary server runs to restart");
-  const cohort =
-    retire === undefined ? [] : await cohortBackends(phase.watch, AUX_APPLICATION, aux.cohort);
-  phase.aux = null;
-  await aux.booted.stop();
-  if (retire !== undefined) await retireCohort(phase, retire, AUX_APPLICATION, cohort, aux.cohort);
-  await whileStopped();
-  return auxServer(phase, aux.nats, aux.specRoots);
-}
-
 /** The outbox's publisher hold (outbox.publisherHold), a duty_holds row at the base and the head. */
 const OUTBOX_PUBLISHER_HOLD = "dispatch-outbox";
 
 /**
- * holdOutboxPublisher holds the outbox's publisher hold for the recipe until cleanups run, so no
- * process publishes an event meanwhile, while each server with NATS keeps the copy rule's wait on
- * (Deps.OutboxPublishes). It takes the duty_holds row as a standby does, once the row is absent,
- * lapsed or its own (duty.takeHold), and renews it every second for 6 s, the outbox's own TTL,
- * each a statement of its own with no transaction open, and answers the holder it wrote. Its
- * record (WaitRecord.publisher_hold) says whether every renewal and the release found the row
- * still the recipe's and live; one that did not fails the site.
- */
-export async function holdOutboxPublisher(
-  stage: SQL,
-  plan: Pick<LockPlan, "reach_limit_s" | "poll_ms">,
-  record: Pick<WaitRecord, "publisher_hold">,
-  cleanups: (() => void | Promise<void>)[]
-): Promise<string> {
-  const holder = crypto.randomUUID();
-  const by = performance.now() + plan.reach_limit_s * 1000;
-  for (;;) {
-    const taken: unknown[] = await stage`
-      insert into duty_holds (name, holder, token, expires_at)
-      values (${OUTBOX_PUBLISHER_HOLD}, ${holder}::uuid, 'short-transactions', now() + make_interval(secs => 6))
-      on conflict (name) do update
-        set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at
-        where duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder
-      returning holder`;
-    if (taken.length === 1) break;
-    if (performance.now() >= by)
-      throw new Error("the outbox's publisher hold stayed another process's");
-    await Bun.sleep(plan.poll_ms);
-  }
-  const held = { holder, taken_us: nowMicros(), released_us: 0, renewals: 0, kept: true };
-  record.publisher_hold = held;
-  // A renewal reads the row's expiry before it writes the next one: a row gone, another's or
-  // lapsed between two renewals is a hold a standby could have taken.
-  const renew = setInterval(() => {
-    void stage`
-      with before as (
-        select expires_at > now() as live from duty_holds
-        where name = ${OUTBOX_PUBLISHER_HOLD} and holder = ${holder}::uuid)
-      update duty_holds set expires_at = now() + make_interval(secs => 6)
-      where name = ${OUTBOX_PUBLISHER_HOLD} and holder = ${holder}::uuid
-      returning (select live from before) as live`.then(
-      (rows: { live: boolean }[]) => {
-        held.renewals++;
-        if (rows[0]?.live !== true) held.kept = false;
-      },
-      () => {
-        held.kept = false;
-      }
-    );
-  }, 1000);
-  cleanups.push(async () => {
-    clearInterval(renew);
-    // As the outbox releases it: the row only while it is the recipe's, and a standby woken.
-    const released: { live: boolean }[] = await stage`
-      with released as (
-        delete from duty_holds where name = ${OUTBOX_PUBLISHER_HOLD} and holder = ${holder}::uuid
-        returning name, expires_at > now() as live)
-      select live, pg_notify('dispatch_duty_holds', name) from released`;
-    held.released_us = nowMicros();
-    if (released[0]?.live !== true) held.kept = false;
-    if (!held.kept)
-      throw new Error(
-        "the recipe's outbox publisher hold was lost or lapsed before its site ended, so an event may have been published"
-      );
-  });
-  return holder;
-}
-
-/**
- * probeSend is whether a listener send's body is the send of comment's mention to session: its
+ * mentionSend is whether a listener send's body is the send of comment's mention to session: its
  * target_session, and its idempotency_key, the mention's one key (model.
- * CommentMentionIdempotencyKey: "<comment>:<target>:<mode>", at the base and the head), which both
- * builds' clients put in every send's body (dispatchenvoy.Client.Send, listenerwire.SendRequest).
+ * CommentMentionIdempotencyKey: "<comment>:<target>:<mode>"), which the client puts in every
+ * send's body (dispatchenvoy.Client.Send, listenerwire.SendRequest).
  */
-export function probeSend(body: string, comment: string, session: string): boolean {
+export function mentionSend(body: string, comment: string, session: string): boolean {
   const sent = parseJSON(body);
   return (
     member(sent, "target_session") === session &&
     String(member(sent, "idempotency_key") ?? "").startsWith(`${comment}:session:${session}:`)
   );
-}
-
-/**
- * One read of a parked probe (parkedState): the pending comment mention attempts other than the
- * probe's, each a lane whose sender could read the copy rule too, read on both sides of the copy
- * rule's calls, since pg_stat_statements is read from a database of its own
- * (short-transactions.sh); and the probe's attempt's state.
- */
-export interface ParkedRead {
-  others: number;
-  calls: number;
-  pending: boolean;
-  claimed: boolean;
-}
-
-/**
- * parkedState judges a read of a parked probe against the copy rule's calls before its comment
- * was written. The copy rule is the first thing each try of a mention's send reads, at the base
- * and the head (sendCommentMention), and only the auxiliary server's sender reads it, so with no
- * other pending attempt its calls are the probe's: once the probe's attempt is pending and
- * claimed and the copy rule was read three times, its first try and two parked retries, its send
- * has parked. Another pending attempt, or the probe's no longer pending, is a problem.
- */
-export function parkedState(
-  read: ParkedRead,
-  before: number
-): "parked" | "waiting" | { problem: string } {
-  if (read.others > 0)
-    return {
-      problem: `${read.others} other pending mention attempt${read.others === 1 ? "" : "s"} could read the copy rule, so its calls are not the probe's alone`,
-    };
-  if (!read.pending) return { problem: "the probe's attempt is no longer pending" };
-  return read.claimed && read.calls >= before + 3 ? "parked" : "waiting";
-}
-
-/** parkedOthers counts the pending comment mention attempts other than the parked probe's. */
-async function parkedOthers(watch: SQL, c: SiteContext): Promise<number> {
-  const rows: { others: number }[] = await watch`
-    select count(*)::int as others from comment_deliveries
-    where state = 'pending'
-      and not (comment_id::text = ${c.o.queuedComment ?? ""} and target = ${`session:${listenerSession(c)}`})`;
-  return rows[0]?.others ?? 0;
-}
-
-/**
- * drainRetired waits until no backend of a stopped server remains (live answers those still
- * standing): a backend notices its client gone only at its next socket call, so one can still end
- * a statement, and pg_stat_statements count its call, after its process has exited. Those still
- * standing after drain_ms are terminated (pg_terminate_backend), and waited for terminate_ms more.
- * It answers whether none remained, which it terminated, and how long it took.
- */
-export async function drainRetired(
-  live: () => Promise<number[]>,
-  terminate: (pids: number[]) => Promise<void>,
-  limits: { drain_ms: number; terminate_ms: number; poll_ms: number }
-): Promise<{ drained: boolean; terminated: number[]; drain_ms: number }> {
-  const started = performance.now();
-  const until = async (by: number): Promise<number[]> => {
-    for (;;) {
-      const standing = await live();
-      if (standing.length === 0 || performance.now() >= by) return standing;
-      await Bun.sleep(limits.poll_ms);
-    }
-  };
-  let standing = await until(started + limits.drain_ms);
-  const terminated = [...standing];
-  if (standing.length > 0) {
-    await terminate(standing);
-    standing = await until(performance.now() + limits.terminate_ms);
-  }
-  return {
-    drained: standing.length === 0,
-    terminated,
-    drain_ms: Math.round(performance.now() - started),
-  };
 }
 
 /** namedBackends is the run's database's backends whose application_name is application. */
@@ -21610,28 +21239,6 @@ export function cohortBoot(booted: BootedServer, cohort: BootCohort): BootedServ
 }
 
 /**
- * cohortBackends is the run's database's backends of a boot's pool (cohortOwns): those showing
- * application, those carrying the cohort's boot id in a test-hook name, and those it recorded, by
- * pid and the same backend start, whatever name they show now.
- */
-export async function cohortBackends(
-  watch: SQL,
-  application: string,
-  cohort?: BootCohort
-): Promise<number[]> {
-  const recorded = cohort?.backends ?? new Map<number, string>();
-  const rows: { pid: number; start_us: string; application_name: string }[] = await watch`
-    select pid, (extract(epoch from backend_start) * 1000000)::int8::text as start_us,
-           coalesce(application_name, '') as application_name
-    from pg_stat_activity
-    where datname = current_database()
-      and (application_name = ${application} or application_name like '%:%:%'
-           or pid = any(${`{${[...recorded.keys()].join(",")}}`}::int[]))
-    order by pid`;
-  return rows.filter((row) => cohortOwns(application, cohort, row)).map((row) => row.pid);
-}
-
-/**
  * The statements the outbox's LISTEN connection runs for its whole life, at the base and the head:
  * its listen on dispatch_events and dispatch_duty_holds (pglisten.Listener.statement) and the
  * ping that proves it every idle period (pgx's Ping, "-- ping"). A PostgreSQL ARE (\m and \M bound
@@ -21641,13 +21248,13 @@ const OUTBOX_LISTEN_STATEMENT = "\\mlisten\\s+dispatch_events\\M";
 const PGX_PING_STATEMENT = "-- ping";
 
 /**
- * confirmCohort waits, up to COHORT_CONFIRM_MS, for a copy-rule boot (one with NATS) that listens
- * to show its outbox's LISTEN connection under application, one not there before it (earlier),
- * and throws where none shows: its pool did not take the name (a DSN's application_name wins over
- * PGAPPNAME), so a drain by that name would find nothing of it to wait for. Every process with
- * NATS runs the outbox from its start, holder or standby, and the outbox holds that connection
- * for the process's life, hijacked out of a pool copied from the shared one, whose name it
- * inherits (store.Pool.Listener), so no pool's idle settings close it.
+ * confirmCohort waits, up to COHORT_CONFIRM_MS, for a boot with NATS that listens to show its
+ * outbox's LISTEN connection under application, one not there before it (earlier), and throws
+ * where none shows: its pool did not take the name (a DSN's application_name wins over
+ * PGAPPNAME), so a read of its backends by that name would find none. Every process with NATS
+ * runs the outbox from its start, holder or standby, and the outbox holds that connection for the
+ * process's life, hijacked out of a pool copied from the shared one, whose name it inherits
+ * (store.Pool.Listener), so no pool's idle settings close it.
  */
 export async function confirmCohort(
   watch: SQL,
@@ -21667,67 +21274,10 @@ export async function confirmCohort(
     if (own.length > 0) return own;
     if (performance.now() >= by)
       throw new Error(
-        `the boot listened with no outbox LISTEN connection of its own named ${application} within ${limitMs} ms, so its pool did not take that name and a drain could not see it`
+        `the boot listened with no outbox LISTEN connection of its own named ${application} within ${limitMs} ms, so its pool did not take that name`
       );
     await Bun.sleep(pollMs);
   }
-}
-
-/**
- * retireCohort drains a stopped boot's backends, the cohort read before its stop and every backend
- * still of that boot, named application or recorded across its life (cohortBackends), which no
- * running process of that boot owns (drainRetired), records the drain in record.retired, and
- * throws at once where one still stood, or where a read of the recorded cohort failed, so no
- * later setup step runs.
- */
-export async function retireCohort(
-  phase: Pick<Phase, "watch" | "stage" | "plan">,
-  record: Pick<WaitRecord, "retired">,
-  application: string,
-  cohort: number[],
-  recorded?: BootCohort
-): Promise<void> {
-  const drain = await drainRetired(
-    () => cohortBackends(phase.watch, application, recorded),
-    async (pids) => {
-      for (const pid of pids) await phase.stage`select pg_terminate_backend(${pid}::int)`;
-    },
-    { drain_ms: COHORT_DRAIN_MS, terminate_ms: COHORT_TERMINATE_MS, poll_ms: phase.plan.poll_ms }
-  );
-  record.retired = [...(record.retired ?? []), { application, cohort, ...drain }];
-  if (!drain.drained)
-    throw new Error(
-      `the stopped ${application} backends did not all end within ${drain.drain_ms} ms, though ${drain.terminated.length} were terminated, so a copy-rule read of theirs could count after the baseline`
-    );
-  if ((recorded?.missed ?? 0) > 0)
-    throw new Error(
-      `${recorded?.missed} reads of the ${application} backends failed while it ran, so its drain may have missed one in a writer's named wait`
-    );
-}
-
-/**
- * retireIntake stops the phase's intake server (stopIntake) and drains the retiring backends of
- * every copy-rule boot that is not the auxiliary server's (COPY_RULE_APPLICATIONS): the intake's,
- * and the abandoned-mention and merge window boots' that earlier sites stopped, none of which runs
- * beside a parked lane (siteResources).
- */
-export async function retireIntake(
-  phase: Pick<Phase, "watch" | "stage" | "plan" | "intake">,
-  record: Pick<WaitRecord, "retired">
-): Promise<void> {
-  const recorded = phase.intake?.cohort;
-  const cohort = await cohortBackends(phase.watch, INTAKE_APPLICATION, recorded);
-  await stopIntake(phase as Phase);
-  for (const application of COPY_RULE_APPLICATIONS)
-    if (application === INTAKE_APPLICATION)
-      await retireCohort(phase, record, application, cohort, recorded);
-    else if (application !== AUX_APPLICATION)
-      await retireCohort(
-        phase,
-        record,
-        application,
-        await cohortBackends(phase.watch, application)
-      );
 }
 
 /** Cleanup errors fail this site without discarding its record or skipping later sites. */
@@ -22960,9 +22510,8 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // The contention sampler reads pg_locks from here, before the holder takes the lock, until
     // the proof has found the call's writes committed.
     sampler = await phase.contention.start(holderPid);
-    // A boot with NATS can read the copy rule, so its pool must carry the name a parked lane
-    // drains it by (COPY_RULE_APPLICATIONS, confirmCohort): its own backends are those not named
-    // so before it.
+    // A boot with NATS must show its outbox under its own name (confirmCohort): its own backends
+    // are those not named so before it.
     const planned = site.request(c);
     const bootNamed =
       planned.method === "BOOT" && planned.env?.BASELINE_NATS_URL !== undefined
@@ -23113,13 +22662,17 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       gated = gate;
       send();
       const arrivedBy = performance.now() + reachLimitS(plan, site.id, site.lock) * 1000;
-      // Rewrite starts a detached model call and answers 202 before that call arrives. A
+      // Rewrite starts a detached model call and answers 202 before that call arrives, and the
+      // delivery relay's calls come after the request committed (SiteGate.detached). A
       // synchronous listener or document call must arrive before its HTTP request answers.
       const arrivals: Promise<"arrived" | "answered" | "late">[] = [
         gate.arrived.then(() => "arrived"),
         Bun.sleep(Math.max(0, arrivedBy - performance.now())).then(() => "late"),
       ];
-      if (site.gate.door !== "model" && pending !== null) {
+      const detached =
+        site.gate.door === "model" ||
+        (site.gate.door === "listener" && site.gate.detached === true);
+      if (!detached && pending !== null) {
         arrivals.push((pending as Promise<Answer>).then(() => "answered"));
       }
       const came = await Promise.race(arrivals);
@@ -23155,6 +22708,18 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       }
       await watermark();
     }
+    // The state the holder waits for before its take (Site.holdWhen), within the site's reach.
+    const holdState = async (): Promise<void> => {
+      if (site.holdWhen === undefined) return;
+      const condition = site.holdWhen(c);
+      const by = performance.now() + reachLimitS(plan, site.id, site.lock) * 1000;
+      while (!(await proofHolds(watch, condition))) {
+        if (performance.now() >= by)
+          throw new Error(`the holder's state never came: ${condition.what}`);
+        await Bun.sleep(10);
+      }
+      mark("hold state");
+    };
     // The moment just before the holder's take, for a hold whose contention deadline counts from
     // its take (SiteContention.from): the span measured from it is the most the hold can have
     // stalled others, its take's own round trip included.
@@ -23233,6 +22798,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       if (site.rowMade) {
         await setupSite(phase, { ...site, setup: ["unmarked-list"] }, c, record, resources);
       }
+      await holdState();
       await holder.unsafe("begin");
       release = async () => {
         await holder.unsafe("rollback");
@@ -23324,16 +22890,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         if (c.o.lastActorXid === "")
           throw new Error("the committed close left no pending-settlement row");
       } else {
-        if (site.holdWhen !== undefined) {
-          const condition = site.holdWhen(c);
-          const by = performance.now() + reachLimitS(plan, site.id, site.lock) * 1000;
-          while (!(await proofHolds(watch, condition))) {
-            if (performance.now() >= by)
-              throw new Error(`the holder's state never came: ${condition.what}`);
-            await Bun.sleep(10);
-          }
-          mark("hold state");
-        }
+        await holdState();
         await holder.unsafe(hold.take, args);
       }
     }
@@ -23349,9 +22906,6 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     if ((record.writer_name ?? null) !== null) record.writer_boot = siteBootId(phase, site);
     // A proof of work that must postdate the hold reads its time (a claim's applied_at).
     c.o.heldUs = String(held.t_us);
-    // No other lane than the parked probe's may stand at the hold to reach the site in its place.
-    if (record.parked !== undefined && record.parked !== null)
-      record.parked.others_at_hold = await parkedOthers(watch, c);
     let restage: { stop: () => Promise<number> } | null = null;
     if (site.afterHold !== undefined) {
       await setupSite(phase, { ...site, setup: site.afterHold }, c, record, resources);
@@ -23726,24 +23280,6 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           order by r.at
           limit 100`,
       };
-      if (site.competitor !== undefined) {
-        // The run's database, as its servers' connections read it, may replace the lapse.
-        const attempt: { created_us: number | null; lapse_s: number | null }[] = await phase.watch`
-          select (extract(epoch from min(created_at)) * 1000000)::float8 as created_us,
-                 extract(epoch from nullif(current_setting(${DELIVERY_CLAIM_LAPSE_SETTING}, true), '')::interval)::float8 as lapse_s
-          from comment_deliveries
-          where comment_id = ${delivery.comment_id}::uuid and target = ${delivery.target}`;
-        const created = attempt[0]?.created_us ?? null;
-        const lapse = attempt[0]?.lapse_s ?? null;
-        record.owed_attempt =
-          created === null
-            ? null
-            : {
-                created_us: Math.round(created),
-                lapse_s: lapse ?? DELIVERY_CLAIM_LAPSE_S,
-                lapse_from: lapse === null ? "default" : "setting",
-              };
-      }
     }
     if (site.expiry !== undefined) {
       const expiry = site.expiry(c);
