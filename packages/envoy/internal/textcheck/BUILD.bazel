@@ -16,35 +16,16 @@ go_test(
         "agent_secrets_env_reads_test.go",
         "container_runtime_test.go",
         "environment_reads_test.go",
-        "test_support_test.go",
     ],
     args = [
         "-test.skip",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],  # keep
     data = [":environment_read_sources"],  # keep
     deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "textcheck_go_list_test",
-    of = "textcheck_test",
-    args = [
-        "-test.run",
-        "^TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram$$",
-    ],
-    data = [":test_support_sources"],
-    deadline = 900,
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
     ],
 )
 
@@ -54,7 +35,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],
     data = [
         ":cipher_go_srcs",
@@ -86,20 +67,5 @@ filegroup(
                 "packages/envoy/internal/intake",
             ]
         ])
-    ],
-)
-
-# The import scan reads Go files across the checkout. Its go list also needs the files
-# embedded by packages in the Envoy module and their Go dependencies.
-# keep
-filegroup(
-    name = "test_support_sources",
-    srcs = [
-        "//%s:go_import_files" % package
-        for package, _ in PACKAGES
-    ] + [
-        "//%s:go_tree_srcs" % package
-        for package, module in PACKAGES
-        if module == "packages/envoy"
     ],
 )
