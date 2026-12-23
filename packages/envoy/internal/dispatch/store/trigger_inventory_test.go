@@ -74,6 +74,7 @@ func dispatchTriggers() []triggerListing {
 		{"delivery_session_group_members", "delivery_session_group_members_changed", "delivery_session_groups_changed", "delivery"},
 		{"issue_facts", "issue_facts_changed", "issue_facts_changed", "delivery"},
 		{"issue_filings", "issue_filings_changed", "issue_filings_changed", "delivery"},
+		{"delivery_intents", "delivery_intents_notify", "delivery_intents_notify", "delivery"},
 		{"dashboard_builds", "dashboard_builds_owner_lock_legacy_arrival", "owner_lock_legacy_arrival", "fleet"},
 		{"server_processes", "server_processes_owner_lock_legacy_arrival", "owner_lock_legacy_registration", "fleet"},
 		{"server_processes", "server_processes_last_live", "dashboard_builds_last_live", "fleet"},

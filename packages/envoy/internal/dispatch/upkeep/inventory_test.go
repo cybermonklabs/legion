@@ -736,5 +736,7 @@ POST /search-records/{id}/opened-hits
 POST /session-groups
 DELETE /session-groups/{id}
 PATCH /session-groups/{id}
-PUT /settings/delivery`,
+PUT /settings/delivery
+PUT /settings/new-issue
+DELETE /settings/new-issue`,
 }

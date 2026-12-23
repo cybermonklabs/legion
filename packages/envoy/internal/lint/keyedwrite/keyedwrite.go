@@ -212,22 +212,23 @@ var WritingSQLFunctions = []string{
 }
 
 // Reached are functions behind the comment and send routes a keyed handler must reach: the
-// writes those routes make, and the mention sender's lane worker, which a keyed comment or
-// delivery route starts through the sender's own duty.Work.
+// writes those routes make - the post, its attempt row and the delivery intent each commits
+// (dispatch://INFRA-7343), the Retries' intent among them. No keyed route reaches the mention
+// sender or the delivery sweep any more: the outbox's relay is what sends, so neither is here.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
-	{"internal/dispatch/api/comment_delivery.go", "server.deliverResolvedCommentMention"},
-	{"internal/dispatch/api/comment_delivery.go", "server.recordCommentDeliveryResolution"},
+	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "server.commitRetryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "insertDeliveryIntentTx"},
 	{"internal/dispatch/api/messages.go", "server.createStoredMessage"},
 	{"internal/dispatch/api/message_delivery.go", "server.recordPendingMessageDelivery"},
 	{"internal/dispatch/architecture/importer.go", "Importer.touch"},
-	{"internal/dispatch/api/comment_mention_sender.go", "mentionSender.serve"},
 }
 
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
 // rule must see.
 var ReadsThroughAPool = []Function{
-	{"internal/dispatch/api/message_delivery.go", "server.messageDeliveryRoute"},
+	{"internal/dispatch/api/comment_delivery.go", "server.retryCommentMention"},
 }
 
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that
