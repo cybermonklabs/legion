@@ -13,3 +13,6 @@ job.batch/infra-7548-v1-same-j5pvg t-v1-same-s8ff v1-same side=- commit=8ff55866
 job.batch/infra-7548-check-stream-8pml2 t-check-stream-s8ff check-stream side=- commit=8ff55866 base=7939bd19 isolate=0 gate=- quiet=- 
 job.batch/infra-7548-lint-counts-xqzxt t-lint-counts-s8ff lint-counts side=- commit=8ff55866 base=7939bd19 isolate=0 gate=- quiet=- ISSUE_LIST_QUALITY_REPORT=1
 job.batch/infra-7548-lint-counts-m8r9f t-lint-counts-qctl-s8ff lint-counts side=- commit=da944864 base=7939bd19 isolate=0 gate=- quiet=- ISSUE_LIST_QUALITY_REPORT=1
+job.batch/infra-7548-lint-counts-56sjh t-lint-counts-c885 lint-counts side=- commit=c8852c17 base=410f5341 isolate=0 gate=- quiet=- ISSUE_LIST_QUALITY_REPORT=1
+job.batch/infra-7548-lint-counts-vdzhr t-lint-counts-qctl-c885 lint-counts side=- commit=2750cd1a base=410f5341 isolate=0 gate=- quiet=- ISSUE_LIST_QUALITY_REPORT=1
+job.batch/infra-7548-load-72nbz t-load-head-s8ff-r2 load side=head commit=8ff55866 base=7939bd19 isolate=1 gate=0.15 quiet=2700 
