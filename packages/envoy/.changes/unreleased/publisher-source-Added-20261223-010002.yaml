@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `native.PublisherSourceAllowed`, the Go twin of the contracts' publisher-source lane table: it
+  takes `agent` and an envelope with no source from any subject, `dispatch` only from
+  `notifications.dispatch.` and `envoy.roles.v1.send.dispatch.`, `github` only from
+  `notifications.github.` and `notifications.ci.`, and a source with no row from none, with
+  `native.ForgedSourceReason` (`forged_source`) and `native.PublisherSourceTableVersion` (1). Its
+  test runs the shared `fixtures/envoy-native/publisher-source.json` and fails on a version that
+  differs.
+time: 2026-12-23T01:00:02Z
+custom:
+    Issue: pr9105
