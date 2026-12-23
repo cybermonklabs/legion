@@ -173,63 +173,180 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `
-		alter table merge_window_base_force_pushes add check (base_ref <> 'blocked');
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'blocked', 'before', '{}', clock_timestamp())`); err != nil {
-		t.Fatal(err)
-	}
-	redeliverHeadWritesSoon(t)
-	ackWaitPastTheRun(t)
-	capHeadWriteDeliveriesAt(t, 2)
-	natsClient := intakeTestClient(t)
-	pushes := &recordingPushes{}
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.pushes = pushes
-	intake.windowRepos = []string{"acme/widgets"}
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
+	for _, row := range []struct {
+		name, branch string
+		blocked      bool
+	}{
+		{name: "first_try", branch: "main"},
+		{name: "past_the_cap", branch: "main", blocked: true},
+		{name: "past_the_cap_on_another_branch", branch: "release", blocked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, _ := windowRepairTestRig(t)
+			pool, ctx := r.pool, t.Context()
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+				values ('acme/widgets', 9, 'head-9', $1, '{a.go}', '', clock_timestamp() - interval '1 hour')`, row.branch); err != nil {
+				t.Fatal(err)
+			}
+			if row.blocked {
+				if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> '`+row.branch+`')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			redeliverHeadWritesSoon(t)
+			ackWaitPastTheRun(t)
+			capHeadWriteDeliveriesAt(t, 2)
+			natsClient := intakeTestClient(t)
+			pushes := &recordingPushes{}
+			intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+				loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake.pushes = pushes
+			intake.windowRepos = []string{"acme/widgets"}
+			startIntake(t, intake)
+			awaitBoundDurable(t, natsClient)
 
-	forced := pushEnvelope(t, "acme", "widgets", "refs/heads/blocked")
+			after := "after"
+			if row.branch != "main" {
+				after = "release-after"
+			}
+			if err := natsClient.Publish(windowTestPushEnvelope(t, row.branch, "base", after, "true")); err != nil {
+				t.Fatal(err)
+			}
+			if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
+				t.Fatal(err)
+			}
+			deliveries := 1
+			if row.blocked {
+				deliveries = 2
+			}
+			waitFor(t, func() bool { return len(pushes.recorded()) >= deliveries+1 }, func() string {
+				return fmt.Sprintf("pushes = %+v; want %d deliveries of the force push and the ordinary push", pushes.recorded(), deliveries)
+			})
+			awaitAcknowledged(t, natsClient)
+			counts := map[string]int{}
+			for _, p := range pushes.recorded() {
+				counts[p.branch]++
+			}
+			if counts[row.branch] != deliveries || counts["ordinary"] != 1 {
+				t.Fatalf("push handoffs = %v; want %d of the force push and one ordinary push", counts, deliveries)
+			}
+			state := func() (sha string, marked, owed, gaps int, current bool) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `
+					select base_sha,
+						(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = $1),
+						(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets'),
+						(select count(*) from merge_window_event_gaps where repo = 'acme/widgets'),
+						exists (select from merge_window_current_file_lists where repo = 'acme/widgets' and number = 9)
+					from merge_window_repositories where repo = 'acme/widgets'`, row.branch).Scan(&sha, &marked, &owed, &gaps, &current); err != nil {
+					t.Fatal(err)
+				}
+				return sha, marked, owed, gaps, current
+			}
+			wantBase := "base"
+			if row.branch == "main" {
+				wantBase = "after"
+			}
+			if !row.blocked {
+				if sha, marked, _, _, current := state(); sha != wantBase || marked != 1 || current {
+					t.Fatalf("after the force push's first delivery: base = %q, force-push records = %d, #9's list current = %t; want %q, one, and #9's list read again", sha, marked, current, wantBase)
+				}
+				return
+			}
+			if sha, marked, owed, gaps, current := state(); sha != "base" || marked != 0 || owed != 1 || gaps != 1 || !current {
+				t.Fatalf("after the cap parked the force push: base = %q, force-push records = %d, owed base moves = %d, gaps = %d, #9's list current = %t; want the base unmoved, no record, %s owed, one gap and #9's list still current", sha, marked, owed, gaps, current, row.branch)
+			}
+			if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes drop constraint blocked`); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.base = wantBase
+			fake.mu.Unlock()
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass after the park: %v", err)
+			}
+			if sha, marked, owed, _, current := state(); sha != wantBase || marked != 1 || owed != 0 || current {
+				t.Fatalf("after the first repair pass: base = %q, force-push records = %d, owed base moves = %d, #9's list current = %t; want %q, the force push's record, which the repair writes, none owed, and #9's list read again", sha, marked, owed, current, wantBase)
+			}
+		})
+	}
+}
+
+// windowTestPushEnvelope is the listener's push payload of acme/widgets' branch from before to
+// after, with its forced flag ("" for a payload that names none).
+func windowTestPushEnvelope(t *testing.T, branch, before, after, forced string) contracts.Envelope {
+	t.Helper()
+	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/"+branch)
 	var payload map[string]string
-	if err := json.Unmarshal([]byte(forced.Payload), &payload); err != nil {
+	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 		t.Fatal(err)
 	}
-	payload["forced"] = "true"
-	payload["before"], payload["after"] = "before", "after"
+	delete(payload, contracts.GithubPushForcedField)
+	if forced != "" {
+		payload[contracts.GithubPushForcedField] = forced
+	}
+	payload["before"], payload["after"] = before, after
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	forced.Payload = string(raw)
-	if err := natsClient.Publish(forced); err != nil {
-		t.Fatal(err)
-	}
-	if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return len(pushes.recorded()) >= 3 }, func() string {
-		return fmt.Sprintf("pushes = %+v; want one retry and the ordinary push", pushes.recorded())
-	})
-	awaitAcknowledged(t, natsClient)
-	counts := map[string]int{}
-	for _, p := range pushes.recorded() {
-		counts[p.branch]++
-	}
-	if counts["blocked"] != 2 || counts["ordinary"] != 1 {
-		t.Fatalf("push handoffs = %v; want two refused force pushes and one ordinary push", counts)
-	}
-	var sha string
-	var journalled int
-	if err := pool.QueryRow(ctx, `
-		select base_sha, (select count(*) from merge_window_events
-			where repo = 'acme/widgets' and kind = 'main_push' and head = 'after')
-		from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &journalled); err != nil {
-		t.Fatal(err)
-	}
-	if sha != "after" || journalled != 1 {
-		t.Fatalf("after exhausting the invalidation retry: default base = %q, push journal entries = %d; want 'after' and one", sha, journalled)
+	envelope.Payload = string(raw)
+	return envelope
+}
+
+// A repair pass whose read of the queue finds the base moved writes no record of a lost base move
+// where a push event applied the move while the queue was read: the confirmed record of a forced
+// push stays confirmed, and an ordinary push leaves no record.
+//
+// Fails where the repair writes its record on the base it read before the query
+// (markWindowLostBaseMove without its check under the base lock).
+func TestARepairWritesNoLostBaseMoveOverAPushAppliedDuringItsRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, forced  string
+		wantRecords   int
+		wantUncertain bool
+	}{
+		{name: "confirmed_force_push", forced: "true", wantRecords: 1},
+		{name: "ordinary_push", forced: "false", wantRecords: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, in := windowRepairTestRig(t)
+			ctx := t.Context()
+			routed := false
+			fake.mu.Lock()
+			fake.base = "after"
+			fake.beforeQueue = func() {
+				if routed {
+					return
+				}
+				routed = true
+				envelope := windowTestPushEnvelope(t, "main", "base", "after", row.forced)
+				if _, err := in.route(ctx, nil, &envelope); err != nil {
+					t.Errorf("route the push while the queue is read: %v", err)
+				}
+			}
+			fake.mu.Unlock()
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass: %v", err)
+			}
+			var sha string
+			var records int
+			var uncertain bool
+			if err := r.pool.QueryRow(ctx, `
+				select base_sha,
+					(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main'),
+					coalesce((select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'main'), false)
+				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&sha, &records, &uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if !routed || sha != "after" || records != row.wantRecords || uncertain != row.wantUncertain {
+				t.Fatalf("routed %t; base = %q, force-push records = %d, uncertain = %t; want the push routed, 'after', %d record(s) and uncertain %t",
+					routed, sha, records, uncertain, row.wantRecords, row.wantUncertain)
+			}
+		})
 	}
 }

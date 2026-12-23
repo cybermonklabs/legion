@@ -20,6 +20,7 @@ const (
 	effectDeployedEvent   = "deployed_event"
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
+	effectMergeWindow     = "merge_window"
 )
 
 // AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
@@ -86,11 +87,11 @@ func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error)
 	return claimed, err
 }
 
-func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
+func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
 	if deliveryIDOf(ctx) == "" {
-		return write(pool)
+		return write(db)
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
 	}

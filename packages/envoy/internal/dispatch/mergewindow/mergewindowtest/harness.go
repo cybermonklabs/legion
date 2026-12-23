@@ -1050,15 +1050,30 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context())
+	return h.reconcile().Repair(h.t.Context())
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
 func (h *Harness) Reconcile() {
 	h.t.Helper()
-	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context()); err != nil {
+	if err := h.reconcile().Repair(h.t.Context()); err != nil {
 		h.t.Fatalf("the window reconcile: %v", err)
 	}
+}
+
+// reconcile is the window reconcile of Repo against the fake GitHub and CIRecords, with an event
+// feed whose delivery durable has applied every event the stream holds (CaughtUpWindowEventFeed),
+// so each pass runs the path production runs, WindowReconcile.Repair, with its event rules, its
+// bounded reads and its read_at rule. Each pass has Repo owe a complete read, as a recorded gap or
+// the slow reconcile has in production (delivery.WindowReconcile.Repair): a harness test changes
+// the fake GitHub's answers with no event to report them, and reads whole what those answers
+// changed, as the complete pass did before.
+func (h *Harness) reconcile() *delivery.WindowReconcile {
+	h.t.Helper()
+	if _, err := h.Store.Pool.Exec(h.t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, Repo); err != nil {
+		h.t.Fatalf("have %s owe a complete read: %v", Repo, err)
+	}
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).WithEventFeed(delivery.CaughtUpWindowEventFeed())
 }
 
 // refresh does what the reconcile's runner (delivery.WindowReconcile.Run) does on a wake of
