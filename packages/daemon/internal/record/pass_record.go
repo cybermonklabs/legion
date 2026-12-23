@@ -102,4 +102,5 @@ const (
 	// PassedP0Bound is a P0 candidate that starts outside the cap and that the P0 bound holds,
 	// because the P0 holders have reached it (admit's capHold, P0BoundRefusalLine).
 	PassedP0Bound SlotPassedReason = "p0_bound"
+	PassedFlow    SlotPassedReason = "flow"
 )

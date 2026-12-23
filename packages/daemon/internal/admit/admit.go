@@ -184,6 +184,7 @@ type Admission struct {
 	// pass's own transaction: nil in the daemon until a person turns admission by signals on, when
 	// every pass admits under the cap.
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
+	flow       flowConfig
 
 	// lingerWake is the wake UseLingerWake registers, which queueAdmissionBlock tells, numbering
 	// its reports from passes; nil, which a test that registers none leaves, tells nothing.
@@ -3655,10 +3656,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// (api.WaitingLineView) — and the daemon resumes it by itself on the pass that
 				// finds a slot free, so a message would carry a snapshot of a place that moves
 				// with every pass and nothing besides.
-				//
-				// An issue that starts outside the cap is held here by the P0 bound alone, never
-				// by the cap: the bound is set and as many such issues as it allows hold a slot.
-				if takes && rule.StartsOutsideCap(issue) {
+				if reason == record.PassedP0Bound {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)
 				}
@@ -3720,7 +3718,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			now := a.now()
-			if err := a.openPromotedFlowRun(ctx, tx, candidate, now); err != nil {
+			if err := a.openPromotedFlowRun(ctx, tx, gate.flow, candidate, now); err != nil {
 				return admitted, released, err
 			}
 			if takes {
@@ -4038,6 +4036,9 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
 	if _, returns := facts.DeclaredWaitReturns[entry.Issue.Key]; returns && entry.Kind == record.LineWaitingOnIssue {
 		return ""
+	}
+	if gate.flow.holds(entry) {
+		return record.PassedFlow
 	}
 	if a.cap <= 0 {
 		return record.PassedCap
@@ -4624,7 +4625,7 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 				"issue", root.Key, "generation", root.Generation)
 			continue
 		}
-		if err := a.store.OpenFlowRun(ctx, tx, root, a.now(), "admission", false); err != nil {
+		if _, err := a.store.OpenFlowRun(ctx, tx, root, a.now(), "admission", false); err != nil {
 			return wrote, err
 		}
 		if err := a.returnOwedMembers(ctx, tx, root, issues, facts.OwedRows, false, a.now()); err != nil {
@@ -4898,7 +4899,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return err
 		}
 		if started {
-			if err := a.store.OpenFlowRun(ctx, tx, member, now, "admission", standing.carriedSlot); err != nil {
+			if _, err := a.store.OpenFlowRun(ctx, tx, member, now, "admission", standing.carriedSlot); err != nil {
 				return err
 			}
 		}

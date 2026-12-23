@@ -7,26 +7,67 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Postgres) OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) error {
-	begun := holdsSlot || issue.ReleasedForWaitAt != nil || issue.CarriesRun()
-	tag, err := tx.Exec(ctx, `insert into flow_runs (project, issue, began_at, began_by)
-		select $1, $2, $3, $4
-		where not exists (select 1 from flow_unseeded where project=$1 and issue=$2)
-		  and ($4='resume'
-		   or exists (select 1 from flow_runs where project=$1 and issue=$2 and ended_at is not null)
-		   or exists (select 1 from flow_pre_record_ended where project=$1 and issue=$2)
-		   or (not $5 and not exists (select 1 from run_retros where issue=$2 and generation=$6)))
-		on conflict (project, issue) where ended_at is null do nothing`,
-		issue.Project, issue.Key, at, by, begun, int64(issue.Generation))
+const flowNotUnseeded = `not exists (select 1 from flow_unseeded u where u.project=i.project and u.issue=i.key)`
+const flowAfterEnd = `(exists (select 1 from flow_runs ended where ended.project=i.project and ended.issue=i.key and ended.ended_at is not null)
+	or exists (select 1 from flow_pre_record_ended p where p.project=i.project and p.issue=i.key))`
+const flowNoRetro = `not exists (select 1 from run_retros rr where rr.issue=i.key and rr.generation=i.generation)`
+
+func (s *Postgres) OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string, holdsSlot bool) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by)
+		select i.project,i.key,$3,$4 from (values ($1::text,$2::text,$6::bigint)) i(project,key,generation)
+		where `+flowNotUnseeded+` and ($4='resume' or `+flowAfterEnd+` or (not $5 and `+flowNoRetro+`))
+		on conflict (project, issue) where ended_at is null do nothing returning id`,
+		issue.Project, issue.Key, at, by, flowBegun(issue, holdsSlot), int64(issue.Generation)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
 	if err != nil {
-		return fmt.Errorf("open flow run of %s: %w", issue.Key, err)
+		return 0, fmt.Errorf("open flow run of %s: %w", issue.Key, err)
 	}
-	if tag.RowsAffected() != 0 {
-		noteRecordWrite(ctx)
+	noteRecordWrite(ctx)
+	return id, nil
+}
+
+func flowBegun(issue Issue, holdsSlot bool) bool {
+	return holdsSlot || issue.ReleasedForWaitAt != nil || issue.CarriesRun()
+}
+
+type FlowOpening struct {
+	generation uint64
+	restart    bool
+	noRetro    bool
+}
+
+func (o FlowOpening) Opens(issue Issue, holdsSlot bool) bool {
+	return o.generation == issue.Generation && (o.restart || o.noRetro && !flowBegun(issue, holdsSlot))
+}
+
+func (s *Postgres) FlowOpeningsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]FlowOpening, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
 	}
-	return nil
+	rows, err := tx.Query(ctx, `select i.key,i.generation,`+flowAfterEnd+`,`+flowNoRetro+`
+		from issues i where i.project=$1 and `+flowNotUnseeded+`
+		and not exists (select 1 from flow_runs r where r.project=i.project and r.issue=i.key and r.ended_at is null)`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read which issues of %s can open a flow run: %w", project, err)
+	}
+	defer rows.Close()
+	openings := make(map[string]FlowOpening)
+	for rows.Next() {
+		var key string
+		var o FlowOpening
+		if err := rows.Scan(&key, &o.generation, &o.restart, &o.noRetro); err != nil {
+			return nil, err
+		}
+		openings[key] = o
+	}
+	return openings, rows.Err()
 }
 
 func (s *Postgres) EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at time.Time, by string) error {

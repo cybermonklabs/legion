@@ -21,11 +21,7 @@ const flowRepoA = "acme/widgets"
 const flowRepoB = "acme/tools"
 
 func flowTargets(a *Admission, targets map[string]*big.Rat, reasons map[string][]string) {
-	if gate, ok := any(a).(interface {
-		UseFlowTargets(map[string]*big.Rat, func(context.Context, pgx.Tx, time.Time) (map[string][]string, error))
-	}); ok {
-		gate.UseFlowTargets(targets, func(context.Context, pgx.Tx, time.Time) (map[string][]string, error) { return reasons, nil })
-	}
+	a.UseFlowTargets(targets, func(context.Context, pgx.Tx, time.Time) (map[string][]string, error) { return reasons, nil })
 }
 
 func flowSeedRuns(t *testing.T, db *pgxpool.Pool, project, repo string, inFlight, delivered int) {

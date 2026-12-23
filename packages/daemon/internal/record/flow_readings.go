@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -43,28 +44,56 @@ type FlowReading struct {
 	Reasons   []string `json:"reasons"`
 }
 
+type FlowSnapshot struct {
+	Runs     []FlowRun
+	Readings []FlowReading
+	names    map[string]string
+}
+
+func (s FlowSnapshot) Repository(repo string) string {
+	if name, ok := s.names[strings.ToLower(repo)]; ok {
+		return name
+	}
+	return repo
+}
+
+// FlowTargets places each configured target under the name the snapshot uses for its counts.
+func (s FlowSnapshot) FlowTargets(targets map[string]*big.Rat) map[string]*big.Rat {
+	if len(s.names) == 0 || len(targets) == 0 {
+		return targets
+	}
+	byCurrent := make(map[string]*big.Rat, len(targets))
+	for repo, target := range targets {
+		byCurrent[strings.ToLower(s.Repository(repo))] = target
+	}
+	return byCurrent
+}
+
 // FlowReadingsTx uses one repository mapping for the run rows and the counts they explain.
-func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) ([]FlowRun, []FlowReading, error) {
+func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) (FlowSnapshot, error) {
 	runs, err := s.FlowRunsTx(ctx, tx, project, at)
 	if err != nil {
-		return nil, nil, err
+		return FlowSnapshot{}, err
 	}
 	repos, err := FlowRepositoriesTx(ctx, tx, project, at)
 	if err != nil {
-		return nil, nil, err
+		return FlowSnapshot{}, err
 	}
 	names, err := flowRepoNamesTx(ctx, tx, project)
 	if err != nil {
-		return nil, nil, err
+		return FlowSnapshot{}, err
 	}
-	current := func(repo string) string {
-		if len(names) != 0 {
-			if name, ok := names[strings.ToLower(repo)]; ok {
-				return name
+	for _, repo := range repos {
+		key := strings.ToLower(repo)
+		if _, known := names[key]; !known {
+			if names == nil {
+				names = make(map[string]string, len(repos))
 			}
+			names[key] = repo
 		}
-		return repo
 	}
+	snapshot := FlowSnapshot{Runs: runs, names: names}
+	current := snapshot.Repository
 	counts := make(map[string]FlowReading, len(repos))
 	for _, repo := range repos {
 		name := current(repo)
@@ -105,7 +134,8 @@ func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string
 		reading.Reasons = slices.Compact(reading.Reasons)
 		readings = append(readings, reading)
 	}
-	return runs, readings, nil
+	snapshot.Readings = readings
+	return snapshot, nil
 }
 
 func flowRepoNamesTx(ctx context.Context, tx pgx.Tx, project string) (map[string]string, error) {

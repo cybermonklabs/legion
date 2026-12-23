@@ -748,14 +748,14 @@ func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.F
 			return nil, err
 		}
 	}
-	runs, readings, err := s.records.FlowReadingsTx(ctx, tx, s.project, at, reasons)
+	snapshot, err := s.records.FlowReadingsTx(ctx, tx, s.project, at, reasons)
 	if err != nil {
 		return nil, err
 	}
-	if runs == nil {
-		runs = []record.FlowRun{}
+	if snapshot.Runs == nil {
+		snapshot.Runs = []record.FlowRun{}
 	}
-	return &api.FlowAdmission{Repositories: readings, Runs: runs}, nil
+	return &api.FlowAdmission{Repositories: snapshot.Readings, Runs: snapshot.Runs}, nil
 }
 
 func (s *source) StateSnapshotVersion() [2]uint64 {

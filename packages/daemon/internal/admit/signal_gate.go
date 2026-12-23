@@ -37,6 +37,7 @@ type passGate struct {
 	kind      signals.PassKind
 	bySignals bool
 	snapshot  signals.Snapshot
+	flow      *flowPassGate
 }
 
 // gateFor reads the pass's gate for a pass of kind, at the admission's clock: the P0 bound and the
@@ -47,10 +48,16 @@ func (a *Admission) gateFor(ctx context.Context, tx pgx.Tx, kind signals.PassKin
 		return passGate{}, err
 	}
 	gate := passGate{p0Bound: bound, kind: kind}
-	if a.signalRead == nil {
+	if a.signalRead == nil && len(a.flow.targets) == 0 {
 		return gate, nil
 	}
 	at := a.now()
+	if gate.flow, err = a.readFlowGate(ctx, tx, at); err != nil {
+		return passGate{}, err
+	}
+	if a.signalRead == nil {
+		return gate, nil
+	}
 	snapshot, bySignals, err := a.signalRead(ctx, tx, at)
 	if err != nil {
 		return passGate{}, fmt.Errorf("read the signals of the %s pass at %s: %w", kind, at.Format(time.RFC3339), err)
