@@ -48,33 +48,23 @@ type report struct {
 	cause            cause
 }
 
-// Config is what a deployment sets for the census.
 type Config struct {
 	Enabled  bool
 	Machines []string
 }
 
-// Option changes a producer for a test.
 type Option func(*Producer)
 
-// WithTick sets the lease's tick in place of Tick, for a test that cannot wait out 20 seconds a
-// step. No deployment sets it.
 func WithTick(tick time.Duration) Option {
 	return func(p *Producer) { p.tick = tick }
 }
 
-// MaxStateRecords allows the ten-times known-session population twice over: census rows can
-// outlive their known-session records by one bucket retention interval.
 const MaxStateRecords = 708_260
 
-// WithRecordBound sets the most state records the producer keeps, in place of MaxStateRecords,
-// for a test. No deployment sets it.
 func WithRecordBound(bound int) Option {
 	return func(p *Producer) { p.bound = bound }
 }
 
-// Producer runs the absence census. Every listener runs one; the holder of the clock lease
-// computes and exports the aggregate.
 type Producer struct {
 	config       Config
 	tick         time.Duration
@@ -102,7 +92,6 @@ type Producer struct {
 	written         map[string]storedMark
 }
 
-// New registers the census metrics. A disabled producer stores nothing and exports no aggregate.
 func New(met *metrics.Registry, log *slog.Logger, config Config, options ...Option) *Producer {
 	p := &Producer{config: config, tick: Tick, bound: MaxStateRecords, owner: id.New(), log: log}
 	for _, option := range options {
@@ -346,8 +335,6 @@ func (p *Producer) incomplete() {
 	}
 }
 
-// Run steps the census until ctx ends, storing it under the census keys of the known-session
-// bucket. A disabled producer returns at once.
 func (p *Producer) Run(ctx context.Context, sessions *session.SessionRegistry, known *session.KnownSessions) {
 	if !p.config.Enabled {
 		return

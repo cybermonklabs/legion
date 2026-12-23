@@ -78,9 +78,6 @@ func readDueDateEvents(t *testing.T, handler http.Handler, key string) []dueDate
 	return decodeBody[[]dueDateEvent](t, response)
 }
 
-// TestAnIssueCreateTakesADueDate holds POST /api/v1/issues and POST /api/v2/issues to taking a
-// day, an explicit null, or no due_date member; answering the day or null as JSON on create and
-// read; and recording due_date in issue.created's changed only when a day was set.
 func TestAnIssueCreateTakesADueDate(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -154,9 +151,6 @@ func TestAnIssueCreateTakesADueDate(t *testing.T) {
 	}
 }
 
-// TestAPatchSetsChangesAndClearsTheDueDate holds PATCH /api/v1/issues/{key} and PATCH
-// /api/v2/issues/{key} to setting, changing, accepting a past day, clearing with null, resending
-// the held day with no due_date in changed, and leaving the day untouched on a title patch.
 func TestAPatchSetsChangesAndClearsTheDueDate(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -217,9 +211,6 @@ func TestAPatchSetsChangesAndClearsTheDueDate(t *testing.T) {
 	}
 }
 
-// TestARefusedDueDateChangesNothingAndWritesNoEvent holds v1 and v2 create and PATCH to refusing
-// malformed or out-of-range days with 400 DUE_DATE_INPUT, leaving the issue's due_date, last_seq,
-// event count, and project issue count unchanged.
 func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -286,10 +277,6 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 	}
 }
 
-// TestEveryRouteAnsweringAnIssueCarriesItsDueDate walks every declared route whose Response type
-// holds model.Issue or displaymodel.IssueSummary (through slices, page[T], and embedding) and proves that
-// every such route — including every listing form — carries due_date "2026-12-03" for an issue
-// holding that day.
 func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 	t.Parallel()
 	const day = "2026-12-03"
@@ -552,9 +539,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 	}
 }
 
-// TestAnIssueReadAtACutAnswersTheDueDateItHeldThen proves that an issue read and a listing with
-// as_of answer null before the due date was set, 2026-12-03 between the set and the change, and
-// 2026-12-10 after the change.
 func TestAnIssueReadAtACutAnswersTheDueDateItHeldThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -626,9 +610,6 @@ func TestAnIssueReadAtACutAnswersTheDueDateItHeldThen(t *testing.T) {
 	}
 }
 
-// TestADueDateIsRefusedOnAClosedIssue: on a closed issue, a day, null, and a day beside
-// rank, components, or external_links each answer 409 ISSUE_CLOSED and change nothing; after a
-// reopen, the day is taken.
 func TestADueDateIsRefusedOnAClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

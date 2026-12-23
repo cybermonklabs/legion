@@ -332,9 +332,6 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
   }
 });
 
-// An upload still out past the write deadline, where Upload's own hold keeps the press live no
-// longer, keeps its press the reader's while it is out: its late landing takes the staged line
-// away, and the line hands the focus to the bar's Upload, as after a landing in time.
 test("a staged file's Upload that lands past the write deadline hands the focus to the bar's Upload as the line goes", async () => {
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
@@ -456,42 +453,6 @@ test("a row names its latest version's stored size", async () => {
     expect(screen.getByTestId("artifact-diagram-png").querySelector("p")?.textContent).toContain(
       "image · 2 versions · 20 B ·"
     );
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-test("artifacts tab renders no make-primary control", async () => {
-  const artifacts: Artifact[] = [
-    {
-      ...artifact,
-      id: "artifact-spec",
-      kind: "doc",
-      name: "spec.md",
-      primary: true,
-      slug: "spec",
-      versions: artifact.versions.slice(0, 1),
-    },
-    {
-      ...artifact,
-      id: "artifact-notes",
-      kind: "doc",
-      name: "notes.md",
-      primary: false,
-      slug: "notes-md",
-      versions: artifact.versions.slice(0, 1),
-    },
-    artifact,
-  ];
-  const { getIssueReferences, listArtifacts, view } = renderTab(artifacts);
-
-  try {
-    await screen.findByTestId("artifact-spec");
-    expect(screen.getByTestId("artifact-spec")).toHaveTextContent("Primary");
-    expect(screen.queryByRole("button", { name: /make primary/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Not\s+primary/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

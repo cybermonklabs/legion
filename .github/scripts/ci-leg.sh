@@ -7,7 +7,7 @@
 #   selection.json         the run's manifest, which targets writes after every check and the
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
-#                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
+#                          bun_checkout, playwright, dispatch_host, machine_watch,
 #                          dispatch_build_cache, docker, env_inherit: [...], daily: [...],
 #                          daily_withheld: {...}, step_minutes}; env_inherit is every variable a
 #                          test of the part, or a rule its data reaches, declares in its
@@ -148,7 +148,7 @@
 #             (a failed build is a warning that leaves no leg/test2json, and the evidence step
 #             then fails by name); and, in a test-x86_64 or test-browser leg,
 #             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
-#             browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             browser preparations its playwright and dispatch_host facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
@@ -534,10 +534,7 @@ cmd_prepare() {
   # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
   # a shallow clone and reads main's first-parent line from origin/main: those that link the
   # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
-  # or the inner test a wrapper holds in its data. The worker image's target reads that history
-  # too, for the build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and needs no
-  # stamp. The leg's step "Fetch HEAD's and main's history, without their files" put the history
-  # both read in the checkout before any of this, so nothing is fetched here.
+  # or the inner test a wrapper holds in its data.
   local stamped
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
@@ -1390,7 +1387,7 @@ fast_only() {
 
 # What CI restores or installs at a path a test reads from a variable rather than from PATH.
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-tar-cache=LEGION_WORKER_TAR_CACHE)
+VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
   local empty=false whole=false infra=false darwin_vet=false label pair output variable wanted name restores=()

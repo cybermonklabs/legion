@@ -175,9 +175,6 @@ function LocationProbe() {
   );
 }
 
-/** The page on `tree` at `search`; `inMain` draws it in the shell's main content, as the app
- *  shell draws it. It reads through `queryClient`, a plain one unless the case needs the app's
- *  own. */
 function renderPane(
   tree: ArchitectureTree,
   search = "",
@@ -567,9 +564,6 @@ test("a refused Refresh goes to the shell's pending writes, and the button is re
   }
 });
 
-// The tree read a landed Refresh starts is part of its landing: it is out while the press is
-// still the reader's, and where it fails, the page's error takes the place of the whole tree,
-// Refresh with it. The press hands the focus on to that error's Retry, never to the page's body.
 test("Refresh whose tree read fails hands the focus to the error's Retry", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "", { inMain: true });
@@ -597,9 +591,6 @@ test("Refresh whose tree read fails hands the focus to the error's Retry", async
   }
 });
 
-// Dispatch's verdict on a Refresh made nothing, so its press ends with the refusal. The tree is
-// still read again, and where that read fails and the page's error takes the place of the tree,
-// Refresh with it, the focus stays on the page's body, as after any other writer's update.
 test("guard: a Refresh Dispatch refused leaves the focus on the body when the tree read after it fails", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "", { inMain: true });
@@ -628,9 +619,6 @@ test("guard: a Refresh Dispatch refused leaves the focus on the body when the tr
   }
 });
 
-// The tree read a landed Refresh holds its press through is bounded: offline, the app's client
-// holds a read of an idle query until the network returns, and Refresh is pressable again at the
-// request deadline.
 test("Refresh whose tree read the network pauses is pressable again at the request deadline", async () => {
   const online = onlineManager.isOnline();
   jest.useFakeTimers();
@@ -660,7 +648,6 @@ test("Refresh whose tree read the network pauses is pressable again at the reque
       "aria-disabled"
     );
   } finally {
-    // The page goes before the network returns, so no read paused offline goes on.
     pane.restore();
     pane.queryClient.clear();
     onlineManager.setOnline(online);
@@ -911,8 +898,6 @@ test("a row whose write is in flight keeps its place in the list, and focus land
   }
 });
 
-/** The four presses of the side lists' writes: what each is called, the view and the tree's list
- *  its row stands in, the row's issue, and the control pressed. */
 const ATTACHMENT_PRESSES = [
   ["Attach to…", "unassigned", "unassigned", "CORE-7", "Attach CORE-7 to components"],
   ["Save reason", "unassigned", "unassigned", "CORE-7", "Save reason"],
@@ -920,10 +905,6 @@ const ATTACHMENT_PRESSES = [
   ["Re-attach to…", "retired", "retired_links", "CORE-2", "Re-attach CORE-2 to components"],
 ] as const;
 
-/** Presses `controlName` on the row of `key` from the keyboard, with a neighbour row after it in
- *  every list, and ends the write as `ending` says: it lands, or it ends stopped, with no verdict
- *  of Dispatch's. Either way the tree read after it lists the neighbour alone, which takes the row
- *  away, and the focus goes to the neighbour's link, now at the row's place. */
 async function attachmentWriteHandsOn(
   [label, view, list, key, controlName]: (typeof ATTACHMENT_PRESSES)[number],
   ending: "lands" | "may have been made"
@@ -980,7 +961,6 @@ async function attachmentWriteHandsOn(
       pane.getArchitecture.mockResolvedValue(moved);
       await act(async () => answer.resolve({} as never));
     } else {
-      // The tree read comes a frame and a task after the stopped write's end.
       const read = Promise.withResolvers<ArchitectureTree>();
       pane.getArchitecture.mockReturnValue(read.promise);
       await act(async () => answer.reject(new SendStoppedError()));
@@ -1000,16 +980,10 @@ async function attachmentWriteHandsOn(
 for (const press of ATTACHMENT_PRESSES) {
   test(`${press[0]} hands the focus on at its press`, () => attachmentWriteHandsOn(press, "lands"));
 
-  // A write that may have been made is the reader's as one that landed is: the tree read again
-  // after it, which comes later than the write's end and takes its row away while that write is
-  // still the row's, lands the focus on the row now at its place.
   test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
     attachmentWriteHandsOn(press, "may have been made"));
 }
 
-// The write holds the focus on its trigger, and the reader then moves it to another row's
-// Attach, which a live update took away: the tree read again without that row. The focus on
-// the body as the write settles is that update's doing, so the write lands it nowhere.
 test("a write that settles after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const pane = renderPane(

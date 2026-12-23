@@ -87,10 +87,6 @@ func claimsAgainst(t *testing.T, port, sub string, extra ...string) (int, string
 	return code, out.String(), errb.String()
 }
 
-// `legion claims list` reads the list page by page to its end: it prints every claim, the one only
-// the second page holds included, and the sweep's line once, and --json writes the same whole
-// answer, with no next. Against a daemon that ignores the parameters and answers the whole list
-// with no next, both print the same and stop after one request.
 func TestClaimsListPagesToTheEnd(t *testing.T) {
 	t.Parallel()
 	pagedPort, pagedRequests := listDaemon(t, true, pagedClaims)
@@ -127,11 +123,6 @@ func TestClaimsListPagesToTheEnd(t *testing.T) {
 	}
 }
 
-// `legion claims list --json` writes what the daemon served, read leniently: a member this binary
-// does not know, on a claim, on the sweep's record or on the answer itself, is written as it came
-// rather than refused. One page that names no next is written byte for byte, its spacing included;
-// where pages follow, the answer is one object holding every page's claims as served and the first
-// page's sweep record, with no next. The plain listing still refuses a member it does not know.
 func TestClaimsListJSONWritesWhatTheDaemonServed(t *testing.T) {
 	t.Parallel()
 	const architect, implementer = "legion-legion-legion-208-architect", "legion-legion-legion-209-implementer"
@@ -184,8 +175,6 @@ func TestClaimsListJSONWritesWhatTheDaemonServed(t *testing.T) {
 	}
 }
 
-// `legion claims retry --failed` reads the list to its end and retries each failed claim of every
-// page; against a daemon that ignores the parameters, one request and the same retries.
 func TestClaimsRetryFailedPagesToTheEnd(t *testing.T) {
 	t.Parallel()
 	for _, paged := range []bool{true, false} {
@@ -213,12 +202,7 @@ func TestClaimsRetryFailedPagesToTheEnd(t *testing.T) {
 	}
 }
 
-// Plain `legion state` names a stranded claim's suspender from the operator list read to its end:
-// LEGION-208's implementer, released and never brought back, is named as released though its claim
-// is only on the list's second page, as TestPlainStateNamesTheClaimsNothingWillWake names it from a
-// whole list.
 func TestPlainStatePagesTheSuspendersToTheEnd(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[],` +
 		`"issues":{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-208",` +

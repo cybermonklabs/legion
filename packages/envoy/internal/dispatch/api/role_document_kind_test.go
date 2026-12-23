@@ -27,18 +27,6 @@ type roleArtifactRead struct {
 	Role string `json:"role"`
 }
 
-// TestARolesDocumentIsAlwaysADocument is the server half of dispatch://INFRA-4071's check
-// c-role-document-kind (spec R15): a plan and a Verification document are
-// always documents, on /api/v1 and /api/v2 alike, since the two share the upload and the plan
-// review. Each version runs on issues of its own. R3.7 names the four /api/v1 answers this
-// changes, and each is held here: a file or an image under the name or the slug of a document that
-// plays a role goes from 201, or from 400 ARTIFACT_KIND_MISMATCH where that document already is
-// one, to 400 ARTIFACT_ROLE_NAME; a Markdown upload onto a file or an image at such a slug goes from
-// 400 ARTIFACT_KIND_MISMATCH to 201, and the artifact becomes that document with its earlier
-// versions still readable; and a plan review of a plan that is not a document goes from 201 to 409
-// NOT_PLAN_DOCUMENT. The plan the conversion starts from is the shape
-// dispatch://BET-1328/artifact/plan-md was left in: plan-md stored as a file with no role, a plan
-// review approving its version 1.
 func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -270,13 +258,6 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 	}
 }
 
-// An R15 conversion of a role file into its document replaced a file, which has no token to name,
-// and was seeded as a create is, so it counts no unguarded replacement
-// (noteUnguardedReplacement): envoy_dispatch_document_replacements_unguarded_total is the signal
-// for bringing back the refusal of a replacement that names no token (unguarded_replacements.go),
-// and its sample line reads 0 after the conversion, as it does from the server's start. The
-// upload that then replaces the document the conversion made, naming no token, is such a
-// replacement, and counts one (#4775).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()

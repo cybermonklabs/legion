@@ -184,12 +184,6 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 	}
 }
 
-// c-decisions-view. The issue's spec holds four requirements, an ask bob answers (a1), an ask
-// alice declines with a note (a3), an open ask (a4), and a decision the agent adds (d9). The
-// second document, the agent's notes.md, holds an open ask (a2), a copy of the answered ask
-// (a1), and a decision of its own under the spec's decision's block id (d9). The agent's
-// choices.md holds the decision that shaped three requirements (d1). A second issue's spec of
-// 2,001 blocks, above docs.deferBlockIndexBlocks, holds one decision whose block index never runs.
 // If this test fails because it is brittle, delete it.
 func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	t.Parallel()
@@ -497,11 +491,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 }
 
-// A session that decided is named by the title it stamped once Envoy's registry no longer lists
-// it: the Decisions read's decided_by carries title, the newest title the session stamped on
-// anything it wrote (delivery.ResolveSessionTitles), where its write stamped one. A session whose
-// writes stamped none, and a person, carry no title at all. The decided_by members are read as
-// the response holds them, so an empty title the answer spelled would fail as a title it held.
 func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -553,13 +542,6 @@ func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
 	}
 }
 
-// A decision whose decided_by names a person is that person's and waits for nobody's review
-// (spec R4: the author the read answers is the one its decided_by tuple holds), and an agent's,
-// whose decided_by names its session, waits until a person keeps it. Both are `decision` blocks
-// nobody kept, so no Keep tells them apart: the person's is the spec's p1, which alice's
-// credential wrote, and the agent's the a1 the agent's session uploaded. Each stays an entry of
-// kind `agent`, the node's shape. The members are read as the response holds them, so an answer
-// that left waiting_review out fails as neither value.
 func TestADecisionAPersonDecidedWaitsForNoReviewAndAnAgentsDoes(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -674,9 +656,6 @@ const (
 	readingD2   = ":::decision{#d2 replaced=\"true\"}\nWe shipped gRPC first.\n:::\n"
 )
 
-// c-reading-under-decision. The issue's asks.md holds an ask bob answers (a1) and an open one
-// (a2); the agent's choices.md holds its decision d1 and a replaced decision d2. Every write
-// below is the agent's unless it names a person.
 func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -936,12 +915,6 @@ func versionMarkdownAt(t *testing.T, database *store.Store, artifactID string, n
 	return markdown
 }
 
-// An answered ask's changed_version is the version that last changed its own words, its question
-// and its options: a version that writes the server's attributes into its block, as the roll
-// window does while the release before serves, the first write on one build that takes the
-// answer's words and selection out again and keeps its state, answerer and time (R10's kept form,
-// keptAskState), and a write that gives its block a `shaped` pointer, as the conversion does, each
-// move the block's row and leave the ask at the version that wrote it.
 func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttributes(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -989,14 +962,6 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 	requireAtOpened("after a write that gave its block a shaped pointer,")
 }
 
-// A decision's words and version are read past where the block index stands. A document indexed
-// at its first version and owed its index since reads the newest version's words, and the version
-// that wrote them, off the versions' own markdown; a reading written under it in a later owed
-// version moves neither; and once one pass of the block-index reconciliation indexes the newest
-// version, and records the decision's whole text as changed there, the walk still reads the
-// version between, which that pass covered without recording, as the one that changed its words.
-// A document no pass ever indexed reads its newest version's words too, not those of the version
-// that first wrote its node.
 func TestADecisionsWordsAndVersionAreReadPastWhereTheBlockIndexStands(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -1056,8 +1021,6 @@ func TestADecisionsWordsAndVersionAreReadPastWhereTheBlockIndexStands(t *testing
 	read("a document no pass ever indexed", heavy, after, 2)
 }
 
-// An answered ask whose block left its document keeps its row, which still names that document,
-// and its entry names no document: no block of it holds the ask.
 func TestAnAnsweredAskWhoseBlockLeftItsDocumentNamesNoDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -1086,12 +1049,6 @@ func TestAnAnsweredAskWhoseBlockLeftItsDocumentNamesNoDocument(t *testing.T) {
 	}
 }
 
-// Test round 1: the same ask, whose block left, after a block of another type took
-// its block id in the same document. The ask's row still names that document and that id, but no
-// block there holds the ask: the entry names no document, as it does when the id stands nowhere,
-// and never the callout. Measured on a real server of this head: a person's edit of SEED-1's spec
-// that deleted the answered ask q-kept and put a callout with the id q-kept in its place left the
-// entry naming SEED-1/spec#q-kept, the callout, until the next tick restored the ask.
 func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -1116,14 +1073,6 @@ func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *test
 	}
 }
 
-// Test round 1, the case Verification v41 gives c-attribute-removal: once the fleet
-// is one build, the text `dispatch doc-read` prints (GET /api/v1/artifacts/{id}/text) holds none
-// of the eight server-owned ask attributes, and that text sent back unchanged is what the store
-// writes: the round trip the CLI's upload check asks answers it byte for byte, and the agent's
-// upload of it is taken. Measured on a real server of this head: doc-read printed state, answered_by,
-// answered_at, selected and answer on an answered ask block the store held as
-// `:::ask{#q-drive urgency="med" multiple="false"}`, and `dispatch artifact --force` refused that
-// text naming the ask's line.
 func TestTheTextADocumentReadPrintsHoldsNoServerOwnedAskAttributeAndUploadsBackUnchanged(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -1164,12 +1113,6 @@ func TestTheTextADocumentReadPrintsHoldsNoServerOwnedAskAttributeAndUploadsBackU
 	agentUploadAs(t, handler, issue.Key, "asks.md", read.Markdown, nil)
 }
 
-// Test round 2 of this change, the defect a sibling change's implementer found at 44f1abef1605 and the
-// architect sent to this round: the release before answered the text of a document with no ask
-// block with no asks member at all, and this build adds "asks":[]. The field carries omitzero,
-// which leaves out a nil slice and keeps an empty one, so a writer that fills the field with an
-// empty slice changes the shape of every such read, which the basebuild store census reads as the
-// two builds answering differently. A document with an ask block still answers its asks member.
 func TestTheTextOfADocumentWithNoAskBlockAnswersNoAsksMember(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -1205,11 +1148,6 @@ func TestTheTextOfADocumentWithNoAskBlockAnswersNoAsksMember(t *testing.T) {
 	}
 }
 
-// Above the deferral bound no block index runs in the write, and the typed-node pass states each
-// decision and reading of the document that the version no longer holds gone in that write's own
-// transaction: a version that removes a decision and the reading under another leaves both out
-// of the Decisions read, and one that holds no typed block at all leaves the last decision out,
-// before any block-index reconciliation.
 func TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -1305,10 +1243,6 @@ func (f *staleFixture) requireStale(what string, want bool) {
 	}
 }
 
-// A decision whose words change and change back is not stale: its words as they stand are the
-// words its document held at the version the tie was written in, so the sums compare equal, as
-// they did on `main`. A comparison of times would read the last change into those words as a
-// change after the tie. A change that stands is stale.
 func TestALinkOfADecisionWhoseWordsChangedAndChangedBackIsNotStale(t *testing.T) {
 	t.Parallel()
 	fixture := newStaleFixture(t, "REST for every service.")
@@ -1321,11 +1255,6 @@ func TestALinkOfADecisionWhoseWordsChangedAndChangedBackIsNotStale(t *testing.T)
 	fixture.requireStale("after the words changed to others", true)
 }
 
-// A decision whose words change, and then change to the words it held when the requirement last
-// changed, is not stale either: the requirement has not changed since the decision did. The words
-// A, B, C and B again, with the requirement changed while the decision read B, read stale while
-// the decision reads C, which the requirement has not answered, and not once it reads B again.
-// A requirement that changes after the decision's change clears the link too.
 func TestALinkOfADecisionWhoseWordsReturnToThoseTheRequirementChangedBesideIsNotStale(t *testing.T) {
 	t.Parallel()
 	fixture := newStaleFixture(t, "REST for every service.")

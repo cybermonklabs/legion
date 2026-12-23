@@ -17,7 +17,6 @@ export interface SubscribedAgentsProps {
   onUnsubscribe: (sessionId: string) => void;
   ownerLabel: string;
   subscribers: readonly Subscriber[];
-  /** Holds the opener until its write and the subscriber refresh finish. */
   unsubscribing?: string | undefined;
 }
 

@@ -761,12 +761,6 @@ func markRows() []markRow {
 	return rows
 }
 
-// TestEveryWriteAStateIsComputedFromMarksTheIssue holds each write a state of a `before_merge`
-// check is computed from to marking the issues whose states it can change, in the writer's own
-// transaction: one subtest per member of the inventory (markRows), each in a rig of its own,
-// reading the marks its write added above the newest one before it, after the server's own work
-// of the write (a document's block index among it) has settled. A row whose write must mark none
-// names the issues it would have marked as unmarked.
 // If this test fails because it is brittle, delete it.
 func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	t.Parallel()

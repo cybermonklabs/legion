@@ -25,10 +25,6 @@ func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue
 	return pool, root
 }
 
-// The operator's retry of a phase worker (`legion claims retry`) resends the step's existing entry
-// to the same claim, even if the claim already received it (record.SuperviseRequest.ResendEntry).
-// With `--fresh-session`, the retry starts the claim in a new session. The retry replaces the
-// pending start from the move (record.Store.EnqueueStart), leaving one start and no phase change.
 func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	t.Parallel()
 	for _, fresh := range []bool{false, true} {
@@ -60,8 +56,6 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	}
 }
 
-// The core refuses a retry of a role that works no step of the issue's task, and one in a
-// lingering tree, each starting nothing and moving nothing.
 func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()
@@ -75,9 +69,6 @@ func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	}
 }
 
-// The operator's retry of a held claim uses the same path as the architect's retry
-// (restartWorkedPhase sends intake.RetryOrEscalate). It releases the stored failed-claim hold
-// and logs the release.
 func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 	t.Parallel()
 	const released = "workflow: a held phase is released"
@@ -105,13 +96,6 @@ func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 	}
 }
 
-// If no task runs a step for the requested role but a stopped task stands at that role's step,
-// restartWorkedPhase sends intake.RetryOrEscalate for the stopped task. planHoldRefusal returns
-// 409 TASK_STOPPED naming that task, without starting a worker or moving the issue. Both cases
-// stop task b, `implementer reviewer`, at review. When task a is implementing, the issue stays
-// in implementing, and task z, needing a and b and not started, is the plan's one task that no
-// task needs, as intake requires (record.HoldPlanSinks). When b is the only task, the issue stays
-// held from reviewing.
 func TestTheOperatorsRetryOfAStoppedTasksRoleIsRefusedAsItsStop(t *testing.T) {
 	t.Parallel()
 	const stopped = "task b of LEGION-208 was stopped by its owner"

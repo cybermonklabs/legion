@@ -24,29 +24,6 @@ printf '%s' "$$" > "$STANDIN_PID.tmp" && mv "$STANDIN_PID.tmp" "$STANDIN_PID"
 while :; do sleep 1; done
 `
 
-// `legion launcher` is the first process of an issue pod's container and of the controller's pod,
-// and the pod's stop or eviction reaches it as SIGTERM. It catches that signal (main's
-// signal.NotifyContext), so its /proc/<pid>/status holds SIGTERM's bit in SigCgt, and the signal
-// starts the launcher's own stop: the end of its context, at which it sends each role's generation
-// SIGTERM, gives it the stop grace and exits 0 once each has ended (launcher.Run,
-// newLauncherCommand). Without that, the Go runtime ends the process at once on the signal, and no
-// role is told to stop.
-//
-// The launcher runs as a process of its own, a copy of this test binary run as `legion`
-// (legionCopy), in its single-role form: that form starts the shim as the launcher's own child in
-// a process group of the shim's own (internal/launcher's manager.command), and needs no user
-// namespace. A daemon this test serves on loopback acknowledges the launcher's hello and starts one
-// generation, whose shim is a stand-in (sigtermStandIn). Once the stand-in runs:
-//   - the launcher's /proc/<pid>/status holds SIGTERM's bit in SigCgt. A subtest reads it under
-//     testkernel.RequireSignalMasks, since gVisor's status records no mask, so the row below still
-//     runs there;
-//   - a SIGTERM to the launcher's pid ends the launcher by its own exit, status 0, not by the
-//     signal, and by then the stand-in has caught the SIGTERM the launcher's stop sent it and is
-//     gone.
-//
-// The Go runtime holds a handler for SIGTERM whether or not main asks for the signal, so with
-// main's signal.NotifyContext taken out the first row still holds, and the second fails: the
-// signal ends the launcher, and the stand-in gets no SIGTERM and keeps running.
 func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

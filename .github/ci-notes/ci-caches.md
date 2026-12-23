@@ -27,11 +27,9 @@ A leg of a matrix that fails leaves the other running (`fail-fast: false`, in ev
 workflow): a cancelled leg saves nothing, and one architecture's fill has no reason to cost the
 other's.
 
-ci-caches.yaml does not fill go-docs: docs-pages.yaml saves it on this same push, from the build job
-of docs-site.yaml, which it calls. Nor the Bun cache: .github/actions/setup-bun reads and writes it
-on main, and the workflows that run there call it, ci-caches.yaml's dispatch-builds job too. The
-entries it fills that are no Go family are in
-.github/ci-notes/ci-caches.md#the-entries-that-are-no-go-family.
+The workflows that run on main use `.github/actions/setup-bun` to read and write the Bun cache,
+including ci-caches.yaml's dispatch-builds job.
+See [the entries that are no Go family](#the-entries-that-are-no-go-family) for the other caches.
 
 ## When the workflow runs, and why it has no paths
 
@@ -121,7 +119,7 @@ A pull request's ordinary run passes `--test_timeout_filters=short,moderate --te
 So no test on a pull request reads the module cache.
 The Go build-tag and test-name checks use the declared Go SDK in the sandbox. They do not require the job's module cache.
 
-test-x86_64's buildx builder (`docker/setup-buildx-action`) starts on the same rule, on `restores`' `buildx`: each image it builds is a test whose timeout is long or eternal (worker_image, smoke_image, heldport_image, merge_window_image, intake_receiver_image_amd64), which the same filters leave out, or prepare's build for a reader of the listener image, which targets.py's `pull_request` route leaves out of every part.
+The x86-64 leg sets up its Buildx builder only when a selected target needs to build an image or a selected target reads the listener image.
 Its step took 10 s at the median and 13 s at p90 of the 15 test-x86_64 pull request legs below.
 
 What a skipped restore changes is speed alone, never a key or a result.
@@ -751,10 +749,8 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 ## The two Dispatch builds
 
-The two-build targets that build an earlier Dispatch build from git history use it beside this
-tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
-cross-build and multiprocess targets of //packages/dispatch, and the two builders of
-//packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
+The browser cross-build and multiprocess targets of `//packages/dispatch` and the two builders of
+`//packages/envoy/scripts` build an earlier Dispatch build from git history. The fill resolves `previous` and `first-rollout` through
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
 main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and

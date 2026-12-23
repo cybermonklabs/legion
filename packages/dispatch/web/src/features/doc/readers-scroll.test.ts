@@ -178,10 +178,6 @@ test("a growth above a reader dragging the scroll bar leaves the drag alone", ()
   }
 });
 
-// The page's own place-keeping scrolls while a press may be held - the reader holding the
-// button on a word as a panel lands - and that scroll moved nobody: read as the press's
-// movement it would stand the keepers down for a growth the page itself is answering. The record
-// of where the page left the box says which scroll is its own (`thePageLeftItThereSince`).
 test("a scroll the page itself made while a press is held is not the press's movement", () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const scrollBy = window.scrollBy;
@@ -210,9 +206,6 @@ test("a scroll the page itself made while a press is held is not the press's mov
   }
 });
 
-/** A box on the page whose scroll events the table reads as each reaches it, in order. `follow`
- *  stands a watch that follows the reader's press (`followThePress`), and `release` lets the
- *  press go, stops that following and takes the box off the page. */
 interface BoxOnThePage {
   box: HTMLElement;
   follow: () => void;
@@ -244,15 +237,12 @@ function aBoxOnThePage(): BoxOnThePage {
   };
 }
 
-/** That box, with the watch standing from the start. */
 function aBoxThePressFollows(): BoxOnThePage {
   const page = aBoxOnThePage();
   page.follow();
   return page;
 }
 
-// A keeper writes from an observer's callback and records its scroll at once, and the browser
-// fires that scroll's event at its next rendering step: a press can come between the two.
 test("a scroll the page recorded before a press, whose event comes after the press, is not the press's movement", () => {
   const { box, read, release, scrolled } = aBoxThePressFollows();
   try {
@@ -266,8 +256,6 @@ test("a scroll the page recorded before a press, whose event comes after the pre
   }
 });
 
-// A record says where the page once left a box, not who moved it there last: a press that drags
-// the box away and back to where the page left it before the press began has moved the reader.
 test("a press that drags a box back to where the page left it before the press began moves the reader", () => {
   const { box, read, release, scrolled } = aBoxThePressFollows();
   try {
@@ -285,9 +273,6 @@ test("a press that drags a box back to where the page left it before the press b
   }
 });
 
-// The page records where it left a box while no watch stands - a placement, a landing's sideways
-// scroll - and that scroll's event still comes before the next watch's press. So the record is
-// older than the press, and a press that drags the box back to it has moved the reader.
 test("a press that drags a box back to where the page left it while no watch stood moves the reader", () => {
   const { box, follow, read, release, scrolled } = aBoxOnThePage();
   try {
@@ -306,8 +291,6 @@ test("a press that drags a box back to where the page left it while no watch sto
   }
 });
 
-// The page's own scroll made while the press is held, then the press dragging the box across on
-// the line the page left it on: the record holds where the page left the box on both axes.
 test("a press that drags a box sideways on the line the page left it on moves the reader", () => {
   const { box, read, release, scrolled } = aBoxThePressFollows();
   try {

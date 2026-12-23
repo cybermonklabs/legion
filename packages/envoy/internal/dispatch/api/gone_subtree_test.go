@@ -18,36 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A node taken to gone takes its whole part_of subtree with it, transitively and in one write,
-// whatever the kind of each node under it and whoever may see it (the architect's ruling of
-// 2026-11-20 on the spec's R5): a lens invoked on a lens and one invoked on a finding hang under
-// that lens or finding through part_of (R6), so a person's gone on the first lens takes its
-// finding, the lens on it with its finding, the lens on its finding with that lens's finding, and a
-// lens another person keeps for themselves under it. A risk and a constraint taken to gone take the
-// lens invoked on each. A move of a finding, a risk or a constraint into gone is a person's alone,
-// as a lens's is (the ruling of 2026-11-20 07:15Z): the node's own author, proved by a token
-// without the person scope, is refused 403 STATE_NOT_PERMITTED naming the node and marks it
-// overtaken instead.
-//
-// Then a tree on the rig of c-settle's other tests (settleRig), whose two agents each hold a
-// broker-issued token bound to a session of its own, so each proves an author and holds no person
-// scope. alice's trade-off analysis L1 on the spec holds one finding F1, the first agent invokes a
-// lens L3 on L1, and the second agent invokes a lens L4 on F1 with one finding F4 and a lens L5 on
-// F4, each reserved for itself, so alice may see none of L4, F4 and L5. Her gone on L1 answers L1
-// alone and takes F1, L3, L4, F4 and L5 to gone in the same transaction, each with one new state
-// tuple written by her, and the first agent's lens read and reference read of L3, and the second
-// agent's of L4 and of L5, answer what a lens nobody wrote answers. alice writes a pre-mortem with
-// one risk R, and the first agent invokes a lens L6 on R: her gone on R takes L6 to gone with it.
-// Her gone on a constraint of hers takes the lens the first agent invoked on it to gone in the same
-// way. The first agent's gone on each of two risks under a pre-mortem of its own, one with nothing
-// under it and one under which alice reserves a lens for herself, is 403 STATE_NOT_PERMITTED naming
-// the risk, the two answers alike byte for byte once the risk is substituted and both risks at the
-// value they held. Its gone on a constraint of its own is refused the same way, and its overtaken
-// on the first risk is taken. Its gone on the finding F7 of a trade-off analysis of its own, on
-// which the second agent reserves a lens L7 for itself, is refused the same way, F7 and L7 keeping
-// their values, and alice's gone on F7 takes L7, which she may not see, gone with it. Each of these
-// checks is an error and not the end of the test, so a run whose route leaves a node standing, or
-// takes a move it refuses, names each node.
 // If this test fails because it is brittle, delete it.
 func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 	t.Parallel()
@@ -297,27 +267,6 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 	requireTakenWith("F7", f7.Address, "L7", l7.Address)
 }
 
-// A write on a lens on a removed document, or on a node under that lens, is refused as a write on
-// a gone node is, 409 NODE_GONE naming the node as the request names it, whichever build removed
-// the document (spec v59 R5): gone is final, and a stale node and everything under it are answered
-// as gone ones. The removal deleted the document's row, through which no read finds the issue the
-// lens stands under any more, so the gone check reads the issue the document's address spells
-// (refs.GoneStandingIssueSQL). This build's delete keeps the row and removes nothing
-// (TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused); a build before this one removes a
-// document while a release rolls. On reasoningRig's issue alice makes a document D by typing a
-// title, invokes a pre-mortem LD on it, adds a finding FD to LD and writes a risk RD under it, and
-// invokes a trade-off analysis LA on D reserved for herself, which bob may not see; a second
-// document E holds the same nodes, LE, FE, RE and LB. D is removed as a build that states the
-// document's node gone removes it (removeAsABuildStatingTheNodeGone), and the block-index tick's
-// sweep (sweepAsTheTick) takes LD, FD, RD and LA gone with it; E is removed as the release before
-// this one removes it (removeAsTheReleaseBefore): its row deleted and no node written, so LE, FE,
-// RE and LB read live in the store, stale. Then on each document her overtaken through the state
-// route on the lens, the finding, the risk and her own analysis, a finding she adds to the lens and
-// a risk she writes under it each answer 409 NODE_GONE naming the node written on, and a lens she
-// invokes on D answers the same naming D, whose node that removal stated gone. Bob's overtaken on
-// her own analysis, and a finding he adds to it, answer byte for byte once the id is substituted
-// what the same write on a lens nobody wrote answers, 404 NOT_FOUND, on either document. None of
-// the refused writes stores a lens, a part_of tuple or a state tuple.
 func TestAWriteOnALensOnARemovedDocumentIsRefusedAsGone(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -402,12 +351,6 @@ func TestAWriteOnALensOnARemovedDocumentIsRefusedAsGone(t *testing.T) {
 	}
 }
 
-// A lens on a block that a version removes, or on a document that is retired, or on a block of
-// that document, stays live, and neither read answers it a null `on` or parent (spec v59 R5): GET
-// /api/v1/lenses answers its `on` as the block's address at the last version that held it,
-// `dispatch://KEY/artifact/<slug>#b-<id>@v<N>`, or as the retired document's at its last version,
-// `dispatch://KEY/artifact/<slug>@v<N>`, and GET /api/v1/references answers the node's `parent`
-// naming that block or document with `parent_version` N.
 func TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -475,11 +418,6 @@ func requireNamedParent(t *testing.T, rig reasoningRig, address, want string) {
 	}
 }
 
-// A finding asked for `project` under a lens its author keeps for themselves is refused 400
-// VISIBILITY_WIDER_THAN_PARENT naming the finding the write drew and then the lens as the node it
-// cannot stand under, and nothing is stored, as a risk or a lens asked for `project` under or on
-// such a node is (the ruling of 2026-11-20 07:15Z on the spec's R1): no write is narrowed in
-// silence. A finding asked for no visibility takes its lens's, `author`.
 func TestAFindingAskedForProjectUnderAnAuthorOnlyLensIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

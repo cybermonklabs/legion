@@ -58,13 +58,8 @@ function picksOf(writes: Writes, of: Pick<IssueFieldPick, "field" | "issueKey">)
   });
 }
 
-/** The press the reader made each pick made here under (`pressOfWrite`), by the pick itself:
- *  the store keeps the pick as its write's record (`Write.detail`) whatever becomes of the write,
- *  and a Retry makes the refused pick itself again under the Retry's press (`make`). */
 const pickPresses = new WeakMap<IssueFieldPick, WritePress>();
 
-/** The presses the reader made the picks of `of`'s field of its issue under that the store holds,
- *  out or refused (`pickPresses`): null for a pick a reload resumed, which no press here made. */
 export function pickPressesOf(
   writes: Writes,
   of: Pick<IssueFieldPick, "field" | "issueKey">
@@ -165,8 +160,6 @@ export function useIssueFieldWrite<F extends IssueField>(
       }
     );
   };
-  /** Makes `pick`, under the key of the pick the reader stopped where it is that pick again, and
-   *  notes the press the reader makes it under (`pickPresses`). */
   const make = (pick: IssueFieldPick, value: Value): void => {
     pickPresses.set(pick, pressOfWrite());
     const again = reported.current;

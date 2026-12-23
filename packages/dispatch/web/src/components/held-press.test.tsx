@@ -19,8 +19,6 @@ type Loss = "removed at landing" | "disabled at landing" | "removed at press";
 type Control = "button" | "choice" | "field" | "submit";
 type Landmark = "main" | "aside" | "nav";
 
-/** A preceding button and a text field stay as Save is removed or disabled. The host does not
- *  arm a hand-off. Enter in the field submits the form, which also has a submit button. */
 function Save({
   answer,
   control,
@@ -83,8 +81,6 @@ function Save({
   );
 }
 
-// Keep the write out across a frame and a task before it answers. A hold must keep the press
-// armed this long. The walk back must skip Notes rather than typing the reader's next key there.
 test.each([
   [
     "heldPress hands the focus on when the landing takes its control away",
@@ -262,14 +258,9 @@ test.each([
 
 interface Landing {
   readonly answer: Promise<void>;
-  /** Whether the landing takes Start, Show and what Show drew away. */
   readonly takes: boolean;
 }
 
-/** Start sends a write, each the next of `landings`. Show draws `Holder`, held through that write
- *  (`useHeldThroughAnswer`), so it can be first drawn before a write begins or while one is out.
- *  Neither Start nor Show is held, so only `Holder`'s hold can keep a press of theirs live past a
- *  frame and a task. Back stays. */
 function Toolbar({ landings }: { landings: readonly Landing[] }): ReactNode {
   const [pending, setPending] = useState(false);
   const [shown, setShown] = useState(false);
@@ -307,8 +298,6 @@ function Holder({ pending }: { pending: boolean }): ReactNode {
   return <p>{useHeldThroughAnswer(pending) ? "Held" : "Idle"}</p>;
 }
 
-/** Draws `Toolbar` over `landings`, with a press of a control by its name from the keyboard, and
- *  the cleanup the case runs however it ends. */
 function drawToolbar(landings: readonly Landing[]) {
   const stopFocusFixup = emulateChromiumFocusFixup();
   const view = render(<Toolbar landings={landings} />);
@@ -330,10 +319,6 @@ function landing(takes: boolean) {
   return { answer, landing: { answer: answer.promise, takes } };
 }
 
-// A control first drawn while a write is out did not see the write begin: the press armed as it
-// is drawn is Show's, which started nothing. It holds no press, so once the write lands and takes
-// Show away, past the frame and the task Show's press lives, the focus falls to the body as it
-// does for an update.
 test("useHeldThroughAnswer first drawn while its write is out holds no press, and the landing leaves the focus on the body", async () => {
   const write = landing(true);
   const { end, press } = drawToolbar([write.landing]);
@@ -357,8 +342,6 @@ test("useHeldThroughAnswer first drawn while its write is out holds no press, an
   }
 });
 
-// A control drawn before its write begins holds the press armed as the write is drawn, Start's,
-// though Start is not held: the landing that takes Start away hands the focus on.
 test("useHeldThroughAnswer drawn before its write begins holds the press that began it, and the landing hands the focus on", async () => {
   const write = landing(true);
   const { end, press } = drawToolbar([write.landing]);
@@ -383,9 +366,6 @@ test("useHeldThroughAnswer drawn before its write begins holds the press that be
   }
 });
 
-// Holding no press lasts only while the write out at the first draw is held: once it has landed
-// and its commit after is drawn, the next write is one the control saw begin, and it holds the
-// press that began it.
 test("useHeldThroughAnswer first drawn while a write is out holds the press of the next write, and its landing hands the focus on", async () => {
   const first = landing(false);
   const second = landing(true);

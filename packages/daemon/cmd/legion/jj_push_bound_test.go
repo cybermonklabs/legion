@@ -119,37 +119,6 @@ func rolePushCommitIDs(cs []rolePushChange) []string {
 	return ids
 }
 
-// The pushes of a revision argument of commits on main that the step would rewrite, with the
-// step's limit of a command lowered to rolePushLowArgMax bytes, under the push's command with the
-// argument as the role wrote it and as the ids of its commits, the larger of which the step counts
-// for each argument. The step decides before it rewrites anything but the fill of a commit with no
-// author, and before it takes its snapshot of the working copy where no fill took it, that the
-// push's command would then pass the limit. It sets no other author, prints one line `legion jj:
-// could not set the author: revision `<argument>` would go to the push as the ids of its <n>
-// commits, …` that names the limit, and the push runs as written but where the fill ran, exit 0,
-// with no change divergent and origin holding no ref beside main but those of -c. Where the fill
-// ran, after the step's one snapshot, the real push runs with --ignore-working-copy as its first
-// word and takes no snapshot of its own, and that line ends by saying so:
-//
-//   - `-c "<C1> | <C2>"`, C1 and C2 two commits that the reviewer made with the implementer's
-//     trailer: the step prints no rewrite, runs no metaedit and takes no snapshot (a recording jj
-//     ahead of the real one sees no metaedit and no command of the step's with no
-//     --ignore-working-copy), the real push gets the role's own words, every byte, beside the pod's
-//     jj's own layers (rolePushFixture.written), and origin holds C1 and C2 as they were, with the
-//     reviewer's author, as jj alone leaves them on a twin state made the same way;
-//   - `-c "<E> | <C>"`, E a commit with an empty author and the implementer's trailer, which the
-//     step fills before it decides, after its one snapshot, and C one that the reviewer made with
-//     the implementer's trailer: the step prints the rewrite of E alone and runs one metaedit,
-//     that fill, and the real push gets the ids of E as the fill left it, with the implementer's
-//     author, in place of the hidden E, and of C as it was, with the reviewer's author (one line);
-//   - `-c <D> -c mine()`, D a commit that the reviewer made with the implementer's trailer on E,
-//     one with an empty author, which the step fills before it decides, after its one snapshot,
-//     and mine() naming M alone, a commit the implementer made with its own trailer: the step
-//     prints the rewrite of E alone and runs one metaedit, that fill, which rebases D, and gives
-//     each argument as the id of the commit it named before the step, as the fill left it (one
-//     line each). The real push sends the rebased D, with the reviewer's author, on E as the fill
-//     left it, with the implementer's, and M as it was, and makes no bookmark for E, which mine()
-//     names after the fill.
 func TestAPushPastTheLimitOfACommandSetsNoAuthor(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -218,22 +187,6 @@ func TestAPushPastTheLimitOfACommandSetsNoAuthor(t *testing.T) {
 	})
 }
 
-// The pushes of revision arguments of commits on main that the reviewer made with the implementer's
-// trailer, whose command with each argument as the role wrote it or as the ids of its commits, the
-// larger of which the step counts for each, is under the step's limit of a command, but would not
-// be with a word of the step's bound of a word of ids in place of each argument:
-//
-//   - 21 arguments, `-c <C1> … -c <C21>`, each one commit's id, with the limit and the bound left
-//     at 2,097,152 and 100,000 bytes: 21 words of the bound are over the limit;
-//   - `-c "<C1> | <C2> | <C3>"`, with the bound lowered to rolePushGapBound bytes and the limit to
-//     that many bytes over the push's environment.
-//
-// The step rewrites every commit, and the real push gets each argument as the ids of the commits
-// it named before the step, as the step left them, in one word of its option each. The push exits
-// 0, origin holds each commit under a bookmark of -c's own with the implementer's author, the step
-// prints each rewrite and one line of each argument's ids, no line of an author it could not set,
-// and no change is divergent. jj alone, on a twin state of the 21 made the same way, sends each
-// commit with the reviewer's author.
 func TestAPushUnderTheLimitWithEachArgumentAtItsIDsSetsEveryAuthor(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
@@ -294,11 +247,6 @@ func rolePushSize(words ...string) int {
 	return size
 }
 
-// A push with no revision argument must split a history that does not fit in
-// one metaedit. The recorder measures each command, including its arguments
-// and environment. The remote must contain every commit with the
-// implementer's author, and the step must print one rewrite per commit and
-// leave no divergence.
 func TestAMetaeditPastTheLimitOfACommandRunsInParts(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer

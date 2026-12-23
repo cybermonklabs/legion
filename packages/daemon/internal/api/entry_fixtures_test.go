@@ -772,20 +772,6 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 	return at
 }
 
-// The fixture of each entry, in the build's order. `-update` writes the fixture of each entry
-// that has none, and `-update-entry=<id>` writes that entry's again: what the daemon serves at the
-// entry's number less the record the entries before it compose (entryFixtureOf), with the rows of
-// answers.json and enumerated-fields.json as the registry holds them up to that entry. Its routes
-// are those `-entry-requests` gives it (entryRequests); else, for the last entry of the build's
-// order, what the request types read; else those of its committed fixture. An earlier entry with
-// neither is refused, naming it: the types read the fields of every entry after it too, so they
-// would give it a later entry's request changes. No flag writes a frozen record or another entry's
-// fixture: the frozen records are what the readers of the numbered entries need, and another
-// entry's fixture is what its own contract means. A run with neither flag holds each fixture to
-// the form `-update` writes, and the rows the fixtures compose to the registry's own tables, so an
-// entry whose rows moved after its fixture was written is red here until its fixture is written
-// again.
-//
 //nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()

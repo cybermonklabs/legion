@@ -28,14 +28,6 @@ func p0BoundAnswerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	}
 }
 
-// TestACallerInNoPodStatingNoContractIsServedTheP0Holders: Dispatch's whole read of the state
-// states no plugin contract, from an address no claim's pod names, so contractsFor places it at
-// this daemon's own body, which carries `admission.p0Holders`, the number the Legion board's
-// header copies (dispatch://INFRA-5636; Dispatch's own row,
-// TestTheStateReadStatesNoContractAndKeepsP0Holders, pins that its read states none). The caller
-// of the pod whose claims record a contract below this entry, asking the same daemon, is the
-// control: it is served no number, so the claims could strip the key, and the caller in no pod is
-// served it by its placement alone. A change that strips the key for such a caller fails here.
 func TestACallerInNoPodStatingNoContractIsServedTheP0Holders(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)

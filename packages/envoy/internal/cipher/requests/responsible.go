@@ -1,7 +1,3 @@
-// responsible.go finds the person a request for a shared human-tier secret is listed for: the
-// person responsible for the agent that made it. Anyone signed in still decides such a request
-// (record.MayDecide); this only chooses whose Dispatch Inbox lists it (PendingForApprover), so a
-// person who has nothing to do with the agent is not asked.
 package requests
 
 import (
