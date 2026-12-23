@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,6 +137,71 @@ func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.
 	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
 	r.run <- err
 	return heads, err
+}
+
+func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	logger := logging.New("test")
+	gate := newStartingGate("v1", logger)
+	gate.open(http.NewServeMux())
+	open := func(client *bus.Client) (*cistore.Store, http.Handler, http.Handler) {
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger)
+		if err != nil {
+			t.Fatalf("open the CI store: %v", err)
+		}
+		t.Cleanup(store.StopWatch)
+		served := new(atomic.Pointer[listenerDeps])
+		served.Store(&listenerDeps{client: client, ciStore: store})
+		route := webhook.GitHubHandler(webhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		return store, readyzHandler(gate, served), route
+	}
+	probe := func(ready http.Handler) int {
+		rec := httptest.NewRecorder()
+		ready.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		return rec.Code
+	}
+	old, oldReady, oldRoute := open(connectWebhookBus(t, uri))
+	if err := old.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if code := probe(oldReady); code != http.StatusOK {
+		t.Fatalf("old listener's readiness = %d, want 200", code)
+	}
+
+	proxy := testnats.StartProxy(t, uri)
+	client := connectWebhookBus(t, proxy.URL())
+	scan := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
+	t.Cleanup(scan.Release)
+	_, newReady, newRoute := open(client)
+	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
+
+	const repo = `,"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
+	const commit = `"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[]`
+	delivery := map[string]string{
+		"check_run": `{"action":"completed","check_run":{"id":123,"name":"unit-tests","status":"completed","conclusion":"success",` +
+			`"completed_at":"2026-10-26T03:00:00Z","app":{"id":15368},"check_suite":{"id":900},` + commit + `}` + repo,
+		"check_suite": `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
+			`"updated_at":"2026-10-26T03:01:00Z","app":{"id":15368},` + commit + `}` + repo,
+	}
+	send := func(route http.Handler, phase string) {
+		for _, event := range []string{"check_run", "check_suite"} {
+			rec := httptest.NewRecorder()
+			route.ServeHTTP(rec, githubDelivery(event, phase+"-"+event, delivery[event]).WithContext(t.Context()))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s %s answered %d %q, want 200", phase, event, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	// The service keeps routing to the old replica until the new replica passes readiness.
+	route := oldRoute
+	if probe(newReady) == http.StatusOK {
+		route = newRoute
+	}
+	send(route, "while the CI scan is held")
+	scan.Release()
+	testwait.Eventually(t, "the new listener to become ready", func() bool { return probe(newReady) == http.StatusOK })
+	send(newRoute, "after the CI scan")
 }
 
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
