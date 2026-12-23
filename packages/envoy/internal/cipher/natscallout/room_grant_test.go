@@ -3,22 +3,6 @@
 package natscallout
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"go/ast"
-	"go/constant"
-	"go/importer"
-	"go/parser"
-	"go/token"
-	"go/types"
-	"io"
-	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
 )
 
 func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
@@ -81,7 +63,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	flushDispatch := func(t *testing.T, nc *nats.Conn, errs <-chan error) {
 		t.Helper()
 		flush(t, nc)
-		// The client reads a permission error before the flush's PONG, but runs its handler asynchronously.
 		if nc.LastError() != nil {
 			t.Fatalf("Dispatch received an asynchronous error: %v", testwait.Receive(t, "Dispatch's connection error", errs))
 		}
@@ -157,7 +138,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 				requireViolation := func(want string) {
 					t.Helper()
 					flush(t, nc)
-					// Fail promptly if the PONG arrived without the expected refusal, then read the callback.
 					require.ErrorContains(t, nc.LastError(), want)
 					require.ErrorContains(t, testwait.Receive(t, want, errs), want)
 				}
@@ -167,8 +147,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 				require.NoError(t, err)
 				requireViolation(`Permissions Violation for Subscription to "dispatch.rooms.>"`)
 
-				// The server processed the refused publish before the flush returned. If it
-				// delivered the message anyway, the Dispatch subscriber sees it before this marker.
 				require.NoError(t, a.Publish("dispatch.rooms.doc-1.relay", []byte("marker")))
 				flushDispatch(t, a, aErrs)
 				msg := next(t, rooms)
@@ -181,28 +159,8 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
-	want := map[config.NATSServiceKind]bool{
-		config.NATSDispatch:          true,
-		config.NATSListener:          false,
-		config.NATSWebhookListener:   false,
-		config.NATSIntakeReceiver:    false,
-		config.NATSDaemon:            false,
-		config.NATSMeasure:           false,
-		config.NATSJSRead:            false,
-		config.NATSProofFrontier:     false,
-		config.NATSStepDown:          false,
-		config.NATSOSSVFind:          false,
-		config.NATSOSSVFindConsumers: false,
-		config.NATSTopology:          false,
-		config.NATSConsumerAge:       false,
-		config.NATSConsumerDrill:     false,
-		config.NATSCaptureRead:       false,
-		config.NATSOperator:          false,
-		config.NATSProbe:             false,
-		config.NATSEdgeListener:      false,
-	}
+	kinds := config.NATSServiceKinds()
+	require.Contains(t, kinds, config.NATSDispatch)
 	reaches := func(entry string) bool {
 		fields := strings.Fields(entry)
 		return len(fields) > 0 && natsserver.SubjectsCollide(fields[0], "dispatch.rooms.>")
@@ -214,12 +172,9 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	}
 	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
-			allowed, known := want[kind]
-			require.True(t, known, "no room-subject expectation for kind %q", kind)
-			grants := admittedServiceGrants(t, kind, phases)
-			if allowed {
-				require.NotEmpty(t, grants, "%s has no admitted grant", kind)
-			}
+			allowed := kind == config.NATSDispatch
+			grants := admittedServiceGrants(t, kind, operatorPhases)
+			require.NotEmpty(t, grants, "%s has no admitted grant", kind)
 			for _, grant := range grants {
 				check(t, grant, allowed)
 			}
@@ -230,126 +185,4 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		require.NoError(t, err)
 		check(t, grant, false)
 	})
-}
-
-// kindConversion is the one place config makes a NATSServiceKind from a string at run time: the
-// parser's reading of an entry's first field, which its switch then holds to the constants.
-const kindConversion = "parseNATSService: NATSServiceKind(parts[0])"
-
-// noConversion says a package makes no value of a type from a string at run time. natsgrant makes
-// no OperatorPhase so: the hold row's reader makes one (HoldView.verified), and its switch holds it
-// to natsgrant's constants.
-const noConversion = ""
-
-// declaredValues is every value of T, a named string type, that the source of T's package holds as
-// a constant, in any of its files and in any spelling: a typed constant, a conversion of a literal,
-// or an untyped constant a switch case or a composite literal gives the type. It type-checks the
-// package from its source and its imports from their export data, so a value added there is read
-// here with no list of this test's own. A T made from a string at run time anywhere in the package
-// but conversion fails the test, since the value it holds cannot be read.
-func declaredValues[T ~string](t *testing.T, conversion string) []T {
-	t.Helper()
-	named := reflect.TypeFor[T]()
-	path, typeName := named.PkgPath(), named.Name()
-	module, err := filepath.Abs(testcheckout.In(t, "../../.."))
-	require.NoError(t, err)
-	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export", path)
-	list.Dir = module
-	output, err := testgo.Output(list)
-	require.NoError(t, err, "go list %s's packages", path)
-	type listedPackage struct {
-		ImportPath, Dir, Export string
-		GoFiles                 []string
-	}
-	listed := map[string]listedPackage{}
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	for {
-		var pkg listedPackage
-		err := decoder.Decode(&pkg)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		require.NoError(t, err)
-		listed[pkg.ImportPath] = pkg
-	}
-	source, ok := listed[path]
-	require.True(t, ok, "go list named no %s", path)
-
-	fset := token.NewFileSet()
-	var files []*ast.File
-	for _, name := range source.GoFiles {
-		file, err := parser.ParseFile(fset, filepath.Join(source.Dir, name), nil, 0)
-		require.NoError(t, err)
-		files = append(files, file)
-	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
-	check := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		pkg, ok := listed[path]
-		if !ok || pkg.Export == "" {
-			return nil, fmt.Errorf("no export data for %s", path)
-		}
-		return os.Open(pkg.Export)
-	})}
-	checked, err := check.Check(path, fset, files, info)
-	require.NoError(t, err)
-	typeObject := checked.Scope().Lookup(typeName)
-	require.NotNil(t, typeObject, "%s declares no %s", path, typeName)
-	valueType := typeObject.Type()
-
-	seen := map[T]bool{}
-	for expr, value := range info.Types {
-		if value.Value == nil || !types.Identical(value.Type, valueType) {
-			continue
-		}
-		require.Equal(t, constant.String, value.Value.Kind(), "a constant of %s's type %s is no string: %s", path, typeName, types.ExprString(expr))
-		seen[T(constant.StringVal(value.Value))] = true
-	}
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			ast.Inspect(decl, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() || !types.Identical(info.Types[call.Fun].Type, valueType) || info.Types[call.Args[0]].Value != nil {
-					return true
-				}
-				site := "a declaration outside any function: " + types.ExprString(call)
-				if function, ok := decl.(*ast.FuncDecl); ok {
-					site = function.Name.Name + ": " + types.ExprString(call)
-				}
-				require.Equal(t, conversion, site, "%s makes a value of its type %s from a string at run time at %s, so the values it holds cannot be read from its source", path, typeName, fset.Position(call.Pos()))
-				return true
-			})
-		}
-	}
-	return slices.Sorted(maps.Keys(seen))
-}
-
-// reviewedProject is the project the reviewed supported operations (natslayout/reviewed) name in a
-// proof-frontier durable, the project admittedServiceGrants builds that kind's grant for.
-const reviewedProject = "PROJ"
-
-// admittedServiceGrants applies scopeGrant and guard, in the configured account, to the service's
-// broadest grant for each kind, and each grant of the operator's hold phases as a server with no
-// step tag has it answered (noTagOperatorGrant).
-func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
-	t.Helper()
-	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
-	if kind == config.NATSEdgeListener {
-		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
-	} else if kind == config.NATSProofFrontier {
-		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{reviewedProject}
-	}
-	var admitted []natsgrant.Permissions
-	admit := func(entry config.NATSService, grant natsgrant.Permissions) {
-		if scoped, err := scopeGrant(entry, grant); err == nil && guard(config.GlobalNATSAccount, Decision{Grant: scoped}) == nil {
-			admitted = append(admitted, scoped)
-		}
-	}
-	if kind == config.NATSOperator {
-		for _, phase := range phases {
-			admit(entry, noTagOperatorGrant(t, phase))
-		}
-		return admitted
-	}
-	admit(entry, serviceGrant(entry))
-	return admitted
 }

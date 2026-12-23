@@ -97,6 +97,12 @@
   },
   {
     "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.worker",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
     "operation": "core-publish",
     "subject": "notifications.role.p1.r1",
     "crosses": false
@@ -768,6 +774,12 @@
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.1.1.1.1.0",
     "crosses": true
   },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.github_rate._none.dispatch",
+    "crosses": true
+  },
 
   {
     "kind": "edge-listener",
@@ -852,6 +864,12 @@
     "kind": "daemon",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.github_rate.acme._",
     "crosses": true
   },
 

@@ -4,8 +4,8 @@
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -518,6 +518,7 @@
- 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
  				bus.LegionReportSubject("*"),
+ 				contracts.LegionWorkerSubject("*"),
  			)
 +			families = append(families, subject)
  		default:

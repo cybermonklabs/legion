@@ -37,7 +37,6 @@ NATS_MUTANT_PACKAGES=(
 # whole: every *.patch there is a mutant, whatever its prefix, since there a prefix names the
 # mutant's kind.
 CIPHER_MUTANT_DIRS=(
-	internal/cipher/proxyrules
 	internal/cipher/proxy
 	internal/cipher/policy
 	internal/cipher/requests

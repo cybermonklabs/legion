@@ -7,7 +7,8 @@
     "notifications.envoy.kept.cursor.>",
     "notifications.envoy.kept.expired.>",
     "notifications.envoy.resume.>",
-    "notifications.envoy.takeover.>"
+    "notifications.envoy.takeover.>",
+    "notifications.envoy.github_rate.>"
   ],
   "legion_lanes": [
     "notifications.legion.wake",
@@ -15,6 +16,7 @@
     "notifications.legion.*.state",
     "notifications.legion.*.agents.>",
     "notifications.legion.*.controller",
-    "notifications.legion.*.reports"
+    "notifications.legion.*.reports",
+    "notifications.legion.*.worker"
   ]
 }

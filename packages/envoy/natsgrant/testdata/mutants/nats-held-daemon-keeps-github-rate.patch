@@ -1,0 +1,16 @@
+# nats-held-daemon-keeps-github-rate: the held grants compare each entry with the github_rate prefix itself rather than cutting every entry under it, so the held daemon, static or configured through explicit permissions, keeps its github_rate publish.
+# package: ./natsgrant/
+# must fail: TestTheHeldGrantsHoldNoJetStreamRequest/daemon
+# must fail: TestTheHeldGrantsHoldNoJetStreamRequest/explicit-daemon
+# package: ./infra/core/
+# must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/daemon
+# must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/explicit-daemon
+--- a/packages/envoy/natsgrant/held_static.go
++++ b/packages/envoy/natsgrant/held_static.go
+@@ -73,5 +73,5 @@
+ // messages the notification stream stores, so a held daemon publishes none until the release
+ // render gives its grant back.
+ func heldCut(entry string) bool {
+-	return underJetStream(entry) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix)
++	return underJetStream(entry) || entry == contracts.GithubRateTopicPrefix
+ }

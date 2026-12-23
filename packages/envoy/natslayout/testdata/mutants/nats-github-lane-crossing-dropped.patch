@@ -8,9 +8,9 @@
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -521,6 +521,7 @@
- 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
+@@ -518,6 +518,7 @@
  				bus.LegionReportSubject("*"),
+ 				contracts.LegionWorkerSubject("*"),
  			)
 +		case "notifications.github.>":
  		default:

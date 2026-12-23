@@ -1,0 +1,14 @@
+# nats-legion-worker-lane-dropped: the crossing of the legion lanes leaves out each project's worker subject, so a listener's publish of a Legion daemon's worker event on notifications.legion.<project>.worker crosses out of CLIENTS at neither step.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -516,7 +516,6 @@
+ 				listenerwire.LegionHandoffSubject("*", ">"),
+ 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
+ 				bus.LegionReportSubject("*"),
+-				contracts.LegionWorkerSubject("*"),
+ 			)
+ 		default:
+ 			families = append(families, subject)

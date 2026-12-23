@@ -516,6 +516,7 @@ func clientsFamilies() []string {
 				listenerwire.LegionHandoffSubject("*", ">"),
 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
 				bus.LegionReportSubject("*"),
+				contracts.LegionWorkerSubject("*"),
 			)
 		default:
 			families = append(families, subject)

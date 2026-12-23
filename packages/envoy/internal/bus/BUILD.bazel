@@ -33,6 +33,7 @@ go_library(
         "denials.go",
         "dispatch_ci_durable.go",
         "filter_subject.go",
+        "github_rate_publish.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",

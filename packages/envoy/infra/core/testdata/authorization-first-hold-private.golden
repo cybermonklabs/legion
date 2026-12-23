@@ -19,6 +19,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.agents.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.controller"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.reports"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.*.worker"}
       {"accounts": ["CLIENTS"], "service": "notifications.ghostwispr.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.whatsapp.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.team.>"}
@@ -30,6 +31,7 @@ accounts {
       {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.github_rate.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.ci.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_interests.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_roles.>"}
@@ -101,6 +103,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.agents.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.controller"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.reports"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.worker"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.ghostwispr.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.whatsapp.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.team.>"}}
@@ -112,6 +115,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.resume.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.takeover.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.github_rate.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.ci.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_interests.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_roles.>"}}

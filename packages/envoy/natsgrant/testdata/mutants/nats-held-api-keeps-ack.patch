@@ -5,13 +5,13 @@
 # must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/explicit-daemon
 --- a/packages/envoy/natsgrant/held_static.go
 +++ b/packages/envoy/natsgrant/held_static.go
-@@ -42,8 +42,8 @@
- // no publish entry publishes HeldNoPublish. It returns lists of its own, so p is never changed.
+@@ -45,8 +45,8 @@
+ // of its own, so p is never changed.
  func HeldAPI(p Permissions) Permissions {
  	return Permissions{
--		Publish:       heldPublish(p.Publish, underJetStream),
+-		Publish:       heldPublish(p.Publish, heldCut),
 -		PublishDeny:   union(slices.Clone(p.PublishDeny), []string{jsAPI + ">", jsAck + ">"}),
-+		Publish:       heldPublish(p.Publish, func(entry string) bool { return strings.HasPrefix(entry, jsAPI) }),
++		Publish:       heldPublish(p.Publish, func(entry string) bool { return strings.HasPrefix(entry, jsAPI) || strings.HasPrefix(entry, contracts.GithubRateTopicPrefix) }),
 +		PublishDeny:   union(slices.Clone(p.PublishDeny), []string{jsAPI + ">"}),
  		Subscribe:     slices.Clone(p.Subscribe),
  		SubscribeDeny: slices.Clone(p.SubscribeDeny),

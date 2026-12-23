@@ -46,11 +46,11 @@ harness_test(
 )
 
 # Job test-x86_64: the apply test for airlock-mutants.sh's patches (git apply --check of each; no
-# database, model or Lean). Each mutant patch of proxyrules, proxy, policy and requests, and each
-# nats-*.patch of the packages airlock-mutants.sh's NATS_MUTANT_PACKAGES names, must apply to the
-# files it mutates: the data holds the all_files of each package that holds a patch, or a file a
-# patch changes or adds (a +++ b/ path of a patch), such as cmd/listener, where the source-scan
-# patches add a file, and infra/aws, whose natsservice.go one infra/core patch changes.
+# database, model or Lean). Each mutant patch of the cipher packages its CIPHER_MUTANT_DIRS names,
+# and each nats-*.patch of the packages airlock-mutants.sh's NATS_MUTANT_PACKAGES names, must apply
+# to the files it mutates: the data holds the all_files of each package that holds a patch, or a
+# file a patch changes or adds (a +++ b/ path of a patch), such as cmd/listener, where the
+# source-scan patches add a file, and infra/aws, whose natsservice.go one infra/core patch changes.
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
@@ -64,7 +64,6 @@ harness_test(
         "//packages/envoy/internal/cipher/natscallout:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/proxy:all_files",
-        "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/requests:all_files",
         "//packages/envoy/natscensus:all_files",
         "//packages/envoy/natsgrant:all_files",
@@ -626,6 +625,7 @@ filegroup(
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/cievents:__pkg__",

@@ -2116,11 +2116,13 @@ for shape in "${publisher_shapes[@]}"; do
 done
 
 # And the shapes that reach none: a deny of every notification subject beside an allow of every
-# subject, and a one-token subject, which no notification subject is. The gate opens.
+# subject, a one-token subject, which no notification subject is, and the github_rate lane, which
+# has one form the rename never moved (a Legion daemon's publish). The gate opens.
 # shellcheck disable=SC2016 # $JS begins a NATS subject, not a shell expansion
 silent_shapes=(
   '> with a deny of notifications.>|{"publish": {"allow": [">"], "deny": ["notifications.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
   'the one token notifications|{"publish": {"allow": ["notifications", "$JS.API.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
+  'the github_rate lane|{"publish": {"allow": ["notifications.envoy.github_rate.>", "_INBOX.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}'
 )
 for shape in "${silent_shapes[@]}"; do
   new_case "(a3) a user whose publish allow list is ${shape%%|*} publishes no notification subject, and the gate opens"

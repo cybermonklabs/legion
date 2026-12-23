@@ -1,0 +1,16 @@
+# nats-held-api-keeps-github-rate: HeldAPI cuts the JetStream API requests and the acknowledgements but not the github_rate lane, so the held render's daemon configured through explicit permissions keeps its publish of notifications.envoy.github_rate.>, which the notification stream stores; HeldDaemon still cuts it.
+# package: ./natsgrant/
+# must fail: TestTheHeldGrantsHoldNoJetStreamRequest/explicit-daemon
+# package: ./infra/core/
+# must fail: TestTheHeldRenderRefusesEachHeldWritersRequests/explicit-daemon
+--- a/packages/envoy/natsgrant/held_static.go
++++ b/packages/envoy/natsgrant/held_static.go
+@@ -45,7 +45,7 @@
+ // of its own, so p is never changed.
+ func HeldAPI(p Permissions) Permissions {
+ 	return Permissions{
+-		Publish:       heldPublish(p.Publish, heldCut),
++		Publish:       heldPublish(p.Publish, underJetStream),
+ 		PublishDeny:   union(slices.Clone(p.PublishDeny), []string{jsAPI + ">", jsAck + ">"}),
+ 		Subscribe:     slices.Clone(p.Subscribe),
+ 		SubscribeDeny: slices.Clone(p.SubscribeDeny),

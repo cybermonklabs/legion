@@ -55,6 +55,17 @@ var calloutIdentities = map[string][]string{
 	natsgrant.KindDaemon:          {reviewed.IdentityDaemon},
 }
 
+// listenerExposedFamilies are the families that cross from CLIENTS for their writers and that the
+// listener family's grants reach through notifications.> with no deny of their own. A grant that
+// reaches one is held to the listener family and to admitting the subject, so a deny of it, or
+// another grant reaching it, fails the test.
+var listenerExposedFamilies = []string{"notifications.envoy.github_rate.>"}
+
+// listenerFamily reports whether identity is the listener's or the webhook listener's.
+func listenerFamily(identity string) bool {
+	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener
+}
+
 // calloutGrant is the grant natsgrant builds for kind's rig entry (rigServices), the released
 // operator's for the operator's service user, which the callout answers with no hold row.
 func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
@@ -184,15 +195,18 @@ func familyName(pattern string) string {
 // reviewed placements put in CLIENTS, a session among them, under natsgrant's grant of it), whose
 // publish allow meets the family, publishes an instance of where they meet: the server sends its
 // permissions violation and the stream's message count stays. The twin: a writer of the family in
-// CLIENTS publishes the same subject and the stream stores it. Today only Dispatch's grant, its
-// static user's and the callout's, reaches such a family, notifications.envoy.resume.>, through its
-// notifications.> allow, and its deny refuses it. The other families that cross from CLIENTS - the
-// kept lane's expiry, role, for and cursor families, the takeover lane, both exception families and
-// a project's wake lane - need no row: Dispatch, the listener and the webhook listener write each
-// of them, the host's and the listener host's users are the listener's, and no other grant in
-// CLIENTS reaches them, since the session pattern's and a session's publish only reply inboxes and
-// agent stream frames, the daemon's only its JetStream calls, the edge listener's only the lanes it
-// writes, and every other kind's only JetStream calls and its own inbox. A family a CLIENTS writer
+// CLIENTS publishes the same subject and the stream stores it. Dispatch's grant, its static user's
+// and the callout's, reaches such a family, notifications.envoy.resume.>, through its
+// notifications.> allow, and its deny refuses it. The listener family's grants reach one such
+// family with no deny of it, the github_rate lane (listenerExposedFamilies), as they reach it with
+// no layout; the test holds that exposure to them rather than drives it. The other families that
+// cross from CLIENTS - the kept lane's expiry, role, for and cursor families, the takeover lane,
+// both exception families and a project's wake lane - need no row: Dispatch, the listener and the
+// webhook listener write each of them, the host's and the listener host's users are the
+// listener's, and no other grant in CLIENTS reaches them, since the session pattern's and a
+// session's publish only reply inboxes and agent stream frames, the daemon's only its JetStream
+// calls and the github_rate lane it writes, the edge listener's only the lanes it writes, and
+// every other kind's only JetStream calls and its own inbox. A family a CLIENTS writer
 // publishes that no crossing carries from CLIENTS (notifications.envoy.deliver.>,
 // notifications.envoy.relayreply.>, notifications.envoy.refused_message_end.> and the private wake
 // lane) needs none either: the layout refuses every CLIENTS publish of it, as
@@ -215,7 +229,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 				conns[g.name] = g.connect(t)
 				require.Equal(t, natslayout.ClientsAccount, r.s.account(t, conns[g.name].Conn), g.name)
 			}
-			rows := 0
+			rows, exposed := 0, 0
 			for _, f := range reviewed.Families() {
 				if len(writerSubjects(t, string(step), f, natslayout.ClientsAccount)) == 0 {
 					continue
@@ -228,6 +242,14 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 						continue
 					}
 					for _, subject := range reachedSubjects(f, g.allow) {
+						if slices.Contains(listenerExposedFamilies, f.Pattern) {
+							exposed++
+							t.Run(familyName(f.Pattern)+"/"+g.name+"/exposed", func(t *testing.T) {
+								require.True(t, slices.ContainsFunc(g.identities, listenerFamily), "%s reaches %s, which only the listener family's grants reach with no deny", g.name, f.Pattern)
+								require.True(t, g.admits(subject), "%s's grant refuses %s: drive the family as every other", g.name, subject)
+							})
+							continue
+						}
 						rows++
 						writer := slices.IndexFunc(grants, func(w clientsGrant) bool { return writes(w) && w.admits(subject) })
 						t.Run(familyName(f.Pattern)+"/"+g.name, func(t *testing.T) {
@@ -246,6 +268,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 			}
 			// A grant table that reached nothing would leave the drive with no row to fail.
 			require.NotZero(t, rows, "no grant of a non-writer in CLIENTS reaches a family a CLIENTS writer publishes")
+			require.NotZero(t, exposed, "no listener grant reaches a family of listenerExposedFamilies: drop it from the list")
 		})
 	}
 }

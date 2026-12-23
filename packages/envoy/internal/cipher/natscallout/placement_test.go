@@ -224,8 +224,8 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 }
 
 // With no step tag, which the default render carries, the auth service places every client in the
-// account BROKER_NATS_ACCOUNT names: a client of each kind config declares,
-// read from config's source, ClickHouse's reader, a session, and the operator in each phase of the
+// account BROKER_NATS_ACCOUNT names: a client of each kind config declares (config.NATSServiceKinds),
+// ClickHouse's reader, a session, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
@@ -233,8 +233,8 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // while the hold row reads held and refused otherwise.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	require.Contains(t, kinds, config.NATSOperator, "the read of config's source found the kinds %q", kinds)
+	kinds := config.NATSServiceKinds()
+	require.Contains(t, kinds, config.NATSOperator)
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for _, kind := range kinds {
@@ -687,8 +687,8 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // grant check then names.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	require.Contains(t, kinds, config.NATSListener, "the read of config's source found the kinds %q", kinds)
+	kinds := config.NATSServiceKinds()
+	require.Contains(t, kinds, config.NATSListener)
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}
@@ -751,14 +751,14 @@ func unknownPlacedKinds(placements []natslayout.Placement, known []string) []nat
 }
 
 // Each placement of each step's declaration names a kind this auth service knows: a kind config
-// declares, read from config's source, a kind natsgrant names that config does not admit,
+// declares (config.NATSServiceKinds), a kind natsgrant names that config does not admit,
 // ClickHouse's reader, a session or a static user; a misspelt kind is caught. Each placement of a
 // kind config declares names a CONNECT user that asks for an entry of that kind, so the occupant
 // it places is one a client can present.
 func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	require.Contains(t, kinds, config.NATSListener, "the read of config's source found the kinds %q", kinds)
+	kinds := config.NATSServiceKinds()
+	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
 		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer,
 		natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
