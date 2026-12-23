@@ -167,9 +167,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 	// D's turn ends in the provider's refusal of its prompt. D stops, and keeps its task.
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
-	// The prompt's request id carries its delivery's id (the worker stream's promptDelivery), which
-	// is what the stream hands the machine.
-	dDelivery, _, _ := strings.Cut(dPrompt.ID, ".")
+	// The prompt's request id is its send's id, which carries its delivery's id
+	// (runtime.SendDelivery): what the stream hands the machine.
+	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 	d := r.awaitState(D, supervise.StateSuspended, "D stops when its turn ends")
 	if !d.Released() || d.Pending == nil || !strings.HasSuffix(d.Pending.Task, "Resume the existing phase work.") {
