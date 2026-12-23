@@ -44,33 +44,28 @@ func Isolate(t testing.TB) {
 	}
 }
 
-// RequireJJ skips the test when jj is not on PATH, naming jj, and fails it instead on GitHub
-// Actions, whose job installs jj for these tests: a skip there would be a green job with the jj
-// half of the proof gone.
+// RequireJJ skips a native test without jj. The sealed moves tests and GitHub Actions require it.
 func RequireJJ(t testing.TB) {
 	t.Helper()
-	require(t, "jj", "jj is not on PATH, and on GitHub Actions the job installs it for this test", "jj is not on PATH: this test runs a jj checkout")
+	require(t, "jj")
 }
 
-// RequireBun skips the test when bun is not on PATH, naming Bun, and fails it instead on GitHub
-// Actions, whose job installs Bun for these tests: a skip there would be a green job with
-// TypeScript's half of the proof gone.
+// RequireBun skips a native test without Bun. The sealed moves tests and GitHub Actions require it.
 func RequireBun(t testing.TB) {
 	t.Helper()
-	require(t, "bun", "bun is not on PATH, and on GitHub Actions the job installs Bun for this test", "bun is not on PATH: this test runs TypeScript in Bun")
+	require(t, "bun")
 }
 
-// require skips the test with the message skip when program is not on PATH, and fails it with
-// the message fail instead on GitHub Actions.
-func require(t testing.TB, program, fail, skip string) {
+// The declared bridge cache identifies sealed runs of the moves tests.
+func require(t testing.TB, program string) {
 	t.Helper()
 	if _, err := exec.LookPath(program); err == nil {
 		return
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal(fail)
+	if os.Getenv("LEGION_BUN_CACHE") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatalf("required tool %s is not on PATH", program)
 	}
-	t.Skip(skip)
+	t.Skipf("%s is not on PATH", program)
 }
 
 // Bridge requires Bun (RequireBun) and returns a context whose bridge every tsbridge.Acquire

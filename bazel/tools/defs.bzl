@@ -59,6 +59,10 @@ TOOLS = {
         data = ["//bazel/tools:zig_lib"],
         env = {"CGO_ENABLED": "1"},
     ),
+    "carry_typescript": struct(
+        dirs = {"LEGION_BUN_CACHE": "@carry_typescript//:cache/.root"},
+        data = ["@carry_typescript//:cache"],
+    ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
@@ -81,6 +85,8 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
+    # Tests that run Go on generated fixtures with only standard-library imports.
+    "go_stdlib": struct(path = ["//bazel/tools:go"], env = {"LEGION_GO_STDLIB": "1"}),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),

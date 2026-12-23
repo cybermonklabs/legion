@@ -37,17 +37,31 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
-if [ -n "${LEGION_GO_PROXY:-}" ]; then
+if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
   # The go tool's one module source, the declared tree of bazel/go/module_proxy.bzl, whose bytes
   # are the ones go.sum pins (so no checksum database is asked), and caches of this test's own:
   # a host GOMODCACHE, GOCACHE, GOPATH, GOPROXY, GOFLAGS, GOWORK or go env file, and a go.mod that
   # asks for another toolchain, reach nothing. GOWORK is reset to finding the go.work above the
   # working directory, which a test may still name itself.
   tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
-  export GOPROXY="file://$LEGION_GO_PROXY" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
+  proxy=off
+  if [ -n "${LEGION_GO_PROXY:-}" ]; then
+    proxy="file://$LEGION_GO_PROXY"
+  else
+    export CGO_ENABLED=0
+  fi
+  export GOPROXY="$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
     GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
+fi
+
+if [ -n "${LEGION_BUN_CACHE:-}" ]; then
+  tmp=${TEST_TMPDIR:?Bun installs from its own copy of the declared cache}
+  export BUN_INSTALL_CACHE_DIR="$tmp/bun-downloads" XDG_CACHE_HOME="$tmp/cache" \
+    XDG_CONFIG_HOME="$tmp/config" DO_NOT_TRACK=1
+  mkdir -p "$BUN_INSTALL_CACHE_DIR"
+  cp -RL "$LEGION_BUN_CACHE/." "$BUN_INSTALL_CACHE_DIR/"
 fi
 
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then

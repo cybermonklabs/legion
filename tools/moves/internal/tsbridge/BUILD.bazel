@@ -21,16 +21,18 @@ go_library(
 
 go_test(
     name = "tsbridge_test",
+    size = "medium",  # keep
     srcs = [
         "export_test.go",
         "resolve_test.go",
         "tsbridge_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 280,  # keep
     embed = [":tsbridge"],
-    # Its tests start a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry into the test's own cache directory.
-    tags = ["requires-network"],  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+    ],  # keep
     deps = [
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",

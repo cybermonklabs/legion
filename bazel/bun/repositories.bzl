@@ -8,6 +8,8 @@ bun_install: the node_modules of a project, from `bun install --frozen-lockfile 
   the whole workspace at the root, or a project of its own, such as the worker image's CodeGraph
   plugin or CLI. After installation, missing bins of resolved dependencies in isolated-store
   dependency cycles are finalized without changing existing links.
+bun_cache: the Bun download cache for one frozen install. Tests can exercise a fresh install
+  with these bytes and without contacting npm.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -177,4 +179,46 @@ bun_install = repository_rule(
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },
     doc = "A project's frozen, script-free install, with missing cyclic dependency bins finalized.",
+)
+
+def _bun_cache_impl(rctx):
+    rctx.file("package.json", rctx.read(rctx.attr.manifest), executable = False)
+    rctx.file("bun.lock", rctx.read(rctx.attr.lock), executable = False)
+    home = str(rctx.path(".home"))
+    result = rctx.execute(
+        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
+        environment = {
+            "BUN_INSTALL_CACHE_DIR": str(rctx.path("cache")),
+            "DO_NOT_TRACK": "1",
+            "HOME": home,
+            "XDG_CONFIG_HOME": home,
+        },
+        timeout = 600,
+    )
+    if result.return_code != 0:
+        fail("bun_cache: frozen install failed:\n" + result.stdout + result.stderr)
+    if not rctx.path("cache").exists:
+        fail("bun_cache: frozen install wrote no cache")
+    for path in ["package.json", "bun.lock", "node_modules", ".home"]:
+        rctx.delete(path)
+
+    # Bun makes absolute aliases to its versioned cache directories. The versioned
+    # directories work without them and can move to a different output base.
+    result = rctx.execute(["find", "cache", "-type", "l", "-delete"])
+    if result.return_code != 0:
+        fail("bun_cache: cannot remove absolute cache aliases: " + result.stderr)
+    rctx.file("cache/.root", "", executable = False)
+    rctx.file("BUILD.bazel", """
+package(default_visibility = ["//visibility:public"])
+exports_files(["cache/.root"])
+filegroup(name = "cache", srcs = glob(["cache/**"]))
+""")
+
+bun_cache = repository_rule(
+    implementation = _bun_cache_impl,
+    attrs = {
+        "bun": attr.label(allow_single_file = True, mandatory = True),
+        "lock": attr.label(allow_single_file = True, mandatory = True),
+        "manifest": attr.label(allow_single_file = True, mandatory = True),
+    },
 )

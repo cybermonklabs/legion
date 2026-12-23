@@ -820,6 +820,15 @@ bun_install(
     package_json = "//:package.json",
 )
 
+bun_cache = use_repo_rule("//bazel/bun:repositories.bzl", "bun_cache")
+
+bun_cache(
+    name = "carry_typescript",
+    bun = "@bun//:bun",
+    lock = "//tools/moves/internal/tsbridge:bun.lock",
+    manifest = "//tools/moves/internal/tsbridge:package.json",
+)
+
 # The worker image's CodeGraph plugin and CLI, each installed from its own committed lockfile, as
 # the image's plugin-deps stage installs them, for //packages/daemon:codegraph_text_test.
 bun_install(
