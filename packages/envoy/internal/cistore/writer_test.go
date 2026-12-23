@@ -268,8 +268,12 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 // name is answered carried with AskedWaits where the record under the asked spelling holds an older
 // run of the check still running and no webhook marked it, as a read written under that spelling
 // leaves it: only the other spelling's record carries the head, and the listener asks no read of
-// this one. Where a webhook marked the asked record, which then carries the head itself, it is
-// answered carried without AskedWaits. The control is a CarriesHead that never sets AskedWaits.
+// this one. Where a webhook marked the asked record, which then carries the head itself, or the
+// bucket holds no record under the asked spelling, it is answered carried without AskedWaits. Each
+// answer is the same where the scan of the head's keys left the asked record out, as a scan does
+// whose watch delivers a rewrite of that key after its first nil (bus.KeyValue.WatchKeys). The
+// controls are a CarriesHead that never sets AskedWaits, and one that reads no asked record its
+// scan left out.
 func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -283,6 +287,11 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
+	omitting, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the writer whose scans leave the asked record out: %v", err)
+	}
+	omitting.LeaveAskedKeyOutOfCarriesHeadScans()
 	const owner, repo = "example-org", "example-repo"
 	build := func(owner, repo, number string, id uint64, status, conclusion string) contracts.CIObservation {
 		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: fmt.Sprintf("%040s", number), CheckName: "build",
@@ -291,27 +300,33 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 	for _, c := range []struct {
 		name   string
 		number string
-		marked bool
+		write  func(running contracts.CIObservation) error
 		want   bool
 	}{
-		{"an asked record no webhook marked", "60", false, true},
-		{"an asked record a webhook marked", "61", true, false},
+		{"an asked record no webhook marked", "60", func(running contracts.CIObservation) error {
+			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{running})
+			return err
+		}, true},
+		{"an asked record a webhook marked", "61", func(running contracts.CIObservation) error {
+			return store.Record(ctx, running)
+		}, false},
+		{"no asked record", "62", func(contracts.CIObservation) error { return nil }, false},
 	} {
 		if err := store.Record(ctx, build("Example-Org", "Example-Repo", c.number, 8, "completed", "success")); err != nil {
 			t.Fatalf("%s: record the other spelling's finished run as a webhook: %v", c.name, err)
 		}
 		running := build(owner, repo, c.number, 7, "in_progress", "")
-		if c.marked {
-			err = store.Record(ctx, running)
-		} else {
-			_, err = writer.RecordRuns(ctx, []contracts.CIObservation{running})
-		}
-		if err != nil {
+		if err := c.write(running); err != nil {
 			t.Fatalf("%s: record the asked spelling's running run: %v", c.name, err)
 		}
-		carriage, err := writer.CarriesHead(owner, repo, c.number, running.SHA)
-		if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
-			t.Fatalf("%s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, carriage, err, c.want)
+		for _, w := range []struct {
+			scan   string
+			writer *cistore.Writer
+		}{{"its whole scan", writer}, {"a scan that left the asked record out", omitting}} {
+			carriage, err := w.writer.CarriesHead(owner, repo, c.number, running.SHA)
+			if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
+				t.Fatalf("%s, from %s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, w.scan, carriage, err, c.want)
+			}
 		}
 	}
 }

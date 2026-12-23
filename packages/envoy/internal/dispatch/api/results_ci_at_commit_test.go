@@ -93,7 +93,7 @@ func TestAReadAtASHA256HeadAnswersItsCheckCIProves(t *testing.T) {
 		Run: "go-checks", State: model.CIStatePass, Case: "success",
 		Detail: fmt.Sprintf("CI run go-checks concluded success at %s, the head of acme/widgets#70.", sha256Head),
 		Line:   fmt.Sprintf("- Check c1 (before_merge): pass at %s, from CI run go-checks. The server builds at the head.", sha256Head),
-		Commit: sha256Head, Repo: "acme/widgets", Result: ciResultIDPrefix + "81",
+		Commit: sha256Head, Repo: "acme/widgets", Result: ciResultIDPrefix + "81", URL: ciRunURL(81),
 	}
 	for _, read := range []struct {
 		what  string

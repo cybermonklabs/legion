@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -71,6 +73,18 @@ func (h *harness) wholeReadAsked(pull fakePull) string {
 		return ""
 	}
 	return *asked
+}
+
+// ciReadVersion is the head version the row of repository's pull request number is stamped read
+// at (pull_request_heads.ci_read_version), not valid for none.
+func (h *harness) ciReadVersion(repository string, number int64) pgtype.Int8 {
+	h.t.Helper()
+	var version pgtype.Int8
+	if err := h.pool.QueryRow(h.ctx, `select ci_read_version from pull_request_heads where repo = $1 and number = $2`,
+		repository, number).Scan(&version); err != nil {
+		h.t.Fatalf("read the stamp version of %s#%d: %v", repository, number, err)
+	}
+	return version
 }
 
 // actionsRun is check run id of name, completed with success, of GitHub Actions' suite 900 at pull's
@@ -358,56 +372,96 @@ func TestAWholeReadKeepsItsRequestUntilItsMarkLands(t *testing.T) {
 }
 
 // A whole read a settle asked for of a stamped head keeps the request where the look into the
-// bucket after its writes fails (carriesHead): the head waits out that failure's retry, and the
-// pass after the retry reads it whole again, marks its issue and clears the request. The control
-// is a pass that clears the request before that look: the request is gone after the failed look,
-// so no later pass reads the stamped head whole.
+// bucket after its writes fails (carriesHead), and leaves the head unread at the version it read
+// (ci_read_sha and ci_read_version): those writes can make the record whole, and a settle then
+// clears the request itself, after which a head still stamped would be taken up by no pass. The
+// head waits out that failure's retry. Where no settle runs, the pass after the retry reads it whole
+// again, marks its issue and clears the request; where a settle clears the request first
+// (delivery.ClearCIWholeRead), the pass after the retry still takes the head up and stamps it at
+// the version it read. The controls are a pass that clears the request before that look, under
+// which the request is gone after the failed look; and one that keeps the stamp, under which the
+// head is still stamped after the failed look.
 func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(h.ciClock.Now())
-	pull := head(69)
-	h.listHeads(pull)
-	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-69")
-	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
-	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
-	writer := h.bindAnswerWriter()
-	h.pass()
-	if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
-		t.Fatalf("the head its webhooks carry is stamped at %q, want %.7s", read, pull.sha)
-	}
-	issue := h.issueInRepository(gitHubRepository, pull.number)
+	for _, row := range []struct {
+		name    string
+		settled bool
+	}{
+		{name: "with no settle between the passes"},
+		{name: "with a settle that clears the request", settled: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			pull := head(69)
+			h.listHeads(pull)
+			h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-69")
+			h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+			h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+			writer := h.bindAnswerWriter()
+			h.pass()
+			if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
+				t.Fatalf("the head its webhooks carry is stamped at %q, want %.7s", read, pull.sha)
+			}
+			stamped := h.ciReadVersion(gitHubRepository, pull.number)
+			if !stamped.Valid {
+				t.Fatal("the head its webhooks carry is stamped at no version")
+			}
+			issue := h.issueInRepository(gitHubRepository, pull.number)
 
-	h.askWholeRead(pull)
-	writer.failLookAfterWrite = true
-	sent := h.github.count()
-	h.pass()
-	if writer.failLookAfterWrite || writer.failNextLook {
-		t.Fatalf("the pass made no look into the bucket after a whole read's writes (writes %t, look pending %t)", !writer.failLookAfterWrite, writer.failNextLook)
-	}
-	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
-		t.Fatalf("the pass read the check runs of the head a settle asked a whole read of %d times, want once", len(asked))
-	}
-	if asked := h.wholeReadAsked(pull); asked != pull.sha {
-		t.Fatalf("after a whole read whose look after its writes failed the request names %q, want %.7s", asked, pull.sha)
-	}
+			h.askWholeRead(pull)
+			writer.failLookAfterWrite = true
+			sent := h.github.count()
+			h.pass()
+			if writer.failLookAfterWrite || writer.failNextLook {
+				t.Fatalf("the pass made no look into the bucket after a whole read's writes (writes %t, look pending %t)", !writer.failLookAfterWrite, writer.failNextLook)
+			}
+			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+				t.Fatalf("the pass read the check runs of the head a settle asked a whole read of %d times, want once", len(asked))
+			}
+			if asked := h.wholeReadAsked(pull); asked != pull.sha {
+				t.Fatalf("after a whole read whose look after its writes failed the request names %q, want %.7s", asked, pull.sha)
+			}
+			if read, version := h.ciReadSHA(gitHubRepository, pull.number), h.ciReadVersion(gitHubRepository, pull.number); read != "" || version.Valid {
+				t.Fatalf("after a whole read whose look after its writes failed the head is stamped at %q, version %+v, want it unread", read, version)
+			}
+			if row.settled {
+				if err := delivery.ClearCIWholeRead(h.ctx, h.pool, gitHubRepository, int(pull.number), pull.sha); err != nil {
+					t.Fatalf("clear the request of #%d as a settle clears it: %v", pull.number, err)
+				}
+			}
 
-	sent = h.github.count()
-	h.pass()
-	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 0 {
-		t.Fatalf("a pass inside the failed look's retry read the head's check runs %d times, want none", len(asked))
-	}
+			sent = h.github.count()
+			h.pass()
+			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 0 {
+				t.Fatalf("a pass inside the failed look's retry read the head's check runs %d times, want none", len(asked))
+			}
+			if line := h.passLine(); number(t, line, "heads_unread") != 0 {
+				t.Fatalf("the pass line inside the failed look's retry is %v, want no head taken up", line)
+			}
 
-	advance(verifyRetry)
-	after := h.lastMark()
-	sent = h.github.count()
-	h.pass()
-	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
-		t.Fatalf("the pass after the failed look's retry read the head's check runs %d times, want once", len(asked))
-	}
-	h.requireMarks(after, map[string]int{issue: 1}, "the whole read after the one whose look failed")
-	if asked := h.wholeReadAsked(pull); asked != "" {
-		t.Fatalf("after the whole read whose look answered the request names %.7s, want it cleared", asked)
+			advance(verifyRetry)
+			after := h.lastMark()
+			sent = h.github.count()
+			h.pass()
+			if row.settled {
+				if line := h.passLine(); number(t, line, "heads_unread") != 1 {
+					t.Fatalf("the pass line after the failed look's retry is %v, want the head whose request a settle cleared taken up", line)
+				}
+				if read, version := h.ciReadSHA(gitHubRepository, pull.number), h.ciReadVersion(gitHubRepository, pull.number); read != pull.sha || version != stamped {
+					t.Fatalf("after the pass that took the head up it is stamped at %q, version %+v, want %.7s at version %d", read, version, pull.sha, stamped.Int64)
+				}
+				return
+			}
+			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+				t.Fatalf("the pass after the failed look's retry read the head's check runs %d times, want once", len(asked))
+			}
+			h.requireMarks(after, map[string]int{issue: 1}, "the whole read after the one whose look failed")
+			if asked := h.wholeReadAsked(pull); asked != "" {
+				t.Fatalf("after the whole read whose look answered the request names %.7s, want it cleared", asked)
+			}
+		})
 	}
 }
 

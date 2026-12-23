@@ -146,7 +146,8 @@ func runtimeResultsReads(t *testing.T) {
 	for _, issueHead := range issueHeads {
 		watched[slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead })+1] = issueHead
 	}
-	// Equality with the consumers also excludes an in-flight read whose line has not arrived.
+	// A head's count is kept only where its consumers equal its watches, which excludes an
+	// in-flight read whose line has not arrived.
 	watches := map[string]runtimeHeadWatches{}
 	var crossed, short []string
 	for count := 1; len(watches) < len(issueHeads) && len(short) == 0 && count <= runtimeQuietCounts; count++ {

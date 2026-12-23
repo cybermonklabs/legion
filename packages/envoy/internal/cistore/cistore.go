@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -492,6 +493,7 @@ type Store struct {
 	maxAge          atomic.Int64
 	casHook         func(key string)
 	queueHook       func(key string)
+	carriesHeadScan func(asked string, scanned []jetstream.KeyValueEntry) []jetstream.KeyValueEntry
 }
 
 type openOpts struct {
@@ -935,12 +937,17 @@ type Carriage struct {
 // share one RecordWait on the writer's clock (Store.clock), so a read the bucket does not answer
 // ends with that wait's deadline rather than the handle's RequestTimeout for each key.
 //
-// The record under the asked spelling is read after the bucket's stream identity
-// (streamIdentity), so a stopped one answers its stop with the stream read before its leader read:
-// a stream read after the record could label an old stop with a recreated stream's identity. The
-// stop and its label come from that ordered pair; a recreation between them leaves an older
-// label, which ClearVerifyStop refuses. A stopped record under another spelling carries nothing
-// and answers no stop.
+// The record under the asked spelling that the scan found is read after the bucket's stream
+// identity (streamIdentity), so a stopped one answers its stop with the stream read before its
+// leader read: a stream read after the record could label an old stop with a recreated stream's
+// identity. The stop and its label come from that ordered pair; a recreation between them leaves
+// an older label, which ClearVerifyStop refuses. A stopped record under another spelling carries
+// nothing and answers no stop.
+//
+// The scan can leave out a key that a write rewrote while it ran (bus.KeyValue.WatchKeys). Where it
+// left out the asked spelling's key and the records it found carry the head, CarriesHead reads that
+// key from the stream's leader too, for AskedWaits alone: that record answers no stop and joins no
+// fold.
 //
 // Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
 // head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
@@ -951,8 +958,10 @@ type Carriage struct {
 // leaves them, is such a head: the fold holds the running run, and the listener asks no read of the
 // unmarked record. Whether the listener reads at once, or stops, retries or backs off first,
 // changes nothing here; a fold that holds an overflowed record waits on nothing a read could bring.
-// The records folded are those under every spelling of the asked repository's name, the keys a
-// settler's Reader folds. A lone record is judged by itself, with no fold.
+// The records folded are those the scan found under every spelling of the asked repository's name,
+// the keys a settler's Reader folds, save a record past the bucket's MaxAge (pastMaxAge), which that
+// Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
+// itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -962,16 +971,20 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	if err != nil {
 		return Carriage{}, err
 	}
+	if w.store.carriesHeadScan != nil {
+		scanned = w.store.carriesHeadScan(asked, scanned)
+	}
 	var carriage Carriage
 	var states []State
 	if len(scanned) > 1 {
 		states = make([]State, 0, len(scanned))
 	}
-	listenerReads, askedWaits := false, false
+	listenerReads, askedScanned, askedWaits := false, false, false
 	now := w.store.clock.Now().UnixMilli()
 	for _, found := range scanned {
+		isAsked := found.Key() == asked
 		var stream int64
-		if found.Key() == asked {
+		if isAsked {
 			if stream, err = streamIdentity(ctx, kv); err != nil {
 				return Carriage{}, err
 			}
@@ -981,12 +994,12 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 			return Carriage{}, err
 		}
 		stopped := held && stoppedAt(st, now)
-		if found.Key() == asked {
-			askedWaits = stopped || (waitsOnAnEnd(st) && !carries(st))
-		}
-		if stopped && found.Key() == asked {
-			carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
-			carriage.Overflowed = carriage.Overflowed || st.Overflowed
+		if isAsked {
+			askedScanned, askedWaits = true, askedRecordWaits(st, stopped)
+			if stopped {
+				carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
+				carriage.Overflowed = carriage.Overflowed || st.Overflowed
+			}
 		}
 		if !held {
 			continue
@@ -1006,6 +1019,13 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		}
 		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
 	}
+	if carriage.Carried && !askedScanned {
+		st, _, _, held, err := leaderRecord(ctx, kv, asked)
+		if err != nil {
+			return Carriage{}, err
+		}
+		askedWaits = askedRecordWaits(st, held && stoppedAt(st, now))
+	}
 	carriage.AskedWaits = askedWaits && carriage.Carried
 	if !carriage.Carried || carriage.Overflowed || listenerReads {
 		return carriage, nil
@@ -1014,6 +1034,10 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		carriage.Carried, carriage.Created, carriage.AskedWaits = false, time.Time{}, false
 	}
 	return carriage, nil
+}
+
+func askedRecordWaits(st State, stopped bool) bool {
+	return stopped || (waitsOnAnEnd(st) && !carries(st))
 }
 
 func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
@@ -1416,8 +1440,7 @@ func (s *Store) cached(key string) (cachedRecord, bool) {
 }
 
 func (s *Store) expired(r cachedRecord) bool {
-	age := s.maxAge.Load()
-	return age > 0 && r.stored != 0 && r.stored <= time.Now().UnixMilli()-age
+	return r.stored != 0 && pastMaxAge(time.UnixMilli(r.stored), time.Duration(s.maxAge.Load())*time.Millisecond, s.clock.Now())
 }
 
 func (s *Store) dropExpiredLocked(key string) {

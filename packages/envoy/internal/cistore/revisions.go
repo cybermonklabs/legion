@@ -65,9 +65,10 @@ func NewRecordRevisions(client *bus.Client, c clock.Clock) *RecordRevisions {
 // Revisions samples the version of keys and the watch generation under one lock, so a reader can
 // fence a record read with generation-only samples (no keys, whose version is empty). The version
 // digests the bucket stream's creation time and, for each folded key, the revision of each of its
-// spellings that has not outlived the bucket's MaxAge (pastMaxAge), a key with none included. The
-// generation changes on each effective update, attach, detach or expiration; watched is false
-// until the watch has read every record.
+// spellings that has not outlived the bucket's MaxAge (pastMaxAge) as the watch last read it, at
+// attach or at a probe every revisionsProbeEvery, a key with none included. The generation changes
+// on each effective update, attach, detach or expiration; watched is false until the watch has
+// read every record.
 func (r *RecordRevisions) Revisions(keys []string) (version string, generation uint64, watched bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -167,9 +168,13 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		case <-changed:
 			return nil
 		case <-probe.C():
-			if err := sameStream(ctx, kv, state); err != nil {
+			current, err := sameStream(ctx, kv, state)
+			if err != nil {
 				return err
 			}
+			r.mu.Lock()
+			r.maxAge = current.MaxAge
+			r.mu.Unlock()
 			probe.Reset(revisionsProbeEvery)
 		case <-forget.C():
 			r.forget(r.clock.Now())
@@ -183,10 +188,11 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 					if r.attaching != nil {
 						r.attaching()
 					}
-					if err := sameStream(ctx, kv, state); err != nil {
+					current, err := sameStream(ctx, kv, state)
+					if err != nil {
 						return err
 					}
-					r.attach(read, state, changed)
+					r.attach(read, current, changed)
 					read = nil
 				}
 				continue
@@ -204,18 +210,18 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	}
 }
 
-// sameStream is nil while the bucket's stream is the one the watch began on (began): a bucket
-// deleted and created again starts its revisions over, and the watch's consumer can carry on in
-// the new stream without telling.
-func sameStream(ctx context.Context, kv bus.KeyValue, began bus.StreamState) error {
+// sameStream is the bucket's stream as it is now, or an error where that is no longer the stream
+// the watch began on (began): a bucket deleted and created again starts its revisions over, and the
+// watch's consumer can carry on in the new stream without telling.
+func sameStream(ctx context.Context, kv bus.KeyValue, began bus.StreamState) (bus.StreamState, error) {
 	current, err := kv.ReadStreamState(ctx)
 	if err != nil {
-		return fmt.Errorf("cistore: confirm the CI record stream: %w", err)
+		return bus.StreamState{}, fmt.Errorf("cistore: confirm the CI record stream: %w", err)
 	}
 	if !current.Created.Equal(began.Created) {
-		return errors.New("cistore: the CI record bucket was recreated")
+		return bus.StreamState{}, errors.New("cistore: the CI record bucket was recreated")
 	}
-	return nil
+	return current, nil
 }
 
 func see(revisions map[string]revisionAt, entry jetstream.KeyValueEntry) bool {
@@ -287,9 +293,10 @@ func (r *RecordRevisions) forgetKey(key string, now time.Time) {
 	}
 }
 
-// pastMaxAge is whether a key put at put has outlived the bucket's maxAge (0 keeps keys for good)
-// at now. The server removes such a key at a moment of its own, so the watch and the settler's
-// read leave it out from this moment on, and agree with no read of the bucket.
+// pastMaxAge is whether a key put at put has outlived the bucket's maxAge (0 or less keeps keys for
+// good) at now. The server removes such a key at a moment of its own, so the watch, the settler's
+// read and the listener's record cache (Store.expired) leave it out from this moment on, and agree
+// with no read of the bucket.
 func pastMaxAge(put time.Time, maxAge time.Duration, now time.Time) bool {
 	return maxAge > 0 && !put.Add(maxAge).After(now)
 }

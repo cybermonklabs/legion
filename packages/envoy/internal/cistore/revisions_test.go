@@ -206,7 +206,9 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 // reads through, and for the record version, while the server still holds it: the read folds only
 // the younger record beside it, or answers no record where it was the head's only one, and the
 // version is a head with no record's, so no answer is kept from a record the version no longer
-// names.
+// names. Both follow a change of the bucket's MaxAge within revisionsProbeEvery: a shorter one
+// leaves the younger record out of the version, and a longer one brings the record the old MaxAge
+// left out back into the read.
 func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testing.T) {
 	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
@@ -225,6 +227,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 		version, _, watched := revisions.Revisions([]string{single})
 		return version, watched
 	})
+	nonePair, _, _ := revisions.Revisions([]string{pair})
 
 	older := suiteRun("build", 7, contracts.GithubActionsAppID, "100")
 	alone := suiteRun("test", 8, contracts.GithubActionsAppID, "100")
@@ -285,6 +288,36 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	}
 	if version, _, _ := revisions.Revisions([]string{single}); version != unwritten {
 		t.Fatalf("at its only record's MaxAge the version of #43 is %s, want %s, the version it had before the record was written", version, unwritten)
+	}
+
+	setMaxAge(t, conn, 30*time.Minute)
+	testwait.Until(t, "the version of #"+recordRunsNumber+" to leave out its younger record, older than the bucket's shorter MaxAge", func() (string, bool) {
+		version, _, _ := revisions.Revisions([]string{pair})
+		return version, version == nonePair
+	})
+
+	setMaxAge(t, conn, 2*time.Hour)
+	fake.Set(newerPut.Add(time.Hour + revisionsProbeEvery))
+	if _, held := read("43"); !held {
+		t.Fatal("past its old MaxAge but within the bucket's longer one the settler's read of #43 answered no record, want its record")
+	}
+}
+
+// setMaxAge sets the CI bucket's MaxAge, as an operator's change of its TTL does.
+func setMaxAge(t *testing.T, conn *natsgo.Conn, maxAge time.Duration) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("read the CI bucket's stream: %v", err)
+	}
+	config := info.Config
+	config.MaxAge = maxAge
+	if _, err := js.UpdateStream(&config); err != nil {
+		t.Fatalf("set the CI bucket's MaxAge to %s: %v", maxAge, err)
 	}
 }
 

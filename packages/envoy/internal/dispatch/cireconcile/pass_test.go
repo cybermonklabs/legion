@@ -1711,6 +1711,57 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		})
 	}
 
+	// A head whose record is still there past its deadline, and whose read GitHub then fails, waits
+	// out that failure's retry while its deadline stays passed: the check of the due heads at each
+	// pass leaves it unread again and keeps the failure's wait, so no pass inside the retry reads it,
+	// and the pass after the retry reads it whole and moves the deadline on. The control is a check
+	// that drops every wait of a head it leaves unread, under which the pass inside the retry reads
+	// the head again.
+	t.Run("a record still there past its deadline whose read failed waits out the failure's retry", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, verdictAppID)
+		advance := h.clockAt(h.ciClock.Now())
+		h.besideAListenerThatMarksRecords()
+		pull := head(43)
+		h.listHeads(pull)
+		h.post("check_run", webhookFor("check_run", runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), pull.number), "d1")
+		h.pass()
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha {
+			t.Fatalf("the head its webhook recorded is %+v, want it stamped", got)
+		}
+		h.expireRecord(gitHubRepository, pull.number, pull.sha)
+		h.post("check_run", webhookFor("check_run", runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"), pull.number), "d2")
+		h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"),
+			runAt(pull, 2, "unit", "completed", "success", "2026-11-05T04:01:00Z"))
+		h.github.failNext(runsOf(pull))
+		sent := h.github.count()
+
+		h.pass()
+
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+			t.Fatalf("the pass read the head's check runs %d times, want once", len(asked))
+		}
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != "" || !got.passed {
+			t.Fatalf("the head after the failed read is %+v, want it unread with its deadline still passed", got)
+		}
+
+		sent = h.github.count()
+		h.pass()
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 0 {
+			t.Fatalf("a pass inside the failed read's retry read the head's check runs %d times, want none", len(asked))
+		}
+
+		advance(verifyRetryAfter(1))
+		sent = h.github.count()
+		h.pass()
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+			t.Fatalf("the pass after the failed read's retry read the head's check runs %d times, want once", len(asked))
+		}
+		if got := h.ciRow(gitHubRepository, pull.number); got.read != pull.sha || !got.expiresWithin(55*time.Minute, 65*time.Minute) {
+			t.Fatalf("the head after the read that landed is %+v, want it stamped with its record's new expiry an hour on", got)
+		}
+	})
+
 	// A head whose record is gone once its deadline has passed, and that a pass then leaves with no
 	// record -- its read fails, or a limit on the App ends the pass before it reads -- is marked and
 	// left unread with its deadline passed for good: a webhook may make the record again before the

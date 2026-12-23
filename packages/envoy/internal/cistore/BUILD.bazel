@@ -49,6 +49,7 @@ go_test(
         "e2e_test.go",
         "empty_suite_test.go",
         "expiry_test.go",
+        "export_test.go",
         "failed_checks_running_test.go",
         "grant_test.go",
         "held_head_test.go",

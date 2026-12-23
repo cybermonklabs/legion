@@ -418,10 +418,11 @@ type passHooks struct {
 
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 	if _, err := r.Pool.Exec(ctx, `
-		update pull_request_heads set ci_read_sha = null
+		update pull_request_heads set ci_read_sha = null, ci_read_version = null
 		where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3
-	`, head.repo, head.number, head.sha); err != nil {
-		r.Logger.Warn("ci reconcile did not leave unread a head whose record carries nothing", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		  and ci_head_version is not distinct from $4::bigint
+	`, head.repo, head.number, head.sha, head.headVersion); err != nil {
+		r.Logger.Warn("ci reconcile did not leave unread a head it stamped", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
 
@@ -670,6 +671,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
+		if head.stamped {
+			r.leaveUnread(ctx, head)
+		}
 		return nil
 	}
 	if head.wholeAsked {
@@ -795,12 +799,9 @@ func (r *Reconciler) checkExpired(ctx context.Context, writer Writer, c *counts,
 			r.advanceExpiry(ctx, head, r.recordExpiry(writer, created))
 		case exists && !reading:
 		case exists:
-			if _, ok := r.leaveExpired(ctx, head); ok {
-				delete(r.headWaits, head.key())
-			}
+			r.leaveExpired(ctx, head)
 		case reading:
 			if left, ok := r.leaveExpired(ctx, head); ok {
-				delete(r.headWaits, head.key())
 				remember(&expired, head.key(), left)
 			}
 		default:
@@ -853,6 +854,9 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone or past its deadline", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return unreadHead{}, false
+	}
+	if r.headWaits[head.key()].failures == 0 {
+		delete(r.headWaits, head.key())
 	}
 	return left, true
 }

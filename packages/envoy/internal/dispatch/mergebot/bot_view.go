@@ -205,25 +205,31 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	}
 	if v.Takes != nil {
 		v.Takes.forgetClosed(s)
-		if v.Records != nil {
-			if _, _, watched := v.Records.Revisions(nil); !watched {
-				facts.Unread = recordRevisionsUnread
-				return facts, nil
-			}
-			facts.Records = map[int]string{}
-			for _, pr := range s.PullRequests {
-				if records := v.Takes.readAt(takeKey{repo: s.Repo, number: pr.Number}, pr.Head); len(records) > 0 {
-					version, _, watched := v.Records.Revisions(records)
-					if !watched {
-						facts.Unread = recordRevisionsUnread
-						return facts, nil
-					}
-					facts.Records[pr.Number] = version
-				}
-			}
+		if v.Records != nil && !v.readRecordVersions(s, facts) {
+			facts.Unread = recordRevisionsUnread
 		}
 	}
 	return facts, nil
+}
+
+// readRecordVersions writes into facts.Records, by number, the version of the CI records that the
+// last read of each of s's pull requests at its current head folded, and answers false where
+// Records' watch has not read every record.
+func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotFacts) bool {
+	if _, _, watched := v.Records.Revisions(nil); !watched {
+		return false
+	}
+	facts.Records = map[int]string{}
+	for _, pr := range s.PullRequests {
+		if records := v.Takes.readAt(takeKey{repo: s.Repo, number: pr.Number}, pr.Head); len(records) > 0 {
+			version, _, watched := v.Records.Revisions(records)
+			if !watched {
+				return false
+			}
+			facts.Records[pr.Number] = version
+		}
+	}
+	return true
 }
 
 const recordRevisionsUnread = "the listener's CI record revisions"
@@ -259,13 +265,11 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	key := takeKey{repo: s.Repo, number: pr.Number}
 	digest, cached := v.takeDigest(s, pr)
 	cached = cached && v.Takes != nil
+	var settled func(keys []string) (string, bool)
 	if cached {
 		if take, held := v.Takes.answer(key, digest, v.Records); held {
 			return take, ""
 		}
-	}
-	var settled func(keys []string) (string, bool)
-	if cached {
 		settled = v.fence()
 	}
 	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])

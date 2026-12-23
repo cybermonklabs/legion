@@ -19,10 +19,12 @@ import (
 )
 
 type Reader struct {
-	bucket  bus.KeyValue
-	settler bool
-	clock   clock.Clock
-	maxAge  atomic.Int64
+	bucket   bus.KeyValue
+	settler  bool
+	clock    clock.Clock
+	mu       sync.Mutex
+	maxAge   time.Duration
+	maxAgeAt time.Time
 }
 
 type readerOpts struct {
@@ -39,8 +41,8 @@ func WithSettlerLookup() ReaderOption {
 }
 
 // WithReaderClock sets the clock a settler's reader reads the time on, clock.Real() by default and
-// when c is nil: the moment past which it leaves a key out of its fold (pastMaxAge), and its wait
-// for a head's keys.
+// when c is nil: the moment past which it leaves a key out of its fold (pastMaxAge), when it reads
+// the bucket's MaxAge again (every revisionsProbeEvery), and its wait for a head's keys.
 func WithReaderClock(c clock.Clock) ReaderOption {
 	return func(o *readerOpts) {
 		if c != nil {
@@ -230,19 +232,21 @@ func countRead(ctx context.Context, watches, gets int64) {
 }
 
 func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
-	if age := r.maxAge.Load(); age != 0 {
-		return max(time.Duration(age), 0), nil
+	now := r.clock.Now()
+	r.mu.Lock()
+	maxAge, at := r.maxAge, r.maxAgeAt
+	r.mu.Unlock()
+	if !at.IsZero() && now.Sub(at) < revisionsProbeEvery {
+		return maxAge, nil
 	}
 	state, err := r.bucket.ReadStreamState(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}
-	age := time.Duration(maxAgeNone)
-	if state.MaxAge > 0 {
-		age = state.MaxAge
-	}
-	r.maxAge.Store(int64(age))
-	return max(age, 0), nil
+	r.mu.Lock()
+	r.maxAge, r.maxAgeAt = state.MaxAge, now
+	r.mu.Unlock()
+	return state.MaxAge, nil
 }
 
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
