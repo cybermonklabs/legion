@@ -3389,8 +3389,7 @@ type Refusal struct {
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a task with implementation work
 // (TaskWorkRemoved), removes a running task or changes more of it than its text
-// (plan.RunningChange), moves the merge away from a running task (MergeMovedFromRunningTask), or
-// holds a task no step attests that is new or newly so (plan.Unattested, plan.UnattestedSince).
+// (plan.RunningChange), or moves the merge away from a running task (MergeMovedFromRunningTask).
 // The message holds every reason given, in its order, so a reader of the sentence alone reads
 // every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {

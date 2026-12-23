@@ -163,8 +163,7 @@ func recreateTask(t *testing.T, c recreation) {
 	t.Helper()
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
-	// Task e reviews a and d, so every version attests both whether c stands or not: a version that
-	// leaves a task's work unattested is refused (plan.UnattestedSince).
+	// Task e reviews a and d in every version, whether or not c stays in the plan.
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},

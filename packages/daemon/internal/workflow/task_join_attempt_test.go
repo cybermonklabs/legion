@@ -16,8 +16,7 @@ import (
 // Each join attempt has an identity. Task d needs a and c, and its first start queues join attempt
 // 1. The owner stops d, and a later version starts d again with the same needs, which queues attempt
 // 2 on the same branch. The end of attempt 1 arrives late: d's step still waits for its join and
-// its entry is not raised. The end of attempt 2 then starts it. d's own tester attests it, so the
-// version's change of d's text alone is no change of a task no step attests.
+// its entry is not raised. The end of attempt 2 then starts it.
 //
 // The fault it catches is the end of a join that a stop and a start again replaced, which ends the
 // wait of the join that came after it, since the branch, the needs and the wait are the same (its
