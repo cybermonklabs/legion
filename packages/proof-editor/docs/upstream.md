@@ -7,7 +7,7 @@ This page says how that pin moves, how a new import of a fork module reaches the
 
 1. Run `bun run build-upstream-tarball <full 40-character sha>`, which needs GNU tar.
 
-2. Delete the old tarball: `tests/one-upstream-tarball.test.ts` fails while two are present.
+2. Delete the old tarball, so that the package holds one.
 
 3. Set `package.json`'s `proof-sdk-upstream` to `file:./proof-sdk-<new commit>.tgz`.
 

@@ -31,7 +31,7 @@ func TestAChildWaitReusesStoredEntryTextByStepType(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, tc.at)
 			seedPlanSteps(t, pool, root.Key, root.Generation, record.NameAgents(nil, nil, nil, []record.PlanStep{
 				{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},

@@ -104,28 +104,13 @@ type Exception struct {
 	Reason string
 }
 
-// pool is the reason of each statement method of the shared pool in Stops.
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
 // of the request's.
 var Stops = []Exception{
-	// Resolving the caller writes the credential's and the person's own bookkeeping (a personal
-	// token's last use, a sign-in's person and session rows). keyedWrites resolves a keyed
-	// request's caller before its key is claimed and hands the handler that resolution
-	// (resolvedCallerKey), so none of it runs under the key.
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
-	// The pull requests GitHub names for a recorded result's commit, read and stored after that
-	// result's own transaction committed and marked the request's key. The rows are keyed
-	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
-	// same rows; a failure is only logged, and the result is never undone for it.
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
-	// A document's newest version at a cut, read in one batch of one or two selects on the bare
-	// pool (versionAtTheCut), only where the context carries a cut: by the text read
-	// (documentText), which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2
-	// uploads share through artifactRowsV2, by the block route and by the checks' read. At a cut
-	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
-	// which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
@@ -140,23 +125,8 @@ var Stops = []Exception{
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
 // needs no mark from it.
 var Allowed = []Exception{
-	// The suggestions a write offered, recorded after that write's own transaction committed and
-	// marked the key; a failure is only logged, and the write is never undone for it.
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
-	// The display tree of a text a committed write stored, written after that write's transaction
-	// marked the key (api's storeDisplayTrees), and the trees a read made for itself, written after
-	// its answer (api's displayTreeReader). Both end in the one
-	// statement below. It is the reading of a text, keyed by the text itself and inserted
-	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
-	// written costs a reader one markdown parse; a failure is only logged, and no write is undone
-	// for it.
 	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
-	// The count of this process's queued conditional edits of one document, written again as the
-	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
-	// the request's own work, written without the queue lock on a detached context after the
-	// edit. A failure is only logged, the other processes read the last count written until the
-	// next, and an admission deletes the rows of every process that is no member, so a count a
-	// crash left behind is cleared rather than replayed.
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
 }
 
@@ -212,7 +182,7 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects",
+	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
@@ -305,11 +275,6 @@ var HandedInAVariable = []VariableHand{
 	},
 }
 
-// detachedGo is the background tracker's Go, by its package's path and its name there, and
-// detachedField the key of the server's field of that type whose Go runs its function after the
-// handler's commit step has ended (program.Call.Field). The field is serverDeliveryState's, which
-// server embeds: a field's key names the struct that declares it, not the one it is selected
-// through.
 var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty", Name: "Work.Go"}
 
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
@@ -321,8 +286,7 @@ var (
 	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
 	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
 	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
-	// writingCall matches a call of a SQL function of WritingSQLFunctions.
-	writingCall = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
+	writingCall    = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
 )
 
 // Writes reports whether statement, lower-cased with its whitespace collapsed, writes a row: a
@@ -332,11 +296,8 @@ func Writes(statement string) bool {
 	return WriteStatement.MatchString(statement) || writingCall.MatchString(statement)
 }
 
-// apiPackage is the package whose route table names the keyed routes.
 const apiPackage = routes.APIPackage
 
-// unreadFields are the fields of a route declaration the rule reads a keyed route's mounts and
-// handler from.
 var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey}
 
 func run(pass *analysis.Pass) (any, error) {
@@ -377,7 +338,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// resolve is each function of entries the closure keeps.
 func resolve(p *program.Program, entries []Exception) map[*program.Func]bool {
 	found := map[*program.Func]bool{}
 	for _, entry := range entries {
@@ -388,25 +348,16 @@ func resolve(p *program.Program, entries []Exception) map[*program.Func]bool {
 	return found
 }
 
-// guard is what the rule reads off the program: every function the keyed handlers run while
-// their commit step may be live.
 type guard struct {
 	program        *program.Program
 	stops, allowed map[*program.Func]bool
 	reached        map[*program.Func]bool
-	// carriers is each reached function that runs a bare statement whose SQL is one of its own
-	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
-	carriers map[*program.Func]int
-	// pool counts each reached function's bare pool statements, write or not; judgments, for each
-	// statement a reached function sends through an interface that may hold a pool, how many
-	// keyed paths hand it a pool or a value the rule cannot place.
-	pool      map[*program.Func]int
-	judgments map[*program.Func][]int
-	// sites is each reached call of each function (callSites).
-	sites map[*program.Func][]site
+	carriers       map[*program.Func]int
+	pool           map[*program.Func]int
+	judgments      map[*program.Func][]int
+	sites          map[*program.Func][]site
 }
 
-// walk marks fn and everything it runs while its request's commit step is live reached.
 func (g *guard) walk(fn *program.Func) {
 	if g.reached[fn] || g.stops[fn] {
 		return
@@ -425,21 +376,11 @@ func (g *guard) walk(fn *program.Func) {
 	}
 }
 
-// detached reports whether call hands its work to the server's background tracker, the Go of
-// its field detached, a duty.Work, which runs it on a goroutine of its own after the handler's
-// commit step has ended: the one way a keyed handler starts work that is not the request's. The
-// method is known by its type's package and name, so the Go of an errgroup a handler waits for is
-// followed, and so is the Go of every other duty.Work, such as the mention sender's lanes.
 func detached(call *program.CallSite) bool {
 	return call.Callee == detachedGo && call.Field == detachedField
 }
 
-// report reports every reached function's own bare pool statements and the statements it sends
-// through an interface that may hold a pool, judged on each keyed path that hands it one, then
-// the SQL each caller of a carrier names; functions are the reached functions, in the program's
-// order.
 func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
-	// A statement two keyed paths hand a pool is one offence.
 	type offence struct {
 		fn  *program.Func
 		at  program.Pos
@@ -514,8 +455,6 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 	}
 }
 
-// argumentOf is the argument of call at index as the summary reads it, unread and no parameter
-// where it holds none.
 func argumentOf(call *program.CallSite, index int) program.Arg {
 	for _, argument := range call.Call.Args {
 		if argument.Index == index {
@@ -525,20 +464,12 @@ func argumentOf(call *program.CallSite, index int) program.Arg {
 	return program.Arg{Index: index, Param: -1}
 }
 
-// site is one reached call of a function: fn's call, whose arguments are the function's own, or,
-// where passed, a call fn makes that is handed the function as a value and runs it somewhere the
-// rule cannot follow, so the function's arguments there cannot be placed.
 type site struct {
 	fn     *program.Func
 	call   *program.CallSite
 	passed bool
 }
 
-// callSites is each reached call of each function. A call's arguments are the parameters only of
-// the functions it runs, so only there do they place what a function is handed. A function a
-// call is handed as a value runs where the parameter it is handed through is called
-// (parameterCalls); where the rule cannot follow that parameter to every call of it, the function
-// has a passed site there.
 func (g *guard) callSites(reached []*program.Func) map[*program.Func][]site {
 	sites := map[*program.Func][]site{}
 	for _, fn := range reached {
@@ -566,12 +497,6 @@ type parameterOf struct {
 	index int
 }
 
-// parameterCalls is every call that runs a function handed to callees as their parameter at
-// index: a call of the parameter in a callee's own body, and, where the callee hands the parameter
-// on as an argument, the calls of the parameter it is handed through there. It follows the
-// parameter only where every use of it is one of those two (program.ParameterUse): a callee the
-// rule reads no body of, a function literal, a variadic parameter or one of no function type, or
-// a use of any other kind answers false.
 func (g *guard) parameterCalls(callees []*program.Func, index int, seen map[parameterOf]bool) ([]site, bool) {
 	if len(callees) == 0 {
 		return nil, false
@@ -603,8 +528,6 @@ func (g *guard) parameterCalls(callees []*program.Func, index int, seen map[para
 	return calls, true
 }
 
-// useOf is how fn's body uses its parameter at index, nil where the summary holds none: fn is a
-// literal, or the parameter is variadic or of no function type.
 func useOf(fn *program.Func, index int) *program.ParameterUse {
 	if fn.Function.Name == "" {
 		return nil
@@ -617,8 +540,6 @@ func useOf(fn *program.Func, index int) *program.ParameterUse {
 	return nil
 }
 
-// judgment is a statement a keyed path hands a pool or a value the rule cannot place: where it is
-// judged, its SQL there, and what it is.
 type judgment struct {
 	fn    *program.Func
 	at    program.Pos
@@ -627,17 +548,7 @@ type judgment struct {
 	what  string
 }
 
-// throughInterface is each judgment of statement, which fn sends through an interface that may
-// hold a pool, on a keyed path. A receiver that is one of fn's parameters is followed up each
-// reached call of fn (sites): there a variable or field whose type runs the statement inside a
-// transaction leaves that path nothing to judge; a parameter of the caller of an interface that
-// may hold a pool is followed further; and any other value may be the pool, so the statement is
-// bare there, as it is on a passed site and where fn has no reached call. SQL that is one of fn's
-// parameters is read, as a carrier's is, from the argument the caller on that path names, and
-// from that caller's callers where it is such a parameter in turn.
 func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceStatement) []judgment {
-	// sent is the statement as one path names it so far, and carried the parameter of its
-	// function that holds its SQL, -1 where the SQL is read where it is written.
 	type sent struct {
 		judgment
 		carried int
@@ -718,7 +629,6 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 	return judged
 }
 
-// reachedInOrder is each reached function, in the program's order.
 func (g *guard) reachedInOrder() []*program.Func {
 	var functions []*program.Func
 	for _, fn := range g.program.Functions {
@@ -729,9 +639,6 @@ func (g *guard) reachedInOrder() []*program.Func {
 	return functions
 }
 
-// reportCensus reports each census entry the rule no longer sees as the entry says, in a root
-// whose closure holds the entry's package; reached are the reached functions, in the program's
-// order.
 func (g *guard) reportCensus(pass *analysis.Pass, reached []*program.Func) {
 	each := func(entries []Function, judge func(fn *program.Func, pkg *program.Package, entry Function)) {
 		for _, entry := range entries {
