@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A generation of a launcher that serves watchman is told the socket of that watchman, over a
-// WATCHMAN_SOCK the container or the start command carried, so its jj asks this launcher's watchman
-// and never starts one of its own; a generation of a launcher that serves none is told no socket at
-// all, so it is never pointed at a watchman nothing in its pod runs.
 func TestAGenerationIsToldTheSocketOfTheWatchmanItsLauncherServes(t *testing.T) {
 	t.Parallel()
 	carried := []string{"PATH=/usr/bin", WatchmanSockVariable + "=/elsewhere/sock", "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/legion-208"}
@@ -36,9 +32,6 @@ func TestAGenerationIsToldTheSocketOfTheWatchmanItsLauncherServes(t *testing.T) 
 	}
 }
 
-// The launcher says jj kept watchman's clock only for a clock of the watchman that serves now: a
-// clock an earlier watchman left in the tree state, which jj keeps while a file stays untracked,
-// makes every jj command walk the tree, and so does no clock at all.
 func TestTheClockCheckKnowsAClockOfThisWatchmanFromAnEarlierOnes(t *testing.T) {
 	t.Parallel()
 	ws := t.TempDir()
@@ -75,8 +68,6 @@ func TestTheClockCheckKnowsAClockOfThisWatchmanFromAnEarlierOnes(t *testing.T) {
 	}
 }
 
-// The wait for watchman's listener gives up at once when watchman has ended, naming that, and when
-// the container stops, with the stop's own error, rather than waiting out its bound.
 func TestTheWaitForWatchmansListenerEndsWithWatchmanOrAStop(t *testing.T) {
 	t.Parallel()
 	sock := filepath.Join(t.TempDir(), "listener")

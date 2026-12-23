@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
-// A delivery copied with a different message ID remains a duplicate by source_event_id.
-// Without the source-event claim the older failure makes the repaired run unresolved.
 func TestAnOlderDeliveryCopiedOntoTheLaneIsRefusedAsADuplicate(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})

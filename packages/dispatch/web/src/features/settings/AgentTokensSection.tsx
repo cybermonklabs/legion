@@ -112,6 +112,17 @@ export function AgentTokensSection(): ReactNode {
   }, [shownToken]);
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
+  const [replacement, setReplacement] = useState<{
+    lost: LostMint;
+    candidates: readonly AgentToken[];
+  } | null>(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
   // relative time follows, so the token moves under the ended tokens within it.
@@ -206,6 +217,7 @@ export function AgentTokensSection(): ReactNode {
   /** Every token the page lists now, read at a press. */
   const listedIds = () => (tokens.data ?? []).map((token) => token.id);
   const mint = ({ expiresAt, name, projects, scopes }: NewTokenInput) => {
+    if (!me.isSuccess || (limited && projects.length === 0)) return;
     createToken.mutate({
       before: listedIds(),
       expiresAt: expiresAt.toISOString(),
@@ -225,15 +237,17 @@ export function AgentTokensSection(): ReactNode {
       activeRecovery.current = undefined;
     };
   }, [unanswered]);
-  const lost: LostMint | null =
-    unanswered === undefined
+  const lost =
+    replacement?.lost ??
+    (unanswered === undefined
       ? null
       : {
           before: unanswered.variables.before,
           label: unanswered.variables.name,
           listed: rereadAt !== undefined && rereadAt >= unanswered.at,
-        };
-  const candidates = lost === null ? [] : lostTokens(tokens.data, lost);
+        });
+  const candidates =
+    replacement?.candidates ?? (lost === null ? [] : lostTokens(tokens.data, lost));
   const needsProjectRead = candidates.some((token) => (token.projects?.length ?? 0) > 0);
   const checkingReplacement = needsProjectRead && !projects.isSuccess;
   const replaceable = candidates.filter((token) => {
@@ -246,7 +260,7 @@ export function AgentTokensSection(): ReactNode {
    *  mints another under its label, holding the scopes the lost one held, to the same expiry. */
   const replaceLost = async (token: AgentToken) => {
     const login = signedInLogin(queryClient);
-    if (login === undefined || unanswered === undefined) return;
+    if (login === undefined || unanswered === undefined || lost === null) return;
     const made = new Date(token.created_at).toLocaleString();
     if (
       !window.confirm(
@@ -266,23 +280,25 @@ export function AgentTokensSection(): ReactNode {
       }
     }
     if (activeRecovery.current !== unanswered || signedInLogin(queryClient) !== login) return;
-    // The reader confirmed both writes. Once the revoke starts, a successful answer must
-    // start the mint even if Settings is no longer subscribed to the mutation observer.
+    setReplacement({ candidates, lost });
     try {
       await revokeToken.mutateAsync(token.id);
+      if (!mounted.current || signedInLogin(queryClient) !== login) return;
+      await createToken.mutateAsync({
+        before: listedIds(),
+        expiresAt: token.expires_at,
+        name: token.name,
+        projects: names,
+        scopes: heldScopes(token.scopes),
+      });
     } catch {
-      return; // The keyed write reports the refusal.
+      // The hooks show their own refusals.
+    } finally {
+      setReplacement(null);
     }
-    if (signedInLogin(queryClient) !== login) return;
-    createToken.mutate({
-      before: listedIds(),
-      expiresAt: token.expires_at,
-      name: token.name,
-      projects: names,
-      scopes: heldScopes(token.scopes),
-    });
   };
   const replacing =
+    replacement !== null ||
     revokeToken.isPending ||
     createToken.isPending ||
     !me.isSuccess ||

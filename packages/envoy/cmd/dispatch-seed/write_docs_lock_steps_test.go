@@ -15,36 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheSeedsDocumentWriteTakesTheStoreLockOrder holds the seed's write of one document
-// (writeDocument) to the lock order written on api/inbox_read.go's markInboxReadThreads, against a
-// real Postgres. The seed takes no owner row and appends no event: it writes the document's node
-// through graphstore.Write, which appends the base attributes that node carries right after it,
-// and then the document's row, which names the node by its ref_key, as the server's upload writes
-// the two (api's storeArtifact). Then it writes the document's version rows, copied into a
-// temporary table and then inserted with their form rows in one statement
-// (versions.Form.CopyVersions), whose insert of the version rows writes the document's revision
-// fence row (the trigger document_block_versions_owe, migration 0122), and indexes the latest
-// version (refs.IndexBlocks): the fence row again, the blocks' nodes in ascending (kind, id) in
-// one statement, and their document_blocks rows, which name those nodes.
-// Only then does it append what the index stated, under the sentinel, since no event recorded the
-// version (graphstore.Caused). It takes a subset of the order's steps, in the order: no owner row,
-// then the document's node and its tuples, the row that names it, the fence, the block nodes, the
-// projection rows that name them, and the tuples the index states. The fence guards the
-// document's block statement alone - its block nodes, its block rows and the tuples the index
-// states - so the document's own node and tuples before it are in the order.
-//
-// Each step is held, with one write of a new document per step, in a second transaction, and the
-// test reads where the write's own backend waits: the statement it is stopped at names the step,
-// and the tables it holds locks on name every step it has run already, since Postgres keeps a table
-// lock until the transaction ends. Holding the issue's row does not stop the write, so it takes no
-// owner row. The document is new, so no transaction can hold one of its rows before the write
-// makes it. A step that is the write's first write of its table is held as that table: share mode,
-// which conflicts with an insert's lock and with no read. The block nodes and the index's tuple
-// append write a table the document's node write wrote already, so each is held as one row of its
-// own, which another transaction inserted and has not committed: the node row of the document's
-// first paragraph (holdBlockNode), and the graph_tuples row whose seq the index's first tuple
-// draws (holdIndexTuple). A lock on a table an earlier step wrote says nothing of a later step
-// that writes it too, so that table is not read for the later step.
 // If this test fails because it is brittle, delete it.
 func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
