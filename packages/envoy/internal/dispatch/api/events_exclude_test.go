@@ -15,25 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// postWriteEventTypes are event types a write of a comment or a message appends, including
-// receipts a reader of the feed may leave out along with the posts.
 var postWriteEventTypes = []string{
 	"comment.created", "comment.edited", "comment.deleted", "comment.answered",
 	"message.created", "message.edited", "message.deleted", "message.answered", "message.accepted",
 	"message.withdrawn",
 }
 
-// pagedEvent is the part of an event a feed answers that these tests compare: which event it is,
-// its place in its owner's sequence and its type.
 type pagedEvent struct {
 	ID   int64  `json:"id"`
 	Seq  int    `json:"seq"`
 	Type string `json:"type"`
 }
 
-// appendFeedEvents appends one event of each of types, in that order, to the owner that owner
-// names (its IssueKey or its ArtifactID), as the broker appends every event, and answers them as
-// appended. No payload names a post, so a read passes each through as stored.
 func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, types ...string) []model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -61,7 +54,6 @@ func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, ty
 	return appended
 }
 
-// readFeed is the page GET target answers alice, which must be a 200.
 func readFeed(t *testing.T, handler http.Handler, target string) []pagedEvent {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -71,14 +63,12 @@ func readFeed(t *testing.T, handler http.Handler, target string) []pagedEvent {
 	return decodeBody[[]pagedEvent](t, response)
 }
 
-// withoutTypes is page less its events of types, in the order page holds them.
 func withoutTypes(page []pagedEvent, types ...string) []pagedEvent {
 	return slices.DeleteFunc(slices.Clone(page), func(event pagedEvent) bool {
 		return slices.Contains(types, event.Type)
 	})
 }
 
-// pagedEventsOf is each appended event as a feed answers it.
 func pagedEventsOf(appended ...model.Event) []pagedEvent {
 	page := make([]pagedEvent, len(appended))
 	for index, event := range appended {
@@ -155,7 +145,6 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	first, second, third := seeded[0], seeded[2], seeded[4]
 	newest := seeded[len(seeded)-1]
 
-	// The control: unfiltered, the newest five events are all comments.
 	for _, event := range readFeed(t, handler, feed+"?order=desc&limit=5") {
 		if event.Type != "comment.created" {
 			t.Fatalf("the newest five events hold %+v; this case needs five comments above the kept events", event)
@@ -219,7 +208,6 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 // item in the list or names more than 50, with 400 INVALID_QUERY; 50 known types are read.
 func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	t.Parallel()
-	// parseEventExcludeTypes finds a type by binary search, which needs the list sorted.
 	if !slices.IsSorted(contracts.DispatchEventTypes) {
 		t.Fatalf("contracts.DispatchEventTypes is not sorted: %v", contracts.DispatchEventTypes)
 	}

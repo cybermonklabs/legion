@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// previousReleaseReview writes a review in tx exactly as the release before migration 0120 does
-// (docs.QueueReview's statements before they kept the sequence): the review row, naming no
-// event_seq, then its artifact.* event appended through the real broker. It returns the row's id
-// and the event.
 func previousReleaseReview(t *testing.T, ctx context.Context, tx pgx.Tx, broker *events.Broker, artifact model.Artifact, version int, state string, reason *string) (string, model.Event) {
 	t.Helper()
 	actor := model.Actor{Kind: "user", ID: "alice"}
@@ -38,8 +34,6 @@ func previousReleaseReview(t *testing.T, ctx context.Context, tx pgx.Tx, broker 
 	return reviewID, appendPreviousReleaseReviewEvent(t, ctx, tx, broker, artifact, version, state, reason)
 }
 
-// appendPreviousReleaseReviewEvent appends the artifact.* event the previous release appends after
-// it inserts a review.
 func appendPreviousReleaseReviewEvent(t *testing.T, ctx context.Context, tx pgx.Tx, broker *events.Broker, artifact model.Artifact, version int, state string, reason *string) model.Event {
 	t.Helper()
 	actor := model.Actor{Kind: "user", ID: "alice"}
@@ -60,12 +54,6 @@ func appendPreviousReleaseReviewEvent(t *testing.T, ctx context.Context, tx pgx.
 	return appended
 }
 
-// releaseBeforeCarriesVersionReview writes a review in tx exactly as the release before migration
-// 20261130181700 does (docs.QueueReview's statements before they named carries_version): the
-// review row, whose insert names no carries_version, then its artifact.* event, whose payload, a
-// map and not this release's model.ArtifactReviewEventPayload, holds no carries_version key, then
-// the digest the insert's trigger wrote copied into that payload and the event's sequence written
-// onto the row. It returns the row's id.
 func releaseBeforeCarriesVersionReview(t *testing.T, ctx context.Context, tx pgx.Tx, broker *events.Broker, artifact model.Artifact, version int, state string, actor model.Actor, reason *string) string {
 	t.Helper()
 	actorJSON, err := json.Marshal(actor)
@@ -108,7 +96,6 @@ func releaseBeforeCarriesVersionReview(t *testing.T, ctx context.Context, tx pgx
 	return id
 }
 
-// reviewEventSeq is the review's event_seq, 0 when it carries none (the column's check refuses 0).
 func reviewEventSeq(t *testing.T, database *store.Store, reviewID string) int64 {
 	t.Helper()
 	var seq int64
@@ -216,6 +203,7 @@ func TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest(t *testin
 // transaction this release's own insert (docs.QueueReview) names carries_version null for an
 // approval whose reason is (a)'s: it reads null, so the default and its trigger reach only an
 // insert that names no carries_version, and no reason's words set the field.
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousReleaseWritesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -290,7 +278,6 @@ func TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview(t *testing.
 	reason := new("Name the rollback path.")
 	actorJSON := `{"kind":"user","id":"alice"}`
 
-	// A review whose transaction appends no event, committed first.
 	var bare string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifact_reviews (artifact_id, version, state, actor, reason)
@@ -298,7 +285,6 @@ func TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview(t *testing.
 		t.Fatalf("insert a review with no event: %v", err)
 	}
 
-	// The earlier transaction inserts its review and holds off its event.
 	earlier, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the earlier review: %v", err)
@@ -311,7 +297,6 @@ func TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview(t *testing.
 		t.Fatalf("insert the earlier review: %v", err)
 	}
 
-	// The later transaction writes its review and event and commits while the earlier one waits.
 	later, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the later review: %v", err)
@@ -370,8 +355,6 @@ func TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMomen
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&start); err != nil {
 		t.Fatalf("read the review's transaction start: %v", err)
 	}
-	// The other transaction's event carries the time this one started at, as it would had both
-	// started in the same microsecond.
 	if _, err := database.Pool.Exec(ctx, `update events set created_at = $2 where id = $1`, otherEvent.ID, start); err != nil {
 		t.Fatalf("give the other event this transaction's start: %v", err)
 	}

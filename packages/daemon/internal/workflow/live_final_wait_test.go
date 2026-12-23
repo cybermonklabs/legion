@@ -37,14 +37,10 @@ func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 	key := func(generation uint64) record.LaunchKey {
 		return record.LaunchKey{Claim: agent, Generation: generation}
 	}
-	// began is the start's own live launch at generation 2, whose read the start kept. The launch
-	// is still live at the end, so its generation now is the start's.
 	began := record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3}
 	liveNoEnd := record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{{Generation: 2}}}
 	liveFinalKept := record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{
 		{Generation: 2, Final: read(3, calls(modelA, 2))}}}
-	// noStartBegan is the same live launch, but the start kept no read of it, so its span has no
-	// start baseline.
 	noStartBegan := record.StartTotals{Generation: 2, Live: true, FromZero: 3}
 	for _, tc := range []struct {
 		name       string
@@ -120,9 +116,6 @@ func TestLateCountCoversALiveLaunchAwaitingItsFinal(t *testing.T) {
 	})
 }
 
-// pendingFinalEnd applies a fact by ending a step through the engine's real count writer. Embedding
-// Engine gives intake the same ReadFact implementation the daemon uses before the transaction. The
-// run it ends is the agent's run the store holds, with the start totals its start kept.
 type pendingFinalEnd struct {
 	*Engine
 	agent claim.Token
@@ -141,6 +134,7 @@ func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (i
 	return intake.Result{}, h.writeCounts(ctx, tx, run, 0, &write)
 }
 
+// If this test fails because it is brittle, delete it.
 // An end fact carries the live launch marked by ReadTotals through ReadFact into writeCounts.
 func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	t.Parallel()

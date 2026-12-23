@@ -1,11 +1,5 @@
 package main
 
-// relay_socket_fixture_test.go is the relay socket's test plumbing, shared by its in-process rows
-// (relay_socket_test.go, relay_socket_reconnect_test.go) and its live rows
-// (relay_socket_live_test.go): the in-process rig of two edge replicas, the session's socket
-// client and the frames it decodes, and the helpers that publish a relay frame and read what a
-// replica holds.
-
 import (
 	"bytes"
 	"context"
@@ -34,23 +28,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The edge project every row of this file's rig admits, and the second project a row names when
-// it changes what a token lists.
 const (
 	relaySocketProject      = "PRIV"
 	relaySocketOtherProject = "INFRA"
 	relaySocketPerson       = "outside@example.com"
-	// relaySocketTestCheck is how often a socket of this file's rig asks the broker again: a
-	// tenth of a second, so a row that waits for a close waits for it within a second of the
-	// answer that ends it.
-	relaySocketTestCheck = 100 * time.Millisecond
+	relaySocketTestCheck    = 100 * time.Millisecond
 )
 
-// relaySocketClock is the rig's reading of now for the verifier's cache and for the socket's own
-// test of whether a token's expiry has passed, so a row moves past the five seconds a live answer
-// is reused for (ciphertoken.AffirmativeCacheTTL) without sleeping through them. A proof's own
-// window is the library's, on the real clock, which is why this clock starts at the real one and
-// only moves forward.
 type relaySocketClock struct {
 	mu     sync.Mutex
 	offset time.Duration
@@ -68,11 +52,6 @@ func (c *relaySocketClock) advance(d time.Duration) {
 	c.offset += d
 }
 
-// relaySocketRig is two replicas of an edge deployment over the in-process server. The owner is
-// the replica that holds the session's consumer and relays it, as an edge listener's relay runs:
-// its receipts arrive under bus.RelayReplyPrefix. The socket is the other replica's: its /v1
-// behind apiAuth with broker tokens on, on a NATS connection of its own, the broker the stub that
-// answers what each row says each token is.
 type relaySocketRig struct {
 	owner   *relayRig
 	client  *bus.Client
@@ -82,63 +61,28 @@ type relaySocketRig struct {
 	caller  *ciphertokentest.Caller
 	clock   *relaySocketClock
 	logs    *cmdtest.LockedBuffer
-	// proxy is the socket replica's way to the server when a row asked for one
-	// (withSocketNATSLatency, withSocketNATSProxy), nil otherwise: a row cuts it to make that
-	// replica's connection reconnect.
-	proxy *testnats.Proxy
+	proxy   *testnats.Proxy
 }
 
-// relaySocketRigOption changes how newRelaySocketRig builds the socket's replica.
 type relaySocketRigOption func(*relaySocketRigConfig)
 
 type relaySocketRigConfig struct {
-	// natsLatency is the round trip the socket replica's own connection is given once it has
-	// connected (testnats.Proxy.SetLatency), so a row can tell a subscribe that reached the server
-	// from one that has not yet; none by default.
-	natsLatency time.Duration
-	// proxied puts the socket replica's connection behind a proxy with no added latency
-	// (withSocketNATSProxy), which a row can cut.
-	proxied bool
-	// checkEvery is the sockets' check interval, relaySocketTestCheck by default.
-	checkEvery time.Duration
-	// maxSockets is the replica's socket cap, relaySocketMaxPerListener by default.
-	maxSockets int
-	// pendingMsgs and pendingBytes are what one socket may hold for its client, the replica's
-	// own by default.
+	natsLatency               time.Duration
+	proxied                   bool
+	checkEvery                time.Duration
+	maxSockets                int
 	pendingMsgs, pendingBytes int
-	// budget is what the replica's sockets together may hold, relaySocketReplicaPendingBytes by
-	// default, and callerBudget what one caller's may, relaySocketCallerPendingBytes by default.
-	budget, callerBudget int64
-	// closeGrace is how long a closed socket waits for its close frame to be written,
-	// relaySocketCloseGrace by default.
-	closeGrace time.Duration
-	// writeWait bounds one data frame's write and one ping's, relaySocketWriteWait by default.
-	writeWait time.Duration
-	// flushWait bounds the flush that makes the server hold a sub, an unsub or a pub,
-	// relaySocketFlushWait by default.
-	flushWait time.Duration
-	// held, when set, is the gate every connection the replica's server accepts writes through
-	// (heldWrites), which a row holds to hold a socket's writer inside a write.
-	held *heldWrites
-	// socketClock, when set, is the clock the sockets' check ticker runs on (withSocketClock),
-	// clock.Real() otherwise.
-	socketClock *clocktest.Fake
-	// controlWrites, when set, records the closes relaySocket.end writes and the pings
-	// relaySocket.ping writes through relaySockets.writeControl (withControlWrites).
-	controlWrites *controlWrites
-	// checkContext, when set, gives each check's ask of the broker its context (withCheckContext),
-	// relaySocketCheckWait from now otherwise.
-	checkContext func() (context.Context, context.CancelFunc)
-	// upgradeWait is the upgrader's HandshakeTimeout (withUpgradeWait), relaySocketWriteWait by
-	// default.
-	upgradeWait time.Duration
-	// brokerHTTP, when set, is the client the broker-token verifier asks the broker on
-	// (withBrokerHTTP); otherwise the verifier's own, which the rig's WaitArm bounds at the test's
-	// give-up.
-	brokerHTTP *http.Client
-	// connectOptions are options on the socket replica's own NATS connection, such as the max
-	// payload a notice row holds it to (bus.WithMaxPayloadCap); none by default.
-	connectOptions []bus.ConnectOption
+	budget, callerBudget      int64
+	closeGrace                time.Duration
+	writeWait                 time.Duration
+	flushWait                 time.Duration
+	held                      *heldWrites
+	socketClock               *clocktest.Fake
+	controlWrites             *controlWrites
+	checkContext              func() (context.Context, context.CancelFunc)
+	upgradeWait               time.Duration
+	brokerHTTP                *http.Client
+	connectOptions            []bus.ConnectOption
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -169,30 +113,18 @@ func withCallerBudget(bytes int64) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.callerBudget = bytes }
 }
 
-// withCloseGrace changes how long a closed socket waits for its close frame to be written
-// (relaySockets.closeGrace, relaySocketCloseGrace by default), so a row can test the close deadline
-// or read the order of a close and a data frame on the wire with no deadline deciding it.
 func withCloseGrace(grace time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.closeGrace = grace }
 }
 
-// withWriteWait raises how long one data frame's write and one ping's may take
-// (relaySockets.writeWait, relaySocketWriteWait by default), so a row that holds its client's
-// reads decides nothing by that deadline.
 func withWriteWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.writeWait = wait }
 }
 
-// withFlushWait raises how long the flush of a sub, an unsub or a pub may take
-// (relaySockets.flushWait, relaySocketFlushWait by default), so a row whose server answers late
-// fails at its own give-up rather than at that bound.
 func withFlushWait(wait time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.flushWait = wait }
 }
 
-// withHeldWrites has every connection the socket's replica accepts write through held's gate, so a
-// row holds a socket's writer inside a write for as long as the row takes, or, under
-// heldWrites.deadlines, until the write's own deadline (heldWrites).
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
@@ -251,9 +183,6 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 		url = proxy.URL()
 	}
 	rig := newRelaySocketReplica(t, url, config)
-	// The replica connects (newRelaySocketReplica) before its link slows: through the latency, its
-	// CONNECT would reach nats-server a round trip after the server sent its INFO, against the
-	// server's auth timeout (Proxy.SetLatency).
 	if config.natsLatency > 0 {
 		proxy.SetLatency(config.natsLatency)
 	}
@@ -261,11 +190,6 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	return rig
 }
 
-// newRelaySocketReplica is the socket's replica of an edge deployment alone, over the server url
-// names, built as config says: its /v1 behind apiAuth with broker tokens on, on a NATS connection
-// of its own, the broker the stub that answers what each row says each token is. The rig it
-// answers holds no owner: whatever publishes on a session's relay subject on that server is what
-// the session's socket is offered.
 func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig) *relaySocketRig {
 	t.Helper()
 	client, err := bus.Connect([]string{url}, config.connectOptions...)
@@ -289,8 +213,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		Address:   listenerSourceAddress,
 		Now:       clock.now,
 		HTTP:      config.brokerHTTP,
-		// The socket's tests read what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)
@@ -355,8 +278,6 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	}
 }
 
-// relaySocketAnswer is the broker's answer about a token traded for session acting for the rig's
-// person, listing projects and expiring after life: what an outside agent's access token is.
 func relaySocketAnswer(session, jkt string, life time.Duration, projects ...string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -370,19 +291,14 @@ func relaySocketAnswer(session, jkt string, life time.Duration, projects ...stri
 	}
 }
 
-// relaySocketPath is session's relay socket.
 func relaySocketPath(session string) string { return "/v1/sessions/" + session + "/relay" }
 
-// upgradeHeader is the upgrade's credential: token under the DPoP scheme and a proof the rig's
-// caller signed for a GET of session's socket at the listener's own origin.
 func (rig *relaySocketRig) upgradeHeader(t *testing.T, session, token string) http.Header {
 	t.Helper()
 	signed := rig.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), token)
 	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
 }
 
-// dialAs opens session's relay socket presenting header, offering the subprotocols named, and
-// answers the socket (nil when the upgrade was refused) with the upgrade's response.
 func (rig *relaySocketRig) dialAs(t *testing.T, session string, header http.Header, subprotocols ...string) (*relaySocketClient, *http.Response, error) {
 	t.Helper()
 	dialer := websocket.Dialer{Subprotocols: subprotocols, HandshakeTimeout: testwait.UntilGiveUp(t)}
@@ -393,14 +309,11 @@ func (rig *relaySocketRig) dialAs(t *testing.T, session string, header http.Head
 	return startRelaySocketClient(t, conn), response, nil
 }
 
-// open is a socket session opened with a fresh token the broker holds live for an hour, listing
-// the rig's project, which it fails the test unless the upgrade admits.
 func (rig *relaySocketRig) open(t *testing.T, session string) (*relaySocketClient, string) {
 	t.Helper()
 	return rig.openAs(t, relaySocketPerson, session)
 }
 
-// openAs is open for a session of person.
 func (rig *relaySocketRig) openAs(t *testing.T, person, session string) (*relaySocketClient, string) {
 	t.Helper()
 	token := "access-token-of-" + session + "-" + t.Name()
@@ -410,7 +323,6 @@ func (rig *relaySocketRig) openAs(t *testing.T, person, session string) (*relayS
 	return rig.openWith(t, session, token), token
 }
 
-// openWith opens session's socket with token, failing the test unless the upgrade admits it.
 func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relaySocketClient {
 	t.Helper()
 	client, response, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol)
@@ -423,14 +335,11 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 	return client
 }
 
-// revoke has the broker hold token live no longer, as a revoke does, and moves the rig's clock past
-// the time its last live answer is reused for (ciphertoken.AffirmativeCacheTTL).
 func (rig *relaySocketRig) revoke(token string) {
 	rig.broker.Says(token, ciphertoken.Introspection{})
 	rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
 }
 
-// describeUpgrade is an upgrade's refusal as a failure names it: its status and its body.
 func describeUpgrade(response *http.Response) string {
 	if response == nil {
 		return "no response"
@@ -442,8 +351,6 @@ func describeUpgrade(response *http.Response) string {
 	return response.Status + " " + strings.TrimSpace(body.String())
 }
 
-// relayFrameRead is one frame the server sent a socket client, decoded as the wire spells it
-// (relay_socket.go).
 type relayFrameRead struct {
 	Op      string              `json:"op"`
 	SID     *int64              `json:"sid"`
@@ -452,20 +359,14 @@ type relayFrameRead struct {
 	Headers map[string][]string `json:"headers"`
 	Data    string              `json:"data"`
 	Code    string              `json:"code"`
-	// raw is the frame's own text, so a row can read a field's presence and not only its value.
-	raw string
+	raw     string
 }
 
-// relaySocketClient is a session's end of a relay socket: one goroutine reads every frame the
-// server sends, answering the server's pings as gorilla's client does, and hands each frame, each
-// pong and the close the server ends with to the row.
 type relaySocketClient struct {
-	t      *testing.T
-	conn   *websocket.Conn
-	frames chan relayFrameRead
-	pongs  chan time.Time
-	// closed carries the close the read ended with: the server's close frame, or the error that
-	// ended the read without one.
+	t       *testing.T
+	conn    *websocket.Conn
+	frames  chan relayFrameRead
+	pongs   chan time.Time
 	closed  chan error
 	writeMu sync.Mutex
 	// giveUp ends at the test's give-up, where the rig's asks of the broker end too: a close read
@@ -520,7 +421,6 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 	return client
 }
 
-// send writes one client frame.
 func (c *relaySocketClient) send(frame map[string]any) {
 	c.t.Helper()
 	c.writeMu.Lock()
@@ -530,8 +430,6 @@ func (c *relaySocketClient) send(frame map[string]any) {
 	}
 }
 
-// sendRaw writes one WebSocket message of kind holding data as it is, which may be no frame the
-// wire reads.
 func (c *relaySocketClient) sendRaw(kind int, data []byte) {
 	c.t.Helper()
 	c.writeMu.Lock()
@@ -546,9 +444,6 @@ func (c *relaySocketClient) sub(sid int, subject string) {
 	c.send(map[string]any{"op": "sub", "sid": sid, "subject": subject})
 }
 
-// subscribed subscribes subject as sid and returns once a ping sent after the sub has its pong:
-// once the replica holds the subscription. The wait for the pong is the shared one
-// (testwait.Receive), bounded only by the test's give-up.
 func (c *relaySocketClient) subscribed(sid int, subject string) {
 	c.t.Helper()
 	c.sub(sid, subject)
@@ -556,9 +451,6 @@ func (c *relaySocketClient) subscribed(sid int, subject string) {
 	testwait.Receive(c.t, "the pong to the ping sent after sub "+strconv.Itoa(sid)+" of "+subject, c.pongs)
 }
 
-// subscribeOwn subscribes session's own relay subject as sid 1, as the client does, and returns
-// once a ping sent after the sub has its pong: once the replica holds the subscription
-// (subscribed).
 func (c *relaySocketClient) subscribeOwn(session string) {
 	c.t.Helper()
 	c.subscribed(1, bus.DeliverSubject(session))
@@ -569,7 +461,6 @@ func (c *relaySocketClient) pub(subject, data string) {
 	c.send(map[string]any{"op": "pub", "subject": subject, "data": base64.StdEncoding.EncodeToString([]byte(data))})
 }
 
-// ping sends a ping, as the client's flush() does.
 func (c *relaySocketClient) ping() {
 	c.t.Helper()
 	if err := c.pingInWait(); err != nil {
@@ -593,13 +484,6 @@ func (c *relaySocketClient) pingInWait() error {
 	return nil
 }
 
-// next is the next frame within the bound, failing the test when none arrives. A frame the reader
-// queued before the close came first on the wire, and is the next frame: the reader puts each frame
-// on frames before it reads on, so once the close is on closed, every frame before it is already on
-// frames. A select over both would pick either at random when both are ready - under load, where
-// the reader queues the server's last frame and its close before the row asks - and report a frame
-// that did arrive as missing; so next takes a queued frame first, and on the close looks at frames
-// once more before it fails, putting the close back for closeCode.
 func (c *relaySocketClient) next(within time.Duration) relayFrameRead {
 	c.t.Helper()
 	select {
@@ -627,10 +511,6 @@ func (c *relaySocketClient) next(within time.Duration) relayFrameRead {
 	return relayFrameRead{}
 }
 
-// closeQueued waits for the reader to have read the server's close, after every frame before it:
-// the state in which next must still answer the frames first. A row calls it to stand where load
-// puts it. It sets no span of its own: a close that load holds back is still a close, so the wait
-// ends when the close is queued or gives up 30 s before the test binary's deadline (testwait.Until).
 func (c *relaySocketClient) closeQueued() {
 	c.t.Helper()
 	testwait.Until(c.t, "the reader to read the server's close", func() (int, bool) {
@@ -639,7 +519,6 @@ func (c *relaySocketClient) closeQueued() {
 	})
 }
 
-// none fails the test when a frame arrives within the window.
 func (c *relaySocketClient) none(window time.Duration, what string) {
 	c.t.Helper()
 	select {
@@ -649,8 +528,6 @@ func (c *relaySocketClient) none(window time.Duration, what string) {
 	}
 }
 
-// closeCode waits up to within for the server to close the socket and answers its close frame's
-// code and text, failing the test when the socket stays open or ends without a close frame.
 func (c *relaySocketClient) closeCode(within time.Duration) (int, string) {
 	c.t.Helper()
 	select {
@@ -671,7 +548,6 @@ func (c *relaySocketClient) closeCode(within time.Duration) (int, string) {
 	return 0, ""
 }
 
-// stillOpen fails the test when the socket closes within the window.
 func (c *relaySocketClient) stillOpen(window time.Duration, what string) {
 	c.t.Helper()
 	select {
@@ -684,7 +560,6 @@ func (c *relaySocketClient) stillOpen(window time.Duration, what string) {
 	}
 }
 
-// sid is a frame's sid, failing the test when it names none.
 func (f relayFrameRead) sid(t *testing.T) int64 {
 	t.Helper()
 	if f.SID == nil {
@@ -693,7 +568,6 @@ func (f relayFrameRead) sid(t *testing.T) int64 {
 	return *f.SID
 }
 
-// data is a msg frame's data, decoded.
 func (f relayFrameRead) data(t *testing.T) []byte {
 	t.Helper()
 	data, err := base64.StdEncoding.DecodeString(f.Data)
@@ -703,8 +577,6 @@ func (f relayFrameRead) data(t *testing.T) []byte {
 	return data
 }
 
-// openSocket is the socket the rig's replica holds open for session once its upgrade is attached,
-// waited for until the test's give-up.
 func (rig *relaySocketRig) openSocket(t *testing.T, session string) *relaySocket {
 	t.Helper()
 	return testwait.Until(t, "the replica to hold an open socket of "+session, func() (*relaySocket, bool) {
@@ -719,8 +591,6 @@ func (rig *relaySocketRig) openSocket(t *testing.T, session string) *relaySocket
 	})
 }
 
-// awaitSubscription is the subscription the socket holds once its client's sub is taken, waited
-// for until the test's give-up.
 func (socket *relaySocket) awaitSubscription(t *testing.T) *natsgo.Subscription {
 	t.Helper()
 	return testwait.Until(t, "the socket of "+socket.session+" to take a subscription", func() (*natsgo.Subscription, bool) {
@@ -733,33 +603,22 @@ func (socket *relaySocket) awaitSubscription(t *testing.T) *natsgo.Subscription 
 	})
 }
 
-// holds is how many sockets of session the rig's replica holds open.
 func (rig *relaySocketRig) holds(session string) int {
 	rig.sockets.mu.Lock()
 	defer rig.sockets.mu.Unlock()
 	return len(rig.sockets.open[session])
 }
 
-// callerRecords is how many callers the rig's replica keeps a record of (relaySockets.callers).
 func (rig *relaySocketRig) callerRecords() int {
 	rig.sockets.mu.Lock()
 	defer rig.sockets.mu.Unlock()
 	return len(rig.sockets.callers)
 }
 
-// relayFrameReceipt is a receipt subject of a relay frame of session, shaped as an edge relay
-// names one (relayReceiptOf): the receipt family, a machine id, a relay's nuid, the session and a
-// token of its own.
 func relayFrameReceipt(session string) string {
 	return bus.SessionReplySubject(bus.RelayReplyPrefix+"edge-rows.rows", session)
 }
 
-// publishRelayFrame publishes, on session's relay subject, a message shaped as a relay frame -
-// its receipt subject a receipt of session's (relayFrameReceipt) - carrying header and the relay's
-// Envoy-Subject, set on header itself. The subject and the envelope are an event of
-// relaySocketProject, which the edge's rule (edgeFrameVerdict) passes to a socket of any session
-// whose token lists it, so a row that holds a frame away from a socket holds it there by the
-// socket's subscriptions alone.
 func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) *natsgo.Msg {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -784,17 +643,11 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 	return msg
 }
 
-// dialStalled opens session's socket with token on a client that reads nothing, subscribes the
-// session's relay subject as sid 1, and answers the client's connection and the replica's socket
-// once the replica holds its subscription.
 func (rig *relaySocketRig) dialStalled(t *testing.T, session, token string) (*websocket.Conn, *relaySocket) {
 	t.Helper()
 	return rig.dialSubscribed(t, session, token, &websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)})
 }
 
-// dialSubscribed opens session's socket with token through dialer, which the row reads itself,
-// subscribes the session's relay subject as sid 1, and answers the client's connection and the
-// replica's socket once the replica holds its subscription.
 func (rig *relaySocketRig) dialSubscribed(t *testing.T, session, token string, dialer *websocket.Dialer) (*websocket.Conn, *relaySocket) {
 	t.Helper()
 	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(rig.server.URL, "http")+relaySocketPath(session), rig.upgradeHeader(t, session, token))
@@ -810,10 +663,6 @@ func (rig *relaySocketRig) dialSubscribed(t *testing.T, session, token string, d
 	return conn, socket
 }
 
-// dialCounted opens session's socket with token on a client that counts what it reads
-// (countingDialer), subscribes the session's relay subject as sid 1 (dialSubscribed), and answers
-// the client's connection, its countedConn and the replica's socket once the replica holds its
-// subscription.
 func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*websocket.Conn, *countedConn, *relaySocket) {
 	t.Helper()
 	dialer, counted := countingDialer(testwait.UntilGiveUp(t))
@@ -821,13 +670,6 @@ func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*we
 	return conn, counted(), socket
 }
 
-// flood publishes n relay frames of 512 KiB on session's relay subject, far more than a
-// connection's buffers hold when n is in the tens, and returns once the server holds them, a flush
-// bounded only by the test's give-up (testnats.Context, which gives a deadline nats.go's flush
-// accepts under -timeout 0 too), not nats.go's 10 s (Conn.Flush), which a loaded server can
-// outlast while it takes one flood of 10 MiB beside the others. Each names an event of
-// relaySocketProject as its stored subject, so each is eligible for forwarding (edgeFrameVerdict).
-// Queue and budget limits can still drop frames.
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	if err := publishFlood(t, url, session, n).FlushWithContext(testnats.Context(t)); err != nil {

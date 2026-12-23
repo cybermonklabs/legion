@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stubMetadata stands up a metadata server at a host GCE_METADATA_HOST names, answering handler.
-// It returns the requests it was asked, so a test reads back the path and the query the reader
-// sent.
 func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	t.Helper()
 	var asked []*http.Request
@@ -35,9 +32,6 @@ func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	return &asked
 }
 
-// TestTokenAsksTheMetadataServerForAFullFormatIdentityToken: the reader asks the default service
-// account's identity path for the audience it was given, with format=full and the header Google
-// requires, and answers the token with no whitespace around it.
 func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("header.payload.signature\n"))
@@ -68,10 +62,6 @@ func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
 	}
 }
 
-// TestTokenIgnoresEveryProxyVariable: the reader's transport has no proxy at all, so a machine
-// whose environment names one hands that proxy nothing. The proxy here answers every request
-// with a token of its own, so a reader that honoured it would pass the first check below and
-// fail the count.
 func TestTokenIgnoresEveryProxyVariable(t *testing.T) {
 	var proxied atomic.Int64
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -98,8 +88,6 @@ func TestTokenIgnoresEveryProxyVariable(t *testing.T) {
 	}
 }
 
-// TestTokenRefusesWhatItCannotRead names each refusal, and none of them repeats a token: the
-// server that answers a status, and the one that answers nothing at all.
 func TestTokenRefusesWhatItCannotRead(t *testing.T) {
 	for _, refusal := range []struct {
 		name    string
@@ -127,9 +115,6 @@ func TestTokenRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// TestTokenNamesTheHostItCouldNotReach: a metadata server that answers nothing is a fault of the
-// machine's own link, and the refusal names the variable an operator sets to point the reader
-// somewhere else.
 func TestTokenNamesTheHostItCouldNotReach(t *testing.T) {
 	t.Setenv(MetadataHostVar, testport.Refused(t))
 
@@ -139,9 +124,6 @@ func TestTokenNamesTheHostItCouldNotReach(t *testing.T) {
 	}
 }
 
-// TestProbeAnswersTheEmailOfAGoogleMetadataServer: the probe asks the default service account's
-// email path with the header Google requires, and answers the email a server that says it is
-// Google's metadata server names.
 func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Metadata-Flavor", "Google")
@@ -157,21 +139,8 @@ func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
 	}
 }
 
-// TestProbeSaysNoMetadataServerWithinItsTimeout: where nothing answers, the probe answers
-// ErrNoMetadataServer, the absence a caller skips, and its error says why. A port no one listens
-// on refuses the connection, and the error names the refusal. A peer that takes the connection
-// and never answers, as a laptop's network may, holds the probe until the probe's own deadline
-// ends it, and the error names that deadline. That deadline is ProbeTimeout from the probe's start:
-// the row runs in a testing/synctest bubble (testwait.Bubble), whose clock moves only to the next
-// timer once every goroutine of it is blocked, so the probe returns exactly ProbeTimeout after it
-// began, and the row reads that deadline off the request the probe sends (deadlineRecorder):
-// ProbeTimeout after the call began, and no later than ProbeTimeout after the request left. No
-// reading of the wall clock decides it, so a loaded machine does not move it, and a probe whose
-// timeout grew or shrank fails it.
 func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 	t.Run("a closed port", func(t *testing.T) {
-		// A port the test holds and nothing listens on, so no other process can take it and
-		// answer (testport.Refused).
 		t.Setenv(MetadataHostVar, testport.Refused(t))
 		email, err := Probe(context.Background())
 		if !errors.Is(err, ErrNoMetadataServer) || !strings.Contains(err.Error(), "connection refused") {
@@ -179,13 +148,9 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 		}
 	})
 	t.Run("a listener that never answers", func(t *testing.T) {
-		// The host the probe names; the transport below dials a pipe whatever it names.
 		t.Setenv(MetadataHostVar, "metadata.test")
 		original := client.Transport
 		t.Cleanup(func() { client.Transport = original })
-		// In a bubble the probe's deadline is a timer on the bubble's clock, which jumps to it once
-		// every goroutine of the bubble is blocked on the pipe nobody answers, so the row reads
-		// that deadline to the nanosecond and waits out no second of the wall clock.
 		testwait.Bubble(t, func(t testing.TB) {
 			answers, conn := net.Pipe()
 			transport := original.(*http.Transport).Clone()
@@ -197,8 +162,6 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 			took := time.Since(before)
 			transport.CloseIdleConnections()
 			_ = answers.Close()
-			// The error prints the failure's class, "timed out", and not the library's text, which
-			// quotes the request URL; the deadline it names is still the one errors.Is finds.
 			if !errors.Is(err, ErrNoMetadataServer) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") || took != ProbeTimeout {
 				t.Fatalf("Probe = %q, %v after %s; want ErrNoMetadataServer ended by the probe's own deadline, %s", email, err, took, ProbeTimeout)
 			}
@@ -212,9 +175,6 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 	})
 }
 
-// deadlineRecorder is an http.RoundTripper that records when each request left and the deadline its
-// context carried, then sends it on next. http.Client calls it on the goroutine that called Do, so
-// a test reads what it recorded once that call has returned.
 type deadlineRecorder struct {
 	next        http.RoundTripper
 	calls       int
@@ -230,9 +190,6 @@ func (r *deadlineRecorder) RoundTrip(req *http.Request) (*http.Response, error) 
 	return r.next.RoundTrip(req)
 }
 
-// TestProbeRefusesAServerWithoutTheGoogleFlavor: an answer that does not carry the
-// Metadata-Flavor: Google header is not Google's metadata server, so the probe answers
-// ErrNoMetadataServer, saying so, rather than an email it cannot vouch for.
 func TestProbeRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 	stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("someone@example.com"))
@@ -244,10 +201,6 @@ func TestProbeRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 	}
 }
 
-// TestAccessTokenSourceReadsTheMetadataToken: the token source asks the default service
-// account's token path with the header Google requires, and answers the token the metadata
-// server handed out, expiring when that answer's expires_in says, from the moment it asked on the
-// package's expiry clock (expiryClock), which the row holds at a fixed moment.
 func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Metadata-Flavor", "Google")
@@ -274,10 +227,6 @@ func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 	}
 }
 
-// TestAccessTokenSourceRefusesAServerWithoutTheGoogleFlavor: a token answer that does not carry
-// the Metadata-Flavor: Google header is not Google's metadata server, as a resolver that sends
-// every name to one web server would bring it, so the token source answers ErrNoMetadataServer,
-// saying so, and never a token it cannot vouch for.
 func TestAccessTokenSourceRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -293,8 +242,6 @@ func TestAccessTokenSourceRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 	}
 }
 
-// TestAccessTokenSourceNamesAGoogleFaultAsAFault: a Google metadata server that answers the token
-// read with an error is present and broken, so its error is not ErrNoMetadataServer.
 func TestAccessTokenSourceNamesAGoogleFaultAsAFault(t *testing.T) {
 	stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Metadata-Flavor", "Google")
@@ -306,19 +253,11 @@ func TestAccessTokenSourceNamesAGoogleFaultAsAFault(t *testing.T) {
 	}
 }
 
-// TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProbeTimeout: a host no
-// connection reaches, as a laptop's resolver or captive network can leave the metadata server's
-// name, is no metadata server once ProbeTimeout has bounded the dial, not after the token read's
-// whole 10 s. The dial waits for its context's end, as a dial to an address no network routes
-// does, and the row runs in a testing/synctest bubble (testwait.Bubble), whose clock jumps to the
-// bound once the dial blocks: the token read ends exactly ProbeTimeout after it began, whatever the
-// machine's network does with 192.0.2.1.
 func TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProbeTimeout(t *testing.T) {
 	t.Setenv(MetadataHostVar, "192.0.2.1")
 	originalDial, originalTransport := dial, client.Transport
 	t.Cleanup(func() { dial, client.Transport = originalDial, originalTransport })
 	testwait.Bubble(t, func(t testing.TB) {
-		// The package's own transport, its dial under ProbeTimeout included, made in the bubble.
 		transport := originalTransport.(*http.Transport).Clone()
 		client.Transport = transport
 		dial = func(ctx context.Context, _, _ string) (net.Conn, error) {

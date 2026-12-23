@@ -116,9 +116,7 @@ import { asUser } from "./users";
  * it, on both sides of the touch floor, which switches at `xl` and moves with the font too: at
  * 1279 px and at `xl` (`XL_SIDES`). Both hold the same checks there.
  *
- * The rows that read headers at the one width a reader meets each at are
- * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same checks there. What the rows of
- * both files share - the session that asks, the answered block they seed, the widths a layout
+ * What the rows share - the session that asks, the answered block they seed, the widths a layout
  * switches at and what a card's and that block's headers draw - is `e2e/ask-header-rows.ts`'s.
  *
  * Each row's failures name the widths they were read at.

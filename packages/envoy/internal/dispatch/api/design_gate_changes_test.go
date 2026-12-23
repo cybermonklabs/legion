@@ -21,27 +21,19 @@ func init() {
 	sightWalkSeeds = append(sightWalkSeeds, seedHiddenDesignGateChange)
 }
 
-// sightDesignGateDay is the UTC day the mounted walk reads design-gate changes of (rowQueries),
-// the day seedHiddenDesignGateChange records a change of HIDDEN's issue on.
 const sightDesignGateDay = "2026-12-07"
 
-// seedHiddenDesignGateChange records a design-gate change of HIDDEN's issue on sightDesignGateDay,
-// the row writeDesignGates leaves, so GET /api/v2/design-gate-changes answers a viewer that sees
-// HIDDEN that change, which names HIDDEN's issue, and a viewer that does not none of it.
 func seedHiddenDesignGateChange(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	seedExec(t, tour.database, "record a design-gate change of HIDDEN's issue", `insert into design_gate_changes (issue, changed_at) values ($1, $2)`,
 		f.hidden.issue, time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC))
 }
 
-// designGateChangeCount is how many changes design_gate_changes holds for issue.
 func designGateChangeCount(t *testing.T, database *store.Store, issue string) int64 {
 	t.Helper()
 	return countRows(t, database, `select count(*) from design_gate_changes where issue = $1`, issue)
 }
 
-// designGateEntry is one entry of a design-gate publication's body; holds is left out where it
-// is nil, as a daemon older than the field publishes it.
 func designGateEntry(step, document string, holds *bool) map[string]any {
 	entry := map[string]any{"step": step, "artifact_id": document}
 	if holds != nil {
@@ -150,7 +142,6 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 	}
 }
 
-// designGateChangeRead is one change of GET /api/v2/design-gate-changes.
 type designGateChangeRead struct {
 	ID        int64     `json:"id"`
 	Issue     string    `json:"issue"`
@@ -186,7 +177,6 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		}
 		return designGateChangeRead{ID: id, Issue: issue, ChangedAt: stamp}
 	}
-	// Stored out of time order, so an answer in id order differs from one in time order.
 	afternoon := change("PUB-2", "2026-12-07T15:00:00Z")
 	change("PUB-1", "2026-12-06T23:59:59.999999Z")
 	hidden := change("PRIV-1", "2026-12-07T09:00:00Z")

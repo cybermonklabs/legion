@@ -33,17 +33,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// updateStoredFormats rewrites each fixture's answers.json from this build's answers. The answers
-// a fixture is held to are the base commit's: run this file there with the flag, as the README of
-// testdata/stored-formats says, and copy the files it writes back.
 var updateStoredFormats = flag.Bool("update-stored-formats", false,
 	"rewrite testdata/stored-formats/<fixture>/answers.json from this build's answers to each fixture's rows")
 
-// storedFormatsDir is where the fixtures are, from this package's directory.
 var storedFormatsDir = filepath.Join("testdata", "stored-formats")
 
-// storedFormatFixtures are the fixtures, one for each stored format, oldest first;
-// testdata/stored-formats/README.md names the release each one was captured from.
 var storedFormatFixtures = []string{
 	"f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08",
 	"f09", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
@@ -52,19 +46,13 @@ var storedFormatFixtures = []string{
 }
 
 const (
-	// storedFormatProject is the project each fixture's issue is filed under.
-	storedFormatProject = "FMT"
-	// storedFormatSpec is the spec of each fixture's issue, which no read of the test reads.
-	storedFormatSpec = "The issue that holds a stored format.\n"
-	// storedFormatDocumentName is the name each fixture's document is uploaded under.
+	storedFormatProject      = "FMT"
+	storedFormatSpec         = "The issue that holds a stored format.\n"
 	storedFormatDocumentName = "notes.md"
 )
 
-// storedFormatRow is one captured row of artifact_versions, each column as the capture's to_jsonb
-// wrote it.
 type storedFormatRow map[string]json.RawMessage
 
-// text is the row's column as a string, "" where the row holds null or lacks the column.
 func (r storedFormatRow) text(t *testing.T, column string) string {
 	t.Helper()
 	raw, held := r[column]
@@ -81,7 +69,6 @@ func (r storedFormatRow) text(t *testing.T, column string) string {
 	return *value
 }
 
-// number is the row's version number.
 func (r storedFormatRow) number(t *testing.T) int {
 	t.Helper()
 	var number int
@@ -91,9 +78,6 @@ func (r storedFormatRow) number(t *testing.T) int {
 	return number
 }
 
-// readStoredFormatRows is the captured document of fixture: the three rows of the one artifact_id
-// that holds three, versions 1 to 3 in order. The fixture's other row, its issue's spec, which the
-// README says is the one row of the other artifact_id, is not read.
 func readStoredFormatRows(t *testing.T, fixture string) [3]storedFormatRow {
 	t.Helper()
 	path := filepath.Join(storedFormatsDir, fixture, "rows.jsonl")
@@ -128,12 +112,6 @@ func readStoredFormatRows(t *testing.T, fixture string) [3]storedFormatRow {
 	return [3]storedFormatRow(document)
 }
 
-// storedColumns is each column of table in database, in its order, but the columns kept leaves
-// out. Of artifact_versions a captured row maps onto every column but the row's identity (id,
-// artifact_id, number) and its time (created_at), which stay as this build's server wrote them,
-// since the reviews, the events and the cut read the version by them, and its search vector, which
-// the table's trigger builds from the markdown as each release's insert built it; of
-// artifact_version_forms, onto every column but the version's id, which is the version row's.
 func storedColumns(t *testing.T, database *store.Store, table string, kept ...string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -151,15 +129,6 @@ func storedColumns(t *testing.T, database *store.Store, table string, kept ...st
 	return columns
 }
 
-// storeCapturedRow writes row over version number of artifactID by SQL, as the release that
-// captured it stored it: each column of this build's artifact_versions the row holds takes the
-// captured value (jsonb_populate_record maps it onto the column's type), and each column the row
-// lacks, one that release did not have, takes its default, the value the migration that added it
-// gave every row stored before it: null for each nullable column, and doc_update_version's 0. The
-// same statement writes the version's form row. A release before the table of the versions' forms
-// wrote no form row, so a row that holds none of that table's columns leaves the version none, and
-// the version records no schema version, as every row from before the record; a row that holds
-// one, as a declared schema version, is the version's form row, each column it lacks null.
 func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, number int, row storedFormatRow) {
 	t.Helper()
 	columns := storedColumns(t, database, "artifact_versions", "id", "artifact_id", "number", "created_at", "search")
@@ -204,9 +173,6 @@ func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, nu
 	}
 }
 
-// storedFormatDocument is a fixture's document as writeStoredFormat left it: the server and its
-// database, the issue and the document, the cut between its versions 1 and 2, and the captured
-// rows its versions 1 to 3 hold.
 type storedFormatDocument struct {
 	handler  http.Handler
 	database *store.Store
@@ -216,18 +182,9 @@ type storedFormatDocument struct {
 	rows     [3]storedFormatRow
 }
 
-// writeStoredFormat stores rows as the versions of a document on a server and database of its own,
-// in the steps the capture took on the release that wrote them, each version written by this
-// build's route and then given the captured row (storeCapturedRow): the document uploaded
-// (version 1), which alice approves, then, after the cut, its replacement uploaded (version 2) and
-// a version named (version 3). Each write's settlement, which indexes the document's ask blocks as
-// their asks, runs before the row is replaced (awaitSettled), and no write after it leaves the
-// document a settlement to owe, so every version is one these steps wrote.
 func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocument {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	// The table a declaration stands in: at the head the statement changes nothing, and at the
-	// base it makes the table, which no reader there reads.
 	addVersionFormTable(t, database)
 	createReferenceAPIProject(t, handler, storedFormatProject)
 	d := &storedFormatDocument{
@@ -256,9 +213,6 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	return d
 }
 
-// upload uploads the captured text of version number as the issue's document
-// (storedFormatDocumentName), as alice, naming no token as the capture's upload did, and fails t
-// unless it wrote that version.
 func (d *storedFormatDocument) upload(t *testing.T, number int) uploadedArtifact {
 	t.Helper()
 	response := dispatchRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts",
@@ -273,7 +227,6 @@ func (d *storedFormatDocument) upload(t *testing.T, number int) uploadedArtifact
 	return uploaded
 }
 
-// get reads target as alice, with Dispatch-Trees: 1 where trees is set.
 func (d *storedFormatDocument) get(t *testing.T, target string, trees bool) storedFormatAnswer {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
@@ -285,8 +238,6 @@ func (d *storedFormatDocument) get(t *testing.T, target string, trees bool) stor
 	return storedFormatAnswerOf(t, response)
 }
 
-// storedFormatAnswer is one answer as answers.json holds it: the status, every header, and the
-// body, decoded where it is JSON and as text where it is not.
 type storedFormatAnswer struct {
 	Status int                 `json:"status"`
 	Header map[string][]string `json:"header"`
@@ -294,7 +245,6 @@ type storedFormatAnswer struct {
 	Text   *string             `json:"text,omitempty"`
 }
 
-// member is the string member name of the answer's JSON body, "" where it holds none.
 func (a storedFormatAnswer) member(name string) string {
 	body, _ := a.Body.(map[string]any)
 	value, _ := body[name].(string)
@@ -317,12 +267,6 @@ func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) sto
 	return answer
 }
 
-// answers reads the document through each read that serves or parses a stored version, by its
-// name in answers.json, which writes the document as {id} and the issue as {key}: for each version
-// the raw download, the version JSON without and with its blocks and with its tree, and the
-// spec-form read; the text at the cut, where version 1 stands; the changes from each version to
-// the next; the issue's decisions read; and the approval carry: the agent uploads version 1's
-// stored text again, which restores the text alice approved, and the reviews after it.
 func (d *storedFormatDocument) answers(t *testing.T) map[string]storedFormatAnswer {
 	t.Helper()
 	answers := map[string]storedFormatAnswer{}
@@ -351,15 +295,8 @@ func (d *storedFormatDocument) answers(t *testing.T) map[string]storedFormatAnsw
 	return answers
 }
 
-// storedFormatUUID is an id the server makes, wherever a string holds one: an artifact's, a
-// version's, a review's, or a block's, which a reference names inside its address.
 var storedFormatUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
-// storedFormatPlaces writes each id and each time the server makes on each run as a placeholder:
-// an id wherever a string holds one (storedFormatUUID), and a time a whole string holds
-// (resultsFixtureTime), each by its first appearance across one fixture's answers in the order of
-// their names and of their members, so a value two answers hold reads as one placeholder in both.
-// The rows a fixture stores hold neither, so no placeholder stands for a captured value.
 type storedFormatPlaces struct {
 	ids, times map[string]string
 }
@@ -396,13 +333,6 @@ func (p *storedFormatPlaces) place(value any) any {
 	}
 }
 
-// stableStoredFormatAnswers is answers as answers.json holds them: each decoded as JSON, and each
-// id and time the server makes written as a placeholder (storedFormatPlaces).
-//
-// No member is left out as one the base makes again on each read. The tokens of a version's
-// blocks, which artifact_version_blocks_test.go leaves out (blocksBesideTheirTokens), are not such
-// members: a block's token hashes its content and not its id or its server-owned attributes (docs'
-// nodeToken), so the comparison holds them too.
 func stableStoredFormatAnswers(t *testing.T, answers map[string]storedFormatAnswer) map[string]any {
 	t.Helper()
 	places := &storedFormatPlaces{ids: map[string]string{}, times: map[string]string{}}
@@ -421,8 +351,6 @@ func stableStoredFormatAnswers(t *testing.T, answers map[string]storedFormatAnsw
 	return stable
 }
 
-// encodeStoredFormatValue is value as answers.json writes it: indented JSON, with `<`, `>` and `&`
-// as they are rather than escaped, so the placeholders and the stored markdown read as written.
 func encodeStoredFormatValue(t *testing.T, value any) []byte {
 	t.Helper()
 	var encoded bytes.Buffer
@@ -435,8 +363,6 @@ func encodeStoredFormatValue(t *testing.T, value any) []byte {
 	return encoded.Bytes()
 }
 
-// holdStoredFormatAnswers holds answers, made stable (stableStoredFormatAnswers), to fixture's
-// answers.json, answer by answer, or writes them there under -update-stored-formats.
 func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]storedFormatAnswer) {
 	t.Helper()
 	stable := stableStoredFormatAnswers(t, answers)
@@ -483,8 +409,6 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 	}
 }
 
-// storedFormatDifference is where answered first differs from recorded, line by line, with the
-// lines around it.
 func storedFormatDifference(recorded, answered []byte) string {
 	want, got := strings.Split(string(recorded), "\n"), strings.Split(string(answered), "\n")
 	at := 0

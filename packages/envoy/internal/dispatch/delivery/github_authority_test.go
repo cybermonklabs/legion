@@ -33,8 +33,6 @@ func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
-// authorityApplicationState is the generation of acme/widgets, how many deliveries the
-// github_authority effect recorded, and how many github_repository.invalidated events the log holds.
 func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation, effects, notices int) {
 	t.Helper()
 	if err := pool.QueryRow(ctx, `select generation,
@@ -46,8 +44,6 @@ func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Po
 	return
 }
 
-// invalidatedEvent is one github_repository.invalidated in the log: its payload, its actor,
-// whether it notifies anyone, and its seq (0 for an event of no owner).
 type invalidatedEvent struct {
 	payload model.GitHubRepositoryInvalidatedEventPayload
 	actor   model.Actor
@@ -55,7 +51,6 @@ type invalidatedEvent struct {
 	seq     int
 }
 
-// invalidatedEvents is every github_repository.invalidated the log holds, oldest first.
 func invalidatedEvents(t *testing.T, ctx context.Context, pool *store.Pool) []invalidatedEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select payload, actor, notify, seq from events where type = $1 order by id`,
@@ -85,9 +80,6 @@ func invalidatedEvents(t *testing.T, ctx context.Context, pool *store.Pool) []in
 	return logged
 }
 
-// requireInvalidatedEvent fails unless event is a github_repository.invalidated that the system
-// actor github-events appended with no owner, that notifies no one, and that names ids, or every
-// repository with no ids.
 func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, every bool, ids ...string) {
 	t.Helper()
 	if !slices.Equal(event.payload.RepositoryIDs, ids) || event.payload.RepositoryIDs == nil || event.payload.EveryRepository != every ||
@@ -97,10 +89,6 @@ func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, 
 	}
 }
 
-// A repository event moves the repository's generation once, however often it is delivered, and
-// appends one github_repository.invalidated naming the repository's numeric id, which tells each
-// open page to drop its snippet copies of it; a later event moves the generation again and appends
-// another.
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -132,14 +120,11 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	}
 }
 
-// A failed authority event keeps retrying past the head-write cap, logging WARN through the cap
-// and ERROR after it. The test lowers the cap to two and waits for four deliveries so both levels
-// have logged before it restores the table. The eventual application must still commit once.
+// If this test fails because it is brittle, delete it.
 func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAuthorityGeneration(t, ctx, pool)
-	// The claim succeeds, then the generation write fails. Both must roll back.
 	if _, err := pool.Exec(ctx, `alter table github_repository_generations rename to github_generations_away`); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +162,6 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 			failed++
 		}
 	}
-	// The fourth delivery follows the third's hand-back, which logs before publishing its Nak.
 	if warned != 2 || failed == 0 {
 		t.Fatalf("hand-backs logged %d WARN and %d ERROR lines, want two WARN lines and at least one ERROR: %v", warned, failed, logs())
 	}
@@ -198,12 +182,6 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	}
 }
 
-// An installation event appends one github_repository.invalidated naming the repositories it
-// lists, or every repository where the listener could not carry its list whole, with no ids even
-// where a payload lists some beside that mark; an installation event that lists none, such as a
-// suspension, and an authorization revocation, which names a person and no repository, append
-// none. Each delivery is still recorded once, so a row that appends none cannot pass by never
-// reaching the application.
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -214,7 +192,6 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 	for index := range 400 {
 		past = append(past, map[string]any{"id": float64(1_000_000_000 + index), "full_name": "acme/r" + strconv.Itoa(index)})
 	}
-	// recorded is how many deliveries the github_authority effect holds.
 	recorded := func() (count int) {
 		if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where effect = 'github_authority'`).Scan(&count); err != nil {
 			t.Fatal(err)
@@ -224,11 +201,9 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 	for _, row := range []struct {
 		name, event string
 		body        map[string]any
-		// payload, where set, is the envelope's payload as is, in place of the listener's
-		// envelope of body.
-		payload string
-		every   bool
-		ids     []string
+		payload     string
+		every       bool
+		ids         []string
 	}{
 		{name: "removed repositories", event: "installation_repositories", body: map[string]any{"action": "removed", "installation": installation,
 			"repositories_removed": []any{map[string]any{"id": float64(3130), "full_name": "acme/widgets"}, map[string]any{"id": float64(7), "full_name": "acme/other"}}},

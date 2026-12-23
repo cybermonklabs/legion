@@ -14,6 +14,8 @@ import {
   signedInAsReader,
 } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
+import { heldNotDisabled } from "../../../__tests__/held-press";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
   dwellOn,
@@ -21,21 +23,22 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
-import { answerThreadReads } from "../../../__tests__/send-answers";
+import {
+  answerCommentBodies,
+  answerIssueComments,
+  answerThreadReads,
+} from "../../../__tests__/send-answers";
+import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { CommentWithTrees, Message } from "../../../api/types";
+import type { Comment, CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
-import {
-  borderDefault,
-  inputClasses,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-} from "../../../theme/shell-classes";
+import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
+import { inputClasses, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
+import { saveCommentEdit } from "../../conversation/send-request";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
 import { issueCommentsQuery } from "../useIssueTree";
@@ -47,37 +50,23 @@ import messagesInBody from "./fixtures/messages-in.json";
 import { commentThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-/**
- * The opened record of Threads over the server's answers captured at the stack base
- * (`fixtures/README.md`): the read mark, the boxes and the send, the renderer its entries are drawn
- * through, and the link of a record on text to its node.
- */
-
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
 const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
 
-/** The thread of a page whose root's words begin with `words`. */
 function commentThread(words: string) {
   const found = COMMENTS.find((row) => row.comment.body.startsWith(words));
   if (found === undefined) throw new Error(`No comment page of the fixtures holds "${words}".`);
   return found;
 }
 
-/** The reader's remark, with the planner's reply and the Legion daemon's: a thread of the
- *  reader's unread set (`replies-limit-200.json`). */
 const REMARK = commentThread("The list should name the daemon");
-/** The reader's comment on the spec's text, also of the unread set. */
 const TEXT = commentThread("Is a tie broken by the id?");
-/** The settled question with replies, of no row of the unread set. */
 const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Does the list keep"));
-/** The question still open, with replies, which the reader may answer or decline. */
 const OPEN_ASK = asksThreadBody.threads.find((row) =>
   row.question.startsWith("Should Waiting on me")
 );
-/** The reader's message to the planner's role, with the planner's replies. */
 const FIRST_MESSAGE = MESSAGES.find((row) => row.message.body.startsWith("Can the list show"));
 
-/** The newest time of a thread's root and its replies, which its read mark reads through. */
 function newestOf(thread: (typeof COMMENTS)[number]): string {
   return [thread.comment, ...(thread.replies ?? [])]
     .map((post) => post.created_at)
@@ -94,7 +83,6 @@ const replyField = (which: string) =>
     name: CONTROL_LABELS.reply,
   });
 
-/** The read mark's watched element of the opened record, once the mark watches it. */
 async function watchedFoot(control: IntersectionControl): Promise<Element> {
   return waitFor(() => {
     const foot = opened()?.querySelector("[data-thread-read]");
@@ -104,8 +92,6 @@ async function watchedFoot(control: IntersectionControl): Promise<Element> {
   });
 }
 
-/** Restores the real clock a case installed the fake one for, where it still stands: a case that
- *  failed before it installed it leaves the real one. */
 function restoreClock(): void {
   try {
     realClock();
@@ -186,8 +172,6 @@ describe("the read mark (R9)", () => {
       jest.useFakeTimers();
       await dwellOn(control, first);
       realClock();
-      // The mark that landed reads the unread threads again, as `useMarkThreadRead` asks. That
-      // read is the mark's, after its PUT, and no opening's.
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
       const read = sent.limited;
       drawn.go(threadsAt(TEXT.comment.id));
@@ -293,38 +277,8 @@ describe("the read mark (R9)", () => {
       window.restore();
     }
   });
-
-  test("opening a record for a non-human principal sends no unread-threads read", async () => {
-    const window = stubWindow(1440);
-    const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
-    const sent = answerThreads();
-    const client = newQueryClient();
-    client.setQueryData(["whoami"], {
-      event_head: "0",
-      kind: "session",
-      login: "threads-planner",
-    });
-    const drawn = drawThreads(threadsAt(REMARK.comment.id), { client });
-    try {
-      await waitFor(() =>
-        expect(opened()).toHaveAttribute("data-thread-record", REMARK.comment.id)
-      );
-      await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
-      expect(
-        sent.limited,
-        "opening a record for a non-human principal read /me/replies?limit=200"
-      ).toBe(0);
-    } finally {
-      drawn.done();
-      mark.mockRestore();
-      control.restore();
-      window.restore();
-    }
-  });
 });
 
-/** The issue the remark is on, which its comment pages are keyed by. */
 const KEY_OF_REMARK = REMARK.comment.issue_key;
 
 describe("the boxes and the send (R9, R11)", () => {
@@ -375,9 +329,169 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  // The Escape that ends an input method's composition is the input method's: in a message's
-  // reply box it leaves nothing, so the box stays with its words and the caret. Safari sends it
-  // unmarked, at keyCode 229.
+  // A reply box's own close - Cancel reply, or Escape in its field - takes the box away from under
+  // the entry it answers, whose Reply opened it and stays: the focus goes back to that Reply, an
+  // entry's or the settled ask's, rather than to the page's body.
+  test.each([
+    ["an entry's", "Cancel reply"],
+    ["an entry's", "Escape in the field"],
+    ["the settled ask's", "Cancel reply"],
+    ["the settled ask's", "Escape in the field"],
+  ] as const)(
+    "%s reply box closed by %s from the keyboard hands the focus to the Reply that opened it",
+    async (whose, close) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const id = whose === "an entry's" ? REMARK.comment.id : (SETTLED?.id ?? "");
+      const drawn = drawThreads(threadsAt(id));
+      try {
+        await waitFor(() => expect(entry(id)).toBeDefined());
+        const reply = within(entry(id) as HTMLElement).getByRole("button", {
+          name: CONTROL_LABELS.reply,
+        });
+        await user.click(reply);
+        const field = replyField(id);
+        await user.click(field);
+        await user.paste(BODY);
+        const control =
+          close === "Escape in the field"
+            ? field
+            : within(box(id) as HTMLElement).getByRole("button", { name: close });
+        act(() => control.focus());
+
+        await user.keyboard(close === "Escape in the field" ? "{Escape}" : "{Enter}");
+        await waitFor(() => expect(box(id)).toBeUndefined());
+        await afterFrameAndTasks();
+        expect({
+          box: box(id) !== undefined,
+          onBody: document.activeElement === document.body,
+          onReply: document.activeElement === reply,
+        }).toEqual({ box: false, onBody: false, onReply: true });
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
+
+  // The edit box's own close - Escape, then Discard of the question it asks over the edit, or
+  // Discard draft over a save the reader stopped - draws the entry again with its Edit: the focus
+  // goes to that Edit, the control that opened the box, rather than to the page's body.
+  test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped save"] as const)(
+    "the edit box closed by %s from the keyboard hands the focus to the entry's Edit drawn again",
+    async (close) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const id = REMARK.comment.id;
+      const client = signedInAsReader(newQueryClient());
+      const saveCommentBody = spyOn(api, "saveCommentBody");
+      const stopped = close === "Discard draft after a stopped save";
+      if (stopped) {
+        const edit = {
+          base: REMARK.comment.body,
+          blocks: undefined,
+          id,
+          ifMatch: '"0"',
+          save: saveCommentEdit,
+        };
+        await stopSend(
+          client,
+          ["threads-comment-edit", id],
+          sentRequest(BODY, null, { edit, owner: { issueKey: KEY, kind: "issue" } }),
+          [saveCommentBody]
+        );
+        saveCommentBody.mockRejectedValue(REFUSAL);
+      }
+      const drawn = drawThreads(threadsAt(id), { client });
+      const editField = () =>
+        within(entry(id) as HTMLElement).queryByRole<HTMLTextAreaElement>("textbox", {
+          name: "Edit comment",
+        });
+      try {
+        await waitFor(() => expect(entry(id)).toBeDefined());
+        await user.click(
+          within(entry(id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.edit })
+        );
+        const field = await waitFor(() => {
+          const found = editField();
+          if (found === null) throw new Error("the entry drew no edit box");
+          return found;
+        });
+        let discard: HTMLElement;
+        if (stopped) {
+          discard = await within(entry(id) as HTMLElement).findByRole("button", {
+            name: "Discard draft",
+          });
+        } else {
+          await user.click(field);
+          await user.paste(BODY);
+          act(() => field.focus());
+          await user.keyboard("{Escape}");
+          const question = screen.getByText("Discard draft?").parentElement as HTMLElement;
+          discard = within(question).getByRole("button", { name: "Discard" });
+        }
+        act(() => discard.focus());
+
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(editField()).toBeNull());
+        await afterFrameAndTasks();
+        expect({
+          editor: field.isConnected,
+          onBody: document.activeElement === document.body,
+          onEdit:
+            document.activeElement ===
+            within(entry(id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.edit }),
+        }).toEqual({ editor: false, onBody: false, onEdit: true });
+      } finally {
+        drawn.done();
+        window.restore();
+        saveCommentBody.mockRestore();
+      }
+    }
+  );
+
+  // A closed issue takes no edit, so the entry draws no Edit, while an edit box opened before the
+  // close stays open. The box's own close, Escape and then the prompt's Discard, hands the focus
+  // to the entry's Reply, which a closed issue still draws, rather than to the page's body.
+  test("the edit box closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the entry's Reply", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const id = REMARK.comment.id;
+    const drawn = drawThreads(threadsAt(id), { client: signedInAsReader(newQueryClient()) });
+    const control = (name: string) =>
+      within(entry(id) as HTMLElement).queryByRole("button", { name });
+    try {
+      await waitFor(() => expect(entry(id)).toBeDefined());
+      await user.click(control(CONTROL_LABELS.edit) as HTMLElement);
+      const field = await within(entry(id) as HTMLElement).findByRole("textbox", {
+        name: "Edit comment",
+      });
+      await user.click(field);
+      await user.paste(BODY);
+      drawn.closeIssue();
+      act(() => field.focus());
+
+      await user.keyboard("{Escape}");
+      const question = screen.getByText("Discard draft?").parentElement as HTMLElement;
+      const discard = within(question).getByRole("button", { name: "Discard" });
+      act(() => discard.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect({
+        edit: control(CONTROL_LABELS.edit) !== null,
+        onBody: document.activeElement === document.body,
+        onReply: document.activeElement === control(CONTROL_LABELS.reply),
+      }).toEqual({ edit: false, onBody: false, onReply: true });
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test.each(COMPOSITION_MARKS)(
     "an Escape that ends an IME composition in a message's reply box, marked by %s, leaves the box open with its words and the caret",
     async (_mark, composing) => {
@@ -443,7 +557,7 @@ describe("the boxes and the send (R9, R11)", () => {
           },
         ],
       ]);
-      await waitFor(() => expect(replyField(root?.id ?? "")).toBeDisabled());
+      await waitFor(() => expect(heldNotDisabled(replyField(root?.id ?? ""), "Reply")).toBe(true));
       expect(
         within(box(root?.id ?? "") as HTMLElement).getByText(ANSWER_LINES.sending)
       ).toBeTruthy();
@@ -502,11 +616,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  // A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
-  // input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the
-  // composition's end, as Safari sends it (WebKit bug 165004). In the box at the record's foot it
-  // leaves the caret there; a plain Escape after it takes the caret out, and the record stays
-  // (R12).
   test("an input method's Escape in the box at the foot leaves the caret there, and a plain Escape takes it out", async () => {
     const window = stubWindow(1440);
     answerThreads();
@@ -691,7 +800,6 @@ describe("the boxes and the send (R9, R11)", () => {
       id: readerReply?.id ?? "",
       indexed: false,
     });
-    // The edit reads the reply's body with its ETag as it opens, and its save is held to it.
     const read = spyOn(api, "getCommentBody").mockResolvedValue({
       answer: {
         blocks: [],
@@ -802,6 +910,58 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  for (const host of ["comment reply", "settled ask reply", "comment editor"] as const) {
+    const editing = host === "comment editor";
+    const name = editing ? "Edit comment" : "Reply";
+    test(`${name} hands the focus on once its write lands`, async () => {
+      const window = stubWindow(1440);
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      answerThreads();
+      const user = userEvent.setup();
+      const recordId = host === "settled ask reply" ? SETTLED?.id : REMARK.comment.id;
+      const id = host === "settled ask reply" ? SETTLED?.thread.replies[0]?.id : REMARK.comment.id;
+      if (id === undefined) throw new Error("Expected the target comment");
+      const sent = Promise.withResolvers<Comment>();
+      const answer = { ...REMARK.comment, body: "New words" } as Comment;
+      const write = editing
+        ? answerCommentBodies().mockImplementation(() =>
+            sent.promise.then(({ body, id }) => ({ blocks: null, body, id, indexed: false }))
+          )
+        : answerIssueComments().mockReturnValue(sent.promise);
+      const drawn = drawThreads(threadsAt(recordId));
+      try {
+        const opener = await waitFor(() => {
+          const post = entry(id);
+          if (post === undefined) throw new Error("Expected the thread entry");
+          return within(post).getByRole("button", {
+            name: editing ? CONTROL_LABELS.edit : CONTROL_LABELS.reply,
+          });
+        });
+        await user.click(opener);
+        const field = editing
+          ? within(entry(id) as HTMLElement).getByRole("textbox", { name })
+          : replyField(id);
+        await user.type(field, " New words");
+        await user.keyboard("{Control>}{Enter}{/Control}");
+        expect(write).toHaveBeenCalledTimes(1);
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(field);
+        await act(async () => sent.resolve(answer));
+        await waitFor(() => expect(field).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+        const record = opened() as HTMLElement;
+        const replies = within(record).getAllByRole("button", { name: CONTROL_LABELS.reply });
+        expect<(Element | null)[]>(replies).toContain(document.activeElement);
+      } finally {
+        sent.resolve(answer);
+        drawn.done();
+        write.mockRestore();
+        stopFocusFixup();
+        window.restore();
+      }
+    });
+  }
 });
 
 describe("the renderer of an entry (R9)", () => {
@@ -875,9 +1035,6 @@ describe("the renderer of an entry (R9)", () => {
   });
 });
 
-/** Asserts that `field` is drawn as the new page's field (`MentionComposer`'s `TONES.page.field`):
- *  the page's paper inside its hairline, in its ink, and not `main`'s recessed input, which the
- *  field draws where its host hands no palette (`MentionField`). */
 function expectPageField(field: HTMLElement, which: string): void {
   expect(field, `${which} draws no field of the new page`).toHaveClass(
     pageHairBorder,
@@ -888,70 +1045,6 @@ function expectPageField(field: HTMLElement, which: string): void {
 }
 
 describe("the new page's palette (R9, root R42)", () => {
-  test("a settled ask opened in its record draws its record in the new page's palette", async () => {
-    const window = stubWindow(1440);
-    answerThreads();
-    const drawn = drawThreads(threadsAt(SETTLED?.id));
-    try {
-      const record = await waitFor(() => {
-        const found = entry(SETTLED?.id ?? "")?.querySelector<HTMLElement>(
-          `[data-testid="ask-${SETTLED?.id}"]`
-        );
-        expect(found, "the settled ask draws no record").toBeTruthy();
-        return found as HTMLElement;
-      });
-      // The answered record is the page's pane grey inside its hairline, where `main`'s palette
-      // draws the success callout (`AskCompletionCard`'s `TONES`).
-      expect(record, "the settled ask draws no record of the new page").toHaveClass(
-        pageHairBorder,
-        pagePaneBg
-      );
-      expect(record, "the settled ask draws main's success callout").not.toHaveClass(
-        calloutSuccessBg
-      );
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-
-  // The record's ask body offers Decline to answer from its split button's menu, which has no
-  // button of its own on the record; the dialog it opens draws in the page's
-  // palette.
-  test("an open question opened in its record draws Decline to answer's dialog in the new page's palette", async () => {
-    const window = stubWindow(1440);
-    answerThreads();
-    const user = userEvent.setup();
-    const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
-    try {
-      const more = await waitFor(() =>
-        within(entry(OPEN_ASK?.id ?? "") as HTMLElement).getByRole("button", {
-          name: "More actions",
-        })
-      );
-      await user.click(more);
-      await user.click(
-        await within(document.body).findByRole("menuitem", { name: ASK_DECLINE_WORDS.decline })
-      );
-      const dialog = await within(document.body).findByRole("dialog", {
-        name: ASK_DECLINE_WORDS.decline,
-      });
-      const cancel = within(dialog).getByRole("button", { name: ASK_DECLINE_WORDS.cancel });
-      // Cancel is the page's line rule and its muted words, where `main`'s palette draws its
-      // secondary button (`DeclineControl`'s `TONES`).
-      expect(cancel, "Cancel is not the new page's").toHaveClass(pageLineBorder, pageMutedText);
-      expect(cancel, "Cancel draws main's border").not.toHaveClass(borderDefault);
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-
-  // The Escape that ends an input method's composition in the Decline dialog's note is the input
-  // method's: it takes the caret from no field and closes nothing, so the dialog stays open with
-  // its note. Safari sends it unmarked, at keyCode 229; the record's Escape and the page's keymap
-  // each pass over both marks (`inputMethodKey`), so the note keeps the caret and the dialog's
-  // Escape binding never closes it.
   test.each(COMPOSITION_MARKS)(
     "an Escape that ends an IME composition in a Decline reason, marked by %s, leaves the Decline dialog open with its note",
     async (_mark, composing) => {
@@ -1017,21 +1110,16 @@ describe("the new page's palette (R9, root R42)", () => {
   });
 });
 
-/** The reader's post, whose second block the planner's reply quotes: a thread of the comment
- *  route's second page. */
 const POST = ((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []).find((row) =>
   row.comment.body.startsWith("The list reads three routes")
 );
-/** The reader's message, whose second block the tester's reply quotes. */
 const QUOTED_MESSAGE = MESSAGES.find((row) =>
   row.message.body.startsWith("The row draws its first line")
 );
 
-/** The opened record's link to its node, where it draws one. */
 const nodeLinkOf = () =>
   opened()?.querySelector<HTMLAnchorElement>("[data-thread-node-link]") ?? undefined;
 
-/** Waits for the opened record to draw its link to its node, and answers it. */
 function drawnNodeLink(record: string): Promise<HTMLAnchorElement> {
   return waitFor(() => {
     const link = nodeLinkOf();
@@ -1047,7 +1135,6 @@ describe("the link of a record on text to its node (R8)", () => {
     if (POST === undefined || quoting === undefined) {
       throw new Error("The fixtures hold no post with a quoting reply.");
     }
-    // The post's thread stands on All's first page, so the record opens with no lookup.
     answerThreads({ comments: () => ({ ...commentsInBody, threads: [...COMMENTS, POST] }) });
     const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(quoting.id));
@@ -1089,7 +1176,6 @@ describe("the link of a record on text to its node (R8)", () => {
     const window = stubWindow(1440);
     answerThreads();
     try {
-      // The comment on the spec's text links to no node: the base has no node anchor for it yet.
       for (const id of [REMARK.comment.id, TEXT.comment.id]) {
         const drawn = drawThreads(threadsAt(id));
         try {

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the roving-focus case dispatches a keydown in the same act as the blur.
+// biome-ignore lint/style/noRestrictedImports: the roving-focus case dispatches a keydown in the same act as the blur, and the narrow page's history Back is a bare click with no pointer press, as the browser's own Back is to the page.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
@@ -12,13 +12,17 @@ import { endWindowScroll } from "../../__tests__/scroll-box";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import type { Comment, MyReplyRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
-import { replyRow } from "../threads/replies-fixture";
 import { Inbox } from "./Inbox";
-import { installInboxApiMocks, mockCommentThreadReads, threadsAnswer } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  mockCommentThreadReads,
+  postedComment,
+  threadsAnswer,
+} from "./inbox-fixture";
 import {
   address,
   markOf,
@@ -34,6 +38,8 @@ import {
   DISMISSED_BOX_PX,
   DISMISSED_GAP_PX,
   DISMISSED_STRIDE_PX,
+  dismissedId,
+  dismissedThreads,
   layDismissedRows,
 } from "./inbox-window-fixture";
 
@@ -41,20 +47,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 installInboxApiMocks();
-
-function dismissedThreads(count: number, from = 1): MyReplyRow[] {
-  return Array.from({ length: count }, (_, index) =>
-    replyRow(`d${from + index}`, {
-      dismissed_at: new Date(Date.UTC(2026, 9, 12, 2) - (from + index) * 1000).toISOString(),
-      unread: false,
-      unread_count: 0,
-    })
-  );
-}
-
-function dismissedId(n: number): string {
-  return `reply:d${n}`;
-}
 
 async function scrollDismissed(scroller: HTMLElement | Window, top: number): Promise<void> {
   act(() => {
@@ -626,6 +618,71 @@ describe("the Dismissed window", () => {
       expect(shown.top).toBeGreaterThanOrEqual(0);
       expect(shown.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
     } finally {
+      view.close();
+    }
+  });
+
+  // Below 1280 px a held write in the reading view keeps the focus on its control while the write
+  // is out - here a reply's Send, whose composer also keeps Escape from the page while it sends -
+  // and the browser's own Back closes the view with no press in the page. The selection's return
+  // asks the window for the row the view read, which the window has not drawn, and the held
+  // control's watch then asks the Inbox's hand-off about the control it lost, in a microtask after
+  // the commit. That later ask still leaves the loss to the window: a move of the focus then would
+  // cancel the row's request (`useInboxHandOff`).
+  test("narrow page: the history's Back from a held Send in the reading view hands the focus to the row it read once the window draws it", async () => {
+    const view = openDismissed(() => [dismissedThreads(80)], "narrow page");
+    const deep = dismissedId(60);
+    const root: Comment = {
+      ...postedComment("CORE-1", "", "The retry budget is too small."),
+      ask_id: null,
+      author: { id: "bob", kind: "user" },
+      id: "d60",
+      turn: null,
+    };
+    const reads = [
+      spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
+      spyOn(api, "listAgents").mockResolvedValue([]),
+    ];
+    const sent = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(sent.promise);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      for (const passed of [8, 16, 24, 32, 40, 48, 56]) {
+        await scrollDismissed(window, passed * DISMISSED_STRIDE_PX);
+      }
+      await waitFor(() => expect(rowIds()).toContain(deep));
+      await user.click(shortRow(deep));
+      const reading = await screen.findByTestId("inbox-reading-view");
+      await user.click(await within(reading).findByRole("textbox", { name: "Reply" }));
+      await user.paste("Agreed, raising it.");
+      const send = within(reading).getByRole("button", { name: "Send" });
+      await user.click(send);
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      expect(send).toHaveFocus();
+      // The list comes back at the window's top, where the window has not drawn the row.
+      await scrollDismissed(window, 0);
+      // A click alone, as the browser's Back is to the page: no pointer press, no key, no focus.
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "History back" }));
+      });
+      await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).toBeNull());
+      // The held control's watch reads its loss in a microtask after the commit.
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(rowIds()).not.toContain(deep);
+      expect(document.body).toHaveFocus();
+      // happy-dom does not deliver the scroll event for the window's drawing request.
+      await scrollDismissed(window, window.scrollY);
+      await afterFrameAndTasks();
+      expect(shortRow(deep)).toHaveFocus();
+    } finally {
+      await act(async () => {
+        sent.resolve({ ...root, author: { id: "alice", kind: "user" }, id: "d60-mine" });
+      });
+      createComment.mockRestore();
+      for (const read of reads) read.mockRestore();
       view.close();
     }
   });

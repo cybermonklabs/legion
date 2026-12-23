@@ -26,38 +26,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// notServedLine is the line provision says /tar filled a fresh clone with because the cache serves
-// no /packs: a cache with no bucket, or of a release before the bucket.
 const notServedLine = "workspace-init: source=/tar reason=/packs is not served\n"
 
-// vouchedLine is the pattern of the line provision may print between /tar's source line and its
-// summary: the cache vouched for the history it streamed and the clone holds exactly that history,
-// so no `git fsck` ran. A test of the source and the summary takes it as optional, since the
-// cache's own check of its history, which runs after its first refresh, may not have ended when the
-// provision asks for /tar.
 const vouchedLine = `(?:workspace-init: history=sha256:[0-9a-f]{64} checked whole by the repository cache\n)?`
 
-// tarSummaryLine is the pattern of the line provision ends a fresh clone filled from a cache's tar
-// with, byte for byte as before the bucket: the tar's bytes from the cache at cache, how long it
-// streamed and how long its history took to verify, then the delta's bytes from GitHub and its
-// refs. Its two groups are the two byte counts.
 func tarSummaryLine(cache string) string {
 	return `workspace-init: ([0-9,]+) bytes from the repository cache ` + regexp.QuoteMeta(cache) +
 		` in [0-9.]+(?:µs|ms|s), its history verified in [0-9.]+(?:µs|ms|s); ([0-9,]+) bytes from GitHub for the delta \([0-9]+ refs?\)\n`
 }
 
-// bucketSummaryLine is the line provision ends a fresh clone filled from the cache's bucket with:
-// the bytes of every object it downloaded and verified, how long the manifest and the downloads
-// took and how long the history took to verify, then the delta's bytes from GitHub and its refs.
 var bucketSummaryLine = regexp.MustCompile(`^workspace-init: ([0-9,]+) bytes from the repository cache http://[^ ]+ \(bucket\) in [0-9.]+(?:µs|ms|s), its history verified in [0-9.]+(?:µs|ms|s); ([0-9,]+) bytes from GitHub for the delta \([0-9]+ refs?\)$`)
 
-// packsCacheRun is a standalone `workspace-init cache` process on the test volume's root, beside a
-// double of Cloud Storage and IAM (fakegcs) on a loopback address of its own that
-// STORAGE_EMULATOR_HOST names, as the real-binary harness runs it: the cache's address, the
-// double, how far the double's clock runs ahead of the test's, which a signed download's expiry
-// reads, what the command printed on its standard output and error, and stop, which ends the
-// command with SIGTERM and answers its exit; a run the test does not stop is stopped when the
-// test ends, and fails the test there unless it exits 0.
 type packsCacheRun struct {
 	base           string
 	double         *fakegcs.Server
@@ -66,20 +45,11 @@ type packsCacheRun struct {
 	stop           func() int
 }
 
-// startPacksCache moves the volume's remote's main on by a planted commit, whose id it answers,
-// packs the remote so the cache's clone holds a pack and its index, and runs the cache on the
-// volume's process, its bucket set when bucket is, its token cmdCacheToken, until the test ends. It
-// returns once the cache answers a manifest on /packs with the bucket set, or ready on /healthz
-// without. The volume's environment stays set for the provision the test runs next.
-// Only the cache child gets STORAGE_EMULATOR_HOST, so cases can run beside each other.
 func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun, string) {
 	t.Helper()
 	remote := v.env["WINIT_REMOTE"]
 	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/main", "planted.txt", "planted\n")
 	planted := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
-	// The volume's git clones the remote by its path, which copies the remote's objects as they
-	// are, so the remote is packed first: the cache's clone then holds a pack and its index, as a
-	// clone from GitHub does.
 	v.git(t, "--git-dir="+remote, "repack", "-a", "-d", "--quiet")
 	cache := &packsCacheRun{stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
 	double, err := fakegcs.New(fakegcs.Options{Root: t.TempDir(), Email: repocache.EmulatorEmail, Now: func() time.Time { return time.Now().Add(time.Duration(cache.skew.Load())) }})
@@ -132,9 +102,6 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 		}
 	})
 	stdout, stderr := cache.stdout, cache.stderr
-	// Each of the two waits below takes testwait.Remaining's bound, and every request within them
-	// shares one context that ends that bound from here, so a cache that never answers fails the
-	// row by name.
 	wait := testwait.Remaining(t)
 	bounded, boundedCancel := context.WithTimeout(context.Background(), wait)
 	t.Cleanup(boundedCancel)
@@ -165,15 +132,11 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	return cache, planted
 }
 
-// cachePack is one pack or index of the volume's cache clone: its size and the SHA-256 of its
-// bytes, in hex.
 type cachePack struct {
 	size   int64
 	sha256 string
 }
 
-// cachePacks is each pack and index of the volume's cache clone that a clone takes
-// (workspace.CacheEntry), by its object name under the repository's lower-case prefix.
 func (v *issueVolume) cachePacks(t *testing.T) map[string]cachePack {
 	t.Helper()
 	packs := filepath.Join(v.root, "acme", "widgets.git", "objects", "pack")
@@ -196,9 +159,6 @@ func (v *issueVolume) cachePacks(t *testing.T) map[string]cachePack {
 	return files
 }
 
-// cacheObjectLines is the line provision prints for each pack and index of the volume's cache clone
-// when it downloaded and verified it from the bucket: its object name under the repository's
-// lower-case prefix, its size and the SHA-256 of the clone's own file, sorted.
 func (v *issueVolume) cacheObjectLines(t *testing.T) ([]string, int64) {
 	t.Helper()
 	var lines []string
@@ -214,9 +174,6 @@ func (v *issueVolume) cacheObjectLines(t *testing.T) ([]string, int64) {
 	return lines, size
 }
 
-// requirePrintsNoSecret fails the test unless stdout and stderr hold none of what a fill from the
-// cache must never print: the cache's bearer, the provisioning token, a V4 parameter, and the query
-// and the signature of each signed download the double received.
 func requirePrintsNoSecret(t *testing.T, cache *packsCacheRun, stdout, stderr string) {
 	t.Helper()
 	secrets := []string{cmdCacheToken, provisionToken, "X-Goog-"}

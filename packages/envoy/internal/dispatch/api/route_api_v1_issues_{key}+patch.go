@@ -74,10 +74,8 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: writeAdvice{},
 		Refusals: []routeAnswer{
-			// An acceptance write that asks for the open-child check (refuse_open_foreign_children)
 			// over an open child of another project (refuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: foreignChildOpenError{}},
-			// In a project DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, a close or a move that breaks the rule.
 			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 		},
 	},
