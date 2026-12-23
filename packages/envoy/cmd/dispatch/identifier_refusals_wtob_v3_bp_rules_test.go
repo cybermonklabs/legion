@@ -395,64 +395,29 @@ func wtobV3TestWB59(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB60 holds the lists B's announcement rows carry: B's own build's row its two lists,
-// another build's row null, where W's rows lack both columns; and each side's own build's row its
-// build's tuple_kinds.
+// wtobV3TestWB60 holds each side's own build's announcement row, as run
+// 20261223T020444Z-617d8fa00156-dbc4 at B' ccd91893 recorded it in r4/cause/*/cut: B's row its two
+// lists, where W's lacks both columns, and each row its own build's tuple_kinds, W's 18 kinds and
+// B's 19, attests the one B adds. Each side's answer carries its stack's build, which the
+// comparator holds the row's commit to.
 func wtobV3TestWB60(t *testing.T) {
-	const own = "ccd91893fa34555c182f7d76a900ce083359971d"
-	image := func(commit string, published any, lists ...any) map[string]any {
-		row := map[string]any{"seq": wtobFxNum(1), "commit": commit, "announced_at": "2026-12-17T12:00:30+00:00", "published_at": published}
+	const wOwn, own, third = "6cece6d2631cdcae657df24b08c873a9acc6e08d", "ccd91893fa34555c182f7d76a900ce083359971d", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61"
+	const announcements = "server_build_announcements"
+	wKinds := []any{"anchored_to", "authored_by", "changed_by_run", "constrained_by", "decided_by", "followed_by", "from_ask", "has_kind",
+		"in_document", "mentions", "needs", "owned_by", "parent", "part_of", "prevented_by", "serves", "shaped", "triggered_by"}
+	bKinds := slices.Insert(slices.Clone(wKinds), 1, any("attests"))
+	emits, fields := []any{"step.recorded", "plan.recorded"}, []any{}
+	columns := func(commit string, kinds []any, lists ...any) map[string]any {
+		row := map[string]any{"commit": commit, "tuple_kinds": kinds}
 		if len(lists) == 2 {
 			row["emits"], row["emits_fields"] = lists[0], lists[1]
 		}
 		return row
 	}
-	emits, fields := []any{"step.recorded", "plan.recorded"}, []any{}
-	build := func(commit string, lists ...any) identifierWToBCase {
-		row := func(lists ...any) r4TableRow {
-			return wtobFxRow("seq=1", "changed", image(commit, nil, lists...), image(commit, "2026-12-17T12:01:01+00:00", lists...))
-		}
-		b := wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"server_build_announcements": {row(lists...)}}, nil, nil), nil)
-		b.BuildCommit = own
-		return identifierWToBCase{Mode: compareWToB,
-			W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"server_build_announcements": {row()}}, nil, nil), nil), B: b}
-	}
-	recorded := build(own, emits, fields)
-	wtobFxExpect(t, "B's own announcement", true, wtobFxEffects(compareWToB, recorded, wtobWB60Answer))
-	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB60Answer))
-	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
-	onW := recorded
-	onW.W = build(own, emits, fields).B
-	for name, tc := range map[string]struct {
-		c    identifierWToBCase
-		want string
-	}{
-		"other emits":                        {build(own, []any{"step.recorded"}, fields), "B's own build's announcement lists"},
-		"null emits_fields":                  {build(own, emits, nil), "B's own build's announcement lists"},
-		"B's own row without the lists":      {build(own), "lacks emits and emits_fields"},
-		"another build's row with the lists": {build("6cece6d2631cdcae657df24b08c873a9acc6e08d", emits, fields), "lists what it emits"},
-		"the columns on W":                   {onW, "W's server_build_announcements row holds"},
-	} {
-		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB60Answer))
-	}
-	t.Run("tuple-kinds", wtobV3TestWB60TupleKinds)
-}
-
-// wtobV3TestWB60TupleKinds holds the tuple_kinds of each side's own build's announcement row as
-// run 20261223T020444Z-617d8fa00156-dbc4 at B' ccd91893 recorded them in r4/cause/*/cut: W's 18
-// kinds and B's 19, attests the one B adds.
-func wtobV3TestWB60TupleKinds(t *testing.T) {
-	const wOwn, own, third = "6cece6d2631cdcae657df24b08c873a9acc6e08d", "ccd91893fa34555c182f7d76a900ce083359971d", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61"
-	wKinds := []any{"anchored_to", "authored_by", "changed_by_run", "constrained_by", "decided_by", "followed_by", "from_ask", "has_kind",
-		"in_document", "mentions", "needs", "owned_by", "parent", "part_of", "prevented_by", "serves", "shaped", "triggered_by"}
-	bKinds := slices.Insert(slices.Clone(wKinds), 1, any("attests"))
-	emits, fields := []any{"step.recorded", "plan.recorded"}, []any{}
-	side := func(win identifierTimeWindow, build, table, commit string, kinds []any) identifierObservedAnswer {
+	side := func(win identifierTimeWindow, build, table string, columns map[string]any) identifierObservedAnswer {
 		image := func(published any) map[string]any {
-			row := map[string]any{"seq": wtobFxNum(1), "commit": commit, "announced_at": "2026-12-17T12:00:30+00:00", "published_at": published, "tuple_kinds": kinds}
-			if build == own && commit == own {
-				row["emits"], row["emits_fields"] = emits, fields
-			}
+			row := map[string]any{"seq": wtobFxNum(1), "announced_at": "2026-12-17T12:00:30+00:00", "published_at": published}
+			maps.Copy(row, columns)
 			return row
 		}
 		row := wtobFxRow("seq=1", "changed", image(nil), image("2026-12-17T12:01:01+00:00"))
@@ -460,30 +425,48 @@ func wtobV3TestWB60TupleKinds(t *testing.T) {
 		a.BuildCommit, a.BuiltCommit = build, build
 		return a
 	}
-	const announcements = "server_build_announcements"
+	wSide := func(columns map[string]any) identifierObservedAnswer {
+		return side(wtobFxLWin, wOwn, announcements, columns)
+	}
+	bSide := func(columns map[string]any) identifierObservedAnswer {
+		return side(wtobFxRWin, own, announcements, columns)
+	}
 	compare := func(mode identifierComparisonMode, w, b identifierObservedAnswer, builders ...wtobFxBuilder) identifierComparisonResult {
 		rules, errs := wtobFxRules(identifierWToBCase{Mode: mode, W: w, B: b}, builders...)
 		return wtobFxCompare(mode, w, b, rules, errs)
 	}
-	w, b := side(wtobFxLWin, wOwn, announcements, wOwn, wKinds), side(wtobFxRWin, own, announcements, own, bKinds)
-	wtobFxExpect(t, "each side's own build's list", true, compare(compareWToB, w, b, wtobWB60Answer))
-	wtobFxExpect(t, "the same rule in B-to-H", false, compare(compareBToH, w, b, wtobWB60Answer))
-	wtobFxExpect(t, "no rule", false, compare(compareWToB, w, b))
-	wtobFxExpect(t, "another table", false, compare(compareWToB, side(wtobFxLWin, wOwn, "server_processes", wOwn, wKinds),
-		side(wtobFxRWin, own, "server_processes", own, bKinds), wtobWB60Answer))
-	wtobFxExpect(t, "another build's rows", false, compare(compareWToB, side(wtobFxLWin, wOwn, announcements, third, wKinds),
-		side(wtobFxRWin, own, announcements, third, bKinds), wtobWB60Answer))
-	for name, tc := range map[string]struct {
+	type nearMiss struct {
 		w, b identifierObservedAnswer
 		want string
-	}{
-		"B's list on W":             {side(wtobFxLWin, wOwn, announcements, wOwn, bKinds), b, "W's own build's announcement lists tuple_kinds"},
-		"a kind fewer on B":         {w, side(wtobFxRWin, own, announcements, own, slices.Delete(slices.Clone(bKinds), 18, 19)), "B's own build's announcement lists tuple_kinds"},
-		"no list on B":              {w, side(wtobFxRWin, own, announcements, own, nil), "B's own build's announcement lists tuple_kinds"},
-		"B's list in another order": {w, side(wtobFxRWin, own, announcements, own, append([]any{"attests"}, slices.Delete(slices.Clone(bKinds), 1, 2)...)), "B's own build's announcement lists tuple_kinds"},
-	} {
-		wtobV3ExpectNamed(t, name, tc.want, compare(compareWToB, tc.w, tc.b, wtobWB60Answer))
 	}
+	w, b := wSide(columns(wOwn, wKinds)), bSide(columns(own, bKinds, emits, fields))
+	wtobFxExpect(t, "each side's own announcement", true, compare(compareWToB, w, b, wtobWB60Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, compare(compareBToH, w, b, wtobWB60Answer))
+	wtobFxExpect(t, "no rule", false, compare(compareWToB, w, b))
+	t.Run("lists", func(t *testing.T) {
+		for name, tc := range map[string]nearMiss{
+			"other emits":                        {w, bSide(columns(own, bKinds, []any{"step.recorded"}, fields)), "B's own build's announcement lists emits"},
+			"null emits_fields":                  {w, bSide(columns(own, bKinds, emits, nil)), "B's own build's announcement lists emits"},
+			"B's own row without the lists":      {w, bSide(columns(own, bKinds)), "lacks emits and emits_fields"},
+			"another build's row with the lists": {wSide(columns(third, wKinds)), bSide(columns(third, wKinds, emits, fields)), "lists what it emits"},
+			"the columns on W":                   {wSide(columns(wOwn, wKinds, emits, fields)), b, "W's server_build_announcements row holds"},
+		} {
+			wtobV3ExpectNamed(t, name, tc.want, compare(compareWToB, tc.w, tc.b, wtobWB60Answer))
+		}
+	})
+	t.Run("tuple-kinds", func(t *testing.T) {
+		wtobFxExpect(t, "another table", false, compare(compareWToB, side(wtobFxLWin, wOwn, "server_processes", columns(wOwn, wKinds)),
+			side(wtobFxRWin, own, "server_processes", columns(own, bKinds)), wtobWB60Answer))
+		wtobFxExpect(t, "another build's rows", false, compare(compareWToB, wSide(columns(third, wKinds)), bSide(columns(third, bKinds)), wtobWB60Answer))
+		for name, tc := range map[string]nearMiss{
+			"the lists swapped":         {wSide(columns(wOwn, bKinds)), bSide(columns(own, wKinds, emits, fields)), "W's own build's announcement lists tuple_kinds"},
+			"a kind fewer on B":         {w, bSide(columns(own, slices.Delete(slices.Clone(bKinds), 18, 19), emits, fields)), "B's own build's announcement lists tuple_kinds"},
+			"no list on B":              {w, bSide(columns(own, nil, emits, fields)), "B's own build's announcement lists tuple_kinds"},
+			"B's list in another order": {w, bSide(columns(own, append([]any{"attests"}, slices.Delete(slices.Clone(bKinds), 1, 2)...), emits, fields)), "B's own build's announcement lists tuple_kinds"},
+		} {
+			wtobV3ExpectNamed(t, name, tc.want, compare(compareWToB, tc.w, tc.b, wtobWB60Answer))
+		}
+	})
 }
 
 // wtobV3TestWB61 holds the subagent_direct member B's listener adds to a stored registration's
