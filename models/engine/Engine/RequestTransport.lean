@@ -10,6 +10,7 @@ inductive Variant where
 
 inductive Event where
   | publish (id : Nat) | lose (id : Nat) | receive (id : Nat) | retry (id : Nat)
+  | silence (id : Nat)
 
 /-- One request already submitted in the shared work outbox. The sender's
     receipt is separate from Dispatch's durable answer and from the wire. -/
@@ -29,6 +30,9 @@ inductive Step (v : Variant) (fleet : TimedFleet.State) : Cursor → Part → Ev
       Step v fleet c .dispatch (.publish c.id) { c with wire := some reply }
   | lose (c : Cursor) (reply : WorkReply) (sent : c.wire = some reply) (unseen : c.receipt = none) :
       Step v fleet c .daemon (.lose c.id) { c with wire := none, timedOut := true }
+  | silence (c : Cursor) (duty : DispatchDuty) (pending : fleet.fleet.workRequests c.id = some duty)
+      (quiet : c.wire = none) (unseen : c.receipt = none) (notExpired : c.timedOut = false) :
+      Step v fleet c .daemon (.silence c.id) { c with timedOut := true }
   | receive (c : Cursor) (reply : WorkReply) (sent : c.wire = some reply) (unseen : c.receipt = none) :
       Step v fleet c .daemon (.receive c.id) { c with wire := none, receipt := some reply, timedOut := false }
   | retry (c : Cursor) (id : Nat) (duty : DispatchDuty) (pending : fleet.fleet.workRequests c.id = some duty)
@@ -193,5 +197,13 @@ theorem refusalIsNotReplayed :
   exact ⟨.publish _ (.deliver 4) .preconditionFailed rfl rfl rfl, .receive _ _ rfl rfl,
     .publish _ (.deliver 4) .preconditionFailed rfl rfl rfl, .receive _ _ rfl rfl,
     .retry _ _ (.deliver 4) rfl (Or.inr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩), fun bad => by cases bad.1⟩
+
+-- A submitted request whose sender has not seen any publication can expire.
+theorem unansweredWorkExpiresWithoutPublication :
+    Step .original submitted pending .daemon (.silence 5) lost ∧
+    Step .original submitted lost .daemon (.retry 5) pending ∧
+    submitted.fleet.workReplies 5 = none := by
+  exact ⟨.silence pending (.deliver 4) rfl rfl rfl rfl,
+    .retry _ _ (.deliver 4) rfl (Or.inl ⟨rfl, rfl, rfl⟩), rfl⟩
 
 end Engine.V7.RequestTransport

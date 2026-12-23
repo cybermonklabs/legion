@@ -54,6 +54,155 @@ inductive SenderAction where
   | silence (request : RequestRef)
   | receive (request : RequestRef)
   | retry (request : RequestRef)
+  deriving DecidableEq
+
+inductive ReplyPayload where
+  | work (reply : WorkReply) | grant (reply : Admission.Reply) | terminal (reply : TerminalReply)
+  | parentCommitted (duty : ParentDuty) | parentRefused
+
+def DurableReply (s : State) : RequestRef → Option ReplyPayload
+  | .work id => (s.fleet.fleet.workReplies id).map .work
+  | .grant id => (s.fleet.fleet.grantReplies id).map .grant
+  | .terminal id => (s.fleet.fleet.finalReplies id).map .terminal
+  | .parent id => match s.fleet.fleet.engine.owed id with
+    | some d => some (.parentCommitted d)
+    | none => (s.fleet.fleet.engine.refused id).map fun _ => .parentRefused
+
+def RequestRecorded (s : State) : RequestRef → Prop
+  | .work id => s.fleet.fleet.workRequests id ≠ none
+  | .grant id => s.fleet.fleet.grants id ≠ none
+  | .terminal id => s.fleet.fleet.finalRequests id ≠ none
+  | .parent id => s.fleet.fleet.engine.pending id ≠ none
+
+def SenderOwner : RequestRef → Part
+  | .terminal _ => .agent
+  | _ => .daemon
+
+structure SenderState where
+  reply : Table RequestRef ReplyPayload := fun _ => none
+  offered : Table RequestRef Unit := fun _ => none
+  arrived : Table RequestRef Unit := fun _ => none
+  expired : Table RequestRef Unit := fun _ => none
+  retryCount : RequestRef → Nat := fun _ => 0
+
+/-- A non-work receipt is a state transition, not a label on a daemon tick.
+    The event has no answer field: the receiver records Dispatch's durable answer. -/
+inductive SenderStep (s : State) : SenderState → Part → SenderAction → SenderState → Prop where
+  | offer (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (durable : DurableReply s req ≠ none) (fresh : before.reply req = none)
+      (notOffered : before.offered req = none) :
+      SenderStep s before .dispatch (.offer req) { before with offered := put before.offered req (some ()) }
+  | arrive (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (offered : before.offered req = some ())
+      (unseen : before.arrived req = none) (fresh : before.reply req = none) :
+      SenderStep s before (SenderOwner req) (.arrive req) { before with arrived := put before.arrived req (some ()) }
+  | lose (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (offered : before.offered req = some ()) (fresh : before.reply req = none) :
+      SenderStep s before (SenderOwner req) (.lose req) { before with
+        offered := put before.offered req none, arrived := put before.arrived req none,
+        expired := put before.expired req (some ()) }
+  | silence (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (quiet : before.offered req = none) (fresh : before.reply req = none) :
+      SenderStep s before (SenderOwner req) (.silence req) { before with expired := put before.expired req (some ()) }
+  | receive (before : SenderState) (req : RequestRef) (reply : ReplyPayload)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (fromAuthority : DurableReply s req = some reply) (fresh : before.reply req = none)
+      (offered : before.offered req = some ()) (arrived : before.arrived req = some ()) :
+      SenderStep s before (SenderOwner req) (.receive req) { before with
+        reply := put before.reply req (some reply), offered := put before.offered req none,
+        arrived := put before.arrived req none, expired := put before.expired req none }
+  | retry (before : SenderState) (req : RequestRef)
+      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+      (fresh : before.reply req = none) (expired : before.expired req = some ()) :
+      SenderStep s before (SenderOwner req) (.retry req) { before with
+        expired := put before.expired req none,
+        retryCount := fun id => if id = req then before.retryCount id + 1 else before.retryCount id }
+
+/-- The sender is a separate owner lane. A sender action changes its transport
+state, never the fleet, timer, merge, replay or work-cursor state. -/
+def SenderMove (before : State) (sender : SenderState)
+    (owner : Part) (action : SenderAction) (after : State) (senderAfter : SenderState) : Prop :=
+  after = before ∧ SenderStep before sender owner action senderAfter
+
+theorem SenderStep.receivesDurable {s : State} {sender next p req}
+    (step : SenderStep s sender p (.receive req) next) :
+    p = SenderOwner req ∧ sender.arrived req = some () ∧ next.reply req = DurableReply s req ∧
+      next.offered req = none ∧ next.arrived req = none := by
+  cases step with
+  | receive before reply nonWork recorded durable fresh offered arrived =>
+    exact ⟨rfl, arrived, by simpa [put] using durable.symm, by simp [put], by simp [put]⟩
+
+theorem SenderStep.lossConsumesArrival {s : State} {sender next p req}
+    (step : SenderStep s sender p (.lose req) next) :
+    p = SenderOwner req ∧ next.offered req = none ∧ next.arrived req = none ∧
+      next.expired req = some () := by
+  cases step
+  simp [put]
+
+theorem SenderStep.retryRequiresExpiration {s : State} {sender next p req}
+    (step : SenderStep s sender p (.retry req) next) :
+    p = SenderOwner req ∧ RequestRecorded s req ∧ sender.reply req = none ∧
+      sender.expired req = some () ∧ next.expired req = none ∧
+      next.retryCount req = sender.retryCount req + 1 := by
+  cases step with
+  | retry before nonWork recorded fresh expired =>
+    exact ⟨rfl, recorded, fresh, expired, by simp [put], by simp⟩
+
+theorem SenderStep.withMerge {s : State} {sender next p e}
+    (step : SenderStep s sender p e next) (merge : OpaqueMerge.State) :
+    SenderStep { s with merge } sender p e next := by
+  cases step with
+  | offer req nonWork rec durable fresh quiet => exact .offer _ _ nonWork rec durable fresh quiet
+  | arrive req nonWork offered unseen fresh => exact .arrive _ _ nonWork offered unseen fresh
+  | lose req nonWork rec offered fresh => exact .lose _ _ nonWork rec offered fresh
+  | silence req nonWork rec quiet fresh => exact .silence _ _ nonWork rec quiet fresh
+  | receive req reply nonWork rec durable fresh offered arrived =>
+    exact .receive _ _ _ nonWork rec durable fresh offered arrived
+  | retry req nonWork rec fresh expired => exact .retry _ _ nonWork rec fresh expired
+
+/-- Dispatch may recover a lost copy without a retry, but the republished
+copy must arrive again before the sender can record its durable answer. -/
+theorem senderRecoversWithoutRetry (s : State) (req : RequestRef) (reply : ReplyPayload)
+    (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
+    (durable : DurableReply s req = some reply) :
+    ∃ first observed lost republished arrived received : SenderState,
+      SenderStep s {} .dispatch (.offer req) first ∧
+      SenderStep s first (SenderOwner req) (.arrive req) observed ∧
+      SenderStep s observed (SenderOwner req) (.lose req) lost ∧
+      SenderStep s lost .dispatch (.offer req) republished ∧
+      (∀ p next, ¬ SenderStep s republished p (.receive req) next) ∧
+      SenderStep s republished (SenderOwner req) (.arrive req) arrived ∧
+      SenderStep s arrived (SenderOwner req) (.receive req) received ∧
+      received.reply req = some reply ∧ received.retryCount req = 0 ∧
+      (∀ p next, ¬ SenderStep s received p (.retry req) next) := by
+  let initial : SenderState := {}
+  let first := { initial with offered := put initial.offered req (some ()) }
+  let observed := { first with arrived := put first.arrived req (some ()) }
+  let lost := { observed with
+    offered := put observed.offered req none
+    arrived := put observed.arrived req none
+    expired := put observed.expired req (some ()) }
+  let republished := { lost with offered := put lost.offered req (some ()) }
+  let arrived := { republished with arrived := put republished.arrived req (some ()) }
+  have answer : DurableReply s req ≠ none := by simp [durable]
+  have arrival : SenderStep s republished (SenderOwner req) (.arrive req) arrived :=
+    .arrive _ _ nonWork (by simp [republished, put]) (by simp [republished, lost, put]) rfl
+  have receipt := SenderStep.receive (s := s) arrived req reply nonWork recorded durable rfl
+    (by simp [arrived, republished, put]) (by simp [arrived, put])
+  refine ⟨first, observed, lost, republished, arrived, _, .offer _ _ nonWork recorded answer rfl rfl,
+    .arrive _ _ nonWork (by simp [first, put]) rfl rfl,
+    .lose _ _ nonWork recorded (by simp [observed, first, put]) rfl,
+    .offer _ _ nonWork recorded answer rfl (by simp [lost, put]),
+    ?_, arrival, receipt, by simp [put], rfl, ?_⟩
+  · intro p next move
+    have h := (move.receivesDurable).2.1
+    simp [republished, lost, put] at h
+  · intro p next move
+    have h := (move.retryRequiresExpiration).2.2.1
+    simp [put] at h
 
 inductive Event where
   | fleet (event : TimedFleet.Event)

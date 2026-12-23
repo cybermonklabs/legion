@@ -7,84 +7,14 @@ namespace Engine.V7.Contracts
 
 open Engine.V6
 open TimedFleet
-open RuleRunner (RequestRef SenderAction)
+open RuleRunner (RequestRef SenderAction ReplyPayload DurableReply RequestRecorded
+  SenderOwner SenderState SenderStep)
 abbrev Rules := RuleRunner.Rules
 abbrev Original : Rules := {}
 
 @[reducible] def timed (s : RuleRunner.State) := s.fleet
 @[reducible] def fleet (s : RuleRunner.State) := s.fleet.fleet
 @[reducible] def world (s : RuleRunner.State) := s.fleet.fleet.engine.world
-
-inductive ReplyPayload where
-  | work (reply : WorkReply) | grant (reply : Admission.Reply) | terminal (reply : TerminalReply)
-  | parentCommitted (duty : ParentDuty) | parentRefused
-
-def DurableReply (s : RuleRunner.State) : RequestRef → Option ReplyPayload
-  | .work id => ((fleet s).workReplies id).map .work
-  | .grant id => ((fleet s).grantReplies id).map .grant
-  | .terminal id => ((fleet s).finalReplies id).map .terminal
-  | .parent id => match (fleet s).engine.owed id with
-    | some d => some (.parentCommitted d)
-    | none => ((fleet s).engine.refused id).map fun _ => .parentRefused
-
-def RequestRecorded (s : RuleRunner.State) : RequestRef → Prop
-  | .work id => (fleet s).workRequests id ≠ none
-  | .grant id => (fleet s).grants id ≠ none
-  | .terminal id => (fleet s).finalRequests id ≠ none
-  | .parent id => (fleet s).engine.pending id ≠ none
-
-def SenderOwner : RequestRef → Part
-  | .terminal _ => .agent
-  | _ => .daemon
-
-structure SenderState where
-  reply : Table RequestRef ReplyPayload := fun _ => none
-  offered : Table RequestRef Unit := fun _ => none
-  arrived : Table RequestRef Unit := fun _ => none
-  expired : Table RequestRef Unit := fun _ => none
-  retryCount : RequestRef → Nat := fun _ => 0
-
-/-- A non-work receipt is a state transition, not a label on a daemon tick.
-    The event has no answer field: the receiver records Dispatch's durable answer. -/
-inductive SenderStep (s : RuleRunner.State) : SenderState → Part → SenderAction → SenderState → Prop where
-  | offer (before : SenderState) (req : RequestRef)
-      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
-      (durable : DurableReply s req ≠ none) (fresh : before.reply req = none)
-      (notOffered : before.offered req = none) :
-      SenderStep s before .dispatch (.offer req) { before with offered := put before.offered req (some ()) }
-  | arrive (before : SenderState) (req : RequestRef)
-      (nonWork : ∀ id, req ≠ .work id) (offered : before.offered req = some ())
-      (unseen : before.arrived req = none) (fresh : before.reply req = none) :
-      SenderStep s before (SenderOwner req) (.arrive req) { before with arrived := put before.arrived req (some ()) }
-  | lose (before : SenderState) (req : RequestRef)
-      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
-      (offered : before.offered req = some ()) (fresh : before.reply req = none) :
-      SenderStep s before (SenderOwner req) (.lose req) { before with
-        offered := put before.offered req none, arrived := put before.arrived req none,
-        expired := put before.expired req (some ()) }
-  | silence (before : SenderState) (req : RequestRef)
-      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
-      (quiet : before.offered req = none) (fresh : before.reply req = none) :
-      SenderStep s before (SenderOwner req) (.silence req) { before with expired := put before.expired req (some ()) }
-  | receive (before : SenderState) (req : RequestRef) (reply : ReplyPayload)
-      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
-      (fromAuthority : DurableReply s req = some reply) (fresh : before.reply req = none)
-      (offered : before.offered req = some ()) (arrived : before.arrived req = some ()) :
-      SenderStep s before (SenderOwner req) (.receive req) { before with
-        reply := put before.reply req (some reply), offered := put before.offered req none,
-        arrived := put before.arrived req none, expired := put before.expired req none }
-  | retry (before : SenderState) (req : RequestRef)
-      (nonWork : ∀ id, req ≠ .work id) (recorded : RequestRecorded s req)
-      (fresh : before.reply req = none) (expired : before.expired req = some ()) :
-      SenderStep s before (SenderOwner req) (.retry req) { before with
-        expired := put before.expired req none,
-        retryCount := fun id => if id = req then before.retryCount id + 1 else before.retryCount id }
-
-/-- The sender is a separate owner lane. A sender action changes its transport
-state, never the fleet, timer, merge, replay or work-cursor state. -/
-def _root_.Engine.V7.RuleRunner.SenderMove (before : RuleRunner.State) (sender : SenderState)
-    (owner : Part) (action : SenderAction) (after : RuleRunner.State) (senderAfter : SenderState) : Prop :=
-  after = before ∧ SenderStep before sender owner action senderAfter
 
 def ComposedStep (rules : Rules) (before : RuleRunner.State) (sender : SenderState)
     (owner : Part) (event : RuleRunner.Event) (senderEvent : Option SenderAction)
@@ -107,6 +37,79 @@ structure Runner (rules : Rules) where
 
 def Runner.policy {rules : Rules} (r : Runner rules) (n : Nat) : Rules :=
   if n < r.originalUntil then Original else rules
+
+theorem Runner.senderLabelAt {rules : Rules} (r : Runner rules) (n : Nat) (action : SenderAction) :
+    r.senderEvent n = some action ↔ r.event n = .sender action := by
+  have step := r.valid n
+  constructor
+  · intro tagged
+    rw [tagged] at step
+    exact step.1
+  · intro tagged
+    cases selected : r.senderEvent n with
+    | none =>
+      rw [selected, tagged] at step
+      have impossible : RuleRunner.Step _ _ _ (.sender action) _ := step.1
+      cases impossible
+    | some actual =>
+      rw [selected] at step
+      exact congrArg some (RuleRunner.Event.sender.inj (step.1.symm.trans tagged))
+
+theorem Runner.senderMoveAt {rules : Rules} (r : Runner rules) (n : Nat) (action : SenderAction) :
+    r.senderEvent n = some action ↔ r.event n = .sender action ∧
+      RuleRunner.SenderMove (r.state n) (r.sender n) (r.owner n) action
+        (r.state (n + 1)) (r.sender (n + 1)) := by
+  constructor
+  · intro tagged
+    have step := r.valid n
+    rw [tagged] at step
+    exact step
+  · exact fun h => (r.senderLabelAt n action).mpr h.1
+
+theorem Runner.senderStepIgnoresGit {rules : Rules} (r : Runner rules) (n : Nat)
+    {action : SenderAction} (taken : r.senderEvent n = some action) (other : OpaqueMerge.State) :
+    ComposedStep (r.policy n) { r.state n with merge := other } (r.sender n) (r.owner n)
+      (r.event n) (r.senderEvent n) { r.state (n + 1) with merge := other } (r.sender (n + 1)) := by
+  obtain ⟨tagged, frame, move⟩ := (r.senderMoveAt n action).mp taken
+  rw [taken]
+  exact ⟨tagged, congrArg (fun state : RuleRunner.State => { state with merge := other }) frame,
+    move.withMerge other⟩
+
+private theorem readRequestMove {rules : Rules} {s t : RuleRunner.State} {p event}
+    (move : RuleRunner.Step rules s p (.request event) t) :
+    ∃ before after, s.request = some before ∧ t.request = some after ∧
+      RequestTransport.Step rules.request s.fleet before p event after := by
+  cases move
+  exact ⟨_, _, by assumption, rfl, by assumption⟩
+
+theorem Runner.requestMoveAt {rules : Rules} (r : Runner rules) (n : Nat) {event : RequestTransport.Event}
+    (taken : r.event n = .request event) :
+    ∃ before after, (r.state n).request = some before ∧ (r.state (n + 1)).request = some after ∧
+      RequestTransport.Step (r.policy n).request (r.state n).fleet before (r.owner n) event after := by
+  have step := r.valid n
+  cases tag : r.senderEvent n with
+  | none =>
+    rw [tag, taken] at step
+    exact readRequestMove step.1
+  | some action =>
+    have impossible := ((r.senderLabelAt n action).mp tag).symm.trans taken
+    cases impossible
+
+private theorem readSilenceMove {variant : RequestTransport.Variant} {fleet p id before after}
+    (move : RequestTransport.Step variant fleet before p (.silence id) after) :
+    p = .daemon ∧ before.id = id ∧ before.wire = none ∧ before.receipt = none ∧
+      before.timedOut = false ∧ after = { before with timedOut := true } := by
+  cases move
+  exact ⟨rfl, rfl, by assumption, by assumption, by assumption, rfl⟩
+
+theorem Runner.workSilenceExpires {rules : Rules} (r : Runner rules) (n id : Nat)
+    (taken : r.event n = .request (.silence id)) :
+    r.owner n = .daemon ∧ ∃ before after, (r.state n).request = some before ∧
+      (r.state (n + 1)).request = some after ∧ before.id = id ∧ before.wire = none ∧
+      before.receipt = none ∧ before.timedOut = false ∧ after = { before with timedOut := true } := by
+  obtain ⟨before, after, found, next, step⟩ := r.requestMoveAt n taken
+  obtain ⟨owner, effects⟩ := readSilenceMove step
+  exact ⟨owner, before, after, found, next, effects⟩
 
 -- Mode, transport and replay may be attached at boot, but cannot seed work.
 def Boots {rules : Rules} (r : Runner rules) : Prop :=
@@ -1142,10 +1145,28 @@ def ActualSenderReceipt {rules : Rules} (r : Runner rules) (n : Nat) (req : Requ
     | .request (.receive got), some c =>
       if got = id ∧ c.id = id then c.receipt.map .work else none
     | _, _ => none
-  | _ =>
-    match r.senderEvent n with
-    | some (.receive got) => if got = req then (r.sender (n + 1)).reply req else none
-    | _ => none
+  | _ => if r.senderEvent n = some (.receive req) then (r.sender (n + 1)).reply req else none
+
+theorem actualNonWorkReceipt {rules : Rules} (r : Runner rules) (n : Nat)
+    (req : RequestRef) (reply : ReplyPayload) (nonWork : ∀ id, req ≠ .work id) :
+    ActualSenderReceipt r n req = some reply ↔ r.event n = .sender (.receive req) ∧
+      DurableReply (r.state n) req = some reply := by
+  have projection : ActualSenderReceipt r n req =
+      if r.senderEvent n = some (.receive req) then (r.sender (n + 1)).reply req else none := by
+    cases req with
+    | work id => exact (nonWork id rfl).elim
+    | grant _ | terminal _ | parent _ => rfl
+  rw [projection]
+  by_cases tagged : r.senderEvent n = some (.receive req)
+  · obtain ⟨event, _, step⟩ := (r.senderMoveAt n (.receive req)).mp tagged
+    rw [ite_eq_left tagged, step.receivesDurable.2.2.1]
+    simp [event]
+  · rw [ite_eq_right tagged]
+    constructor
+    · intro h
+      cases h
+    · rintro ⟨event, _⟩
+      exact (tagged ((r.senderLabelAt n (.receive req)).mpr event)).elim
 
 private noncomputable def selectObserved {α : Type} (p : α → Prop) : Option α := by
   classical
@@ -1345,8 +1366,22 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
       ∃ id, req = .work id ∧ r.event n = .request (.lose id)
     retrySent := fun n req => (∃ id, req = .work id ∧ r.event n = .request (.retry id)) ∨
       r.senderEvent n = some (.retry req)
-    replySilence := fun n req => r.senderEvent n = some (.silence req)
+    replySilence := fun n req => r.senderEvent n = some (.silence req) ∨
+      ∃ id, req = .work id ∧ r.event n = .request (.silence id)
     senderReceipt := ActualSenderReceipt r }
+
+/-- No clock tick or guessed identity can count as a transport effect. These
+labels witness the applicable native transition by `senderMoveAt` or `requestMoveAt`. -/
+theorem projectedReplyEffects {rules : Rules} (r : Runner rules) (input : InputTrace) (n : Nat) (req : RequestRef) :
+    ((project r input).lostReply n req ↔ r.event n = .sender (.lose req) ∨
+      ∃ id, req = .work id ∧ r.event n = .request (.lose id)) ∧
+    ((project r input).retrySent n req ↔ r.event n = .sender (.retry req) ∨
+      ∃ id, req = .work id ∧ r.event n = .request (.retry id)) ∧
+    ((project r input).replySilence n req ↔ r.event n = .sender (.silence req) ∨
+      ∃ id, req = .work id ∧ r.event n = .request (.silence id)) := by
+  change (_ ∨ _ ↔ _) ∧ (_ ∨ _ ↔ _) ∧ (_ ∨ _ ↔ _)
+  rw [r.senderLabelAt n (.lose req), r.senderLabelAt n (.retry req), r.senderLabelAt n (.silence req)]
+  exact ⟨Iff.rfl, or_comm, Iff.rfl⟩
 
 def CertifiedOriginal (premise : Runner Original → Prop) (property : Scenario Original) : Prop :=
   ∀ (r : Runner Original) input, Boots r → CausalInputs r input → premise r → property r (project r input)
