@@ -70,6 +70,29 @@ export function tagHolders(built: Node, identifier: string | undefined): void {
   }
 }
 
+function holdBackHalf(root: Element): void {
+  for (const holder of root.querySelectorAll("[elementtiming]")) {
+    const words = [...holder.childNodes].find(
+      (node): node is Text => node instanceof Text && node.length > 1
+    );
+    if (words === undefined) continue;
+    const rest = words.splitText(Math.floor(words.length / 2));
+    rest.remove();
+    let framesOnPage = 0;
+    const later = (): void => {
+      requestAnimationFrame(() =>
+        setTimeout(() => {
+          if (holder.isConnected) framesOnPage += 1;
+          if (framesOnPage < 2) later();
+          else holder.appendChild(rest);
+        }, 0)
+      );
+    };
+    later();
+    return;
+  }
+}
+
 const paintBlock: PaintMarkdown = (
   element,
   parsed,
@@ -83,6 +106,7 @@ const paintBlock: PaintMarkdown = (
   element.replaceChildren(fragment);
   finishBlock(element);
   for (const block of element.children) tagHolders(block, identifier);
+  holdBackHalf(element);
 };
 
 function* appendNode(
@@ -135,6 +159,7 @@ function* buildBlockInSlices(
     yield* appendNode(element, drawn.child(block), engine, identifier);
   }
   finishBlock(element);
+  holdBackHalf(element);
   return element;
 }
 
