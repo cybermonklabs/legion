@@ -192,8 +192,8 @@ func bashEarlierScripts() []string {
 
 // The earlier corpus is fixed. For every script in which Bash runs the comparison, the guard
 // must name the file. Replay the recorded Bash result for each script instead of launching
-// thousands of shells in this shard. The compare and tree controls still run live in each shell
-// shape, and TestCIFilesThatCompareNamesEachComparisonThatBashRuns still runs its corpus live.
+// thousands of shells. The compare and tree controls still run live in each shell shape,
+// and TestCIFilesThatCompareNamesEachComparisonThatBashRuns still runs its corpus live.
 // If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.T) {
 	t.Parallel()

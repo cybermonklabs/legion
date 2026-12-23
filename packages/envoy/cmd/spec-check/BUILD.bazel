@@ -188,7 +188,6 @@ go_test_part(
         anchored(EARLIER_BASH_CORPUS),
     ],
     deadline = 55,
-    env = {},
     shared = True,
     tags = ["x86_64"],
 )
