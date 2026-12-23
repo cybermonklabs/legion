@@ -192,6 +192,28 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 			require.GreaterOrEqual(t, reads, 2)
 		})
 	}
+	t.Run("scheduled run active after create releases the claim and creates again", func(t *testing.T) {
+		w := newStartWorld(t)
+		lists := 0
+		var released []string
+		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
+				lists++
+				if lists == 2 {
+					response(out, 200, batchv1.JobList{Items: []batchv1.Job{{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-29000000", UID: "scheduled"}}}})
+					return true
+				}
+			}
+			if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/jobs/nats-census-read") {
+				var options metav1.DeleteOptions
+				require.NoError(t, censusfixture.DecodeObject(r, &options))
+				released = append(released, string(*options.Preconditions.UID))
+			}
+			return false
+		}
+		require.NotNil(t, w.run(t).Reading)
+		require.Equal(t, []string{"job-1", "job-2"}, released, "the first claim must be released while the scheduled run is active, and the reading must come from a second claim")
+	})
 	t.Run("active job reaches overall bound", func(t *testing.T) {
 		w := newStartWorld(t)
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
@@ -519,6 +541,72 @@ func TestStartJudgesEveryDeclaredServerAndGatedPod(t *testing.T) {
 		for _, request := range w.requests {
 			require.NotContains(t, request, "/namespaces/hub/pods")
 		}
+	})
+	t.Run("two declared servers", func(t *testing.T) {
+		for _, present := range []int{2, 1} {
+			t.Run(fmt.Sprint(present, " present"), func(t *testing.T) {
+				w := newStartWorld(t)
+				w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+					if r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/hub/statefulsets/hub" {
+						response(out, 200, json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid"},"spec":{"replicas":2,"ordinals":{"start":2},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}}}`))
+						return true
+					}
+					return false
+				}
+				reading := fixtureReading(t)
+				second := reading.Servers[0]
+				second.Name, second.ID = "hub-3", "SERVER3"
+				reading.Servers = append(reading.Servers, second)[:present]
+				w.fixture.SetLog(framed(machineBody(t, reading)))
+				result := w.run(t)
+				if present == 2 {
+					require.NotNil(t, result.Reading)
+					require.Len(t, result.Reading.Servers, 2)
+				} else {
+					noReading(t, result, "server_missing")
+				}
+			})
+		}
+	})
+	t.Run("gated pod passed its gate by the second list", func(t *testing.T) {
+		w := newStartWorld(t)
+		w.req.HoldID = "own"
+		reading := fixtureReading(t)
+		reading.Servers[0].VarzBefore = nil
+		reading.Servers[0].VarzAfter = nil
+		reading.Servers[0].ID = ""
+		reading.Servers[0].Connections = []Connection{}
+		w.fixture.SetLog(framed(machineBody(t, reading)))
+		lists := 0
+		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
+				response(out, 200, layout("1", map[string]string{"hold": "own", "gated": "hub-2"}))
+				return true
+			}
+			if r.URL.Path == "/api/v1/namespaces/hub/pods" {
+				lists++
+				pod := gatedPod()
+				if lists > 1 {
+					pod.Status.InitContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
+					pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+				}
+				response(out, 200, corev1.PodList{Items: []corev1.Pod{pod}})
+				return true
+			}
+			return false
+		}
+		noReading(t, w.run(t), "server_missing")
+		require.Equal(t, 2, lists)
+	})
+	t.Run("reloaded before collection", func(t *testing.T) {
+		w := newStartWorld(t)
+		reading := fixtureReading(t)
+		reading.Servers[0].VarzBefore.ConfigLoadTime = "2026-12-23T11:59:30Z"
+		reading.Servers[0].VarzAfter.ConfigLoadTime = "2026-12-23T11:59:30Z"
+		w.fixture.SetLog(framed(machineBody(t, reading)))
+		result := w.run(t)
+		noReading(t, result, "server_recent_change")
+		require.True(t, result.Health["hub-2"].OK)
 	})
 }
 func machineBody(t *testing.T, r Reading) string {

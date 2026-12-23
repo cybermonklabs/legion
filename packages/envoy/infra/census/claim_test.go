@@ -63,6 +63,9 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 			}
 			result := w.run(t)
 			require.Equal(t, tc.wantDelete, deleted)
+			if !tc.wantDelete {
+				require.NotContains(t, w.requests, "DELETE /apis/batch/v1/namespaces/census/jobs/"+name)
+			}
 			if !tc.ended && !tc.wantDelete {
 				noReading(t, result, "running_census")
 			} else {

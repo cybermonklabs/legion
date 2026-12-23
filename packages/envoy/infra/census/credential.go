@@ -3,6 +3,7 @@ package census
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
-	"google.golang.org/api/idtoken"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -155,10 +155,20 @@ func iam(ctx context.Context, client *http.Client, endpoint, access string, inpu
 	}
 	return nil
 }
+
+// tokenWithExpiry reads only exp: a Kubernetes TokenRequest token carries aud as a list, which
+// idtoken.ParsePayload refuses.
 func tokenWithExpiry(token string) (mintedToken, error) {
-	payload, err := idtoken.ParsePayload(token)
-	if err != nil || payload.Expires <= 0 {
+	parts := strings.Split(token, ".")
+	var claims struct {
+		Exp float64 `json:"exp"`
+	}
+	if len(parts) != 3 {
 		return mintedToken{}, errors.New("minted token has no usable expiry claim")
 	}
-	return mintedToken{value: token, expires: time.Unix(payload.Expires, 0)}, nil
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Exp < 1 {
+		return mintedToken{}, errors.New("minted token has no usable expiry claim")
+	}
+	return mintedToken{value: token, expires: time.Unix(int64(claims.Exp), 0)}, nil
 }

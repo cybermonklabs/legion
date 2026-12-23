@@ -113,7 +113,7 @@ func TestCensusMintsForEachReadWithoutChangingApplyIdentity(t *testing.T) {
 	}
 }
 func testToken(expires time.Time) string {
-	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, expires.Unix()))) + ".fixture"
+	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"aud":["fixture"],"exp":%d}`, expires.Unix()))) + ".fixture"
 }
 func TestCensusCredentialConstructorsRequireExplicitInputs(t *testing.T) {
 	for _, row := range []struct{ file, account, audience string }{{"", "reader@example.iam.gserviceaccount.com", "audience"}, {"file", "", "audience"}, {"file", "reader@example.iam.gserviceaccount.com", ""}} {

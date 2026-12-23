@@ -110,6 +110,26 @@ func TestLayoutStepReadsItsOwnPriorStackOutput(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "containment", second.Outputs["step"].Value)
 	require.Equal(t, referenceName, second.Outputs["referenceName"].Value)
+	deployment, err := stack.Export(t.Context())
+	require.NoError(t, err)
+	var state struct {
+		Resources []struct {
+			URN     string         `json:"urn"`
+			Type    string         `json:"type"`
+			Outputs map[string]any `json:"outputs"`
+		} `json:"resources"`
+	}
+	require.NoError(t, json.Unmarshal(deployment.Deployment, &state))
+	var referenced []map[string]any
+	for _, recorded := range state.Resources {
+		if recorded.Type == "pulumi:pulumi:StackReference" {
+			require.True(t, strings.HasSuffix(recorded.URN, "::"+referenceName), recorded.URN)
+			outputs, _ := recorded.Outputs["outputs"].(map[string]any)
+			referenced = append(referenced, outputs)
+		}
+	}
+	require.Len(t, referenced, 1, "the second update reads its own stack through one stack reference")
+	require.Equal(t, "containment", referenced[0]["step"])
 	mutex.Lock()
 	gotReads := slices.Clone(reads)
 	mutex.Unlock()

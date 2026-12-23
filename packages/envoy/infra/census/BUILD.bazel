@@ -33,7 +33,6 @@ go_library(
         "@io_k8s_apimachinery//pkg/types",
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//rest",
-        "@org_golang_google_api//idtoken",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google/externalaccount",
     ],
