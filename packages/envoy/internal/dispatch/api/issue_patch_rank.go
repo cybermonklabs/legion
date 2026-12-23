@@ -27,15 +27,14 @@ var errIssueStatusBoundaryMoved = errors.New("issue moved across the closed stat
 // never answers an error.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
-	if move == nil {
-		return s.writeStandaloneIssueAttempt(ctx, call)
-	}
-	for _, neighbour := range []*string{move.After, move.Before} {
-		if neighbour != nil {
-			*neighbour = strings.TrimSpace(*neighbour)
+	if move != nil {
+		for _, neighbour := range []*string{move.After, move.Before} {
+			if neighbour != nil {
+				*neighbour = strings.TrimSpace(*neighbour)
+			}
 		}
 	}
-	if move.After != nil || move.Before != nil {
+	if move != nil && (move.After != nil || move.Before != nil) {
 		// The neighbours are held to the request's one read of what the writer sees (viewerAt),
 		// the read the sight gate made of the request's caller, so a move resolves its caller no
 		// second time.
@@ -45,16 +44,18 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		call.rankVisibility = access.VisibilityArgument(viewer)
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return issueWriteResult{}, err
-	}
 	changed := 0
 	for {
 		written, err := s.writeStandaloneIssueAttempt(ctx, call)
 		var contended *boardrank.Contended
 		switch {
+		case errors.Is(err, errIssueStatusBoundaryMoved) && !call.forceStatusBoundary:
+			call.forceStatusBoundary = true
 		case errors.As(err, &contended):
+			pool, err := s.readyPool()
+			if err != nil {
+				return issueWriteResult{}, err
+			}
 			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -70,10 +71,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 
 func (s *server) writeStandaloneIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	written, err := s.writeIssueAttempt(ctx, call, s.settleIssueBeforeClose)
-	if errors.Is(err, errIssueStatusBoundaryMoved) {
-		call.forceStatusBoundary = true
-		written, err = s.writeIssueAttempt(ctx, call, s.settleIssueBeforeClose)
-	}
 	if err == nil && written.closed && (call.step == nil || !call.step.sweepsLater) {
 		s.sweepClosedIssueAsks(call.outliving, call.key, written.withdrawn, call.writer.actor)
 	}
