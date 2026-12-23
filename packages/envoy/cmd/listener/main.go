@@ -782,11 +782,13 @@ var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild"
 var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string
+	listStaleBoundBuild     string
 )
 
 var (
 	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
 	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
+	listenerListStaleBound     = listenerBuildDuration("listStaleBoundBuild", listStaleBoundBuild, 0)
 )
 
 const ciSummaryTick = time.Second
@@ -1165,7 +1167,7 @@ func main() {
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1207,6 +1209,7 @@ func main() {
 			session.WithSessionRequestWait(storeRequestWait()),
 			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
 			session.WithSessionRereadDelay(listenerSessionRereadDelay),
+			session.WithSessionStaleBound(listenerListStaleBound),
 		)
 	})
 	if err != nil {
