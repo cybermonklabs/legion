@@ -27,8 +27,9 @@
 -- policy and its qualifications.
 -- The file's lock_timeout override was chosen above the longest call measured on production on
 -- 2026-11-20, 22.3 s for refs.Edges' graph_edges read. A stopped caller can leave a statement
--- running at PostgreSQL after Dispatch's shutdown. The drop waits only while a conflicting holder
--- runs.
+-- running at PostgreSQL after Dispatch's shutdown. The drop waits while another session holds a
+-- lock on block_refs, since ACCESS EXCLUSIVE conflicts with every lock, whether that session's
+-- statement still runs or the session sits idle in an open transaction.
 --
 -- The bound has a cost. Under Recreate with DISPATCH_MIGRATE_STEP off, the old pod stops before
 -- the new one's boot runs the drop, so nothing serves while the drop waits. With the step on, the
