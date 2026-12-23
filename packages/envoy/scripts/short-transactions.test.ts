@@ -27096,12 +27096,13 @@ st_stage_author_nodes --admin-dsn-env ST_ADMIN --fixture-dir "$ST_FIXTURE" ${fla
 /**
  * stageLegionFacts runs st_stage_legion_facts with flags over a fixture directory whose record
  * counts issues, PostgreSQL and the servers stood in for: the rerun probe answers probe, each of
- * the stage's three parts and the probe write their name to the dir's calls file, and bun answers
- * fixture.json's database, server commit and stub port while legion-shape runs for real.
+ * the stage's parts and the probe write their name to the dir's calls file, the steps after the
+ * writes also what they were handed, and bun answers fixture.json's database, server commit and
+ * stub port while legion-shape and get run for real on every other file.
  */
-function stageLegionFacts(dir: string, flags: string, probe = "held 0 16435", preflightFails = "") {
+function stageLegionFacts(dir: string, flags: string, probe = "held 0 0 16435", preflightFails = "") {
   return recipeShell(
-    ["st_stage_legion_facts", "st_value", "st_refuse", "st_die", "st_commit", "st_executable"],
+    ["st_stage_legion_facts", "st_stage_record", "st_stage_resume", "st_value", "st_refuse", "st_die", "st_commit", "st_executable"],
     `require_commands() { :; }
 usage() { :; }
 st_log() { :; }
@@ -27110,13 +27111,12 @@ st_arm_cleanup() { :; }
 st_guard_dsns() { st_admin_env=$1; st_app_env=$2; }
 st_check_postgres() { :; }
 run_database_url_env() { printf -v "$1" '%s' "postgres://stage/$3"; }
-st_admin_psql() { cat >/dev/null; echo probe >>"$ST_CALLS"; printf '%s\\n' "$ST_PROBE"; }
-st_stage_choose() { echo choose >>"$ST_CALLS"; }
-st_preflight() { echo preflight >>"$ST_CALLS"; [[ -z "$ST_PREFLIGHT_FAILS" ]] || st_die "preflight: $ST_PREFLIGHT_FAILS"; }
-st_stage_issue_artifacts() { echo artifacts >>"$ST_CALLS"; }
-st_stage_legion_inputs() { echo "inputs $*" >>"$ST_CALLS"; }
-st_stage_legion_rows() { echo rows >>"$ST_CALLS"; }
-bun() { if [[ "$2" == get ]]; then printf 'fixture_db\\n%s\\n18443\\n' "$ST_FIXTURE_COMMIT"; else command bun "$@"; fi; }
+st_admin_psql() { if [[ "$1" == -c ]]; then echo "admin $2" >>"$ST_CALLS"; return; fi; cat >/dev/null; echo probe >>"$ST_CALLS"; printf '%s\\n' "$ST_PROBE"; }
+st_stage_choose() { echo choose >>"$ST_CALLS"; before_id=41 over_before=2; printf 'artifacts 1000\\n' >"$st_work/bytes-before.txt"; }
+st_preflight() { echo preflight >>"$ST_CALLS"; [[ -z "$ST_PREFLIGHT_FAILS" ]] || st_die "preflight: $ST_PREFLIGHT_FAILS"; printf '{"top_artifact":{"versions":1}}' >"$st_out/preflight-top-issue.json"; }
+st_stage_issue_artifacts() { echo artifacts >>"$ST_CALLS"; printf '{"top_artifact":{"versions":28290}}' >"$st_out/top-issue.json"; }
+st_after_writes() { local record=top-issue.json; [[ "$3" == full ]] || record=preflight-top-issue.json; echo "after $* $before_id $over_before $(cat "$st_work/bytes-before.txt") $(cat "$st_out/$record")" >>"$ST_CALLS"; }
+bun() { if [[ "$2" == get && "$4" == */fixture.json ]]; then printf 'fixture_db\\n%s\\n18443\\n' "$ST_FIXTURE_COMMIT"; else command bun "$@"; fi; }
 st_ts=$ST_TS
 st_stage_legion_facts ${flags}`,
     [],
@@ -27146,14 +27146,17 @@ function legionFactsDir(name: string): string {
   return dir;
 }
 
-test("RF1: stage-legion-facts computes its shape from the figures, then probes, chooses, runs its preflight, writes the artifacts, the inputs and the rows, stops at a failed preflight before any long write, and refuses figures no stage can hold before it connects", () => {
+test("RF1: stage-legion-facts computes its shape from the figures, then probes, chooses, runs its preflight, writes the artifacts and runs the steps after the writes on the fixture, stops at a failed preflight before any long write, and refuses figures no stage can hold before it connects", () => {
   const dir = legionFactsDir("rf1");
   const ran = stageLegionFacts(dir, `${LEGION_FACTS_NEEDS} --server-binary /bin/true`);
   expect(ran.stderr.toString()).toBe("");
   expect(ran.exitCode).toBe(0);
-  expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\nchoose\npreflight\nartifacts\ninputs fixture_db postgres://stage/fixture_db \nrows\n");
+  expect(readFileSync(join(dir, "calls"), "utf8")).toBe(
+    'probe\nchoose\npreflight\nartifacts\nafter fixture_db postgres://stage/fixture_db full 41 2 artifacts 1000 {"top_artifact":{"versions":28290}}\n'
+  );
+  expect(existsSync(join(dir, "fixture", "stage-writes"))).toBe(false);
   rmSync(join(dir, "calls"));
-  const stopped = stageLegionFacts(dir, `${LEGION_FACTS_NEEDS} --server-binary /bin/true`, "held 0 16435", "the spec version answered 404");
+  const stopped = stageLegionFacts(dir, `${LEGION_FACTS_NEEDS} --server-binary /bin/true`, "held 0 0 16435", "the spec version answered 404");
   expect(stopped.exitCode).toBe(1);
   expect(stopped.stderr.toString()).toContain("preflight: the spec version answered 404");
   expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\nchoose\npreflight\n");
@@ -27183,12 +27186,12 @@ test("RF1: stage-legion-facts computes its shape from the figures, then probes, 
 test("RF2: stage-legion-facts refuses a fixture it staged before, by its rows or its top-issue.json, and writes nothing", () => {
   const dir = legionFactsDir("rf2");
   const flags = `${LEGION_FACTS_NEEDS} --server-binary /bin/true`;
-  const held = stageLegionFacts(dir, flags, "held 3 16435");
+  const held = stageLegionFacts(dir, flags, "held 1 2 16435");
   expect(held.stderr.toString()).toContain("already holds 3 rows of the Legion facts' inputs");
   expect(held.exitCode).toBe(2);
   expect(readFileSync(join(dir, "calls"), "utf8")).toBe("probe\n");
   rmSync(join(dir, "calls"));
-  const short = stageLegionFacts(dir, flags, "held 0 16000");
+  const short = stageLegionFacts(dir, flags, "held 0 0 16000");
   expect(short.stderr.toString()).toContain("holds 16000 issues, not fixture.json's 16435");
   expect(short.exitCode).toBe(1);
   rmSync(join(dir, "calls"));
@@ -27197,6 +27200,62 @@ test("RF2: stage-legion-facts refuses a fixture it staged before, by its rows or
   expect(staged.stderr.toString()).toContain("holds a top-issue.json already");
   expect(staged.exitCode).toBe(2);
   expect(existsSync(join(dir, "calls"))).toBe(false);
+});
+
+test("RF13: --part writes keeps what the steps after the writes read in fixture/stage-writes, --part after runs only those steps from it on the fixture and removes it, --part preflight keeps the preflight's, and each part refuses a fixture that another part must take", () => {
+  const dir = legionFactsDir("rf13");
+  const flags = `${LEGION_FACTS_NEEDS} --server-binary /bin/true`;
+  const state = join(dir, "fixture", "stage-writes");
+  const calls = () => readFileSync(join(dir, "calls"), "utf8");
+  const opened = 'admin alter database "fixture_db" with allow_connections true\n';
+  const writes = stageLegionFacts(dir, `${flags} --part writes`);
+  expect(writes.stderr.toString()).toBe("");
+  expect(writes.exitCode).toBe(0);
+  expect(calls()).toBe("probe\nchoose\npreflight\nartifacts\n");
+  expect(JSON.parse(readFileSync(join(state, "state.json"), "utf8"))).toEqual({ mode: "full", before_id: 41, over_before: 2 });
+  expect(readFileSync(join(state, "bytes-before.txt"), "utf8")).toBe("artifacts 1000\n");
+  expect(readFileSync(join(state, "top-issue.json"), "utf8")).toBe('{"top_artifact":{"versions":28290}}');
+  rmSync(join(dir, "calls"));
+  const again = stageLegionFacts(dir, `${flags} --part writes`);
+  expect(again.stderr.toString()).toContain("holds a writes run's stage-writes already");
+  expect(again.exitCode).toBe(2);
+  expect(existsSync(join(dir, "calls"))).toBe(false);
+  const factsHeld = stageLegionFacts(dir, `${flags} --part after`, "held 4 30431 16435");
+  expect(factsHeld.stderr.toString()).toContain("already holds 4 rows of the Legion facts' inputs or facts");
+  expect(factsHeld.exitCode).toBe(2);
+  expect(calls()).toBe("probe\n");
+  rmSync(join(dir, "calls"));
+  const after = stageLegionFacts(dir, `${flags} --part after`, "held 0 30431 16435");
+  expect(after.stderr.toString()).toBe("");
+  expect(after.exitCode).toBe(0);
+  expect(calls()).toBe(
+    `probe\n${opened}after fixture_db postgres://stage/fixture_db full 41 2 artifacts 1000 {"top_artifact":{"versions":28290}}\n`
+  );
+  expect(existsSync(state)).toBe(false);
+  rmSync(join(dir, "calls"));
+  const none = stageLegionFacts(dir, `${flags} --part after`, "held 0 30431 16435");
+  expect(none.stderr.toString()).toContain("holds no stage-writes/state.json");
+  expect(none.exitCode).toBe(2);
+  expect(existsSync(join(dir, "calls"))).toBe(false);
+  const preflight = stageLegionFacts(dir, `${flags} --part preflight`);
+  expect(preflight.stderr.toString()).toBe("");
+  expect(preflight.exitCode).toBe(0);
+  expect(calls()).toBe("probe\nchoose\npreflight\n");
+  expect(JSON.parse(readFileSync(join(state, "state.json"), "utf8"))).toEqual({ mode: "preflight", before_id: 41, over_before: 2 });
+  rmSync(join(dir, "calls"));
+  const unstaged = stageLegionFacts(dir, `${flags} --part after`, "held 0 0 16435");
+  expect(unstaged.stderr.toString()).toContain("holds no staged artifact");
+  expect(unstaged.exitCode).toBe(2);
+  rmSync(join(dir, "calls"));
+  const resumed = stageLegionFacts(dir, `${flags} --part after`, "held 0 2 16435");
+  expect(resumed.stderr.toString()).toBe("");
+  expect(resumed.exitCode).toBe(0);
+  expect(calls()).toBe(
+    `probe\n${opened}after fixture_db postgres://stage/fixture_db preflight 41 2 artifacts 1000 {"top_artifact":{"versions":1}}\n`
+  );
+  const wrong = stageLegionFacts(dir, `${flags} --part seal`);
+  expect(wrong.stderr.toString()).toContain("--part takes all, writes, preflight or after, not seal");
+  expect(wrong.exitCode).toBe(2);
 });
 
 test("RF3: the top-issue drive reads production's top issue's shares, refuses shares that name another kind, miss one or do not sum to 1, and keeps every prefix of its reads to its shares", () => {
@@ -27310,7 +27369,15 @@ test("RF6: issue-artifacts writes every document, file and version through the u
       "SEED1-1 staged-file-00001.txt",
       "SEED1-2 staged-history.md",
     ]);
-    expect(existsSync(phased)).toBe(false);
+    expect(JSON.parse(readFileSync(phased, "utf8"))).toEqual({
+      issue: "SEED1-1",
+      artifacts: [
+        { slug: "staged-document-00001", versions: 2 },
+        { slug: "staged-file-00001", versions: 1 },
+      ],
+      top_issue: "SEED1-2",
+      top_artifact: { slug: "staged-history", versions: 1 },
+    });
     expect(await phase("rest").exited).toBe(0);
     expect(uploads.length - before).toBe(10);
     expect(JSON.parse(readFileSync(phased, "utf8"))).toEqual(JSON.parse(readFileSync(out, "utf8")));
@@ -27580,7 +27647,7 @@ test("RF11: the search tails' check passes a fixture holding every tail and dies
       ["st_search_tails_check", "st_die"],
       `st_log() { printf 'LOG %s\\n' "$*"; }
 tail_bound=750 tail_comments=4659 tail_comment_max=28524 tail_document_max=84363 tail_issue_max=19798 tail_documents=65962
-st_search_tails_check "$1"`,
+st_search_tails_check "$1" 4659`,
       [file],
       {}
     );
@@ -27591,7 +27658,7 @@ st_search_tails_check "$1"`,
   expect(held.stderr.toString()).toBe("");
   expect(held.exitCode).toBe(0);
   expect(held.stdout.toString()).toContain(
-    "4700 comments over 750 (--tail-comments 4659), the largest comment 28524 (--tail-comment-max 28524), the largest document 84363 (--tail-document-max 84363), the largest issue 19801 (--tail-issue-max 19798); 30000 documents over 750, beside production's 65962"
+    "4700 comments over 750 (at least 4659 owed), the largest comment 28524 (--tail-comment-max 28524), the largest document 84363 (--tail-document-max 84363), the largest issue 19801 (--tail-issue-max 19798); 30000 documents over 750, beside production's 65962"
   );
   const lacking = check(
     "ask 20437 0 751\ncomment 930000 4658 28523\ndocument 119000 30000 84362\nissue 16435 52 19797\nmessage 46762 1 800\n"
@@ -27612,49 +27679,86 @@ st_search_tails_check "$1"`,
   expect(empty.stderr.toString()).toContain("0 comments over 750, not 4659");
 });
 
-test("RF12: the preflight writes one item of every kind each later part writes, settles them, runs the Legion inputs and the facts pass on a copy, logs each probe, and stops at the first that fails", () => {
-  const preflight = (fails: string) => {
+test("RF12: the preflight writes one item of every kind each later part writes, settles them, runs every step after the writes on a copy at its own figures, logs each probe, and stops at the first that fails", () => {
+  const held = "comment 900 3 28524\ndocument 50 1 84363\nissue 16435 1 19800";
+  const preflight = (fails: string, tails = held, part = "all") => {
     const dir = join(work, `rf12-${runs++}`);
     mkdirSync(join(dir, "logs"), { recursive: true });
     writeFileSync(
       join(dir, "search-tails-preflight.json"),
       JSON.stringify({ spec_issue: "SEED1-9", spec_artifact: "a9", spec_name: "Spec", document_slug: "d", refused: ["SEED1-8"] })
     );
+    writeFileSync(
+      join(dir, "preflight-top-issue.json"),
+      JSON.stringify({
+        issue: "SEED1-1",
+        artifacts: [{ slug: "staged-document-00001", versions: 2 }, { slug: "staged-file-00001", versions: 1 }],
+        top_issue: "SEED1-2",
+        top_artifact: { slug: "staged-history", versions: 1 },
+      })
+    );
+    writeFileSync(join(dir, "bytes-before.txt"), "artifacts 1000\nevents 100\n");
+    // st_psql stands in for psql, which substitutes no variable in a -c string: such a string
+    // fails as psql answers it.
     const ran = recipeShell(
-      ["st_preflight", "st_die", "st_refuse"],
+      ["st_preflight", "st_preflight_writes", "st_after_writes", "st_publish_staged_events", "st_search_tails_read",
+        "st_search_tails_check", "st_staged_bytes", "st_die", "st_refuse"],
       `st_log() { printf 'LOG %s\\n' "$*"; }
 step() { echo "$1" >>"$ST_DIR/calls"; [[ "$ST_FAILS" != "$1" ]]; }
 st_fixture_server_start() { step "server $1"; }
-st_artifacts_writer() { step "artifacts $1"; }
+st_artifacts_writer() { step "artifacts $1 $(basename "$2")"; }
 st_tails_writer() { echo "SEED1-8's spec (x) answered 404 and stored nothing"; step "tails $1"; }
 st_wait_draining() { step "settle $3"; }
 st_fixture_servers_stop() { step "stop $1"; }
 st_create_database() { step "copy $1 from $2"; }
 run_database_url_env() { printf -v "$1" '%s' "postgres://stage/$3"; }
-st_psql() { step extensions; }
-st_stage_legion_inputs() { step "inputs $1 $3" || st_die "could not stage the Legion facts' inputs in $1"; }
-st_admin_psql() { step open; }
-st_head_facts() { step "facts $1 $2 $3" || st_die "the server exited while waiting for the head's Legion facts consumer's rows"; }
+st_psql() {
+  local previous="" arg variable="(^|[^:]):['\\"]?[a-z_]" sql
+  for arg in "$@"; do
+    if [[ "$previous" == -c && "$arg" =~ $variable ]]; then
+      echo 'ERROR:  syntax error at or near ":"' >&2
+      return 3
+    fi
+    previous=$arg
+  done
+  if [[ "$*" == *relname* ]]; then
+    step "bytes $1" || return 1
+    printf 'events 300\\nartifacts 2000\\n'
+    return
+  fi
+  sql="$(cat)"
+  case "$sql" in
+    "update events"*) step "publish $1 $3" ;;
+    "select kind"*) step "search $1" || return 1; printf '%s\\n' "$ST_TAILS" ;;
+    *) echo "unexpected statement: $sql" >&2; return 1 ;;
+  esac
+}
+st_stage_legion_inputs() { step "inputs $*" || st_die "could not stage the Legion facts' inputs in $1"; }
+st_stage_legion_rows() { step "rows $*" || st_die "the server exited while waiting for the head's Legion facts consumer's rows"; }
 st_drop_database() { step "drop $1"; }
-st_admin_env=ST_ADMIN database=fixture_db preflight_ranks=32 settle_stall=1200 st_out=$ST_DIR st_ts=$ST_TS
+st_admin_env=ST_ADMIN database=fixture_db preflight_ranks=32 settle_stall=1200 st_out=$ST_DIR st_work=$ST_DIR st_ts=$ST_TS
+before_id=41 over_before=2 tail_bound=750 tail_comments=4659 tail_comment_max=28524 tail_document_max=84363
+tail_issue_max=19798 tail_documents=65962 max_added_bytes=10000 part=$ST_PART
 st_preflight
 echo "chosen: $tail_issue $tail_spec_artifact $tail_spec_name"`,
       [],
-      { ST_DIR: dir, ST_FAILS: fails, ST_TS: SCRIPT }
+      { ST_DIR: dir, ST_FAILS: fails, ST_TAILS: tails, ST_PART: part, ST_TS: SCRIPT }
     );
     return { ran, calls: readFileSync(join(dir, "calls"), "utf8").trim().split("\n") };
   };
+  const copy = "postgres://stage/fixture_db_preflight";
   const every = [
     "server preflight-fixture-server.log",
-    "artifacts preflight",
+    "artifacts preflight preflight-top-issue.json",
     "tails preflight",
     "settle preflight: the settling of those writes",
     "stop stub-embed-preflight.log",
     "copy fixture_db_preflight from fixture_db",
-    "extensions",
-    "inputs fixture_db_preflight 32",
-    "open",
-    "facts fixture_db_preflight observed preflight-facts",
+    `publish ${copy} before=41`,
+    `search ${copy}`,
+    `bytes ${copy}`,
+    `inputs fixture_db_preflight ${copy} 32`,
+    `rows fixture_db_preflight ${copy} observed preflight-facts`,
     "drop fixture_db_preflight",
   ];
   const passed = preflight("");
@@ -27665,8 +27769,11 @@ echo "chosen: $tail_issue $tail_spec_artifact $tail_spec_name"`,
   for (const line of [
     "LOG preflight: the top issue's first document, file, second version and top-artifact version are written",
     "LOG preflight: the search tails' largest comment, SEED1-9's spec (Spec) and a document on it are written (1 spec candidates refused before it)",
-    "LOG preflight: the inputs' transaction committed in fixture_db_preflight",
-    "LOG preflight: the head's consumer wrote the facts row of every observed issue in fixture_db_preflight",
+    "LOG preflight: the staged writes' events stand published in fixture_db_preflight",
+    "LOG the search tails, in distinct lexemes of search_items rows: 3 comments over 750 (at least 3 owed), the largest comment 28524",
+    "LOG preflight: the staged writes added 1200 bytes to fixture_db_preflight (heap, TOAST and indexes); the tables that grew most:\nartifacts 1000\nevents 200\n",
+    "the top-issue drive (short-transactions.ts top-issue-drive) reads SEED1-1 (2 artifacts) and SEED1-2 (staged-history, 1 versions)",
+    "LOG preflight: every step after the writes ran in fixture_db_preflight",
     "LOG preflight passed",
     "chosen: SEED1-9 a9 Spec",
   ]) {
@@ -27674,9 +27781,10 @@ echo "chosen: $tail_issue $tail_spec_artifact $tail_spec_name"`,
   }
   for (const [fails, said] of [
     ["tails preflight", "preflight: the search tails' largest comment, spec version and document were not written"],
-    ["artifacts preflight", "preflight: the top issue's first document, file, second version and top-artifact version were not written"],
-    ["inputs fixture_db_preflight 32", "could not stage the Legion facts' inputs in fixture_db_preflight"],
-    ["facts fixture_db_preflight observed preflight-facts", "the server exited while waiting for the head's Legion facts consumer's rows"],
+    ["artifacts preflight preflight-top-issue.json", "preflight: the top issue's first document, file, second version and top-artifact version were not written"],
+    [`publish ${copy} before=41`, "could not mark the staged writes' events published"],
+    [`inputs fixture_db_preflight ${copy} 32`, "could not stage the Legion facts' inputs in fixture_db_preflight"],
+    [`rows fixture_db_preflight ${copy} observed preflight-facts`, "the server exited while waiting for the head's Legion facts consumer's rows"],
   ] as const) {
     const failed = preflight(fails);
     expect(failed.ran.exitCode).toBe(1);
@@ -27684,6 +27792,15 @@ echo "chosen: $tail_issue $tail_spec_artifact $tail_spec_name"`,
     expect(failed.calls).toEqual(every.slice(0, every.indexOf(fails) + 1));
     expect(failed.ran.stdout.toString()).not.toContain("preflight passed");
   }
+  const lacking = preflight("", "comment 900 2 28524\ndocument 50 1 84363\nissue 16435 1 19800");
+  expect(lacking.ran.exitCode).toBe(1);
+  expect(lacking.ran.stderr.toString()).toContain("the staged fixture lacks production's search tails: 2 comments over 750, not 3");
+  expect(lacking.calls).toEqual(every.slice(0, every.indexOf(`search ${copy}`) + 1));
+  const writesOnly = preflight("", held, "preflight");
+  expect(writesOnly.ran.stderr.toString()).toBe("");
+  expect(writesOnly.ran.exitCode).toBe(0);
+  expect(writesOnly.calls).toEqual(every.slice(0, every.indexOf("stop stub-embed-preflight.log") + 1));
+  expect(writesOnly.ran.stdout.toString()).not.toContain("preflight passed");
 });
 
 let leftByMH16: string | undefined;

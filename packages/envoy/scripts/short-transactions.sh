@@ -76,7 +76,8 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
        short-transactions.sh stage-legion-facts --admin-dsn-env NAME --app-dsn-env NAME
                                                 --fixture-dir DIR --out DIR --server-binary PATH
                                                 --server-commit SHA --fixture-server-binary PATH
-                                                --loadgen-binary PATH [FIGURE FLAGS (README)]
+                                                --loadgen-binary PATH [--part all|writes|preflight|after]
+                                                [FIGURE FLAGS (README)]
        short-transactions.sh drive --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
                                    --database NAME --server-commit SHA [--server-binary PATH]
                                    --loadgen-binary PATH --out DIR
@@ -2484,12 +2485,20 @@ SQL
 # st_stage_legion_facts stages, in a restored fixture running as postgres-start left it, the
 # Legion facts' inputs and production's top issue's artifacts at production's shape times the
 # growth factor, from the figures its flags give, and the facts rows the head's consumer computes
-# from those inputs. It refuses a fixture that already holds a Legion observation, a workflow tuple,
-# a facts row or record, a filing, a Legion session title, a staged artifact or a top-issue.json,
-# before it writes anything. Then, in order:
+# from those inputs. --part names how much of it one run does: all (the default) every step;
+# writes the steps up to the writes' settling; after the steps after it, on a fixture a writes run
+# left, so that checkpoint can pack the fixture between the two and a rerun restore it and run only
+# the steps after; and preflight the preflight's own writes and their settling alone, which after
+# follows at the preflight's figures. A run that writes refuses a fixture that already holds a
+# Legion observation, a workflow tuple, a facts row or record, a filing, a Legion session title, a
+# staged artifact, a top-issue.json or a writes run's record, before it writes anything; after
+# refuses a fixture with no such record, with no staged artifact or with any of the Legion facts'
+# rows. In order:
 #
-#   - A preflight (st_preflight) writes one item of every kind the parts below write, and stops the
-#     stage at the first that fails, within its first minutes rather than after hours of writes.
+#   - A preflight (st_preflight) writes one item of every kind the writes below make and settles
+#     them; then, on a copy of the fixture, it runs every step after the writes at its own figures
+#     (st_after_writes). It stops the stage at the first step that fails, within its first hour
+#     rather than after hours of writes.
 #   - The fixture's own server (--fixture-server-binary, built from fixture.json's server_commit)
 #     serves the fixture database, with --drain-servers more of it on the same database, whose
 #     queues claim their own batches. short-transactions.ts issue-artifacts writes through its
@@ -2502,11 +2511,15 @@ SQL
 #     the project whose spec version the server takes a document of --tail-document-max lexemes and
 #     a version of its spec of --tail-issue-max. The servers run while what their queues owe of the
 #     writes' work keeps falling, until it is none, each minute's counts and rates in
-#     logs/settle.log, and the stage dies when none of it has fallen for --settle-stall seconds; it
-#     also dies unless search_items then holds every tail and no message or ask over the bound. The
-#     events the writes appended stand published as the seed leaves every event, and the stage
-#     prints the bytes every table gained, dying past --max-added-bytes. fixture/top-issue.json
-#     names the two issues and their artifacts for the top-issue drive.
+#     logs/settle.log, and the stage dies when none of it has fallen for --settle-stall seconds. A
+#     writes or preflight run then keeps in fixture/stage-writes/ what the steps after read: the
+#     newest event and the comments over the bound before the writes, every table's bytes before
+#     them and the top-issue record.
+#   - The steps after the writes: the stage dies unless search_items holds every tail and no
+#     message or ask over the bound. The events the writes appended stand published as the seed
+#     leaves every event, and the stage prints the bytes every table gained, dying past
+#     --max-added-bytes. fixture/top-issue.json names the two issues and their artifacts for the
+#     top-issue drive.
 #   - In one transaction it makes every issue a Legion issue: each issue's first seed-session pairs
 #     (by md5) become its six Legion roles' sessions, their events carrying the role's title as an
 #     event's actor does, and an issue with no such pair gets one event of each role. Each issue
@@ -2542,14 +2555,17 @@ st_stage_legion_facts() {
   # bound, which the stage reports beside the fixture's and does not write.
   local tail_bound=750 tail_comments=4659 tail_comment_max=28524 tail_document_max=84363
   local tail_issue_max=19798 tail_documents=65962
-  # What the parts share: the issues they write on, what the fixture owed and held before them, and
-  # the search tail's issue and spec, which the preflight's search-tails chooses.
+  # What the parts share: the issues they write on, what the fixture owed and held before them, the
+  # search tail's issue and spec, which the preflight's search-tails chooses, and the figures the
+  # steps after the writes are held to (st_after_writes' MODE).
   local first="" second="" before_id="" over_before="" writes="" tail_issue="" tail_spec_artifact="" tail_spec_name=""
+  local part=all mode=full
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
       --app-dsn-env) app_env=${2:-}; st_value "$1" "$app_env"; shift 2 ;;
       --fixture-dir) fixture_dir=${2:-}; st_value "$1" "$fixture_dir"; shift 2 ;;
+      --part) part=${2:-}; st_value "$1" "$part"; shift 2 ;;
       --out) out=${2:-}; st_value "$1" "$out"; shift 2 ;;
       --server-binary) binary=${2:-}; st_value "$1" "$binary"; shift 2 ;;
       --server-commit) commit=${2:-}; st_value "$1" "$commit"; shift 2 ;;
@@ -2603,6 +2619,7 @@ st_stage_legion_facts() {
   ((admission_blocks >= 20)) || st_refuse "--admission-blocks must give each of up to ten projects its settings and an admission block"
   ((issue_versions >= issue_artifacts)) || st_refuse "--issue-versions must be at least --issue-artifacts: every artifact holds a version"
   [[ "$drain_servers" =~ ^[0-9]$ ]] || st_refuse "--drain-servers takes 0 to 9 further fixture servers"
+  [[ "$part" =~ ^(all|writes|preflight|after)$ ]] || st_refuse "--part takes all, writes, preflight or after, not $part"
   for name in tail_comment_max tail_document_max tail_issue_max; do
     ((${!name} > tail_bound)) || st_refuse "--${name//_/-} must be above --tail-bound $tail_bound: it is a tail's largest row"
   done
@@ -2627,6 +2644,13 @@ print(documents, artifacts - documents, extra)' "$issue_artifacts" "$issue_versi
   [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
   [[ ! -e "$fixture_dir/top-issue.json" ]] ||
     st_refuse "--fixture-dir holds a top-issue.json already: stage-legion-facts stages a fixture once"
+  local state="$fixture_dir/stage-writes"
+  if [[ "$part" == after ]]; then
+    [[ -f "$state/state.json" ]] ||
+      st_refuse "--fixture-dir holds no stage-writes/state.json: --part after runs on a fixture a writes or preflight run left"
+  else
+    [[ ! -e "$state" ]] || st_refuse "--fixture-dir holds a writes run's stage-writes already: only --part after runs on it"
+  fi
   [[ ! -e "$out" ]] || st_refuse "--out $out exists already: a stage's record is written once"
   local keys database fixture_commit stub_port issues
   keys="$(bun "$st_ts" get --file "$fixture_dir/fixture.json" --keys database,server_commit,stub_port)" ||
@@ -2651,7 +2675,7 @@ print(documents, artifacts - documents, extra)' "$issue_artifacts" "$issue_versi
   st_log "the shape (legion-shape.json): $(tr -d ' \n' <"$st_out/legion-shape.json")"
   st_guard_dsns "$admin_env" "$app_env"
   st_check_postgres fixture
-  local probe held_rows probed_issues
+  local probe legion_rows staged_rows probed_issues
   probe="$(st_admin_psql -tA -F ' ' -v db="$database" <<'SQL'
 alter database :"db" with allow_connections true;
 select current_database() as admin_db \gset
@@ -2659,34 +2683,90 @@ select current_database() as admin_db \gset
 select 'held', (select count(*) from legion_observations) + (select count(*) from workflow_tuples)
   + (select count(*) from workflow_nodes) + (select count(*) from issue_facts)
   + (select count(*) from issue_facts_computed) + (select count(*) from issue_filings)
-  + (select count(*) from session_titles where title like 'Legion %')
-  + (select count(*) from artifacts where slug like 'staged-%'), (select count(*) from issues);
+  + (select count(*) from session_titles where title like 'Legion %'),
+  (select count(*) from artifacts where slug like 'staged-%'), (select count(*) from issues);
 \connect :"admin_db"
 alter database :"db" with allow_connections false;
 SQL
   )" || st_die "could not read the fixture $database"
-  read -r _ held_rows probed_issues <<<"$probe"
-  [[ "$held_rows" =~ ^[0-9]+$ && "$probed_issues" =~ ^[0-9]+$ ]] || st_die "could not read the fixture $database: '$probe'"
+  read -r _ legion_rows staged_rows probed_issues <<<"$probe"
+  [[ "$legion_rows" =~ ^[0-9]+$ && "$staged_rows" =~ ^[0-9]+$ && "$probed_issues" =~ ^[0-9]+$ ]] ||
+    st_die "could not read the fixture $database: '$probe'"
   ((probed_issues == issues)) || st_die "the fixture $database holds $probed_issues issues, not fixture.json's $issues"
-  ((held_rows == 0)) ||
-    st_refuse "the fixture $database already holds $held_rows rows of the Legion facts' inputs, facts or staged artifacts: stage-legion-facts stages a fixture that holds none"
+  if [[ "$part" == after ]]; then
+    ((legion_rows == 0)) ||
+      st_refuse "the fixture $database already holds $legion_rows rows of the Legion facts' inputs or facts: the steps after the writes run once"
+    ((staged_rows > 0)) || st_refuse "the fixture $database holds no staged artifact: no writes run staged it"
+  else
+    ((legion_rows + staged_rows == 0)) ||
+      st_refuse "the fixture $database already holds $((legion_rows + staged_rows)) rows of the Legion facts' inputs, facts or staged artifacts: stage-legion-facts stages a fixture that holds none"
+  fi
   local db_admin
   run_database_url_env db_admin "$st_admin_env" "$database" "this recipe stages the fixture there" ||
     st_refuse "$db_admin"
-  st_stage_choose
-  st_preflight
-  st_stage_issue_artifacts
-  st_stage_legion_inputs "$database" "$db_admin" ""
-  st_stage_legion_rows
+  if [[ "$part" == after ]]; then
+    st_stage_resume "$state"
+  else
+    st_stage_choose
+    st_preflight
+    if [[ "$part" == preflight ]]; then
+      st_stage_record "$state" preflight "$st_out/preflight-top-issue.json"
+      return
+    fi
+    st_stage_issue_artifacts
+    if [[ "$part" == writes ]]; then
+      st_stage_record "$state" full "$st_out/top-issue.json"
+      return
+    fi
+  fi
+  st_after_writes "$database" "$db_admin" "$mode"
+  [[ "$part" != after ]] || rm -r -- "$state" || st_die "could not remove $state"
 }
 
-# st_staged_bytes FILE: each table's bytes, heap, TOAST and indexes, into FILE as `name bytes`,
-# sorted for join.
+# st_stage_record STATE MODE RECORD: a writes or preflight run's record of what the steps after
+# its writes read, whose locals it reads, in the directory STATE inside the fixture's record, which
+# checkpoint packs: the MODE those steps run in, the newest event and the comments over the bound
+# before the writes (state.json), every table's bytes before them and the top-issue record RECORD.
+st_stage_record() {
+  mkdir "$1" || st_die "could not make $1"
+  cp "$st_work/bytes-before.txt" "$1/bytes-before.txt" || st_die "could not keep the bytes before the writes in $1"
+  cp "$3" "$1/top-issue.json" || st_die "could not keep $3 in $1"
+  python3 -c 'import json, sys
+json.dump({"mode": sys.argv[1], "before_id": int(sys.argv[2]), "over_before": int(sys.argv[3])}, open(sys.argv[4], "w"))' \
+    "$2" "$before_id" "${over_before:-0}" "$1/state.json" || st_die "could not write $1/state.json"
+  st_log "the steps after the writes read $1: mode $2, the events above $before_id, ${over_before:-0} comments over $tail_bound before them"
+}
+
+# st_stage_resume STATE: the locals and files st_stage_record kept in STATE, back where the writes
+# left them for st_after_writes, and the fixture database open again (the rerun probe closed it).
+st_stage_resume() {
+  local keys record="$st_out/top-issue.json"
+  keys="$(bun "$st_ts" get --file "$1/state.json" --keys mode,before_id,over_before)" || st_die "could not read $1/state.json"
+  { read -r mode; read -r before_id; read -r over_before; } <<<"$keys"
+  [[ "$mode" == full || "$mode" == preflight ]] || st_die "$1/state.json names the mode '$mode', not full or preflight"
+  [[ "$mode" == full ]] || record="$st_out/preflight-top-issue.json"
+  cp "$1/bytes-before.txt" "$st_work/bytes-before.txt" || st_die "could not read $1/bytes-before.txt"
+  cp "$1/top-issue.json" "$record" || st_die "could not read $1/top-issue.json"
+  st_admin_psql -c "alter database \"$database\" with allow_connections true" || st_die "could not open the fixture $database"
+  st_log "the steps after the writes, from $1: mode $mode, the events above $before_id, $over_before comments over $tail_bound before them"
+}
+
+# st_staged_bytes FILE DSN: each table's bytes, heap, TOAST and indexes, in the database DSN
+# connects to, into FILE as `name bytes`, sorted for join.
 st_staged_bytes() {
   local sizes
-  sizes="$(st_psql "$db_admin" -tA -F ' ' -c "select c.relname, pg_total_relation_size(c.oid) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'm', 'p')")" ||
-    st_die "could not read the fixture's table sizes"
+  sizes="$(st_psql "$2" -tA -F ' ' -c "select c.relname, pg_total_relation_size(c.oid) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'm', 'p')")" ||
+    st_die "could not read the table sizes of $2"
   LC_ALL=C sort <<<"$sizes" >"$1" || st_die "could not write $1"
+}
+
+# st_publish_staged_events DSN: every event the stage's writes appended (above before_id) stands
+# published in the database DSN connects to, as the seed leaves every event (dispatch-seed's
+# writeEvents) and production's outbox one it delivered; the servers here ran with NATS off. psql
+# reads the statement from its input, the one place it substitutes a variable.
+st_publish_staged_events() {
+  st_psql "$1" -v before="$before_id" <<<'update events set notify = false, published_at = created_at where id > :before and published_at is null' ||
+    st_die "could not mark the staged writes' events published"
 }
 
 # st_staged_artifacts_owed: prints what the fixture servers' queues still owe of the staged writes'
@@ -2722,21 +2802,22 @@ SQL
   [[ "$settled" == t ]]
 }
 
-# st_search_tails_read: one line for each kind of search_items row: the kind, its rows, its rows
-# over --tail-bound distinct lexemes and its largest row's lexemes.
+# st_search_tails_read DSN: one line for each kind of search_items row in the database DSN
+# connects to: the kind, its rows, its rows over --tail-bound distinct lexemes and its largest row's
+# lexemes.
 st_search_tails_read() {
-  st_psql "$db_admin" -tA -F ' ' -v bound="$tail_bound" <<'SQL'
+  st_psql "$1" -tA -F ' ' -v bound="$tail_bound" <<'SQL'
 select kind, count(*), count(*) filter (where length(search) > :bound), coalesce(max(length(search)), 0)
 from search_items group by kind order by kind;
 SQL
 }
 
-# st_search_tails_check FILE: FILE holds st_search_tails_read's lines once the writes settled. It
-# prints the tails and dies unless the fixture holds --tail-comments comments over the bound, a
-# comment, a document and an issue each at least its tail's largest figure, and no message or ask
-# over the bound.
+# st_search_tails_check FILE COMMENTS: FILE holds st_search_tails_read's lines once the writes
+# settled. It prints the tails and dies unless the database holds COMMENTS comments over the
+# bound, a comment, a document and an issue each at least its tail's largest figure, and no message
+# or ask over the bound.
 st_search_tails_check() {
-  local kind over most comments_over=0 comment_max=0 documents_over=0 document_max=0 issue_max=0
+  local comments=$2 kind over most comments_over=0 comment_max=0 documents_over=0 document_max=0 issue_max=0
   local short=()
   while read -r kind _ over most; do
     case "$kind" in
@@ -2746,8 +2827,8 @@ st_search_tails_check() {
       message | ask) ((most <= tail_bound)) || short+=("its largest $kind holds $most lexemes, over $tail_bound") ;;
     esac
   done <"$1"
-  st_log "the search tails, in distinct lexemes of search_items rows: $comments_over comments over $tail_bound (--tail-comments $tail_comments), the largest comment $comment_max (--tail-comment-max $tail_comment_max), the largest document $document_max (--tail-document-max $tail_document_max), the largest issue $issue_max (--tail-issue-max $tail_issue_max); $documents_over documents over $tail_bound, beside production's $tail_documents at the growth factor, which the stage does not write"
-  ((comments_over >= tail_comments)) || short+=("$comments_over comments over $tail_bound, not $tail_comments")
+  st_log "the search tails, in distinct lexemes of search_items rows: $comments_over comments over $tail_bound (at least $comments owed), the largest comment $comment_max (--tail-comment-max $tail_comment_max), the largest document $document_max (--tail-document-max $tail_document_max), the largest issue $issue_max (--tail-issue-max $tail_issue_max); $documents_over documents over $tail_bound, beside production's $tail_documents at the growth factor, which the stage does not write"
+  ((comments_over >= comments)) || short+=("$comments_over comments over $tail_bound, not $comments")
   ((comment_max >= tail_comment_max)) || short+=("its largest comment holds $comment_max lexemes, not $tail_comment_max")
   ((document_max >= tail_document_max)) || short+=("its largest document holds $document_max lexemes, not $tail_document_max")
   ((issue_max >= tail_issue_max)) || short+=("its largest issue holds $issue_max lexemes, not $tail_issue_max")
@@ -2817,7 +2898,7 @@ SQL
     st_die "could not count the vectors owed"
   before_id="$(st_psql "$db_admin" -tAc 'select coalesce(max(id), 0) from events')" || st_die "could not read the newest event"
   # The fixture's own comments over the bound count toward --tail-comments.
-  st_search_tails_read >"$st_work/tails-before.txt" || st_die "could not read the fixture's search_items"
+  st_search_tails_read "$db_admin" >"$st_work/tails-before.txt" || st_die "could not read the fixture's search_items"
   ! awk -v bound="$tail_bound" '($1 == "message" || $1 == "ask") && $4 > bound { found = 1 } END { exit !found }' "$st_work/tails-before.txt" ||
     st_die "the fixture holds a message or an ask over $tail_bound lexemes, which production's tails hold none of: $(tr '\n' ';' <"$st_work/tails-before.txt")"
   over_before="$(awk '$1 == "comment" { print $3 }' "$st_work/tails-before.txt")"
@@ -2844,7 +2925,7 @@ SQL
 select key from issues where key not in (:'first', :'second') order by md5(key), key limit :n
 SQL
     st_die "could not choose the search tail's comments' issues"
-  st_staged_bytes "$st_work/bytes-before.txt"
+  st_staged_bytes "$st_work/bytes-before.txt" "$db_admin"
 }
 
 # st_fixture_server_start LOG: the stub embedder and the fixture's own server on the fixture
@@ -2876,13 +2957,13 @@ st_fixture_servers_stop() {
   cp "$st_work/stub-embed.log" "$st_out/logs/$1" || st_die "could not keep the stub embedder's log"
 }
 
-# st_artifacts_writer PHASE: short-transactions.ts issue-artifacts' PHASE through the fixture's
-# server.
+# st_artifacts_writer PHASE OUT: short-transactions.ts issue-artifacts' PHASE through the fixture's
+# server, its top-issue record to OUT.
 st_artifacts_writer() {
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" issue-artifacts --url "$baseline_url" --token-env ST_AGENT_TOKEN \
     --issue "$first" --documents "$documents" --files "$files" --extra-versions "$extra" --top-issue "$second" \
     --top-versions "$top_versions" --document-bytes "$document_bytes" --file-bytes "$file_bytes" --phase "$1" \
-    --preflight-record "$st_out/issue-artifacts-preflight.json" --out "$st_out/top-issue.json"
+    --preflight-record "$st_out/issue-artifacts-preflight.json" --out "$2"
 }
 
 # st_tails_writer PHASE: short-transactions.ts search-tails' PHASE through the fixture's server.
@@ -2895,19 +2976,33 @@ st_tails_writer() {
 }
 
 # st_preflight: stage-legion-facts' preflight, whose locals it reads: one item of every kind each
-# later part writes, before any long write, so a part that cannot run stops the stage in its first
-# minutes. The fixture's server writes the top issue's first document, file, second version and
-# top-artifact version, and the search tails' largest comment, spec version and document, which
-# count among the stage's writes; the settling waits for their work as it waits for all of it. Then,
-# on a copy of the fixture, the Legion facts' inputs of the --preflight-ranks largest ranks, the two
-# largest figures among them, are written in their one transaction, and the head's server computes
-# the facts row of every issue they observe; the copy is dropped. Each probe's result is logged,
-# and the first that fails stops the stage.
+# later part writes, and every step that follows the writes, before any long write, so a part that
+# cannot run stops the stage in its first hour. st_preflight_writes writes and settles the items;
+# then, unless --part preflight stops there, st_after_writes runs every step that follows the
+# writes on a copy of the fixture, as the whole stage runs them, at the preflight's figures, and
+# the copy is dropped. Each probe's result is logged, and the first that fails stops the stage.
 st_preflight() {
-  local copy="${database}_preflight" copy_admin keys
+  local copy="${database}_preflight" copy_admin
+  st_preflight_writes
+  [[ "$part" != preflight ]] || return 0
+  st_log "preflight: every step after the writes, in $copy, a copy of the fixture"
+  st_create_database "$copy" "$database"
+  run_database_url_env copy_admin "$st_admin_env" "$copy" "this recipe copies the fixture there for the preflight" ||
+    st_refuse "$copy_admin"
+  st_after_writes "$copy" "$copy_admin" preflight
+  st_drop_database "$copy"
+  st_log "preflight passed"
+}
+
+# st_preflight_writes: the preflight's writes, whose locals it reads: the fixture's server writes
+# the top issue's first document, file, second version and top-artifact version, and the search
+# tails' largest comment, spec version and document, which count among the stage's writes, and
+# the settling waits for their work as it waits for all of it.
+st_preflight_writes() {
+  local keys
   st_log "preflight: one item of every kind the stage writes, before its long writes (logs/preflight-*.log)"
   st_fixture_server_start preflight-fixture-server.log
-  st_artifacts_writer preflight >"$st_out/logs/preflight-issue-artifacts.log" 2>&1 ||
+  st_artifacts_writer preflight "$st_out/preflight-top-issue.json" >"$st_out/logs/preflight-issue-artifacts.log" 2>&1 ||
     st_die "preflight: the top issue's first document, file, second version and top-artifact version were not written: $(tail -n 5 "$st_out/logs/preflight-issue-artifacts.log")"
   st_log "preflight: the top issue's first document, file, second version and top-artifact version are written"
   st_tails_writer preflight >"$st_out/logs/preflight-search-tails.log" 2>&1 ||
@@ -2918,24 +3013,11 @@ st_preflight() {
   st_log "preflight: the search tails' largest comment, $tail_issue's spec ($tail_spec_name) and a document on it are written ($(grep -c 'answered 404' "$st_out/logs/preflight-search-tails.log") spec candidates refused before it)"
   st_wait_draining "$settle_stall" 60 "preflight: the settling of those writes" "$st_out/logs/preflight-settle.log" st_staged_artifacts_owed
   st_fixture_servers_stop stub-embed-preflight.log
-  st_log "preflight: the Legion facts' inputs of the $preflight_ranks largest ranks in $copy, a copy of the fixture"
-  st_create_database "$copy" "$database"
-  run_database_url_env copy_admin "$st_admin_env" "$copy" "this recipe copies the fixture there for the preflight" ||
-    st_refuse "$copy_admin"
-  st_psql "$copy_admin" -c 'create extension if not exists pg_textsearch' -c 'create extension if not exists pg_prewarm' ||
-    st_die "preflight: could not create pg_textsearch and pg_prewarm in $copy"
-  st_stage_legion_inputs "$copy" "$copy_admin" "$preflight_ranks"
-  st_admin_psql -c "alter database \"$copy\" with allow_connections true" || st_die "could not open $copy"
-  st_log "preflight: the inputs' transaction committed in $copy"
-  st_head_facts "$copy" observed preflight-facts
-  st_log "preflight: the head's consumer wrote the facts row of every observed issue in $copy"
-  st_drop_database "$copy"
-  st_log "preflight passed"
 }
 
-# st_stage_issue_artifacts: st_stage_legion_facts' first part after the preflight, whose locals it
+# st_stage_issue_artifacts: st_stage_legion_facts' writes after the preflight, whose locals it
 # reads: the rest of the top issue's artifacts and of production's search tails, through the
-# fixture's own servers.
+# fixture's own servers, until their work has settled.
 st_stage_issue_artifacts() {
   local artifacts_pid tails_pid
   st_log "the top issue's artifacts: $issue_artifacts on $first ($documents documents of $document_bytes bytes, $files files of $file_bytes bytes, $extra second versions), and $top_versions versions of one document on $second; the fixture's server writes them (logs/fixture-server.log, logs/issue-artifacts.log)"
@@ -2943,7 +3025,7 @@ st_stage_issue_artifacts() {
   st_fixture_server_start fixture-server.log
   # The two writers touch other issues, whose owner locks the server takes apart, so they run side
   # by side; the top artifact's versions, one after another on one issue, are the longest.
-  st_artifacts_writer rest >"$st_out/logs/issue-artifacts.log" 2>&1 &
+  st_artifacts_writer rest "$st_out/top-issue.json" >"$st_out/logs/issue-artifacts.log" 2>&1 &
   artifacts_pid=$!
   st_writer_pids+=("$artifacts_pid")
   st_tails_writer rest >"$st_out/logs/search-tails.log" 2>&1 &
@@ -2954,25 +3036,45 @@ st_stage_issue_artifacts() {
     "$tails_pid:the search tails:$st_out/logs/search-tails.log"
   st_wait_draining "$settle_stall" 60 "the staged writes' settling" "$st_out/logs/settle.log" st_staged_artifacts_owed
   st_fixture_servers_stop stub-embed-fixture.log
-  st_search_tails_read >"$st_work/tails-after.txt" || st_die "could not read the fixture's search_items"
-  st_search_tails_check "$st_work/tails-after.txt"
-  # Every event the seed writes stands published (dispatch-seed's writeEvents), as production's
-  # outbox leaves an event it delivered; the server here ran with NATS off.
-  st_psql "$db_admin" -v before="$before_id" -c 'update events set notify = false, published_at = created_at where id > :before and published_at is null' ||
-    st_die "could not mark the staged writes' events published"
-  st_staged_bytes "$st_work/bytes-after.txt"
+}
+
+# st_after_writes TARGET TARGET_ADMIN MODE: every step that follows the writes and their settling,
+# in the database TARGET (TARGET_ADMIN, the administrative DSN's connection to it), whose locals it
+# reads: the writes' events stand published; search_items holds the tails; the bytes every table
+# gained since before the writes stay within --max-added-bytes; the top-issue record goes beside
+# the fixture's record and the top-issue drive describes it; the Legion facts' inputs are written;
+# and the head's consumer computes their rows, which come into TARGET. MODE full holds the steps
+# to the stage's figures. MODE preflight, the preflight's, holds them to its own: the comments over
+# the bound the preflight wrote, its top-issue record into a directory of the stage's own, the
+# --preflight-ranks largest ranks' inputs and the observed issues' facts.
+st_after_writes() {
+  local target=$1 target_admin=$2 mode=$3 comments record destination ranks="" scope=all prefix=legion-facts
   local grown added
-  grown="$(LC_ALL=C join -a 2 "$st_work/bytes-before.txt" "$st_work/bytes-after.txt" |
+  comments=$tail_comments record="$st_out/top-issue.json" destination=$fixture_dir
+  if [[ "$mode" == preflight ]]; then
+    comments=$((${over_before:-0} + 1)) record="$st_out/preflight-top-issue.json"
+    destination="$st_work/preflight-fixture" ranks=$preflight_ranks scope=observed prefix=preflight-facts
+  fi
+  st_publish_staged_events "$target_admin"
+  st_log "$mode: the staged writes' events stand published in $target"
+  st_search_tails_read "$target_admin" >"$st_work/tails-$mode.txt" || st_die "could not read the search_items of $target"
+  st_search_tails_check "$st_work/tails-$mode.txt" "$comments"
+  st_staged_bytes "$st_work/bytes-$mode.txt" "$target_admin"
+  grown="$(LC_ALL=C join -a 2 "$st_work/bytes-before.txt" "$st_work/bytes-$mode.txt" |
     awk 'NF == 3 { print $1, $3 - $2 } NF == 2 { print $1, $2 }' | sort -k2,2nr)" ||
-    st_die "could not compare the fixture's table sizes"
+    st_die "could not compare the table sizes of $target"
   added="$(awk '{ s += $2 } END { print s + 0 }' <<<"$grown")"
-  st_log "the top issue's artifacts and the search tails added $added bytes (heap, TOAST and indexes); the tables that grew most:"
+  st_log "$mode: the staged writes added $added bytes to $target (heap, TOAST and indexes); the tables that grew most:"
   awk '$2 > 0 && NR <= 20' <<<"$grown"
   ((added <= max_added_bytes)) ||
-    st_die "the top issue's artifacts and the search tails added $added bytes, past --max-added-bytes $max_added_bytes: the fixture is not sealed"
-  cp "$st_out/top-issue.json" "$fixture_dir/top-issue.json" || st_die "could not write $fixture_dir/top-issue.json"
-  bun "$st_ts" top-issue-drive --record "$fixture_dir/top-issue.json" --describe yes ||
+    st_die "the staged writes added $added bytes, past --max-added-bytes $max_added_bytes: the fixture is not sealed"
+  mkdir -p "$destination" || st_die "could not make $destination"
+  cp "$record" "$destination/top-issue.json" || st_die "could not write $destination/top-issue.json"
+  bun "$st_ts" top-issue-drive --record "$destination/top-issue.json" --describe yes ||
     st_die "could not describe the top-issue drive"
+  st_stage_legion_inputs "$target" "$target_admin" "$ranks"
+  st_stage_legion_rows "$target" "$target_admin" "$scope" "$prefix"
+  st_log "$mode: every step after the writes ran in $target"
 }
 
 # st_stage_legion_inputs DATABASE ADMIN_DSN [RANKS]: st_stage_legion_facts' second part, the Legion
@@ -3386,20 +3488,22 @@ st_head_facts() {
   st_stub_pid=""
 }
 
-# st_stage_legion_rows: st_stage_legion_facts' last part, whose locals it reads: the head's
-# consumer computes every row on a copy of the fixture, the rows it wrote come into the fixture as
-# it stored them, and the stage prints what the fixture holds.
+# st_stage_legion_rows TARGET TARGET_ADMIN SCOPE PREFIX: st_stage_legion_facts' last part, whose
+# locals it reads: the head's consumer computes the rows of SCOPE (st_staged_facts_written) on a
+# copy of the database TARGET (TARGET_ADMIN, the administrative DSN's connection to it), its logs
+# named by PREFIX (st_head_facts); the rows it wrote come into TARGET as it stored them, and the
+# stage prints what TARGET holds and dies unless every issue SCOPE names has its facts row there.
 st_stage_legion_rows() {
-  local copy="${database}_legion_facts" copy_admin table columns theirs copies=()
-  st_log "the head's server serves a copy of the fixture, $copy, until its Legion facts consumer has written every row (logs/legion-facts-server.log)"
-  st_create_database "$copy" "$database"
+  local target=$1 target_admin=$2 scope=$3 prefix=$4 copy="${1}_legion_facts" copy_admin table columns theirs copies=()
+  st_log "the head's server serves a copy of $target, $copy, until its Legion facts consumer has written every row ($scope issues; logs/$prefix-server.log)"
+  st_create_database "$copy" "$target"
   run_database_url_env copy_admin "$st_admin_env" "$copy" "this recipe copies the fixture there for the head's consumer" ||
     st_refuse "$copy_admin"
   # Only a superuser creates either, and the head's migrations take both as given (the drive's own
   # copies get them the same way).
   st_psql "$copy_admin" -c 'create extension if not exists pg_textsearch' -c 'create extension if not exists pg_prewarm' ||
     st_die "could not create pg_textsearch and pg_prewarm in $copy"
-  st_head_facts "$copy" all legion-facts
+  st_head_facts "$copy" "$scope" "$prefix"
   st_psql "$copy_admin" -c 'select project_key, computed_at, computed_rows, computed_build from issue_facts_computed order by 1' ||
     st_die "could not read the consumer's whole-read records"
   # The rows come into the fixture as the consumer stored them, column for column, with no trigger
@@ -3407,19 +3511,19 @@ st_stage_legion_rows() {
   for table in issue_facts issue_facts_computed issue_filings; do
     columns="$(st_psql "$copy_admin" -tA -v table="$table" <<<"select string_agg(quote_ident(column_name), ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = :'table' and is_generated = 'NEVER'")" ||
       st_die "could not read the columns of $table in $copy"
-    theirs="$(st_psql "$db_admin" -tA -v table="$table" <<<"select string_agg(quote_ident(column_name), ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = :'table' and is_generated = 'NEVER'")" ||
-      st_die "could not read the columns of $table in $database"
+    theirs="$(st_psql "$target_admin" -tA -v table="$table" <<<"select string_agg(quote_ident(column_name), ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = :'table' and is_generated = 'NEVER'")" ||
+      st_die "could not read the columns of $table in $target"
     [[ "$columns" == "$theirs" ]] ||
-      st_die "$table's columns in the migrated copy ($columns) are not the fixture's ($theirs): its rows cannot come across as stored"
+      st_die "$table's columns in the migrated copy ($columns) are not those of $target ($theirs): its rows cannot come across as stored"
     st_psql "$copy_admin" -c "\\copy (select $columns from $table) to '$st_work/$table.csv' with (format csv)" ||
       st_die "could not read $table out of $copy"
     copies+=(-c "\\copy $table ($columns) from '$st_work/$table.csv' with (format csv)")
   done
-  st_admin_psql -c "alter database \"$database\" with allow_connections true" ||
-    st_die "could not open the fixture $database"
-  st_psql "$db_admin" -1 -c 'set local session_replication_role = replica' "${copies[@]}" ||
-    st_die "could not copy the consumer's rows into $database"
-  st_admin_psql -v db="$database" <<'SQL' ||
+  st_admin_psql -c "alter database \"$target\" with allow_connections true" ||
+    st_die "could not open $target"
+  st_psql "$target_admin" -1 -c 'set local session_replication_role = replica' "${copies[@]}" ||
+    st_die "could not copy the consumer's rows into $target"
+  st_admin_psql -v db="$target" -v scope="$scope" <<'SQL' ||
 select current_database() as admin_db \gset
 \connect :"db"
 vacuum (analyze) issue_facts;
@@ -3468,17 +3572,22 @@ select (select count(*) from issue_facts) as issue_facts, (select count(*) from 
   (select count(*) from session_titles where title like 'Legion %') as legion_session_titles,
   (select count(*) from events) as events, (select count(*) from artifacts) as artifacts,
   (select count(*) from artifact_versions) as artifact_versions;
+-- A DO block reads no psql variable, so the scope reaches it as a setting of this session.
+select set_config('short_transactions.scope', :'scope', false);
 do $$
 begin
-  if exists (select 1 from issues i where not exists (select 1 from issue_facts f where f.issue_key = i.key)) then
-    raise exception 'an issue has no facts row in the fixture';
+  if exists (select 1 from issues i
+      where (current_setting('short_transactions.scope') = 'all'
+          or exists (select 1 from legion_observations o where o.issue_key = i.key))
+        and not exists (select 1 from issue_facts f where f.issue_key = i.key)) then
+    raise exception 'an issue has no facts row in %', current_database();
   end if;
 end $$;
 -- PostgreSQL refuses to disallow connections to the database the session is connected to.
 \connect :"admin_db"
 alter database :"db" with allow_connections false;
 SQL
-    st_die "could not bring the consumer's rows into $database"
+    st_die "could not bring the consumer's rows into $target"
   st_drop_database "$copy"
 }
 

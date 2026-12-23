@@ -45376,7 +45376,7 @@ interface IssueArtifactsPreflight {
  * --phase preflight it writes the first document, file, second version and top-artifact version
  * alone and records their slugs in --preflight-record; with --phase rest it writes every other
  * item, reading that record. It writes the record the top-issue drive reads (TopIssueRecord) to
- * --out, but for the preflight.
+ * --out, of what the run's writes leave on the two issues: for the preflight, its four items.
  */
 async function runIssueArtifacts(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--url", "--token-env", "--issue", "--documents", "--files", "--extra-versions",
@@ -45453,18 +45453,15 @@ async function runIssueArtifacts(flags: Flags): Promise<number> {
     }
   };
   await Promise.all([writeIssue(), writeTop()]);
-  if (phase === "preflight") {
-    writeFileSync(required(flags, "--preflight-record"), canonical(written));
-    return 0;
-  }
+  if (phase === "preflight") writeFileSync(required(flags, "--preflight-record"), canonical(written));
   const record: TopIssueRecord = {
     issue,
     artifacts: [
-      ...written.documents.map((slug, index) => ({ slug, versions: index < extra ? 2 : 1 })),
+      ...written.documents.map((slug, index) => ({ slug, versions: index < to(extra) ? 2 : 1 })),
       ...written.files.map((slug) => ({ slug, versions: 1 })),
     ],
     top_issue: topIssue,
-    top_artifact: { slug: written.top_artifact, versions: topVersions },
+    top_artifact: { slug: written.top_artifact, versions: to(topVersions) },
   };
   writeFileSync(required(flags, "--out"), canonical(record));
   return 0;

@@ -6419,8 +6419,11 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
   first and stops the stage at the first item that fails, logging each: the fixture's server writes
   the top issue's first document, file, second version and top-artifact version and the search
   tails' largest comment, spec version and document, and they settle; then, on a copy of the
-  fixture, the inputs of the `--preflight-ranks 32` largest ranks are written in their transaction
-  and the head's server computes the facts rows of the issues they observe. Then the fixture's own
+  fixture, every step that follows the writes runs as the whole stage runs it, at the preflight's
+  figures: the events published, the tails checked against what the preflight wrote, the bytes
+  added, the top-issue record described, the inputs of the `--preflight-ranks 32` largest ranks
+  written in their transaction and the facts rows of the issues they observe computed by the
+  head's server and brought into the copy. Then the fixture's own
   server writes, through its upload route, the rest of `--issue-artifacts 30430` artifacts and
   `--issue-versions 31140` versions on one issue and a document of `--top-artifact-versions 28290`
   versions on a second, `--size-null-share 0.72427` of the versions as documents of the fixture's
@@ -6441,7 +6444,13 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
   prints the bytes each table gained, dying past `--max-added-bytes`; `fixture/top-issue.json`
   names both issues. The head's server then serves a copy of the fixture until its consumer has
   written every issue's row, and those rows come into the fixture as stored. A fixture that
-  already holds any of these rows is refused.
+  already holds any of these rows is refused. `--part` splits the stage at the writes' settling:
+  `writes` stops there and keeps in `fixture/stage-writes/` what the later steps read (the newest
+  event and the comments over the bound before the writes, every table's bytes before them and
+  the top-issue record), so `checkpoint` can pack the fixture; `after`, on a fixture restored from
+  that checkpoint, runs only the later steps from that record and removes it; `preflight` stops
+  after the preflight's own writes, and `after` then follows at the preflight's figures. The
+  default, `all`, runs every step in one pass.
 - A drive on a fixture with `fixture/top-issue.json` runs `short-transactions.ts top-issue-drive`
   beside its measured load: `--top-issue-per-hour R` reads an hour (default 7,400, production's
   top issue's busiest hour of 3,091 times 2.4), split by `--top-issue-shares` (default
