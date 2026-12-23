@@ -125,7 +125,6 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 				seen[event.IssueKey] = frame.item.EventID
 				published[frame.item.EventID] = event.ID
 			}
-			// Both forms of the owner's topic must be published before the marker is stored.
 			for _, id := range published {
 				testwait.Until(t, fmt.Sprintf("outbox publication of event %d on all subjects", id), func() (bool, bool) {
 					done := publishedEventAt(t, database, id) != nil
@@ -327,11 +326,6 @@ func queueingDispatchMux(
 	return mux
 }
 
-// dispatchMux is queueingDispatchMux with no relay beside it, answering the API's events broker
-// and background too, for a test that runs Dispatch's one outbox itself, publishing events and
-// relaying the API's delivery intents, as cmd/dispatch's does with NATS on. Every outbox loop over
-// one database takes the same hold, so an outbox started beside the relay would stand by for as
-// long as the relay-only loop holds it, and publish nothing.
 func dispatchMux(
 	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock, configure func(*dispatchapi.DepsInput),
 ) (http.Handler, *events.Broker, dispatchapi.Background) {
