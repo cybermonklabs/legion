@@ -167,7 +167,6 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Serve {
 		t.Fatal("stale visibility granted source")
 	}
-	// A current repository generation still cannot accept an old connection generation's proof.
 	claim, won, err = cache.Claim(t.Context(), repo, "old-connection")
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
@@ -184,10 +183,6 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	}
 }
 
-// A proof's publication deletes the same reader's proofs of that repository at older generations,
-// which no read judges any more, and every proof past githubauthority.ProofLifetime, so the table
-// keeps no more than the proofs a read can still use. It deletes neither the proof it writes nor
-// another reader's current proof.
 func TestGitHubAuthorityProofPublicationDeletesSupersededAndExpiredProofs(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -209,11 +204,8 @@ func TestGitHubAuthorityProofPublicationDeletesSupersededAndExpiredProofs(t *tes
 		}
 	}
 	publishProof("proof at token 3")
-	// A refresh moves the connection to its next token generation.
 	githubAuthorityExec(t, database, `update github_connections set token_generation = token_generation + 1 where subject = $1`, reader.Key.Subject)
 	reader.Key.TokenGeneration++
-	// Another reader's current proof of the same repository, at generations below alice's, and its
-	// proof of another repository, made longer ago than the lifetime.
 	githubAuthorityExec(t, database, `insert into github_reader_proofs
 		(issuer,subject,github_user_id,connection_generation,token_generation,repository,repository_generation,granted,validated_at)
 		values ($1,'bob',20,1,1,$2,0,true,clock_timestamp()),
@@ -320,7 +312,6 @@ func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	if charge > GitHubSnippetFilesBytes {
 		t.Fatalf("shared file cache charge %d exceeds GitHubSnippetFilesBytes, %d", charge, GitHubSnippetFilesBytes)
 	}
-	// Publish one retained ref after eviction so its target is definitely present.
 	claim, won, err = cache.Claim(t.Context(), repo, "ref")
 	if err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)

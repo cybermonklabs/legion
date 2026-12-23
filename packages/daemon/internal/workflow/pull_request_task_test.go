@@ -14,34 +14,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A pull request opened on a branch is recorded for the task whose branch it is
-// (record.StoredPlan.TaskOfBranch): each of two tasks that started on a branch of its own keeps its
-// pull request beside the other's, the one task of a plan, which waits with no branch and so takes
-// the issue's branch at its first start, takes the pull request on the issue's branch, and an issue
-// with no plan rows records its pull request under the task "". A reopen of a task's pull request
-// is that task's again and leaves the other task's row as it was. A pull request opened on a
-// branch of a task's shape that no task holds, legion/LEGION-210.wip beside x's, records nothing.
-//
-// The fault it catches is a write keyed by the issue alone (its control: PutPullRequest replaces
-// each row of the issue, so b's #42 takes the place of a's #41), and a pull request recorded on a
-// branch no task holds (its control: pullRequestOpened records a pull request on every branch of
-// the issue's shape, so LEGION-210 holds #45 beside #43).
 func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	// Each child stands at admitted, where its rows put it: no task of it has left its wait.
 	for _, key := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
 		seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
 			Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
 	}
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
-	// LEGION-209's plan holds tasks a and b, each started on a branch of its own; LEGION-210's holds
-	// one task, x, which waits with no branch and so takes the issue's branch at its first start;
-	// LEGION-211 has no plan rows.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"x"}} {
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-" + key, Source: record.PlanSourceOwner,

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// refreshKinds is the caller kind of each context a mint was handed (githubrate.CallerOf).
 type refreshKinds struct {
 	mu    sync.Mutex
 	kinds []string
@@ -33,7 +32,6 @@ func (k *refreshKinds) take() []string {
 	return kinds
 }
 
-// kindTokens mints as staticTokens does, noting the caller kind of each mint.
 type kindTokens struct{ seen *refreshKinds }
 
 func (k kindTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, error) {
@@ -41,9 +39,6 @@ func (k kindTokens) Token(ctx context.Context, repo ghrepo.Repository) (string, 
 	return staticTokens{}.Token(ctx, repo)
 }
 
-// The runtime's refresh of the pods' credentials, each tick, mints the provisioning tokens, the
-// roles' bundles and the repository caches' tokens on a context tagged credential_refresh, so
-// none of those mints counts under other.
 func TestTheCredentialRefreshCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	seen := &refreshKinds{}
@@ -70,7 +65,6 @@ func TestTheCredentialRefreshCountsUnderItsOwnKind(t *testing.T) {
 	}
 }
 
-// The cache sweep mints under its own kind, not the credential refresh's.
 func TestTheOrphanSweepCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	seen := &refreshKinds{}
