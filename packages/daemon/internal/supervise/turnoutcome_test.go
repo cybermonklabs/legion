@@ -84,7 +84,7 @@ func refusedUntilA400(t *testing.T) (*harness, int) {
 // such turns in a row, far past the launch failure limit at which the run used to fail the claim,
 // leave the claim working in the session it had: the task goes to that session again after every
 // turn, on the ladder's waits and with no attempt limit, and the run is handed on once
-// (Deps.ProviderErrorRunReached), at the sixth turn (ProviderErrorRunTold).
+// (Deps.ProviderErrorRunReached), at the sixth turn (providerErrorRunTold).
 func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -100,7 +100,7 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 			t.Fatalf("refused turn %d failed the claim: %q", turn, c.Failure)
 		}
 		told := 0
-		if turn >= ProviderErrorRunTold {
+		if turn >= providerErrorRunTold {
 			told = 1
 		}
 		if notices != told {

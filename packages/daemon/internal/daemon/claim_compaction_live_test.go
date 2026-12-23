@@ -559,9 +559,9 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 // controllerCompactsAndIsToldTwice drives the controller's own door — a controller grant minted
 // from its registration, then `POST /legion/v1/claims/compact` naming the issue and the role —
 // and the one thing only a compaction that ran makes possible: a second notice. The run of
-// provider-error turns reaches six, the issue's architect and the project's controller are each
-// told once, the compaction puts that run back to zero, and six more such turns tell them again.
-// This step reads the controller's copies (controllerNotices).
+// provider-error turns reaches six, the issue's architect is told once, the compaction puts that
+// run back to zero, and six more such turns tell it again.
+// This step reads the architect's copies (providerErrorNotices); the controller is told nothing.
 func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)
@@ -571,9 +571,9 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	for run := 1; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitControllerNotices(r.notice, 1)
-	told := r.controllerNotices(r.notice)
-	r.note("the project's controller was told once on %s: %q", notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), told[0])
+	r.awaitArchitectNotices(r.notice, 1)
+	told := r.providerErrorNotices(r.notice)
+	r.note("the issue's architect was told once on %s: %q", notify.RoleTopicPrefix+string(r.token(r.notice, claim.RoleArchitect)), told[0])
 	// Six refused turns in a row, twice launch_failure_limit's default, fail no claim: a 529 can
 	// clear, so each turn's task went to the same session again (dispatch://INFRA-4508).
 	if held := r.claim(token); claimHeldIn(held, supervise.StateFailed, nil) {
@@ -603,12 +603,12 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	for run := 2; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitControllerNotices(r.notice, 2)
-	told = r.controllerNotices(r.notice)
+	r.awaitArchitectNotices(r.notice, 2)
+	told = r.providerErrorNotices(r.notice)
 	if told[1] != told[0] {
 		r.note("the second notice reads %q", told[1])
 	}
-	r.note("after six more refused turns the controller was told a second time, which only the compaction's count reset allows")
+	r.note("after six more refused turns the architect was told a second time, which only the compaction's count reset allows")
 }
 
 // architectIsSentNothing compacts the one claim that owes no task — an idle root architect — and
@@ -1397,14 +1397,20 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 	return now
 }
 
-// controllerNotices is the reason of every provider-errors notice the daemon has published to the
-// project's controller's role topic for issue, oldest first. The topic carries every claim's
-// notice, so the issue is read off the notice's own summary line (noticeSummary).
-func (r *claimCompactionLive) controllerNotices(issue string) []string {
+// providerErrorNotices is the reason of every provider-errors notice the daemon has published to
+// the role topic of issue's architect, oldest first.
+func (r *claimCompactionLive) providerErrorNotices(issue string) []string {
+	r.t.Helper()
+	return r.providerErrorReasons(notify.RoleTopicPrefix+string(r.token(issue, claim.RoleArchitect)), issue)
+}
+
+// providerErrorReasons is the reason of every provider-errors notice of issue published on topic,
+// oldest first, read off the notice's own summary line (noticeSummary).
+func (r *claimCompactionLive) providerErrorReasons(topic, issue string) []string {
 	r.t.Helper()
 	want := noticeSummary(record.ProviderErrorsNotice, issue)
 	var reasons []string
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
+	for _, published := range r.notices.acceptedOn(topic) {
 		if published.Message != want {
 			continue
 		}
@@ -1413,20 +1419,25 @@ func (r *claimCompactionLive) controllerNotices(issue string) []string {
 			Reason string `json:"reason"`
 		}
 		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			r.t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
+			r.t.Fatalf("decode the notice %q on %s: %v", published.Payload, topic, err)
 		}
 		reasons = append(reasons, payload.Reason)
 	}
 	return reasons
 }
 
-func (r *claimCompactionLive) awaitControllerNotices(issue string, count int) {
+// awaitArchitectNotices waits for count provider-errors notices of issue to its architect, and
+// holds that the controller was told none (a provider outage sends it no notice).
+func (r *claimCompactionLive) awaitArchitectNotices(issue string, count int) {
 	r.t.Helper()
 	r.await(fmt.Sprintf("%s's provider-errors notices to number %d", issue, count), 3*time.Minute, func() bool {
-		return len(r.controllerNotices(issue)) >= count
+		return len(r.providerErrorNotices(issue)) >= count
 	})
-	if got := r.controllerNotices(issue); len(got) != count {
-		r.t.Fatalf("the controller was told %d times about %s, want %d: %v", len(got), issue, count, got)
+	if got := r.providerErrorNotices(issue); len(got) != count {
+		r.t.Fatalf("the architect was told %d times about %s, want %d: %v", len(got), issue, count, got)
+	}
+	if got := r.providerErrorReasons(notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), issue); len(got) != 0 {
+		r.t.Fatalf("the controller was told about %s: %v, want nothing", issue, got)
 	}
 }
 

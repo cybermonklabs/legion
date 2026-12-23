@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,14 +15,10 @@ import (
 // 20261222171433_delivery_plugin_contract_floor carries, as a failure to read that block names it.
 const deliveryPluginContractFloorRelease = "the release that holds work to its minimum plugin contract"
 
-// The fields that release added to the outbox payloads the release before decodes strictly
-// (record.DecodeOutboxPayload's DisallowUnknownFields): the batch of a provider-errors controller
-// notice (record.Notice.ProviderErrors) and the minimum plugin contract of a start
+// The field that release added to the outbox payloads the release before decodes strictly
+// (record.DecodeOutboxPayload's DisallowUnknownFields): the minimum plugin contract of a start
 // (record.SuperviseRequest.MinPluginContract).
-var (
-	providerErrorBatchFields = []string{"ProviderErrors"}
-	minPluginContractFields  = []string{"MinPluginContract"}
-)
+var minPluginContractFields = []string{"MinPluginContract"}
 
 // The way back of 20261222171433 is its block alone: the last paragraph of the header, after the
 // blank "--" line that ends the prose above it (migrations.WayBack). Without that line the paragraph
@@ -39,34 +34,23 @@ func TestThePluginContractFloorWayBackIsItsBlockAlone(t *testing.T) {
 
 // The way back of 20261222171433 leaves every queued row in a shape the release before decodes.
 // That release refuses a row that carries a key it does not know, at every attempt, for good. The
-// way back takes minPluginContract off each queued supervise start and provider_errors off each
-// provider-errors controller notice. A notice whose batch names one claim is that release's own
-// notice of that claim once the key is off: its role, its claim and its reason are the member's. A
-// batch of more than one claim keeps each member in its reason, as `<claim>: <reason>` after the
-// batch's own sentence, so that release publishes one notice that still names every claim and
-// why. Every other key of each row stays, and so does every row that carries neither key: a start
-// with no minimum and a provider-errors notice the release before wrote itself keep their bytes.
-// The way back drops pending_task_deliveries.plugin_contract_floor and deletes the version row,
-// and a second run changes nothing. The roll forward then applies this migration again, and no
-// other.
+// way back takes minPluginContract off each queued supervise start. Every other key of each row
+// stays, and so does every row that carries no such key: a start with no minimum and a
+// provider-errors controller notice keep their bytes. The way back drops
+// pending_task_deliveries.plugin_contract_floor and deletes the version row, and a second run
+// changes nothing. The roll forward then applies this migration again, and no other.
 //
-// The controls are the release before's strict decode of the batch and of the start as this
-// release queued them (decodeWithout): it refuses each by its new key, so this test sees the rows
-// the way back exists for. What this cannot show is the earlier daemon running: its binary is not
-// here, so its decode is this release's type without the fields, and its validation is this
-// release's (record.DecodeOutboxPayload), which reads a provider-errors controller notice as the
-// release before does.
+// The control is the release before's strict decode of the start as this release queues it
+// (decodeWithout): it refuses it by its new key, so this test sees the row the way back exists
+// for. What this cannot show is the earlier daemon running: its binary is not here, so its decode
+// is this release's type without the field.
 func TestThePluginContractFloorWayBackLeavesRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	const (
-		issue         = "LEGION-208"
-		implementer   = claim.Token("legion-legion-legion-208-implementer")
-		tester        = claim.Token("legion-legion-legion-209-tester")
-		overloaded    = "three turns in a row ended in the provider's 529 overloaded"
-		serverError   = "three turns in a row ended in the provider's 500"
-		batchSentence = "These agents each reached the provider-error notice threshold during one reporting interval."
+		issue      = "LEGION-208"
+		overloaded = "three turns in a row ended in the provider's 529 overloaded"
 	)
 	encoded := func(what string, notice record.ControllerNotice) string {
 		t.Helper()
@@ -76,21 +60,13 @@ func TestThePluginContractFloorWayBackLeavesRowsTheReleaseBeforeDecodes(t *testi
 		}
 		return string(row.Payload)
 	}
-	batch := encoded("batch of two claims", record.ControllerNotice{Kind: record.ProviderErrorsNotice, Reason: batchSentence,
-		ProviderErrors: []record.ProviderErrorMember{{Claim: implementer, Reason: overloaded}, {Claim: tester, Reason: serverError}}})
-	single := encoded("batch of one claim", record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleImplementer,
-		Reason: overloaded, ProviderErrors: []record.ProviderErrorMember{{Claim: implementer, Reason: overloaded}}})
-	before := encoded("notice the release before wrote", record.ControllerNotice{Kind: record.ProviderErrorsNotice,
+	before := encoded("provider-errors notice", record.ControllerNotice{Kind: record.ProviderErrorsNotice,
 		Role: claim.RoleImplementer, Reason: overloaded})
 	const (
 		floored   = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","task":"Report the look's id.","minPluginContract":300}`
 		unfloored = `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","task":"Test the change."}`
 	)
 
-	if err := decodeWithout([]byte(batch), record.ControllerNotice{}, providerErrorBatchFields); err == nil ||
-		!strings.Contains(err.Error(), `unknown field "provider_errors"`) {
-		t.Fatalf("the release before decoding the batch %s = %v, want the strict decode's refusal of provider_errors", batch, err)
-	}
 	if err := decodeWithout([]byte(floored), record.SuperviseRequest{}, minPluginContractFields); err == nil ||
 		!strings.Contains(err.Error(), `unknown field "minPluginContract"`) {
 		t.Fatalf("the release before decoding the start %s = %v, want the strict decode's refusal of minPluginContract", floored, err)
@@ -102,8 +78,6 @@ func TestThePluginContractFloorWayBackLeavesRowsTheReleaseBeforeDecodes(t *testi
 		payload string
 		id      int64
 	}{
-		{name: "batch", kind: record.OutboxKindControllerNotice, payload: batch},
-		{name: "single", kind: record.OutboxKindControllerNotice, payload: single},
 		{name: "before", kind: record.OutboxKindControllerNotice, payload: before},
 		{name: "floored", kind: record.OutboxKindSupervise, payload: floored},
 		{name: "unfloored", kind: record.OutboxKindSupervise, payload: unfloored},
@@ -157,29 +131,6 @@ func TestThePluginContractFloorWayBackLeavesRowsTheReleaseBeforeDecodes(t *testi
 		if got := timesRecorded(t, store, deliveryPluginContractFloorVersion); got != 0 {
 			t.Fatalf("the version rows of the migration after way back run %d = %d, want none", run, got)
 		}
-
-		folded := read("batch")
-		if err := decodeWithout(folded.Payload, record.ControllerNotice{}, providerErrorBatchFields); err != nil {
-			t.Fatalf("the release before decoding the batch after way back run %d = %v, want it decoded: %s", run, err, folded.Payload)
-		}
-		payload, err := record.DecodeOutboxPayload(folded)
-		if err != nil {
-			t.Fatalf("the release's validation of the batch after way back run %d = %v: %s", run, err, folded.Payload)
-		}
-		want := record.ControllerNotice{Kind: record.ProviderErrorsNotice,
-			Reason: fmt.Sprintf("%s %s: %s; %s: %s", batchSentence, implementer, overloaded, tester, serverError)}
-		if got, _ := payload.(record.ControllerNotice); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the batch after way back run %d = %+v, want %+v: one notice whose reason names each member and why", run, got, want)
-		}
-
-		kept := read("single")
-		if err := decodeWithout(kept.Payload, record.ControllerNotice{}, providerErrorBatchFields); err != nil {
-			t.Fatalf("the release before decoding the one-claim batch after way back run %d = %v, want it decoded: %s", run, err, kept.Payload)
-		}
-		if _, err := record.DecodeOutboxPayload(kept); err != nil {
-			t.Fatalf("the release's validation of the one-claim batch after way back run %d = %v: %s", run, err, kept.Payload)
-		}
-		keptAllBut(t, "the one-claim batch", single, kept.Payload, "provider_errors")
 
 		start := read("floored")
 		if err := decodeWithout(start.Payload, record.SuperviseRequest{}, minPluginContractFields); err != nil {

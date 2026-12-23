@@ -1,19 +1,16 @@
 package record
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
@@ -505,92 +502,4 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 		return time.Time{}, false, fmt.Errorf("name a prompt in the message of %s's undelivered hook prompts on %s, outbox row %d: %w", role, issue, row.ID, err)
 	}
 	return row.NextAt, false, nil
-}
-
-// providerErrorsBatchReason is the reason of a provider-errors controller notice once its batch
-// names more than one claim (Postgres.CollectProviderError): the claims and their own reasons are
-// the batch's members.
-const providerErrorsBatchReason = "These agents each reached the provider-error notice threshold during one reporting interval."
-
-func (s *Postgres) CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first ControllerNotice, now time.Time, window time.Duration) (bool, error) {
-	if first.Kind != ProviderErrorsNotice || len(first.ProviderErrors) != 1 {
-		return false, fmt.Errorf("collect a provider error on %s: the notice is a %s notice naming %d claims, want a provider-errors notice naming one",
-			issue, first.Kind, len(first.ProviderErrors))
-	}
-	member := first.ProviderErrors[0]
-	// The lease test is read again once the row's lock is held (READ COMMITTED), so a run that
-	// leased the row while this waited for it leaves it out.
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and project = $2 and payload->>'kind' = $3 and payload ? 'provider_errors'
-			and attempts = 0 and lease_token = '' and next_at > $4
-		order by next_at, id limit 1 for update`,
-		string(OutboxKindControllerNotice), project, string(ProviderErrorsNotice), now))
-	if errors.Is(err, pgx.ErrNoRows) {
-		told, err := outageTold(ctx, tx, project, member.Claim)
-		if err != nil || told {
-			return false, err
-		}
-		opened, err := NewOutboxRow(issue, first, now.Add(window))
-		if err != nil {
-			return false, fmt.Errorf("open %s's provider-errors notice for %s: %w", project, member.Claim, err)
-		}
-		if err := s.Enqueue(ctx, tx, opened); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read %s's open provider-errors notice: %w", project, err)
-	}
-	payload, err := DecodeOutboxPayload(row)
-	if err != nil {
-		return false, fmt.Errorf("read %s's provider-errors notice %d: %w", project, row.ID, err)
-	}
-	// The query took a controller notice row whose payload is a provider-errors batch, so the
-	// payload is such a notice.
-	notice := payload.(ControllerNotice)
-	at, already := slices.BinarySearchFunc(notice.ProviderErrors, member.Claim, func(held ProviderErrorMember, token claim.Token) int {
-		return cmp.Compare(held.Claim, token)
-	})
-	if already {
-		return false, nil
-	}
-	notice.ProviderErrors = slices.Insert(notice.ProviderErrors, at, member)
-	notice.Claim, notice.Role, notice.Reason = "", "", providerErrorsBatchReason
-	joined, err := NewOutboxRow(row.Issue, notice, row.NextAt)
-	if err != nil {
-		return false, fmt.Errorf("name %s in %s's provider-errors notice %d: %w", member.Claim, project, row.ID, err)
-	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(joined.Payload)); err != nil {
-		return false, fmt.Errorf("name %s in %s's provider-errors notice %d: %w", member.Claim, project, row.ID, err)
-	}
-	return false, nil
-}
-
-// outageTold says whether project's controller has been told of the provider outage member's run
-// is part of: another claim of the project stands in a run of provider-error turns that reached
-// the notice threshold (supervise.ProviderErrorRunTold, supervise.Claim.ProviderErrorRun) and a
-// provider-errors controller notice names it, queued or published (published_controller_notices
-// keeps each published one for store.PublishedControllerNoticeRetention). A run ends at the
-// claim's next clean turn, so the outage ends once no claim a notice named stands in such a run,
-// and the next run to reach the threshold opens the notice of a new outage. A claim at the
-// threshold that no notice names yet is no told outage: its own report may still be on its way
-// to this serialized call, and it opens the notice when it arrives first.
-func outageTold(ctx context.Context, tx pgx.Tx, project string, member claim.Token) (bool, error) {
-	token, err := claim.ProjectToken(project)
-	if err != nil {
-		return false, err
-	}
-	var told bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from claims c
-		where c.project = $1 and c.token <> $2 and c.provider_error_run >= $3
-			and (exists(select 1 from outbox o where o.kind = $5 and o.project = $4 and o.payload->>'kind' = $6
-					and o.payload->'provider_errors' @> jsonb_build_array(jsonb_build_object('claim', c.token)))
-				or exists(select 1 from published_controller_notices p where p.project = $4 and p.payload->>'kind' = $6
-					and p.payload->'provider_errors' @> jsonb_build_array(jsonb_build_object('claim', c.token)))))`,
-		string(token), string(member), supervise.ProviderErrorRunTold, project, string(OutboxKindControllerNotice),
-		string(ProviderErrorsNotice)).Scan(&told); err != nil {
-		return false, fmt.Errorf("read whether %s's controller was told of the provider outage %s's run is part of: %w", project, member, err)
-	}
-	return told, nil
 }

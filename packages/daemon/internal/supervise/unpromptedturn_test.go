@@ -34,7 +34,7 @@ func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
 // idleClaim is an implementer that has finished its task's turn and owes nothing, which is where a
 // phase worker is when its plugin's reminder fires. set changes the dependencies before the
 // machine is built, as workingClaim's does, which is how a case hears the notice at
-// ProviderErrorRunTold (Deps.ProviderErrorRunReached).
+// providerErrorRunTold (Deps.ProviderErrorRunReached).
 func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -116,7 +116,7 @@ func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce
 				if c := h.claim(); c.State != StateIdle {
 					t.Fatalf("refused plugin turn %d left the claim %s (%q), want it idle", turn, c.State, c.Failure)
 				}
-				wantNotices(t, turn, told, min(turn/ProviderErrorRunTold, 1))
+				wantNotices(t, turn, told, min(turn/providerErrorRunTold, 1))
 			}
 
 			if c := h.claim(); c.Session != session || c.Failure != "" || c.ProviderErrorRun != turns {
@@ -141,14 +141,14 @@ func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing
 	told := 0
 	h := idleClaim(t, countNotices(&told))
 
-	for turn := 1; turn <= 2*ProviderErrorRunTold; turn++ {
+	for turn := 1; turn <= 2*providerErrorRunTold; turn++ {
 		h.pluginTurn(uint64(turn), true, 0)
 		h.wantState(StateIdle)
-		wantNotices(t, turn, told, min(turn/ProviderErrorRunTold, 1))
+		wantNotices(t, turn, told, min(turn/providerErrorRunTold, 1))
 	}
 
-	if got := h.claim().ProviderErrorRun; got != 2*ProviderErrorRunTold {
-		t.Errorf("the run of provider errors is %d, want %d: every refused plugin turn counts in it", got, 2*ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != 2*providerErrorRunTold {
+		t.Errorf("the run of provider errors is %d, want %d: every refused plugin turn counts in it", got, 2*providerErrorRunTold)
 	}
 }
 
@@ -167,9 +167,9 @@ func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T
 
 	for turn := 1; turn <= 8; turn += 2 {
 		h.refusedTurn(next(), 529, "529 overloaded_error: Overloaded")
-		wantNotices(t, turn, told, min(turn/ProviderErrorRunTold, 1))
+		wantNotices(t, turn, told, min(turn/providerErrorRunTold, 1))
 		h.pluginTurn(next(), true, 529)
-		wantNotices(t, turn+1, told, min((turn+1)/ProviderErrorRunTold, 1))
+		wantNotices(t, turn+1, told, min((turn+1)/providerErrorRunTold, 1))
 		attempt := (turn + 1) / 2
 		h.climbs(attempt, promptRetryDelay(attempt))
 	}
@@ -185,11 +185,11 @@ func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T
 	if got := h.store.load(testToken).ProviderErrorRun; got != 0 {
 		t.Errorf("the stored run of provider errors is %d after a clean plugin turn, want 0", got)
 	}
-	for turn := 1; turn <= ProviderErrorRunTold; turn++ {
+	for turn := 1; turn <= providerErrorRunTold; turn++ {
 		h.pluginTurn(next(), true, 529)
 	}
 	if told != 2 {
-		t.Fatalf("the runs were handed on %d times, want 2: once for each of the two runs that reached %d", told, ProviderErrorRunTold)
+		t.Fatalf("the runs were handed on %d times, want 2: once for each of the two runs that reached %d", told, providerErrorRunTold)
 	}
 }
 
@@ -207,33 +207,33 @@ func TestACleanReportMarkedPromptedEndsTheRunWithNoPromptResultOfItsOwn(t *testi
 	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
-	for turn := 1; turn < ProviderErrorRunTold; turn++ {
+	for turn := 1; turn < providerErrorRunTold; turn++ {
 		h.refusedTurn(uint64(turn), 529, "529 overloaded_error: Overloaded")
 		h.climbs(turn, promptRetryDelay(turn))
 	}
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold-1 {
-		t.Fatalf("the run of provider errors is %d, want %d", got, ProviderErrorRunTold-1)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold-1 {
+		t.Fatalf("the run of provider errors is %d, want %d", got, providerErrorRunTold-1)
 	}
 
-	h.report(ProviderErrorRunTold, false, "")
-	h.refusedTurn(ProviderErrorRunTold+1, 529, "529 overloaded_error: Overloaded")
+	h.report(providerErrorRunTold, false, "")
+	h.refusedTurn(providerErrorRunTold+1, 529, "529 overloaded_error: Overloaded")
 
 	if got := h.claim().ProviderErrorRun; got != 1 {
 		t.Fatalf("the run of provider errors is %d after a clean prompted report and one refusal, want 1", got)
 	}
 	if told != 0 {
-		t.Fatalf("the run was handed on %d times, want never: the run never reached %d", told, ProviderErrorRunTold)
+		t.Fatalf("the run was handed on %d times, want never: the run never reached %d", told, providerErrorRunTold)
 	}
 
 	// The refused report of turn 9 arrives before the clean report of turn 8, prompted.
-	h.pluginTurn(ProviderErrorRunTold+3, true, 529)
-	h.report(ProviderErrorRunTold+2, false, "")
+	h.pluginTurn(providerErrorRunTold+3, true, 529)
+	h.report(providerErrorRunTold+2, false, "")
 	if got := h.claim().ProviderErrorRun; got != 2 {
 		t.Fatalf("the run of provider errors is %d after an earlier turn's clean prompted report arrived late, want the 2 it was", got)
 	}
 	// And the same with the late clean report unprompted: turn 11's refusal, then turn 10 clean.
-	h.pluginTurn(ProviderErrorRunTold+5, true, 529)
-	h.pluginTurn(ProviderErrorRunTold+4, false, 0)
+	h.pluginTurn(providerErrorRunTold+5, true, 529)
+	h.pluginTurn(providerErrorRunTold+4, false, 0)
 	if got := h.claim().ProviderErrorRun; got != 3 {
 		t.Fatalf("the run of provider errors is %d after an earlier turn's clean unprompted report arrived late, want the 3 it was", got)
 	}
@@ -277,16 +277,16 @@ func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T)
 			h.wantRefusedRun(0)
 			wantNotices(t, 1, told, 0)
 			// Turns 3 to 9: runs of 1 to 7, told once, at turn 8's run of six.
-			for turn := 3; turn <= ProviderErrorRunTold+3; turn++ {
+			for turn := 3; turn <= providerErrorRunTold+3; turn++ {
 				h.pluginTurn(uint64(turn), true, 529)
 				run := turn - 2
 				if got := h.claim().ProviderErrorRun; got != run {
 					t.Fatalf("after turn %d the run of provider errors is %d, want %d: one for each refusal after the clean turn", turn, got, run)
 				}
-				wantNotices(t, turn, told, min(run/ProviderErrorRunTold, 1))
+				wantNotices(t, turn, told, min(run/providerErrorRunTold, 1))
 			}
-			if got := h.store.load(testToken).ProviderErrorRun; got != ProviderErrorRunTold+1 {
-				t.Errorf("the stored run of provider errors is %d, want %d", got, ProviderErrorRunTold+1)
+			if got := h.store.load(testToken).ProviderErrorRun; got != providerErrorRunTold+1 {
+				t.Errorf("the stored run of provider errors is %d, want %d", got, providerErrorRunTold+1)
 			}
 		})
 	}
@@ -349,7 +349,7 @@ func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
 	}
 }
 
-// A run told at ProviderErrorRunTold is not told again by a late refusal behind a clean report.
+// A run told at providerErrorRunTold is not told again by a late refusal behind a clean report.
 // Five refused prompts whose turns sent no report make a run of five, and turn 3's refused plugin
 // turn makes it six and tells it once. Turn 2's clean report arrives after that and ends nothing,
 // since a later turn has reported (newestTurnOutcome); turn 1's refusal arrives last, behind that
@@ -359,33 +359,33 @@ func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *te
 	t.Parallel()
 	told := 0
 	h := workingClaim(t, countNotices(&told))
-	for turn := 1; turn < ProviderErrorRunTold; turn++ {
+	for turn := 1; turn < providerErrorRunTold; turn++ {
 		if turn > 1 {
 			h.climbs(turn-1, promptRetryDelay(turn-1))
 		}
 		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	}
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold-1 {
-		t.Fatalf("the run of provider errors is %d after %d refused prompts, want %d", got, ProviderErrorRunTold-1, ProviderErrorRunTold-1)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold-1 {
+		t.Fatalf("the run of provider errors is %d after %d refused prompts, want %d", got, providerErrorRunTold-1, providerErrorRunTold-1)
 	}
-	wantNotices(t, ProviderErrorRunTold-1, told, 0)
+	wantNotices(t, providerErrorRunTold-1, told, 0)
 	h.pluginTurn(3, true, 529)
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 3's refusal, want %d", got, ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d after turn 3's refusal, want %d", got, providerErrorRunTold)
 	}
-	wantNotices(t, ProviderErrorRunTold, told, 1)
+	wantNotices(t, providerErrorRunTold, told, 1)
 	h.pluginTurn(2, false, 0)
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 2's clean report arrived behind turn 3's refusal, want the %d it was", got, ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d after turn 2's clean report arrived behind turn 3's refusal, want the %d it was", got, providerErrorRunTold)
 	}
 
 	h.pluginTurn(1, true, 529)
 
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Fatalf("the run of provider errors is %d after turn 1's refusal arrived behind turn 2's clean report, want the %d it was", got, ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d after turn 1's refusal arrived behind turn 2's clean report, want the %d it was", got, providerErrorRunTold)
 	}
-	if got := h.store.load(testToken).ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Errorf("the stored run of provider errors is %d, want %d", got, ProviderErrorRunTold)
+	if got := h.store.load(testToken).ProviderErrorRun; got != providerErrorRunTold {
+		t.Errorf("the stored run of provider errors is %d, want %d", got, providerErrorRunTold)
 	}
 	if told != 1 {
 		t.Fatalf("the run was handed on %d times, want once: turn 1's late refusal tells nothing", told)
@@ -462,7 +462,7 @@ func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 	h.wantRefusedRun(1)
 }
 
-// The notice at ProviderErrorRunTold says what the daemon does about the turn that reached the
+// The notice at providerErrorRunTold says what the daemon does about the turn that reached the
 // count. A run of refused reminders on an idle claim owes no task, so nothing is sent again, and
 // the notice says that; a run that a refused prompt reaches six at keeps that prompt's task and
 // sends it again, and its notice says that (TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce
@@ -475,7 +475,7 @@ func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 	}
 
 	h := idleClaim(t, tell)
-	for turn := 1; turn <= ProviderErrorRunTold; turn++ {
+	for turn := 1; turn <= providerErrorRunTold; turn++ {
 		h.pluginTurn(uint64(turn), true, 529)
 	}
 	if len(reasons) != 1 {
@@ -492,10 +492,10 @@ func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 
 	reasons = nil
 	p := workingClaim(t, tell)
-	for turn := 1; turn < ProviderErrorRunTold; turn++ {
+	for turn := 1; turn < providerErrorRunTold; turn++ {
 		p.pluginTurn(uint64(turn), true, 529)
 	}
-	p.refusedTurn(ProviderErrorRunTold, 529, "529 overloaded_error: Overloaded")
+	p.refusedTurn(providerErrorRunTold, 529, "529 overloaded_error: Overloaded")
 	if len(reasons) != 1 || !strings.Contains(reasons[0], "keeps the task and sends it again") {
 		t.Fatalf("the notices are %q, want one that says the prompt's task is kept and sent again", reasons)
 	}

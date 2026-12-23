@@ -320,7 +320,7 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 // issue; every other error — 5xx, the four exceptions, and the statusless turn every
 // content-filter refusal ends in — keeps the task and sends it again. 401 and 403 are a
 // credential, which is the fleet's and not this claim's work: failing every claim whose turn
-// hits one is worse than sending the task again, and the notice at ProviderErrorRunTold comes
+// hits one is worse than sending the task again, and the notice at providerErrorRunTold comes
 // at six such turns in a row (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
 func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(t *testing.T) {
 	t.Parallel()
@@ -362,7 +362,7 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 	refusal := "Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent."
 
 	sent := 1
-	for turn := range ProviderErrorRunTold {
+	for turn := range providerErrorRunTold {
 		h.errorTurn(StreamPromptResult{Error: refusal, Code: fault.CostCap})
 		message := h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
@@ -371,7 +371,7 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 		}
 	}
 	if state := h.state(); state != StateWorking {
-		t.Fatalf("the claim is %s after %d cost-cap turns, want it working the task it was sent again", state, ProviderErrorRunTold)
+		t.Fatalf("the claim is %s after %d cost-cap turns, want it working the task it was sent again", state, providerErrorRunTold)
 	}
 	if len(reasons) != 1 || !strings.Contains(reasons[0], "cost_cap") {
 		t.Fatalf("the controller was told %q, want one notice naming cost_cap", reasons)
@@ -429,7 +429,7 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
 	})
 
-	for turn := 1; turn <= ProviderErrorRunTold; turn++ {
+	for turn := 1; turn <= providerErrorRunTold; turn++ {
 		result := StreamPromptResult{Error: noRouteStop, Code: noRouteCode}
 		if turn%2 == 1 {
 			h.report(uint64(turn), true, noRouteReport)
@@ -441,7 +441,7 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 		if got := h.claim().ProviderErrorRun; got != turn {
 			t.Fatalf("after turn %d the run of provider errors is %d, want %d: one turn counts once", turn, got, turn)
 		}
-		if want := turn / ProviderErrorRunTold; len(reasons) != want {
+		if want := turn / providerErrorRunTold; len(reasons) != want {
 			t.Fatalf("after turn %d the run was handed on %d times, want %d", turn, len(reasons), want)
 		}
 		h.climbs(turn, promptRetryDelay(turn))
@@ -449,7 +449,7 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 
 	h.wantNoFailure()
 	if state := h.state(); state != StateWorking {
-		t.Fatalf("the claim is %s after %d no_route turns, want it working the task it was sent again", state, ProviderErrorRunTold)
+		t.Fatalf("the claim is %s after %d no_route turns, want it working the task it was sent again", state, providerErrorRunTold)
 	}
 	if !strings.Contains(reasons[0], "no model this session may use can serve its turn (no_route)") {
 		t.Fatalf("the controller was told %q, want the notice to name the no_route class", reasons[0])
@@ -766,12 +766,12 @@ func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
-	for turn := range ProviderErrorRunTold {
+	for turn := range providerErrorRunTold {
 		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 		h.climbs(turn+1, promptRetryDelay(turn+1))
 	}
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, providerErrorRunTold)
 	}
 	// The claim is in the turn the last send started, as a claim climbing the ladder is; the
 	// fresh session the controller asks for comes between turns, which is where this one is.
@@ -788,7 +788,7 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	}
 }
 
-// At ProviderErrorRunTold the run of provider errors is handed to Deps.ProviderErrorRunReached
+// At providerErrorRunTold the run of provider errors is handed to Deps.ProviderErrorRunReached
 // once, and the run goes on past it: a seventh refused turn counts 7. There is no hold and no
 // attempt limit behind the notice.
 func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {

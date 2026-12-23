@@ -494,9 +494,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // The notice does not release the hold.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
-// provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
-// controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
-// providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
+// provider returned (supervise's tellOfProviderErrors). It is told to an architect;
+// internal/daemon's providerErrorRunReached says which architect, and for which run none
+// (NoticeStartsAtParent). The controller is told nothing of it.
 //
 // `claim-write-refused` is a claim write the store refused for good (supervise's refusedWrite and
 // fault.ClaimWrite): the store, the server or the driver judged the row the daemon's memory

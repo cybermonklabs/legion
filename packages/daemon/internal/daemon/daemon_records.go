@@ -45,10 +45,10 @@ import (
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, CollectProviderError, ExpediteOutbox, EnqueueDesignGates,
-// EnqueueGatedSteps, EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes,
-// DropStatusWrites and DropSetBacksOver — refuses a key of another project. EnqueueID refuses it
-// with claim.ErrKeyOfAnotherProject. ClearGeneration and
+// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
+// EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
+// DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
+// claim.ErrKeyOfAnotherProject. ClearGeneration and
 // ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
 // publication of the gates they empty (workflow's Engine.ClearGeneration, through
 // EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
@@ -62,9 +62,9 @@ import (
 // FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
-// NameUndeliveredHookPrompt and CollectProviderError where each opens a row, and ExpediteOutbox —
-// wakes the row's lane (outbox.wake) once the transaction has committed, through the transaction's
-// commit hooks (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one.
+// NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
+// (outbox.wake) once the transaction has committed, through the transaction's commit hooks
+// (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one.
 // A state row the store queues itself — the write of an issue, a slot, a design gate or the
 // admission block that moved what the state lane carries (record.Postgres.PublishState lists
 // them) — wakes the project's state lane the same way, through the call the store
@@ -369,23 +369,6 @@ func (s projectRecords) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx
 		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindDispatchMessage, Issue: issue})
 	}
 	return posts, opened, nil
-}
-
-// CollectProviderError refuses a key of another project and wakes the controller-notice lane of
-// the notice it opens, as Enqueue does. A claim it names in a notice already open writes no new
-// row, and that row's lane already waits for it.
-func (s projectRecords) CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first record.ControllerNotice, now time.Time, window time.Duration) (bool, error) {
-	if !s.ownsKey(record.OutboxKindControllerNotice, issue) {
-		return false, nil
-	}
-	opened, err := s.Store.CollectProviderError(ctx, tx, project, issue, first, now, window)
-	if err != nil {
-		return false, err
-	}
-	if opened {
-		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: issue})
-	}
-	return opened, nil
 }
 
 // EnqueueID wakes the row's lane as Enqueue does: a start or catch-up naming kept decisions is

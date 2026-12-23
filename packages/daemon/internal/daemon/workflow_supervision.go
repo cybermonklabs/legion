@@ -335,77 +335,41 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}()
 }
 
-// providerErrorRunReached tells who must know that a role's turns keep ending in a provider error
-// (supervise's Deps.ProviderErrorRunReached), and it is one of the two places that say who that is,
-// with the provider-errors paragraph of docs/site/src/content/docs/legion/troubleshooting.md, which
-// changes with it:
+// providerErrorRunReached tells the architect who must know that a role's turns keep ending in a
+// provider error (supervise's Deps.ProviderErrorRunReached), and it is one of the two places that
+// say who that is, with the provider-errors paragraph of
+// docs/site/src/content/docs/legion/troubleshooting.md, which changes with it:
 //
-//   - a run of a phase worker's claim tells the architect that owns the issue and the project's
-//     controller;
-//   - a run of the tree root's architect's own claim tells the controller alone (tellsArchitect);
+//   - a run of a phase worker's claim tells the architect that owns the issue;
 //   - a run of a child's own architect's claim tells the architect above that child
-//     (record.NoticeStartsAtParent) and the controller.
+//     (record.NoticeStartsAtParent), which is who can narrow that child's work;
+//   - a run of the tree root's architect's own claim tells nobody: the notice would reach the
+//     failing claim itself, since no architect stands above the root (OwningIssue's walk from the
+//     root ends at the root), and waking a session whose provider keeps refusing it adds one more
+//     failing turn.
 //
-// The machine decides when a claim has reached the threshold. Its architect gets one notice for
-// that claim. The controller receives one notice for each outage, naming the claims reported
-// within one outbox sweep interval; a run reported while a run that notice named still stands
-// tells it nothing more. The architect's notice and the controller's membership commit together.
-// The callback runs inside the machine's decision, so the transaction runs in its own goroutine.
+// A provider outage sends the controller nothing, however many claims it reaches. The machine
+// decides when a claim has reached the threshold and calls this inside that decision, so the
+// notice is written on a goroutine of its own, in a transaction that owns the commit hook its write
+// registers (projectRecords, pg.OnCommit), and the row's lane is woken once it has committed.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil || !claim.KeyOfProject(w.dispatchProject, c.Issue) {
+	if c.Issue == "" || w.admission == nil || !claim.KeyOfProject(w.dispatchProject, c.Issue) || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	// The tree root's architect's own run tells no architect. The architect copy would reach the
-	// failing claim itself, since no architect stands above the root (OwningIssue's walk from the
-	// root ends at the root). Waking a session whose provider keeps refusing it adds one more
-	// failing turn, and compacting or refreshing that session is the controller's work, which the
-	// controller's notice already carries. A child's own architect's run does tell an architect:
-	// the notice's walk starts at the child's parent (record.NoticeStartsAtParent), so the
-	// architect above the child hears it, which is who can narrow that child's work.
-	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassFacts), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
-		if err := serializedTx(ctx, w.pool, "collect the project's provider errors", func(ctx context.Context, tx pgx.Tx) error {
-			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				if err := w.records.Enqueue(ctx, tx, row); err != nil {
-					return err
-				}
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
+			if err != nil {
+				return err
 			}
-			return w.collectProviderErrors(ctx, tx, c, notice)
+			return w.records.Enqueue(ctx, tx, row)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
-}
-
-// collectProviderErrors names c in the project's controller notice of provider errors, which
-// collects the claims reported within one outbox sweep interval, once for each outage (record.Store's
-// CollectProviderError, which holds the batch's lookup, its locked rewrite and the outage's test). It
-// tells nothing while no controller is registered. The fact serializer orders the callbacks, so two
-// of them never both find no notice and each open one.
-func (w *workflowRuntime) collectProviderErrors(ctx context.Context, tx pgx.Tx, c supervise.Claim, notice record.Notice) error {
-	session, err := w.records.ControllerSession(ctx, tx, w.dispatchProject)
-	if err != nil || session == "" {
-		return err
-	}
-	now, interval := time.Now, outboxLease
-	if w.outbox != nil {
-		if w.outbox.now != nil {
-			now = w.outbox.now
-		}
-		interval = w.outbox.sweepInterval()
-	}
-	first := record.ControllerNotice(notice)
-	first.Claim = intake.NamedClaim(c)
-	first.ProviderErrors = []record.ProviderErrorMember{{Claim: c.Token, Reason: notice.Reason}}
-	_, err = w.records.CollectProviderError(ctx, tx, w.dispatchProject, c.Issue, first, now().UTC(), interval)
-	return err
 }
 
 // releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady

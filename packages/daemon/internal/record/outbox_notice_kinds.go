@@ -93,12 +93,10 @@ func (n ControllerNotice) validateObligation() error {
 // tellOfProviderErrors). It is told once for each run of such turns (supervise.Claim's
 // ProviderErrorRun says what ends a run); nothing is held and nothing is bounded, because a
 // chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
-// two kinds of these that an architect is told as well, in a notice row of its own, with
+// two kinds of these that an architect is told, in a notice row of its own, with
 // claim-write-refused below (validNoticeKinds; the daemon's providerErrorRunReached says which
-// architect, and for which run none). The controller's row names every claim whose run reached
-// the count within one outbox sweep interval (ProviderErrors; the daemon's collectProviderErrors),
-// once for each outage: a run reported while a run a notice named still stands joins no new notice
-// (record.Postgres.CollectProviderError, outageTold).
+// architect, and for which run none). This release queues no controller notice of this kind; one
+// an earlier release queued still runs, as a controller notice of one claim.
 // A tree-stalled notice names a root of the daemon's own
 // whose tree has stopped: nothing of the tree has moved for longer than
 // `stalled_tree_notice_hours`, no claim of it is at work, and it does not wait by design (admit's

@@ -1719,21 +1719,6 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	// CollectProviderError names the one claim of first (ControllerNotice.ProviderErrors), whose
-	// run of provider errors reached the notice threshold, in project's open provider-errors
-	// controller notice, inside tx, and answers whether this call opened that notice. The notice
-	// it joins is project's provider-errors controller notice that carries a batch, that no run
-	// has had (never attempted, under no lease) and that is still due after now, the soonest due
-	// first; it takes that row's lock. A published or retried row is closed, since a change of its
-	// payload would change what its outbox key published. Joining inserts the claim in claim
-	// order, names no claim and no role, and gives the notice the batch's reason, leaving when it
-	// is due as it is; a claim the batch names already adds nothing. With no notice to join it
-	// opens first on issue, due window after now, unless the controller has been told of the
-	// outage this run is part of already: another claim of the project stands in a run that reached
-	// the threshold (supervise.ProviderErrorRunTold), so one notice goes out for each outage and
-	// none for a later run of the same outage. Two calls that both find no notice would each open
-	// one, so the caller orders its calls (internal/daemon's fact serializer).
-	CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first ControllerNotice, now time.Time, window time.Duration) (opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)

@@ -146,9 +146,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
 		}
-		if len(value.ProviderErrors) != 0 {
-			return fmt.Errorf("a %s notice carries a provider-error batch; only the controller receives it", value.Kind)
-		}
 		if value.Question != nil {
 			return fmt.Errorf("a %s notice carries a question; only a controller's agent-question notice does", value.Kind)
 		}
@@ -225,9 +222,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
-		}
-		if len(value.ProviderErrors) != 0 && value.Kind != ProviderErrorsNotice {
-			return fmt.Errorf("a %s controller notice carries a provider-error batch", value.Kind)
 		}
 		if value.Kind == ParkedDecisionNotice {
 			if !validDecisionKind(value.Decision) || value.Root == "" || value.Ref == "" || !PersonActor(value.Actor) {

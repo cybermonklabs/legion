@@ -918,9 +918,9 @@ For a Claude Code claim, a prompt's provider error counts in no run if the daemo
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-A run of a phase worker's claim is told to the architect that owns the issue and to the project's
-controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
-child's own architect's claim to the architect above that child and the controller. Nothing is held
+A run of a phase worker's claim is told to the architect that owns the issue, and a run of a
+child's own architect's claim to the architect above that child. A run of the tree root's
+architect's own claim is told to nobody, and a provider outage sends the controller nothing. Nothing is held
 and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
@@ -934,12 +934,7 @@ its session that ran (`legion claims compact`, or the controller's `compact`; on
 or skipped resets nothing, since the session is as it was), and when the claim's recorded session
 is left behind, by `legion claims retry --fresh-session` or the controller's `fresh_session`.
 Only after one of those can the same claim report another run. Each affected claim tells its
-architect separately. The controller is told once for each outage: its notice lists the agents
-whose runs reached six during the same reporting interval (one outbox sweep, normally 30 seconds).
-A run that reaches six later, while a run the notice named has not ended, tells the controller
-nothing more. Once every run the notice named has ended, the next run to reach six is a new outage
-and goes in a new notice. If the daemon restarts before the notice goes out, the outbox keeps the
-list.
+architect separately.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the

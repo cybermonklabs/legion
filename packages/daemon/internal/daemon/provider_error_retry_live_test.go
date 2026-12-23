@@ -106,7 +106,7 @@ const (
 )
 
 // ladderSends is how many times the daemon sends the ladder's task: the first send and five
-// re-sends, so the sixth turn's error is the one that reaches ProviderErrorRunTold and tells the
+// re-sends, so the sixth turn's error is the one that reaches providerErrorRunTold and tells the
 // issue's architect and the project's controller.
 const ladderSends = 6
 
@@ -163,7 +163,7 @@ func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *test
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
-	r.step("step2-the-sixth-turn-in-a-row-tells-the-controller", r.controllerIsTold)
+	r.step("step2-the-sixth-turn-in-a-row-tells-the-architect", r.architectIsTold)
 	r.step("step3-a-content-filter-carries-no-status-and-the-task-goes-again", r.refusalGoesAgain)
 	r.step("step4-an-error-that-cannot-clear-fails-the-claim-and-holds-the-issue", r.cannotClearFails)
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
@@ -456,33 +456,40 @@ func (r *providerErrorLive) ladderWalks() {
 		r.stands[overloadedProvider].count(), r.stands[overloadedProvider].requestsHolding(marker))
 }
 
-// controllerIsTold reads the controller's copy of the notice a run of provider errors earns, one
-// of two, since the issue's architect and the project's controller are each told: at the sixth
-// turn in a row the controller is told, once, and nothing is held.
-func (r *providerErrorLive) controllerIsTold() {
+// architectIsTold reads the notice a run of provider errors earns, which goes to the issue's
+// architect alone: at the sixth turn in a row the architect is told, once, the controller is told
+// nothing (a provider outage sends it no notice), and nothing is held.
+func (r *providerErrorLive) architectIsTold() {
 	t := r.t
-	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
-	var told []listenerPublish
-	r.await("the controller's notice of a run of provider errors", 3*time.Minute, func() bool {
-		told = nil
+	topic := notify.RoleTopicPrefix + string(r.token(r.ladder, claim.RoleArchitect))
+	providerErrors := func(topic string) []listenerPublish {
+		var told []listenerPublish
 		for _, published := range r.notices.acceptedOn(topic) {
 			var payload struct {
 				Kind   string `json:"kind"`
 				Reason string `json:"reason"`
 			}
 			if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-				t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
+				t.Fatalf("decode the notice %q on %s: %v", published.Payload, topic, err)
 			}
 			if payload.Kind == string(record.ProviderErrorsNotice) {
 				published.Payload = payload.Reason
 				told = append(told, published)
 			}
 		}
+		return told
+	}
+	var told []listenerPublish
+	r.await("the architect's notice of a run of provider errors", 3*time.Minute, func() bool {
+		told = providerErrors(topic)
 		return len(told) == 1
 	})
-	r.note("the controller was told once on %s: %q", topic, told[0].Payload)
+	r.note("the architect was told once on %s: %q", topic, told[0].Payload)
+	if controller := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project)); len(providerErrors(controller)) != 0 {
+		t.Fatalf("the controller was told of the run of provider errors on %s: %+v, want nothing", controller, providerErrors(controller))
+	}
 	if !strings.Contains(told[0].Payload, strconv.Itoa(ladderSends)+" turns in a row") {
-		t.Fatalf("the controller's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+		t.Fatalf("the architect's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
 		t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)

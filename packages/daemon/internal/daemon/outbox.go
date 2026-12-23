@@ -3952,12 +3952,9 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
 // tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
 // the daemon's walkPodUpdates); a start the session store could not answer
-// (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
-// provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
-// architect is told as well, unless the run is the tree root's architect's own, and a child's own
-// architect's run is told to the architect above that child; a claim write the store refused for
-// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
-// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
+// (`session-store-fault`, workflow's sessionStoreFault); a claim write the store refused for good
+// (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation, SQLSTATE
+// and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
 // recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
 // tellClosedCheckFailed), which the controller routes as it routes any defect; a closed issue
 // whose request for new
@@ -4095,11 +4092,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 	}
-	summary := noticeSummary(payload.Kind, row.Issue)
-	if len(payload.ProviderErrors) > 1 {
-		summary = string(record.ProviderErrorsNotice) + " in " + r.dispatchProject
-	}
-	err = r.publish(ctx, topic, summary, marked, key)
+	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)

@@ -16,25 +16,25 @@ import (
 const testCompactInstructions = "Write the summary as text."
 
 // ladderStuck is the claim the provider-errors notice names, idle between the ladder's sends:
-// six turns of it in a row ended in a provider error, so the notice at ProviderErrorRunTold has
+// six turns of it in a row ended in a provider error, so the notice at providerErrorRunTold has
 // gone once, the task it owes is unconfirmed on the claim, and the ladder's next step is ten
 // minutes away. ladderSends is how many prompts the connection has seen by then. set, when it is
 // given, changes the dependencies before the machine is built, as workingClaim's own does.
-const ladderSends = ProviderErrorRunTold
+const ladderSends = providerErrorRunTold
 
 func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
 	t.Helper()
 	h := workingClaim(t, append([]func(*Deps){func(d *Deps) {
 		d.ProviderErrorRunReached = func(Claim, string) { *notices++ }
 	}}, set...)...)
-	for turn := range ProviderErrorRunTold {
+	for turn := range providerErrorRunTold {
 		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-		if turn+1 < ProviderErrorRunTold {
+		if turn+1 < providerErrorRunTold {
 			h.climbs(turn+1, promptRetryDelay(turn+1))
 		}
 	}
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, providerErrorRunTold)
 	}
 	if *notices != 1 {
 		t.Fatalf("the run was handed on %d times, want once", *notices)
@@ -47,7 +47,7 @@ func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
 }
 
 // A compaction that ran starts the claim's run of provider-error turns again, so the notice at
-// ProviderErrorRunTold goes a second time after six more refused turns. Without the reset it
+// providerErrorRunTold goes a second time after six more refused turns. Without the reset it
 // would go once and not again until another of the run's ends (Claim.ProviderErrorRun), and a
 // compaction the controller asked for would buy it no second look.
 //
@@ -80,15 +80,15 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 	h.wantPrompts(sent + 1)
 	h.must(StreamTurnStart{Claim: h.token})
 
-	for turn := range ProviderErrorRunTold {
+	for turn := range providerErrorRunTold {
 		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-		if turn+1 < ProviderErrorRunTold {
+		if turn+1 < providerErrorRunTold {
 			h.climbs(sent+1+turn, promptRetryMax)
 		}
 	}
 
 	if notices != 2 {
-		t.Fatalf("the runs were handed on %d times, want 2: once for each of the two runs that reached %d", notices, ProviderErrorRunTold)
+		t.Fatalf("the runs were handed on %d times, want 2: once for each of the two runs that reached %d", notices, providerErrorRunTold)
 	}
 }
 
@@ -108,8 +108,8 @@ func TestACompactionThatWasRefusedKeepsTheRunOfProviderErrors(t *testing.T) {
 		t.Fatalf("compact answered %v, want Oh My Pi's own refusal", err)
 	}
 	h.m.Wait()
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Errorf("the run of provider errors is %d, want the %d it carried: nothing was compacted", got, ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Errorf("the run of provider errors is %d, want the %d it carried: nothing was compacted", got, providerErrorRunTold)
 	}
 	if got := h.state(); got != StateIdle {
 		t.Errorf("the claim is %s, want idle again", got)
@@ -1123,7 +1123,7 @@ func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTur
 //
 // Read as a lost process — which a parked launch alone says nothing about — the caller would be
 // told its compaction failed for a compaction that ran, the claim would be left working with
-// its run of provider errors still at ProviderErrorRunTold, and the notice, which goes only as the
+// its run of provider errors still at providerErrorRunTold, and the notice, which goes only as the
 // run reaches that count, could never go a second time.
 func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTurn(t *testing.T) {
 	t.Parallel()
@@ -1208,8 +1208,8 @@ func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
 	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
 		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
-	if got := h.claim().ProviderErrorRun; got != ProviderErrorRunTold {
-		t.Fatalf("the run of provider errors is %d, want the %d it carried: nothing was compacted", got, ProviderErrorRunTold)
+	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
+		t.Fatalf("the run of provider errors is %d, want the %d it carried: nothing was compacted", got, providerErrorRunTold)
 	}
 }
 

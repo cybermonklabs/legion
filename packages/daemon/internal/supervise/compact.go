@@ -440,7 +440,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // nothing.
 //
 // A compaction that ran puts the claim's run of provider-error turns back to zero, so the notice
-// at ProviderErrorRunTold can go a second time if the compacted session's turns go the same way;
+// at providerErrorRunTold can go a second time if the compacted session's turns go the same way;
 // without it the notice would go once and not again until another of the run's ends
 // (Claim.ProviderErrorRun) came. It is this action's own reset and this action's own write:
 // forgetStored's reset belongs to a claim that is losing its session, and a compaction keeps it.
