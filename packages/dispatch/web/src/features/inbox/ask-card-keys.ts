@@ -12,6 +12,8 @@ export interface AskCardActions {
   /** Absent on an approval request, which is not rewritten, and while the reader changes a
    *  recorded answer. */
   rewrite?: () => void;
+  /** Opens the box a Rewrite's instructions are typed in. Absent where `rewrite` is. */
+  rewriteWithInstructions?: () => void;
   /** Sends what the answer box holds as a question back, at once, as the menu's Ask back does.
    *  Absent while the reader changes a recorded answer, where the card offers Save answer alone. */
   askBack?: () => void;
@@ -96,10 +98,11 @@ const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 /**
  * The card's keys, under the `ask` scope the shortcut help lists as **Ask card**, in the order
  * and with the labels of the card's menu: `lead` first (`1`–`9` and Enter, `askCardLeadKeys`),
- * then `r` Rewrite, `b` Ask back, `a` Hand this question to, `n` Decline to answer, `d` Define
- * selected words, `q` Quote reply, `w` the original wording, from the answer box the modified
- * Enter that sends, and last Escape, which closes a definition. `card` names the card in hand, or
- * null for none. The ask body pushes the `ask` scope itself while the focus is inside its card
+ * then `r` Rewrite, `Shift+R` Rewrite with instructions…, `b` Ask back, `a` Hand this question
+ * to, `n` Decline to answer, `d` Define selected words, `q` Quote reply, `w` the original
+ * wording, from the answer box the modified Enter that sends, and last Escape, which closes a
+ * definition. `card` names the card in hand, or null for none. The ask body pushes the `ask`
+ * scope itself while the focus is inside its card
  * (`AskBody`, `appKeymap.pushScope`), and the Inbox pushes it above its own (`useKeymapScope`),
  * so these act before the host's keys. A host drawn in a dialog (the Inbox's drawer) registers
  * them in `scope`, the dialog's, which is the one scope a dialog consults.
@@ -134,6 +137,15 @@ export function useAskCardKeys(
       label: "Rewrite",
       run: () => actions()?.rewrite?.(),
       when: () => actions()?.rewrite !== undefined,
+    },
+    {
+      // The box opens in the card with the focus in its field.
+      effect: "moves the reader",
+      id: "rewrite-with-instructions",
+      keys: "Shift+R",
+      label: "Rewrite with instructions…",
+      run: () => actions()?.rewriteWithInstructions?.(),
+      when: () => actions()?.rewriteWithInstructions !== undefined,
     },
     {
       // A write that sends the box as a question back: it moves neither the focus nor the place.

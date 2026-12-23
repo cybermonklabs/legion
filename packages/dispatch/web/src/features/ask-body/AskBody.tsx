@@ -1,6 +1,15 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -72,6 +81,7 @@ import {
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
+import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
@@ -210,8 +220,9 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
-  /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it, and
+   *  Rewrite with instructions… sends the person's instructions with it. */
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
    *  out: the ask's urgency word ("Blocking", "High"), where an urgency so high carries one, and
    *  an approval request's mark. Dashboard sets it, where no card stands around the body. Off,
@@ -440,6 +451,43 @@ export function AskBody({
     root,
   });
   const { draft, original } = rewriting;
+  // The box a Rewrite's instructions are typed in, while it is open, and the element a decision
+  // block draws it in (`BlockInstructionsSlot`), null where the card draws it itself. Escape and a
+  // send give the focus back to the card's Rewrite control: the button of the menu that holds
+  // Rewrite and Rewrite with instructions… (`SplitButton`).
+  const boxSlot = useContext(BlockInstructionsSlot);
+  const instructionsBox =
+    rewriting.instructions === undefined ? null : (
+      <RewriteInstructionsBox
+        onClose={rewriting.instructions.close}
+        onSend={rewriting.instructions.send}
+        onTextChange={rewriting.instructions.setText}
+        returnFocus={() => root?.querySelector<HTMLElement>("[data-ask-menu-button]")?.focus()}
+        running={rewriting.instructions.running}
+        selectAll={rewriting.instructions.selectAll}
+        text={rewriting.instructions.text}
+      />
+    );
+  // Below 1280 px, where a touch screen draws no tooltip, the rule that stopped a run of the
+  // person's instructions, or that kept what they asked to change, stands on a line of its own
+  // under the badge: the words of the badge's tooltip, which a screen reader reads as its
+  // description.
+  const shownRewrite = rewriting.badge.rewrite;
+  const ruleLine =
+    isApproval ||
+    rewriting.running ||
+    shownRewrite?.instructions === undefined ||
+    shownRewrite.reason === undefined ||
+    (shownRewrite.state !== "failed" && shownRewrite.state !== "rewritten") ? null : (
+      <p
+        aria-hidden="true"
+        className={`min-w-0 basis-full text-xs xl:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+        data-ask-rewrite-rule=""
+      >
+        {/* As the characters it is: the reading list's `ask-rewrite-reason`. */}
+        {shownRewrite.reason}
+      </p>
+    );
   // The card's own wording, which it draws in place of the question: the model's draft while a
   // rewrite runs, else the agent's wording while the reader views it. The options keep theirs.
   const ownWording = draft ?? original?.body;
@@ -936,6 +984,12 @@ export function AskBody({
         owner={askOwner}
         place="card"
       >
+        {/* The rule's line under the badge, then the box a Rewrite's instructions are typed in,
+            between the header and the question, the text it changes, on every surface that draws
+            the card; a decision block draws the box at the end of its own header, above the
+            document's question. */}
+        {ruleLine}
+        {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
           ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
@@ -965,6 +1019,7 @@ export function AskBody({
           </div>
         )}
       </AskHeader>
+      {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />

@@ -47,10 +47,11 @@ export interface AskCardMenu {
 
 /**
  * The card's split button (`SplitButton`): its action, and a menu of the card's other actions -
- * Rewrite, Ask back, Hand this question to…, Decline to answer and Define selected words - which
- * the card's keys press too (`inbox/ask-card-keys.ts`). The hook holds what those actions open:
- * the picker of the person to hand the question to and the hand-on it makes, Decline to answer's
- * dialog, and Define.
+ * Rewrite, Rewrite with instructions…, Ask back, Hand this question to…, Decline to answer and
+ * Define selected words - which the card's keys press too (`inbox/ask-card-keys.ts`). The hook
+ * holds what those actions open: the picker of the person to hand the question to and the hand-on
+ * it makes, Decline to answer's dialog, and Define; Rewrite with instructions… opens its box in
+ * the card (`useAskRewrite`).
  *
  * On an ask that offers options - a question with options, and an approval request - an answer is
  * an option, or Other with the reader's own words, so what the box holds while no option is picked
@@ -239,6 +240,8 @@ export function useAskCardMenu({
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
           rewrite: isApproval || !isOpen ? undefined : rewriting.start,
+          rewriteWithInstructions:
+            isApproval || !isOpen ? undefined : rewriting.startWithInstructions,
           // An answer sent before a pasted picture lands would go without it, so the card's key
           // waits for the upload, as Answer and the answer box's own modified Enter do.
           send: () => {
@@ -263,6 +266,13 @@ export function useAskCardMenu({
                   label: ASK_MENU_WORDS.rewrite,
                   refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
                   run: rewriting.start,
+                },
+                {
+                  hotkey: "R",
+                  id: "rewrite-with-instructions",
+                  label: ASK_MENU_WORDS.rewrite_with_instructions,
+                  refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : undefined,
+                  run: rewriting.startWithInstructions,
                 },
               ]),
           ...(asksBack

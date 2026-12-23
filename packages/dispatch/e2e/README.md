@@ -366,7 +366,7 @@ It attaches both by path, so a passing row keeps them as a failing one does; the
 The rows use their own timeout and `SLOW(>=2s)` comments because their real fault intervals and observation windows are the behavior under test.
 
 `e2e/model-aid-latency.e2e.ts` measures how soon Rewrite and Define show a person their words, from the key that pressed to the first frame that shows them, on fresh asks whose record is about 13,000 tokens.
-Its rows are never retried: three controls, Rewrite with a live asking session that answers its side question once the card shows the rewrite, Rewrite with a session the fake Envoy reads unresponsive, and Define.
+Its rows are never retried: three controls, Rewrite with a live asking session that answers its side question once the card shows the rewrite, Rewrite with a session the fake Envoy reads unresponsive, Rewrite with instructions (timed from the Enter that sends instructions typed into the box Shift+R opens, with the same unresponsive session), and Define.
 One control holds every read that can carry the words back by the bar and 5 s more, and passes only when its press shows its words and misses that bar; one draws words into a hidden element and shows them 400 ms later, and passes only when the measure counts them from the frame that shows them; one runs the live-session row with a first Rewrite whose stand-in answer stalls past its 2 s limit, and passes only when that press is recorded as timed out and the row measures the next one (it needs the stand-in, so it is skipped with a model group of the caller's own).
 Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
 With the stand-in model the stand-in must get each press's call within 1,000 ms of the press, and the page draw its words within 1,000 ms of the stand-in's reply, so a run that waits before its model call fails as one that draws late does; with a model group of the caller's own (`DISPATCH_REWRITE_DEFINE_MODEL_*`, which `e2e/run-server.sh` passes to the server) each row must meet its aid's bars, a first-word p90 of at most 15 s for Rewrite and a whole-answer p90 of at most 20 s for both.
@@ -390,6 +390,19 @@ Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
 `Inter Variable`, the name that file gives itself; without that mapping
 Chromium draws every screen in a fallback, and each picture differs from the
 demo's in every line of text.
+
+Rewrite with instructions laid beside its approved preview (check c-card of
+dispatch://INFRA-8756) is `e2e/rewrite-instructions-pictures.e2e.ts`, which runs
+in the same project and only where `DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW`
+names the agreed preview's single file, the file `rewrite-instructions-demo.html`
+of INFRA-8756; a file built again from the prototype branch holds other bytes.
+It walks the same screens in the preview and in the build at 1280 px and
+390 px, each window tall enough for the whole card, the preview's PANE-5 ask
+seeded into the stack, and compares each card picture twice: as the preview
+draws it, and with the preview's line "Enter sends · Esc closes" taken out of
+its layout, the one line the build leaves out. A matching picture may differ by
+0.01% of its pixels; three runs measured 0. Both pictures come from the same
+browser, so no font setup is needed.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack

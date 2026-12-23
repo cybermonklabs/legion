@@ -2221,7 +2221,8 @@ export class DispatchApiClient {
     return this.send(declineAskRequest(id, input), bounds);
   }
 
-  /** `POST /api/v1/asks/{id}/rewrites`: rewrite an open question so its reader can answer it
+  /** `POST /api/v1/asks/{id}/rewrites`, or with the person's `instructions`
+   *  `POST /api/v1/asks/{id}/instructed-rewrites`: rewrite an open question so its reader can answer it
    *  without the asking agent's conversation. It answers at once, with the
    *  rewrite running (`rewrite.state` `rewriting`), and rewrites in the background: the rewrite
    *  ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed` and its reason, both of
@@ -2229,10 +2230,18 @@ export class DispatchApiClient {
    *  press while one runs starts none (`started: false`) and is answered with that one. Needs the
    *  `person` scope; an approval request is refused `409 ASK_KIND_FIXED`, a closed question
    *  `409 ASK_NOT_OPEN`. The route's one success is its `202`, which `Answer` (a `200` or a
-   *  `201`) does not name, so this write names what it is answered with. */
-  rewriteAsk(id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> {
-    const { method, path } = writeRequest("post", "/api/v1/asks/{id}/rewrites", { id });
-    return this.send<AskRewriteAnswer>({ method, path }, bounds);
+   *  `201`) does not name, so this write names what it is answered with. `instructions` are the
+   *  person's own, which the run follows within the rules of what a rewrite keeps. They go to a
+   *  route of their own, which a build that does not serve it answers `404`, so the page sends the
+   *  write again and then says it is not offered yet; a build that does not know the member would
+   *  have rewritten without them (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two
+   *  builds at once"). */
+  rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
+    const { body, method, path } =
+      instructions === undefined
+        ? writeRequest("post", "/api/v1/asks/{id}/rewrites", { id })
+        : writeRequest("post", "/api/v1/asks/{id}/instructed-rewrites", { id }, { instructions });
+    return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
   /** `POST /api/v1/definitions`: what the words a person selected mean where they stand - in an

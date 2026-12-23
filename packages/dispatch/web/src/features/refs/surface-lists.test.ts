@@ -2389,7 +2389,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/inbox/RewriteBadge.tsx`,
     holds:
-      "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
+      "the server's own reason a rewrite failed or was not applied, or the rules that kept what a rewrite's instructions asked to change (`TextRewrite.reason`), which Dispatch writes, or the badge's own words. Dispatch's reason can quote an option's label, as the row `ask-rewrite-reason` says; the badge gives it only to its tooltip, which the browser draws as characters and no reader resolves, and the line under the badge that draws it on the page is that row's",
     written: "reason",
   },
   {

@@ -405,11 +405,26 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+	// The Rewrite routes refuse a member they do not declare before they read the ask
+	// (ask_rewrite_request.go): the plain one takes no body, and the instructed one instructions.
+	case "POST /api/v1/asks/{id}/rewrites":
+		return ""
+	case "POST /api/v1/asks/{id}/instructed-rewrites":
+		return `{"instructions":"probe"}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
 		return probe
 	}
 	return `{"actor":{"kind":"session","id":"s1"}}`
+}
+
+// routeProbePayload is routeProbeBody as the body a helper that encodes JSON sends: nil, no body
+// at all, for a route that takes none.
+func routeProbePayload(route apiRoute) any {
+	if body := routeProbeBody(route); body != "" {
+		return json.RawMessage(body)
+	}
+	return nil
 }
 
 // authRefusal reports whether a response is the server turning the caller away for what its

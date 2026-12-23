@@ -148,10 +148,13 @@ export type ModelAid = "rewrite" | "define";
 /** One press of a model aid as the page drew it: `shown` with the milliseconds from the press to
  *  the render that first drew its words and to the render that drew the whole answer, `failed`
  *  when its failure was drawn first, `abandoned` when the person left it first. Only a `shown`
- *  press carries times, so no failed or left press reads as a fast one. */
-type ModelAidTiming =
+ *  press carries times, so no failed or left press reads as a fast one. A press of Rewrite says
+ *  whether it gave the person's own instructions (`instructions`), by which the timing report
+ *  splits Rewrite's presses; a build before it says nothing, which reads as none given. */
+type ModelAidTiming = { instructions?: boolean } & (
   | { aid: ModelAid; outcome: "shown"; first_word_ms: number; whole_ms: number }
-  | { aid: ModelAid; outcome: "failed" | "abandoned"; first_word_ms?: never; whole_ms?: never };
+  | { aid: ModelAid; outcome: "failed" | "abandoned"; first_word_ms?: never; whole_ms?: never }
+);
 
 export const DISPLAY_MISSING_REASON = {
   publish: "missing_publish",

@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, jest, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render } from "@testing-library/react";
+import { type RenderResult, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Ask, AskAnswer, AskRead } from "../../api/types";
+import type { Ask, AskAnswer, AskRead, TextRewrite } from "../../api/types";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { AskCard } from "./AskCard";
 
-// The card `AskCard.test.tsx`, `AskCard.stopped-writes.test.tsx`, `AskCard.r7.test.tsx` and
-// `AskCard.rewrite-draft.test.tsx` render, and the reads every render of it answers.
+// The card `AskCard.test.tsx`, `AskCard.stopped-writes.test.tsx`, `AskCard.r7.test.tsx`,
+// `AskCard.rewrite-draft.test.tsx` and `AskCard.instructions.test.tsx` render, and the reads every
+// render of it answers.
 
 /** Installs the mocks each file's cards read through: call once at module scope. */
 export function installAskCardApiMocks() {
@@ -71,6 +74,45 @@ export function answeredAsk(overrides: Partial<Ask> = {}): Ask {
     waiting_on: "human",
     ...overrides,
   };
+}
+
+/** An open question with two options, waiting on alice: `answeredAsk` before its answer. */
+export function openAsk(overrides: Partial<Ask> = {}): Ask {
+  return answeredAsk({
+    answer: null,
+    options: [
+      { description: "Go out today.", label: "Ship" },
+      { description: "Wait a week.", label: "Hold" },
+    ],
+    question: "Ship the release today, or hold it a week for the migration?",
+    state: "open",
+    urgency: "blocking",
+    waiting_on_person: "alice",
+    ...overrides,
+  });
+}
+
+/** When the rewrites of `openAsk` happened. */
+export const rewrittenAt = "2026-10-08T00:05:00Z";
+
+/** The ask the agent wrote, as Dispatch keeps it beside the rewrite. */
+export const agentWording: TextRewrite["original"] = {
+  body: "R3 flip audit: go with B per the train?",
+  options: [{ description: "Per the train.", label: "Ship" }, { label: "Hold" }],
+};
+
+/** The card for `ask` under the keymap its keys register with, as the app draws it. */
+export function keyedCard(ask: Ask) {
+  return (
+    <KeymapProvider>
+      <AskCard ask={ask} initialThread={thread(ask)} />
+    </KeymapProvider>
+  );
+}
+
+/** The card drawn for the ask `id`, `openAsk`'s by default. */
+export function card(id = "ask-1") {
+  return within(screen.getByTestId(`ask-${id}`));
 }
 
 export function thread(
