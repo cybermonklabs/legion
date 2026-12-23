@@ -32,8 +32,8 @@ type pendingEvent struct {
 	nextAttempt  *time.Time
 	attempts     int
 	destinations []string
-	// refused is the event's refused_destinations: each subject NATS refused for good, with the
-	// error it was refused with (sendState refused). The event sends nothing to it again.
+	// refused is the event's refused_destinations: each subject refused for good by the
+	// outbox or NATS, with its reason. The event sends nothing to it again.
 	refused map[string]string
 	slug    string
 	routing routing

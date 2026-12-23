@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
 	"github.com/sjawhar/envoy/internal/lint/senderlocks"
+	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
@@ -111,6 +112,7 @@ var Analyzers = []*analysis.Analyzer{
 	searchcallers.Analyzer,
 	searchlabel.Analyzer,
 	senderlocks.Analyzer,
+	sessiontopics.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,

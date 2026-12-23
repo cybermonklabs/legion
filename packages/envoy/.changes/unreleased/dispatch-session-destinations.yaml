@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch refuses invalid session IDs on ask and comment-thread follower writes and skips invalid stored destinations without interrupting delivery to other recipients.
+time: 2026-12-23T02:38:07Z
+custom:
+  Issue: INFRA-1159

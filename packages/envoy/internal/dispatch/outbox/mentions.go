@@ -838,9 +838,8 @@ const (
 	copyWaitsForAnUnnamedMention
 )
 
-// leftToMention is the one rule every copy of a new comment bound for a session's own topic
-// applies (destinations.addSession): it reports whether that copy, on that session's own topic,
-// is left to the comment's mention of the session (destinations.leftTo).
+// leftToMention lets a new comment's mention decide the direct session copy instead of
+// sending both under independent keys (destinations.leftTo).
 //
 // The comment's attempt rows decide it, never the payload's mentions. An unanswered @role:
 // mention names no session in the payload - its listener lookup went unanswered within the
@@ -861,20 +860,13 @@ const (
 // pass, which reads the comment's attempts as they stand when it publishes the copy, by then
 // naming the session the sender pinned.
 //
-// What a role no holder could be named for holds back while its send is live is asked by the
-// copies of the sessions the owner's own work names alone (destinations.workingSessionHold):
-// this one asks nothing of it, so a session the comment reaches by its thread - an author, a
-// follower, a document's author - is published to in the pass that reads it, under the event's
-// own key. Past that attempt's lease it asks the same question every copy asks, that attempt's
-// state being every session's by then (unpinnedRoleMentions.resendingUnnamed): the copy is the
-// fallback row's, so no copy of the comment goes out under the event's own key while a send of
-// that mention is still owed.
-func (d *destinations) leftToMention(sessionID string) bool {
-	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), false) != copyGoes
-}
-
-func (d *destinations) workingSessionHold(sessionID string) copyHold {
-	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
+// Only a copy to a session the owner's work names waits for a live mention of a role
+// with no known holder (addWorkingSession). The comment's own followers and authors
+// might not be the eventual holder, so they receive their copies under the event's key.
+// Past the attempt's lease, its state applies to every session (resendingUnnamed):
+// the fallback pass owns each copy until the mention's send is decided.
+func (d *destinations) leftToMention(sessionID, subject string, working bool) copyHold {
+	return d.leftTo(d.mentions.holds(), sessionID, subject, working)
 }
 
 type mentionAction struct {
@@ -911,7 +903,7 @@ type mentionAction struct {
 // attempt failed has given the host the comment already, and the host drops the copy.
 //
 // unnamed is asked by the copies of a session the owner's own work names and by no other
-// (destinations.workingSessionHold): a live attempt whose role this read could name no holder
+// (destinations.addWorkingSession): a live attempt whose role this read could name no holder
 // for may yet be pinned to that session, and the copy waits in the event's list for it rather
 // than being left out of the list, since nothing here says that mention delivers the comment to
 // this very session. Past that attempt's lease it decides no copy by itself: its state is then
@@ -1407,6 +1399,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	}
 	full = len(copies) == batchSize
 	var records []fallbackRecord
+	var refused []int64
 	// Written even when ctx has ended: a process stopping mid-pass records what NATS accepted and
 	// releases what it did not decide, rather than leave those rows claimed for fallbackClaim.
 	// Whether it may still be written is the statement's own check, on the database's clock.
@@ -1419,6 +1412,10 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		case !recorded:
 			slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the fallback pass was not recorded and the rows it claimed are left to the hold's next pass",
 				"copies", len(records))
+		default:
+			for _, id := range refused {
+				deps.log().Warn("dispatch outbox: invalid direct session fallback", "event_id", id)
+			}
 		}
 	}()
 	release := func(held fallbackCopy, delay time.Duration) {
@@ -1456,6 +1453,14 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		if ctx.Err() != nil {
 			release(held, 0)
 			continue
+		}
+		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct {
+			if !bus.ValidSubjectToken(sessionID) {
+				deps.held.forget(held)
+				records = append(records, fallbackRecord{held: held, settled: true})
+				refused = append(refused, held.eventID)
+				continue
+			}
 		}
 		event, ok := events[held.eventID]
 		if !ok {
