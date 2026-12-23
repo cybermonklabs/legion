@@ -106,7 +106,10 @@ const (
 //   - D3. The claim's pending task of its issue's current run and phase that no turn has
 //     confirmed, as the daemon's next send of it would carry it, with its delivery id, only where
 //     the daemon would send it now (supervise.Machine.AskTask, which says which): a task the
-//     daemon holds back is answered by the rules after this one. The answer is the
+//     daemon holds back is answered by the rules after this one. The phase is where the task of
+//     the claim's own open run stands (completionPosition.ownPhase), the run the delivery's start
+//     opened, not the run of the entry the claim serves: a keyed claim whose next task's
+//     delivery no turn has confirmed still serves the entry before it. The answer is the
 //     same attempt as the daemon's prompt of that task: the turn whose input is the answered
 //     text, as the plugin names it (ClaimTaskRequest.Carried), is taken as that task's turn, the
 //     task is retired at that turn's end, its completion is taken at its run and entry, and the
@@ -243,7 +246,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	// c is the claim as askingClaim authenticated this request; AskTask answers nothing where the
 	// live claim has moved since (a relaunch, another session, a rotated secret), and leaves no mark
 	// where this request has ended by the time it would.
-	asked, err := m.AskTask(deciding, c, issue.Generation, position.phase, func() bool { return r.Context().Err() != nil })
+	asked, err := m.AskTask(deciding, c, issue.Generation, position.ownPhase, func() bool { return r.Context().Err() != nil })
 	decided()
 	if err != nil {
 		if !ended() {

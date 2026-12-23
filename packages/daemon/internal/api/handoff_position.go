@@ -65,9 +65,17 @@ import (
 // Tasks with no joined inputs retain their existing stacked-branch behavior.
 // refused is each start of a plan's task the engine refused that the core still owes
 // (workflowcore.RefusedStarts), read for the owed route alone: rule 7a reads them (stands).
+// ownPhase is where the task of the run the claim completing runs, or last ran, stands
+// (standingOfRun's phase), read before the run of the entry the claim serves replaces that run
+// (completionStanding): the phase a pending delivery of that run was queued at, which claims/task
+// holds the claim's pending task to (claimTask's D3). It differs from phase only where the claim
+// serves the entry of another run, as a keyed claim does whose next task's delivery no turn has
+// confirmed: that delivery is of the run its start opened, while the claim still serves the entry
+// before it.
 type completionPosition struct {
 	issue           *record.Issue
 	phase           phase.Phase
+	ownPhase        phase.Phase
 	hold            *record.Hold
 	completion      phase.Phase
 	ran             bool
@@ -365,6 +373,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		return completionPosition{}, err
 	}
 	pos := standingOfRun(issue, rows, stored, run, ran)
+	ownPhase := pos.phase
 	// A claim that runs no run at the generation (ran false) raised no entry there either: the runs
 	// RunOfEntry reads are runs of that claim at that generation, which RunOfClaim reads too.
 	if served != nil && ran {
@@ -376,6 +385,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			pos = standingOfRun(issue, rows, stored, entryRun, true)
 		}
 	}
+	pos.ownPhase = ownPhase
 	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 		return completionPosition{}, err
 	}
