@@ -98,6 +98,12 @@
       "refused": true
     },
     {
+      "name": "a role holding a byte that is not UTF-8",
+      "request": "{\"protocol\":1,\"role\":\"SPLICE\",\"project\":\"INFRA\"}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "refused": true
+    },
+    {
       "name": "a role written with an escape the encoder does not write",
       "request": "{\"protocol\":1,\"role\":\"\\u006cead\",\"project\":\"INFRA\"}",
       "refused": true
@@ -385,6 +391,12 @@
     {
       "name": "a client instance id holding a control character",
       "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"a\\u0001b\",\"holder_state\":\"live\"},\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id holding a byte that is not UTF-8",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"SPLICE\",\"holder_state\":\"live\"},\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
       "refused": true
     },
     {
