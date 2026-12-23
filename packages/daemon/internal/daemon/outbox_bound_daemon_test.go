@@ -275,8 +275,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		if attempts != 7 || !retryAt.After(clock.Now()) {
 			t.Fatalf("the refused row has attempts %d and next_at %s at %s, want attempts 7 and next_at in the future", attempts, retryAt, clock.Now())
 		}
-		enqueueBoundRows(t, pool, records, mustOutboxRow(t, other, record.MessagePost{Body: other}, clock.Now()))
-		sweepLanes(t, runner, clock)
+		enqueueBoundRows(t, pool, wakingRecords(runner), mustOutboxRow(t, other, record.MessagePost{Body: other}, clock.Now()))
 		testwait.Eventually(t, "another issue's message posted while the refused one waits", func() bool { return client.postsTo(other) == 1 })
 		if got := client.postsTo(retry); got != 0 {
 			t.Fatalf("the refused message posted %d times before its retry came due, want none", got)
