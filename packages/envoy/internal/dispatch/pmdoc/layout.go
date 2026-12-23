@@ -93,6 +93,11 @@ type Layout struct {
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
 	incremental bool
+	// carriesState says a block of the whole render left the renderer holding state into the block
+	// after it (renderer.carriesNothingPastABlock), so that block's bytes depend on the one before
+	// it: no splice continues such a render, and a load ahead of a version that recorded one
+	// declines (VersionBlocks).
+	carriesState bool
 	// readerRefused holds the top-level indexes whose live text the transaction reader refuses.
 	// It is sparse: documents written by this editor hold none.
 	readerRefused []int
@@ -190,7 +195,10 @@ func onlyAnEmptyParagraphLayout() *Layout {
 
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {
 	end := r.b.Len()
-	if uint64(end) > math.MaxUint32 || !r.carriesNothingPastABlock() {
+	if !r.carriesNothingPastABlock() {
+		l.carriesState = true
+	}
+	if uint64(end) > math.MaxUint32 || l.carriesState {
 		l.incremental = false
 	}
 	l.appendRendered(renderedFlags(written, otherMarker), end, spans-r.spanBudget)
