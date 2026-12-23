@@ -90,7 +90,7 @@ func (s *Postgres) ObserveFlowMerge(ctx context.Context, tx pgx.Tx, project stri
 
 func (s *Postgres) FlowMergeObservation(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, beganAt time.Time, otherRepo string) (legacy, observedInRun bool, err error) {
 	err = tx.QueryRow(ctx, `select first_recorded_at = '-infinity', first_recorded_at >= $4 from flow_merge_observations
-		where project=$1 and repo in (lower($2), lower($5)) and number=$3
+		where project=$1 and (repo=lower($2) or repo=lower($5)) and number=$3
 		order by first_recorded_at limit 1`, project, pr.Repo, pr.Number, beganAt, otherRepo).Scan(&legacy, &observedInRun)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
