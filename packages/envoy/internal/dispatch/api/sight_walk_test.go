@@ -360,6 +360,11 @@ var sightSnapshotResolves = map[string]string{
 	"GET /api/v2/me/threads":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
 	"GET /api/v1/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
 	"GET /api/v2/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/issues/{key}/legion":          "readLegionIssue reads the Legion state and the grants it holds the state to in one snapshot (TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/search":                       "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/search/results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v2/search-results":               "runKeywordSearch reads the hits and the grants it holds them to in one snapshot (TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v1/projects/{key}/related":       "relatedKeywordSearch reads the candidates and the grants it holds them to in one snapshot (TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot)",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
