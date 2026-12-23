@@ -109,8 +109,8 @@ func (w *writesWalk) runStored(n *node, where place, call outsideCall, field str
 	}
 	if got.unread || len(got.seams) > 0 {
 		w.report(n, where, "it calls "+call.String()+", which runs the func "+field+" holds, and a store of "+field+" is one the census cannot follow"+
-			because(got.reasons)+", so the walk of the capability route's writes cannot judge what it runs: store only functions the program names there, "+
-			"or move the call out of the judge's path")
+			because(got.reasons)+", so the walk of the capability route's writes cannot judge what it runs",
+			"store only functions the program names there, or move the call out of the judge's path")
 	}
 }
 
