@@ -39,11 +39,11 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, count int
+	words, must, status, author, since, until, seen, viewer, top, addIssue, count int
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
-	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, count: seen + 10}
+	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, count: seen + 11}
 	if window == searchUntil {
 		p.until = base + 4
 	}
@@ -429,12 +429,16 @@ func searchBM25NewestSQL(kinds searchKinds, label, filters string) string {
 }
 
 func searchBM25Top(p searchBM25Params) string {
+	// Bind the placement flag even when the requested kinds omit issue rows.
 	return fmt.Sprintf(`keyword_top as (
   select t.list, t.kind, t.id, t.written_at,
          -(row_number() over (partition by t.list order by t.at))::float8 as r
     from unnest($%[1]d::text[], $%[2]d::text[], $%[3]d::text[], $%[4]d::timestamptz[]) with ordinality as t(list, kind, id, written_at, at)
 ),
-`, p.top, p.top+1, p.top+2, p.top+3)
+placement as (
+  select $%[5]d::boolean as add_issue
+),
+`, p.top, p.top+1, p.top+2, p.top+3, p.addIssue)
 }
 
 // searchBM25Legs is the keyword arms of a search of the present over keyword_top, in
@@ -549,12 +553,12 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 // An added issue meets the search's own narrowing, which no row of the issue's own is there to
 // test for it: the added branch tests the issue's status, author and recency, every one of them
 // read from the document's leg (searchIssueAddedFilters), so it adds no read. Where the query
-// writes conditions - a quoted phrase, an excluded word or OR (p.must) - it adds no issue at
+// writes conditions - a quoted phrase, an excluded word or OR - it adds no issue at
 // all: whether the issue's own text meets those conditions can be answered only by reading the
 // issue's search vector, which is a read past main's (dispatch://INFRA-4896/spec#b-r10-cost), and
 // an issue that fails them may not be answered. addIssues is whether the search ranks issues: a
 // search that leaves the issue kind out adds none either.
-func searchBM25Fused(addIssues bool, window searchWindow, p searchBM25Params) string {
+func searchBM25Fused(addIssues bool, window searchWindow) string {
 	added := ""
 	if addIssues {
 		added = fmt.Sprintf(`
@@ -562,7 +566,7 @@ func searchBM25Fused(addIssues bool, window searchWindow, p searchBM25Params) st
   select 'issue', b.issue_key, false, b.score + %g, b.document_id, b.score
     from documents_best b, q
    where not exists (select 1 from fused_lists f where f.kind = 'issue' and f.id = b.issue_key)`,
-			searchIssueAboveItsDocument) + searchIssueAddedFilters(window, p)
+			searchIssueAboveItsDocument) + searchIssueAddedFilters(window)
 	}
 	return fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
@@ -602,8 +606,8 @@ fused as (
 // narrows every leg by (searchRowFilters), read from q as every arm reads them and tested on the
 // columns the document's leg carries, so no row of the issue's own is read; and, where the query
 // writes conditions, nothing at all, since the added branch answers none.
-func searchIssueAddedFilters(window searchWindow, p searchBM25Params) string {
-	return "\n     and " + searchParam(p.must) + " = ''" +
+func searchIssueAddedFilters(window searchWindow) string {
+	return "\n     and (select add_issue from placement)" +
 		searchRowFilters("b.issue_status", "b.issue_author", "b.updated_at", window)
 }
 
@@ -718,7 +722,7 @@ legs as (
 // (searchPresentPageAndTail). A search that leaves the issue kind out adds no issue.
 func searchBM25FusedPage(projects searchProjectScope, window searchWindow, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	addIssues := kinds&(1<<searchIssueKind) == 0
-	return searchBM25Fused(addIssues, window, p) + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen)
+	return searchBM25Fused(addIssues, window) + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen)
 }
 
 // searchBM25LegsUnique is one row of legs_unique for each hit, whatever lists hold it: the row
@@ -1051,7 +1055,9 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 	if read.broadened {
 		arguments[0] = searchBroadenedSnippetQuery(read.engine.ranked)
 	}
-	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written)
+	// A broadened read drops the conditions for matching, not for owner insertion.
+	addIssue := !read.broadened && read.engine.conditions == ""
+	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue)
 	if read.matched != nil {
 		arguments = append(arguments, *read.matched)
 	}
