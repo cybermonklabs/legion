@@ -123,7 +123,7 @@ var (
 	famKeyedRecoveryNames = []string{"committed-broadcast", "committed-upload", "committed-status-change", "abandoned-status-change"}
 
 	famKeyedRefusedRunTables = []string{"going_requests", "going_events", "going_request_posts"}
-	famKeyedClientTables     = []string{"artifacts", "artifact_versions", "artifact_version_counts"}
+	famKeyedClientTables     = []string{"artifacts", "artifact_versions", "artifact_version_counts", "artifact_version_forms"}
 )
 
 const famKeyedRefusedRunEntry = "r05-patch-api-v1-issues-key-labels"
@@ -1119,7 +1119,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			WantCode:    "INVALID_ARTIFACT",
 			WantField:   "name",
 			SideTokens:  []identifierSideTokenPair{{FieldID: "name", Left: upLeft, Right: upRight}},
-			ExtraTables: []string{"artifacts", "artifact_versions", "artifact_version_counts"},
+			ExtraTables: []string{"artifacts", "artifact_versions", "artifact_version_counts", "artifact_version_forms"},
 			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, upLogin, upKey),
 		})
 	})

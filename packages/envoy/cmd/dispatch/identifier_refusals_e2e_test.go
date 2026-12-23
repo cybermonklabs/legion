@@ -4513,6 +4513,7 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 		if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
 			t.Fatalf("%s decode minted %s token: err=%v body=%s", s.Role, scope, err, string(ans.body))
 		}
+		s.noteTokenExpiry(t, "idref-"+scope)
 		return out.Token
 	}
 
@@ -4521,6 +4522,35 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 		PersonalPersonToken: mintPersonal("person"),
 		PersonalReadToken:   mintPersonal("read"),
 	}
+}
+
+// noteTokenExpiry notes the expires_at the row of s's fixture token name holds
+// (identifierTokenExpiries), by which the comparison binds the Dispatch-Token-Expires header each
+// answer to a request carrying the token names. A row with no expires_at is W's, whose token tables
+// have no such column, and notes nothing.
+func (s *identifierRoleStack) noteTokenExpiry(t *testing.T, name string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rows, err := s.Pool.Query(ctx, `
+		SELECT `+actRowTokenExpiryColumn+` FROM agent_tokens t WHERE owner = $1 AND name = $2
+		UNION ALL
+		SELECT `+actRowTokenExpiryColumn+` FROM agent_read_tokens t WHERE owner = $1 AND name = $2`, idRefPersonEmail, name)
+	if err != nil {
+		t.Fatalf("%s read the expiry of fixture token %s: %v", s.Role, name, err)
+	}
+	expiries, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil || len(expiries) != 1 {
+		t.Fatalf("%s read the expiry of fixture token %s: %d rows, %v; want one row", s.Role, name, len(expiries), err)
+	}
+	if expiries[0] == nil {
+		return
+	}
+	at, err := time.Parse(time.RFC3339Nano, *expiries[0])
+	if err != nil {
+		t.Fatalf("%s fixture token %s expires_at %q: %v", s.Role, name, *expiries[0], err)
+	}
+	identifierTokenExpiries.note(at, s.Role, name)
 }
 
 // ensureSeedProject creates the project key on s, after the delivery rank cutover where s's build

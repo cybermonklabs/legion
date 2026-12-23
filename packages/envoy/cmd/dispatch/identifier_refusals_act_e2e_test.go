@@ -156,6 +156,7 @@ func actRowEnsurePersonalApproveToken(t *testing.T, stack *identifierRoleStack) 
 		}
 		st.personalApproveToken = out.Token
 		actRowNoteTokenName(stack, "actrow-approve")
+		stack.noteTokenExpiry(t, "actrow-approve")
 	}
 	// Touch last_used_at before the refusal effect snapshot so authentication within the
 	// one-minute update window does not mutate agent_tokens during a refused request.

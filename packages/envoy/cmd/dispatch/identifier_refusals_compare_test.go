@@ -1102,6 +1102,156 @@ func compareStatus(left, right identifierObservedAnswer, cfg identifierCompariso
 	})
 }
 
+// identifierTokenExpiresHeader names a personal token's expires_at on each answer to a request it
+// made (tokenExpiresHeader and nameTokenExpiry, api/agent_tokens.go:571 and :579-583 at B ccd91893
+// and H; W names none).
+const identifierTokenExpiresHeader = "Dispatch-Token-Expires"
+
+// identifierTokenExpiry is a fixture token whose row holds an expiry: its name, and the role of
+// the stack that minted it.
+type identifierTokenExpiry struct{ Role, Name string }
+
+// identifierTokenExpiryRegistry holds, by the instant to the microsecond, a timestamptz's
+// resolution, each fixture token whose own row expires then.
+type identifierTokenExpiryRegistry struct {
+	mu        sync.Mutex
+	byInstant map[int64][]identifierTokenExpiry
+}
+
+// identifierTokenExpiries is each fixture token's expiry as its row on the stack that minted it
+// holds it, which each stack notes as it mints (identifierRoleStack.noteTokenExpiry). A build whose
+// token tables hold no expires_at, W, notes none.
+var identifierTokenExpiries = &identifierTokenExpiryRegistry{byInstant: map[int64][]identifierTokenExpiry{}}
+
+// note records that the row of the fixture token name, minted on role's stack, expires at at.
+func (r *identifierTokenExpiryRegistry) note(at time.Time, role, name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byInstant[at.UnixMicro()] = append(r.byInstant[at.UnixMicro()], identifierTokenExpiry{Role: role, Name: name})
+}
+
+// token is the one fixture token whose row expires at value, an RFC 3339 time.
+func (r *identifierTokenExpiryRegistry) token(value string) (identifierTokenExpiry, error) {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return identifierTokenExpiry{}, fmt.Errorf("%q is no RFC 3339 time", value)
+	}
+	if !at.Equal(time.UnixMicro(at.UnixMicro())) {
+		return identifierTokenExpiry{}, fmt.Errorf("%s is finer than a microsecond, which no row holds", value)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch held := r.byInstant[at.UnixMicro()]; len(held) {
+	case 0:
+		return identifierTokenExpiry{}, fmt.Errorf("%s is no fixture token's expiry", value)
+	case 1:
+		return held[0], nil
+	default:
+		return identifierTokenExpiry{}, fmt.Errorf("%s is the expiry of %d fixture tokens", value, len(held))
+	}
+}
+
+// identifierTokenExpiryBinding is the source of a binding of two Dispatch-Token-Expires values,
+// one each, where each is the expiry of the fixture token of one name as its own row holds it
+// (identifierTokenExpiries): each side's process names the expiry of the token its request carried,
+// minted on its own stack, and the two stacks mint the same fixture tokens.
+func identifierTokenExpiryBinding(registry *identifierTokenExpiryRegistry, lVals, rVals []string) (string, error) {
+	if len(lVals) != 1 || len(rVals) != 1 {
+		return "", fmt.Errorf("holds %d and %d values, want one on each side", len(lVals), len(rVals))
+	}
+	l, err := registry.token(lVals[0])
+	if err != nil {
+		return "", fmt.Errorf("left: %w", err)
+	}
+	r, err := registry.token(rVals[0])
+	if err != nil {
+		return "", fmt.Errorf("right: %w", err)
+	}
+	if l.Name != r.Name {
+		return "", fmt.Errorf("left names token %s of stack %s, right token %s of stack %s", l.Name, l.Role, r.Name, r.Role)
+	}
+	return l.Name + " token's expires_at, left minted on stack " + l.Role + ", right on stack " + r.Role, nil
+}
+
+// TestIdentifierTokenExpiryBindsToEachSidesOwnFixtureToken holds the B-to-H binding of a personal
+// token's expiry: an answer's Dispatch-Token-Expires and the copy a keyed write stored bind where
+// each side names the expiry of the fixture token of one name, as its own row holds it
+// (identifierTokenExpiries), and a token row the window added binds its expires_at to its own
+// created_at plus 90 days. Another token's expiry, an expiry no fixture token holds, a time finer
+// than a row holds, two values, a value on one side alone and an added row of another lifetime each
+// stay a difference.
+func TestIdentifierTokenExpiryBindsToEachSidesOwnFixtureToken(t *testing.T) {
+	t.Parallel()
+	const person, read = "expiry-test-person", "expiry-test-read"
+	lPerson := time.Date(2099, 3, 23, 10, 0, 0, 123456000, time.UTC)
+	rPerson, rRead := lPerson.Add(47*time.Second+time.Microsecond), lPerson.Add(48*time.Second)
+	identifierTokenExpiries.note(lPerson, "B", person)
+	identifierTokenExpiries.note(rPerson, "H", person)
+	identifierTokenExpiries.note(rRead, "H", read)
+	at := func(when time.Time) string { return when.Format(time.RFC3339Nano) }
+	answer := func(expires ...string) identifierObservedAnswer {
+		h := http.Header{"Content-Type": {"application/json"}}
+		for _, value := range expires {
+			h.Add(identifierTokenExpiresHeader, value)
+		}
+		return identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: h, Body: []byte("{}\n")}
+	}
+	compare := func(l, r identifierObservedAnswer) identifierComparisonResult {
+		return compareIdentifierAnswers(l, r, identifierComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
+	}
+	const path = "header:" + identifierTokenExpiresHeader
+	t.Run("each-side's-own-fixture-token-binds", func(t *testing.T) {
+		res := compare(answer(at(lPerson)), answer(at(rPerson)))
+		if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Kind == "token-expiry" }) {
+			t.Fatalf("each side's own %s expiry must bind: %v", person, res.Differences)
+		}
+	})
+	for _, c := range []struct {
+		name        string
+		left, right identifierObservedAnswer
+	}{
+		{"another-token's-expiry-fails", answer(at(lPerson)), answer(at(rRead))},
+		{"an-expiry-no-fixture-token-holds-fails", answer(at(lPerson)), answer(at(rPerson.Add(time.Microsecond)))},
+		{"a-time-finer-than-a-row-holds-fails", answer(at(lPerson)), answer(at(rPerson.Add(time.Nanosecond)))},
+		{"two-values-fail", answer(at(lPerson)), answer(at(rPerson), at(rPerson))},
+		{"one-side-alone-fails", answer(at(lPerson)), answer()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := compare(c.left, c.right)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, path+" ") }) {
+				t.Fatalf("%s must stay a difference: %v", path, res.Differences)
+			}
+			t.Logf("must-fail control %s: %v", c.name, res.Differences)
+		})
+	}
+	t.Run("a-stored-copy-binds-as-the-answer's", func(t *testing.T) {
+		var res identifierComparisonResult
+		storedTokenExpiry("stored", at(lPerson), at(rPerson), nil, &res)
+		if len(res.Differences) != 0 || len(res.Bindings) != 1 || res.Bindings[0].Kind != "token-expiry" {
+			t.Fatalf("each side's own stored expiry must bind: %+v", res)
+		}
+		res = identifierComparisonResult{}
+		storedTokenExpiry("stored", at(lPerson), at(rRead), nil, &res)
+		if len(res.Differences) != 1 {
+			t.Fatalf("a stored expiry of another token must stay a difference: %+v", res)
+		}
+		t.Logf("must-fail control a stored expiry of another token: %v", res.Differences)
+	})
+	t.Run("an-added-row's-expiry-is-its-own-created-at-plus-90-days", func(t *testing.T) {
+		row := func(expires time.Time) map[string]any {
+			return map[string]any{"created_at": at(lPerson), "expires_at": at(expires)}
+		}
+		if err := identifierTokenExpiryOwn(row(lPerson.Add(identifierTokenLifetime))); err != nil {
+			t.Fatalf("a mint's default expiry must bind: %v", err)
+		}
+		err := identifierTokenExpiryOwn(row(lPerson.Add(identifierTokenLifetime + time.Microsecond)))
+		if err == nil {
+			t.Fatal("an expiry a microsecond past the default lifetime must stay a difference")
+		}
+		t.Logf("must-fail control another lifetime: %v", err)
+	})
+}
+
 func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool, framing identifierDerivedFraming, res *identifierComparisonResult) {
 	verifyContentLength("left", left, res)
 	verifyContentLength("right", right, res)
@@ -1276,6 +1426,15 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			}
 			res.differ(fmt.Sprintf("%s mismatch: left=%v right=%v", path, lVals, rVals), identifierHeaderFact(path, "Vary mismatch", lVals, lPresent, rVals, rPresent))
 			continue
+		case identifierTokenExpiresHeader:
+			if lPresent && rPresent && !slices.Equal(lVals, rVals) {
+				if source, err := identifierTokenExpiryBinding(identifierTokenExpiries, lVals, rVals); err == nil {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "token-expiry", Source: source})
+				} else {
+					res.differ(fmt.Sprintf("%s %v: left=%v right=%v", path, err, lVals, rVals), identifierHeaderFact(path, "not one fixture token's expiry on each side", lVals, lPresent, rVals, rPresent))
+				}
+				continue
+			}
 		case "Content-Type":
 			if !lPresent && rPresent && allowEnvelope != "" && len(rVals) == 1 && rVals[0] == "application/json" {
 				res.Bindings = append(res.Bindings, identifierBindingRecord{
@@ -14400,6 +14559,7 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
 		c.bindBackoff(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRosterExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
+		c.bindTokenExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindEditNoticeDue(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRateLimitUntil(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindLevelSuggestion(root, table, lBefore, rBefore, times)
@@ -14559,6 +14719,48 @@ func (c *identifierEffectContext) bindRosterExpiry(root, table string, lPrior, r
 		}
 		res.differ(fmt.Sprintf("%s is not its own write time plus its side's TTL: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("roster-expiry", path, "expiry is not its own write time plus its side's TTL", left, right))
 	}}
+}
+
+// identifierTokenLifetime is how long after its mint a token whose mint names no expiry expires:
+// the column's default, now() + interval '90 days', beside created_at's default now() of the same
+// insert (migration 20261222114300_agent_token_expiry.up.sql at B ccd91893 and H). Postgres adds
+// those days in the session's time zone, so the two are 90 times 24 hours apart where that zone
+// keeps one offset, as UTC does; across a change of offset the binding fails by name.
+const identifierTokenLifetime = 90 * 24 * time.Hour
+
+// bindTokenExpiry binds the expires_at of a token row the window added on both sides, each to its
+// own created_at plus identifierTokenLifetime: the harness's mints name no expiry, and the clock
+// rule's window cannot hold a time 90 days on. A row the window found keeps its expires_at as it
+// found it, which the clock rule binds.
+func (c *identifierEffectContext) bindTokenExpiry(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+	if !slices.Contains(identifierTokenTables, table) || lPrior != nil || rPrior != nil || lAfter["expires_at"] == nil || rAfter["expires_at"] == nil {
+		return
+	}
+	times[root+".after.expires_at"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lErr, rErr := identifierTokenExpiryOwn(lAfter), identifierTokenExpiryOwn(rAfter)
+		if lErr == nil && rErr == nil {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "token-expiry", Source: "each side's own created_at plus the 90 days a mint that names no expiry gives"})
+			return
+		}
+		res.differ(fmt.Sprintf("%s is not its own created_at plus %s: left=%v right=%v", path, identifierTokenLifetime, lErr, rErr), identifierGeneratedFact("token-expiry", path, "expiry is not its own created_at plus the default lifetime", left, right))
+	}}
+}
+
+// identifierTokenExpiryOwn is nil where image's expires_at is its own created_at plus
+// identifierTokenLifetime exactly.
+func identifierTokenExpiryOwn(image map[string]any) error {
+	created, err := time.Parse(time.RFC3339Nano, fmt.Sprint(image["created_at"]))
+	if err != nil {
+		return fmt.Errorf("created_at %v is no time", image["created_at"])
+	}
+	expires, err := time.Parse(time.RFC3339Nano, fmt.Sprint(image["expires_at"]))
+	if err != nil {
+		return fmt.Errorf("expires_at %v is no time", image["expires_at"])
+	}
+	if !expires.Equal(created.Add(identifierTokenLifetime)) {
+		return fmt.Errorf("expires_at %s is %s after created_at %s", image["expires_at"], expires.Sub(created), image["created_at"])
+	}
+	return nil
 }
 
 // identifierRosterExpiryOwn is nil where image's expires_at is its own write time plus the TTL
@@ -15408,10 +15610,37 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 	lHeaders, _ := l["headers"].(map[string]any)
 	rHeaders, _ := r["headers"].(map[string]any)
 	for name := range lHeaders {
-		if _, both := rHeaders[name]; c.cfg.DeriveETag != nil && both && http.CanonicalHeaderKey(name) == "Etag" {
+		_, both := rHeaders[name]
+		switch {
+		case c.cfg.DeriveETag != nil && both && http.CanonicalHeaderKey(name) == "Etag":
 			times[at+".headers."+name+"[0]"] = identifierTimestampBinding{Derived: c.storedETag(lHeaders, rHeaders, l["response"], r["response"])}
+		case both && http.CanonicalHeaderKey(name) == identifierTokenExpiresHeader:
+			// The keyed layer stores the answer's headers, a clone of the writer's
+			// (keyedAnswer.Header, api/request_keys.go:2030-2035 at B ccd91893), so they hold the
+			// expiry the token gate named on either writer.
+			times[at+".headers."+name+"[0]"] = identifierTimestampBinding{Derived: storedTokenExpiry}
 		}
 	}
+}
+
+// storedTokenExpiry binds the Dispatch-Token-Expires a request_keys row stored as the answer's,
+// as the answer's own binds (identifierTokenExpiryBinding).
+func storedTokenExpiry(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		res.differ(path+" is no stored header value on each side", identifierGeneratedFact("token-expiry", path, "stored token expiry is no header value", left, right))
+		return
+	}
+	if l == r {
+		return
+	}
+	source, err := identifierTokenExpiryBinding(identifierTokenExpiries, []string{l}, []string{r})
+	if err != nil {
+		res.differ(fmt.Sprintf("%s %v", path, err), identifierGeneratedFact("token-expiry", path, "stored token expiry is not one fixture token's expiry on each side", left, right))
+		return
+	}
+	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "token-expiry", Source: source})
 }
 
 // keptCountStorage binds a kept backlink count's storage, the storage identity of its side's own
