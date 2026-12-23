@@ -337,7 +337,7 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // function ranks it. A hold of no phase the record knows, which the table holds to a task at no act
 // (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. Where a
 // needs nothing, task z, needing a and b and never started, is the plan's one task that no task
-// needs, as intake requires (record.HoldPlanSinks); it runs no step, so no case reads it. The
+// needs, as intake requires (plan.Supported); it runs no step, so no case reads it. The
 // fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
 // tie of rank in another order than the plan's read, that reads a held or stopped task while another
 // task runs, or the owner of the wait on open children as a task that stands where its row puts it

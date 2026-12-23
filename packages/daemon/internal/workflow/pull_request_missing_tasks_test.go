@@ -21,7 +21,7 @@ import (
 // completion (intake.PullRequestOpened, the workflow core's held notice, pullRequestAtAnotherHeadWords), the architect is told once,
 // in the notice kind pull-request-missing, to tell the implementer on impl-b's topic, and the
 // notice names impl-a's nowhere. Task z, needing a and b and not started, is the plan's one task
-// that no task needs, as intake requires (record.HoldPlanSinks).
+// that no task needs, as intake requires (plan.Supported).
 //
 // The faults it catches are the notices naming another task's worker. In pullRequestMissing,
 // replace e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer) with the claim of the issue's first

@@ -60,7 +60,7 @@ func (w retryWorker) step() record.TaskPlace {
 }
 
 // runningRetryTasks puts two tasks at distinct saved entries, beside a waiting task c that needs
-// both and so is the plan's one sink (record.SinksHold holds a plan of two sinks). A retired claim
+// both and so is the plan's one sink, as intake requires (plan.Supported). A retired claim
 // can still own the open run of its step: an operator stop stopped the process, not the workflow task.
 func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, retryWorker, retryWorker) {
 	t.Helper()

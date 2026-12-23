@@ -29,7 +29,7 @@ import (
 // as the owed route and the workflow read it: record.FillIdleClaimsAt). The rows are written
 // through the record directly, so the release reads two tasks already standing at their steps.
 // Task z, needing a and b and never started, is the plan's one task that no task needs, as intake
-// requires (record.HoldPlanSinks); it has no pull request of its own.
+// requires (plan.Supported); it has no pull request of its own.
 //
 // The fault it catches is borrowing the merging task's hold for every claim. The control is
 // FillIdleClaimsAt keeping pr = merge in its found-run branch instead of selecting the task pull

@@ -136,7 +136,7 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 // agent instead: task m runs its step of agent k, and d's step, of agent k too, waits for its join.
 // The end of d's join writes its conflicts and moves its wait to its agent: no start of d's step is
 // counted or queued. Task z, needing d and m and not started, is the plan's one task that no task
-// needs, as intake requires (record.HoldPlanSinks).
+// needs, as intake requires (plan.Supported).
 func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

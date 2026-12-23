@@ -590,7 +590,7 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 
 // Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
 // or holds no task. A plan the daemon carries out holds exactly one, or one that takes its issue's
-// merge (MergingTask, SinksHold).
+// merge (MergingTask).
 func (p *StoredPlan) Sinks() []string {
 	if p == nil {
 		return nil
@@ -627,8 +627,7 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 // one is done or left: its merge is under way or taken and nothing else of the plan will merge, so
 // the issue's merge is that task's, and a merged pull request of it moves the issue on. It is none
 // (false) where the plan holds no task, where none of several such tasks stands at its merge, where
-// two do, or where another still has work, and such a plan holds its issue until its change has
-// merged (SinksHold).
+// two do, or where another still has work.
 func MergingTaskOf(tasks []PlanTask) (string, bool) {
 	sinks := sinksOf(tasks)
 	if len(sinks) == 1 {

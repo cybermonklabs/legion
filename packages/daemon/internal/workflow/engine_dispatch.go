@@ -302,13 +302,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() {
-		switch {
-		case record.HeldFor(*issue, record.HoldPlanSinks):
-			return intake.Result{}, e.keepSinksHoldOnTodo(ctx, tx, *issue, fact)
-		case record.HeldFor(*issue, record.HoldTaskStopped):
-			return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
-		}
+	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
+		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)

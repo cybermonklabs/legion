@@ -554,7 +554,7 @@ func ownedIssue(t *testing.T, key string, stored *record.StoredPlan, owner strin
 // at the wait's phase on another agent too, and the issue stands where those tasks' work puts it,
 // in awaiting_children only once none of them runs (TaskScope.standing, derivedStanding). Task z,
 // needing a and b and not started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks); it stands at admitted.
+// (plan.Supported); it stands at admitted.
 //
 // The fault it catches is a wait projected onto every task at its start's phase:
 // the unrelated reviewer a stands in awaiting_children.
@@ -598,7 +598,7 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 // work puts it, and awaiting_children where none runs; a wait whose owner stands elsewhere than its
 // start stands no task in it (derivedStanding). It is a pure table of the derived phase: it reads
 // no write of the wait. The plan of several tasks ends with z, needing a and b and not started, its
-// one task that no task needs, as intake requires (record.HoldPlanSinks).
+// one task that no task needs, as intake requires (plan.Supported).
 func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -636,7 +636,7 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 }
 
 // sinkOf is task z, `implementer:z`, waiting and needing needs: the one task that no task needs of a
-// plan whose other tasks it needs, as intake requires (record.HoldPlanSinks).
+// plan whose other tasks it needs, as intake requires (plan.Supported).
 func sinkOf(needs ...string) planTask {
 	return planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: needs, state: record.TaskWaiting}
 }

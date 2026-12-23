@@ -76,7 +76,7 @@ func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 // seedsPlanIn writes a later version of the root's plan at generation 1 in tx beside the task of
 // today's line it stands on (seedAt): task a of steps words, running at its first step and needing
 // that task, so a is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks): a plan of two such tasks is held, and the boot opens no run of it.
+// (plan.Supported).
 func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,

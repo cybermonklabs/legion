@@ -65,8 +65,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	}{
 		{
 			// Task z, needing a and b and never started, is the plan's one task that no task needs,
-			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
-			// the workflow core refuses the start of a (Events.Start answers the hold).
+			// as intake requires (plan.Supported).
 			name:     "the second task takes the first give of its slug and queues its row",
 			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},

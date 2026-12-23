@@ -153,7 +153,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					place: stepPlace(1)})
 			}
 			// z, needing every other task and never started, is the plan's one task that no task
-			// needs, as intake requires (record.HoldPlanSinks).
+			// needs, as intake requires (plan.Supported).
 			var sinks []string
 			for _, task := range tasks {
 				sinks = append(sinks, task.id)

@@ -46,7 +46,7 @@ import (
 //
 // In each, a must have started by the end: its step waits for nothing and a start of it is queued.
 // Task z, needing the four and never started, is the plan's one task that no task needs, as intake
-// requires (record.HoldPlanSinks).
+// requires (plan.Supported).
 func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

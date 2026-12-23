@@ -1452,7 +1452,7 @@ func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 // unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
 // on A, is told nothing of A's failure, since A stands and will not change. Task z, needing C and D
 // and not started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks).
+// (plan.Supported).
 //
 // The faults it catches are a failure that sends back merged work, after that work released the
 // tasks that need it, and a notice to A's dependents that A failed and has a head to decide on.

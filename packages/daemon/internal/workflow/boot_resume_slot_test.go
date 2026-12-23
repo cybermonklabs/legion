@@ -148,7 +148,7 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 // current phases row deliberately belongs to b, not a. Each start must name its own claim, task
 // and entry work. Two steps sharing keyed agent k remain one owner and one start. Task z, needing a
 // and b and not started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks).
+// (plan.Supported).
 //
 // Negative control: keep only the first open step before resolving suspended workers. Task b
 // then gets no start in the distinct-agents case.

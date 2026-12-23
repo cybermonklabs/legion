@@ -287,7 +287,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 // and task b runs on its own branch in reviewing, settleNews queues a news-only start for b's
 // reviewer naming b's phase, plan task, and task branch rather than failing nameStartBranch with
 // the issue's phase. Task z, needing a and b and never started, is the plan's one task that no
-// task needs, as intake requires (record.HoldPlanSinks).
+// task needs, as intake requires (plan.Supported).
 func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

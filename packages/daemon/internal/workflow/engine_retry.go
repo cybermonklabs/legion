@@ -31,17 +31,6 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// An issue held for its plan's unrecorded needs is answered by that hold before the core is
-	// asked: no task of such a plan merges, the core steps no event of it (workflowcore's
-	// Core.Load), and a restart of any role of it would start work the core steps nothing of.
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if sinks, held := record.SinksHold(*issue, stored); held {
-		e.logOnCommit(ctx, sinksCallRefusedLine, "call", "restart", "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version)
-		return intake.Result{Refusal: intake.RetryOfPlanSinksHold(record.PlanSinksHeldCode, record.PlanSinksWords(issue.Key, stored, sinks))}, nil
-	}
 	if record.HeldFor(*issue, record.HoldTaskStopped) {
 		s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
 		if err != nil {

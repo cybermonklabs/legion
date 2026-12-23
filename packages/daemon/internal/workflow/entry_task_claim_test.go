@@ -17,7 +17,7 @@ import (
 // raised. The record of each agent's design news, which its entry writes (baselineTold), is kept
 // for the session of its own claim. Each claim records the implementer as its role, the role of
 // its agent's first step (pods.AgentRoleSQL). Task z, `reviewer`, needing m and n, is the plan's one
-// task that no task needs, as intake requires (record.HoldPlanSinks), and does not start.
+// task that no task needs, as intake requires (plan.Supported), and does not start.
 //
 // Taking the role's own claim at either start loses both that step's worker and its session's
 // baseline record. The run's claim and the session on its own design record are checked together.

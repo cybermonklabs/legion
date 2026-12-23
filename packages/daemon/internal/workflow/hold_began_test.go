@@ -94,7 +94,7 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 // owner's stop of b while a runs holds no issue and dates no hold (stopTask). An hour later a's
 // implementation passes: a is done at its last step and no task runs, so the move leaves the issue
 // held for b's stop, and its hold began at that move. Task z, needing a and b and not started, is
-// the plan's one task that no task needs, as intake requires (record.HoldPlanSinks).
+// the plan's one task that no task needs, as intake requires (plan.Supported).
 //
 // The fault it catches is a move into held that dates no hold, so the hold reads no moment, or the
 // moment of an earlier hold that ended (its control: arrive dating only a hold it was given, the

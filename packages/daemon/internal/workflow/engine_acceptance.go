@@ -360,11 +360,9 @@ func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
 // issue now, nil where the sign-off is taken: the fences every architect's request meets
 // (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
-// then the hold of an issue for its plan's unrecorded needs (sinksHeldCallOn, on the plan it reads
-// once for the hold and the act's scope alike), as the fact meets them in the same order
-// (Engine.apply), then every hold of signOff, read and never written, so the sign_off route judges
-// a sign-off in a read-only transaction before it writes anything in Dispatch, and the fact judges
-// it again in its own. It reads the task the fact names,
+// as the fact meets them (Engine.apply), then every hold of signOff, read and never written, so
+// the sign_off route judges a sign-off in a read-only transaction before it writes anything in
+// Dispatch, and the fact judges it again in its own. It reads the task the fact names,
 // or the one task at accepting (signOffRefusal), and judges the sign-off on that task's scope,
 // walk and pull-request row (scopePullRequestRow), as signOff moves it. accepts says whether the
 // sign-off accepts the issue (signOffAccepts): only such a sign-off writes retro in Dispatch ahead
@@ -382,9 +380,6 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return nil, false, err
-	}
-	if refusal := e.sinksHeldCallOn(ctx, fact, *issue, stored); refusal != nil {
-		return refusal, false, nil
 	}
 	s, refusal, err := e.signOffRefusal(ctx, tx, *issue, stored, fact.Task)
 	if err != nil || refusal != nil {

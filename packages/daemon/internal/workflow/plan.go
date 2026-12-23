@@ -413,9 +413,7 @@ func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// planHold reports whether the owner stopped this stored task. The hold of an issue for its plan's
-// unrecorded needs (record.HoldPlanSinks) is not one: it is the issue's, and each task of it stands
-// at its step with its run open, its worker keeping its work for the version that ends the hold.
+// planHold reports whether the owner stopped this stored task.
 func planHold(s TaskScope) bool {
 	return s.walk.Stored && s.walk.State == record.TaskStopped
 }

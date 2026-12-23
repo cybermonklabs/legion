@@ -183,7 +183,7 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 // 2 and owes the opening with its approved-news task. Both records advance their opening number,
 // keep their own versions and record their different obligations. The next close tells both
 // claims and clears both obligations. Task z, needing a and b and not started, is the plan's one
-// task that no task needs, as intake requires (record.HoldPlanSinks).
+// task that no task needs, as intake requires (plan.Supported).
 //
 // Negative control: build each gate recipient without the StepWorker lookup or its worker field.
 // addressRoles then resolves both steps through the role's first stored run, so one claim loses
@@ -286,7 +286,7 @@ func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 // Both tasks share keyed agent k. A gate close reaches k once, even when the role's newest row
 // names an unrelated historical task. Removing addressRoles' token deduplication sends k twice.
 // Task z, needing a and b and not started, is the plan's one task that no task needs, as intake
-// requires (record.HoldPlanSinks).
+// requires (plan.Supported).
 func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

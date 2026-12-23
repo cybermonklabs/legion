@@ -1322,14 +1322,12 @@ const legionIssue = z.object({
   repoChangePending: nonEmptyString.optional(),
   repoChangeReason: nonEmptyString.optional(),
   /** Why a held issue is held, when its hold has one: from contract 219 `task-stopped` once its
-   * owner stopped its task with stop_task; and from the plan-sinks-hold entry `plan-sinks` while
-   * its change has not merged and its plan has two or more tasks with every stored needs array
-   * empty (and no one of them at its merge with every other done), which no writer of this release
-   * stores, until its architect registers a version that records them. Only earlier releases of
-   * the daemon wrote `escalated` (an architect sent the issue to the controller) and `children` (a
-   * parent waited before its retro for the issues beneath it); the daemon's migration
-   * 20261223002503_obsolete_holds releases each such hold, and the schema keeps both values so an
-   * older body parses. A caller whose contract (the one it states, else its pod's lowest) is below
+   * owner stopped its task with stop_task. Only earlier releases of the daemon wrote `escalated`
+   * (an architect sent the issue to the controller), `children` (a parent waited before its retro
+   * for the issues beneath it) and, from the plan-sinks-hold entry, `plan-sinks` (its plan of two
+   * or more tasks recorded no needs); the daemon's migration 20261223002503_obsolete_holds
+   * releases each such hold, and the schema keeps the three values so an older body parses. A
+   * caller whose contract (the one it states, else its pod's lowest) is below
    * the contract a reason arrived at is served an issue held for it with no `holdReason` (the
    * daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
