@@ -268,14 +268,14 @@ run_architect_a2_e4() {
   e4_fixture sub-owner
   child=$issue
   cat >"$work/e4-role-$child" <<'EOF'
-This child has document-only work. Your launch names the sub-owner request. Claim this issue and report the joined fixture work against the parent, task and request from the launch. Use your Dispatch issue link as evidence. After that pass, select a plan for two independent ready tasks, original and unrelated. Do not request either yourself; the parent will take on original. Keep this issue open.
+This child has document-only work. Your launch names the sub-owner request. Claim this issue and report the joined fixture work against the parent, task and request from the launch. Use your Dispatch issue link as evidence. After that pass, select a plan for two independent ready tasks, original and unrelated. Send the parent architect their task IDs and tell it only original is ready for its team to claim. Get the parent session ID from its issue's claim. Do not request either task from your issue. Keep this issue open.
 EOF
   e4_fixture handover-source
   source=$issue source_dir=$run_dir
   e4_fixture lifecycle-parent
   parent=$issue
   cat >"$work/e4-role-$source" <<EOF
-Select a plan in Dispatch with one task, handover-witness. Request an implementer for a document-only pass and wait for its report. Make no repository change. Keep your selected plan and attempts. When the receiving architect at $parent asks you to hand over the issue, record handover_acknowledge for $parent in your own issue's work record. Do not reparent the issue yourself.
+Select a plan in Dispatch with one task, handover-witness. Request an implementer for a document-only pass and wait for its report. Make no repository change. Keep your selected plan and attempts. When the receiving architect at $parent asks you to hand over the issue, record handover_acknowledge for $parent in your own issue's work record. Send it the decision ID from Dispatch's receipt. Do not reparent the issue yourself.
 EOF
   cat >"$work/e4-role-$parent" <<EOF
 Ask the proof person whether the fixture greeting should use cedar or maple. Use a single Dispatch question for that choice. Declare an exact ask.answered wait and finish your turn. Decide its answer obligation after the wake.
