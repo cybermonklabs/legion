@@ -8,12 +8,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// Go-authored bytes read back as the tree, and the browser editor loads them as the node it would
-// author the tree as, schema defaults applied, but for the null attributes Go writes as the
-// editor's own default: a table cell with no alignment holds "none", and a code block with no
-// language and an image with no title hold "". Go writes "none" rather than leaving the alignment
-// out because a browser built before "none" was the editor's default reads an absent alignment as
-// "left" and writes it back when the cell is edited.
 func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	t.Parallel()
 	for _, fx := range loadFixtures(t) {
@@ -50,8 +44,6 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	}
 }
 
-// A write reads every element's attributes into one buffer it shares across the write, so a new
-// block must hold its own attributes alone: none of a block written before it, nor of its parent.
 func TestNewBlocksKeepOnlyTheirOwnAttributes(t *testing.T) {
 	t.Parallel()
 	want := &Node{Type: "doc", Children: []*Node{
@@ -96,8 +88,6 @@ func TestNewBlocksKeepOnlyTheirOwnAttributes(t *testing.T) {
 	}
 }
 
-// asTheLiveDocumentHoldsIt is doc with each table cell's null alignment written "none", and each
-// code block's null language and image's null title "".
 func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 	out := *doc
 	switch doc.Type {
@@ -227,15 +217,6 @@ func hasMark(node *Node, markType string) bool {
 	return false
 }
 
-// Every null attribute Go writes into the live document survives the browser editor: loaded as its
-// sync plugin loads it, with a header cell, a body cell and a code block typed into and an image's
-// alt text edited, written back as that plugin writes them, the document reads back with each
-// attribute as written. The plugin writes an edited node back with the attributes the editor
-// holds, schema defaults included. An edited unaligned column comes back as the live document held
-// it, "none", the editor's default, which Go writes for a cell with no alignment because a browser
-// built before that default reads an absent alignment as "left" and writes it back when the cell
-// is edited. A code block with no language and an image with no title come back holding "" unless
-// the read gives "" back as null.
 func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	t.Parallel()
 	written, err := ParseWithBlockIDs("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) tail\n", counterBlockIDs())
@@ -284,13 +265,6 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	}
 }
 
-// The browser editor gives an attribute pmdoc gives no written default no default either - a
-// server attribute, and one it may not create yet - so a node it makes holds each such attribute
-// as undefined, which y-prosemirror writes into the live document and Read reads as null: an ask
-// block a browser pastes holds `state` null, although the attribute's default is `open`. Such a
-// null reads as the block not holding the attribute (nullReadsAbsent), so the live tree reads and
-// renders without it. A null of an attribute with a written default, an ask's `multiple`, is no
-// value of it, and the read refuses it.
 func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) {
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n"
 	written, err := Parse(markdown)
@@ -345,7 +319,6 @@ func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) 
 	}
 }
 
-// firstNodeOfType is the first node of type in node's tree, in document order, or nil.
 func firstNodeOfType(node *Node, nodeType string) *Node {
 	if node.Type == nodeType {
 		return node
@@ -429,18 +402,13 @@ func TestUpdatePreservesMarksAcrossAstralEdit(t *testing.T) {
 	}
 }
 
-// Two emoji that share half of their UTF-16 pair are one unit apart to a diff that reads units, and
-// ygo stores a Delete or Insert cut inside a pair as two U+FFFD. Each case writes the old text and
-// then the new one into a ygo document and reads back what it stores, through Read and through a
-// y-prosemirror decode of the whole state, as the document's readers see it.
 func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ was, now string }{
-		"a shared high surrogate": {was: "before \U0001F4CA after", now: "before \U0001F4CB after"},
-		"a shared low surrogate":  {was: "before \U0001F60A after", now: "before \U0001FA0A after"},
-		"a run of them":           {was: "\U0001F4CA\U0001F4CA\U0001F4CA", now: "\U0001F4CA\U0001F4CB\U0001F4CA"},
-		"marked text":             {was: "before **\U0001F4CA** after", now: "before **\U0001F4CB** after"},
-		// The text a split pair left behind: ygo counts each U+FFFD as one unit, as the diff does.
+		"a shared high surrogate":           {was: "before \U0001F4CA after", now: "before \U0001F4CB after"},
+		"a shared low surrogate":            {was: "before \U0001F60A after", now: "before \U0001FA0A after"},
+		"a run of them":                     {was: "\U0001F4CA\U0001F4CA\U0001F4CA", now: "\U0001F4CA\U0001F4CB\U0001F4CA"},
+		"marked text":                       {was: "before **\U0001F4CA** after", now: "before **\U0001F4CB** after"},
 		"text a split pair already damaged": {was: "\uFFFD\uFFFD PIPE", now: "\U0001F4CA PIPE"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -477,9 +445,6 @@ func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 	}
 }
 
-// simpleDiff reads the text a ygo document holds as runes and counts them as ygo counts its units
-// (units16). It assumes that text is valid UTF-8, which ygo keeps true at both doors: an insert of
-// invalid UTF-8 panics, and an update carrying it is refused.
 func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 	t.Parallel()
 	writer := crdt.New()
@@ -505,8 +470,6 @@ func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 	}
 }
 
-// A run carrying two comments is written as two Y attribute keys, read back as both, decoded by
-// y-prosemirror as both, and rewritten as nothing.
 func TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
 	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}

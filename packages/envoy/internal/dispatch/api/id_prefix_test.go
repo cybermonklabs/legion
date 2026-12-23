@@ -26,28 +26,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// chosenID is a uuid whose first eight characters are prefix, told from its siblings by nth.
-// Every id a prefix test reads is written with it, so which prefixes name one item, which name
-// two and which name none is stated by the test rather than drawn.
 func chosenID(prefix string, nth int) string {
 	return fmt.Sprintf("%s-0000-4000-8000-%012d", prefix, nth)
 }
 
-// ambiguousIDAnswer is the 409 of an id prefix two items or more carry.
 type ambiguousIDAnswer struct {
 	Error      string           `json:"error"`
 	Code       string           `json:"code"`
 	Candidates []refs.Candidate `json:"candidates"`
 }
 
-// refusedAnswer is the error and code of any refusal.
 type refusedAnswer struct {
 	Error string `json:"error"`
 	Code  string `json:"code"`
 }
 
-// idPrefixFixture is one project with, for each kind an id prefix names, an item whose
-// eight-character prefix names it alone and two that share another.
 type idPrefixFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -55,7 +48,6 @@ type idPrefixFixture struct {
 	spec     string
 }
 
-// seedExec runs one seeding statement.
 func seedExec(t *testing.T, database *store.Store, what, query string, args ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), query, args...); err != nil {
@@ -63,8 +55,6 @@ func seedExec(t *testing.T, database *store.Store, what, query string, args ...a
 	}
 }
 
-// storeRankOrder stores setting as project's delivery-rank setting in its row of
-// project_rank_orders. No route writes the setting, so a test stores it in SQL.
 func storeRankOrder(t *testing.T, database *store.Store, project, setting string) {
 	t.Helper()
 	seedExec(t, database, project+"'s delivery-rank setting", `insert into project_rank_orders (project_key, rank_order) values ($1, $2)
@@ -73,13 +63,6 @@ func storeRankOrder(t *testing.T, database *store.Store, project, setting string
 
 const idPrefixAuthor = `{"kind":"user","id":"alice"}`
 
-// seedAskOpenedEvent writes the ask.opened event every ask read resolves: api's loadAsk, the read
-// of one ask that GET /api/v1/asks/{id} makes, in the ask's own row statement
-// (events.AskOpenedEventIDSQL), and every other read by events.OpenedEventIDs's statement. The API
-// appends it with the row; raw SQL has to write it too, or the read that follows fails on an ask
-// no event opened. The sequence comes from issues.last_seq, which events.Append draws every
-// event's from, so the next event the server appends to this issue does not land on a sequence
-// this seed already used.
 func seedAskOpenedEvent(t *testing.T, database *store.Store, issueKey, id string) {
 	t.Helper()
 	seedExec(t, database, "an ask's opened event", `
@@ -92,7 +75,6 @@ func seedAskOpenedEvent(t *testing.T, database *store.Store, issueKey, id string
 	`, issueKey, idPrefixAuthor, id)
 }
 
-// seedAsk writes one ask with a chosen id, as a caller cannot choose one, with its opened event.
 func seedAsk(t *testing.T, database *store.Store, issueKey, id, question string) {
 	t.Helper()
 	seedExec(t, database, "an ask", `
@@ -101,10 +83,6 @@ func seedAsk(t *testing.T, database *store.Store, issueKey, id, question string)
 	seedAskOpenedEvent(t, database, issueKey, id)
 }
 
-// newIDPrefixFixture seeds PRE-1 with three asks, three comments, three issue messages and
-// three documents: one of each under the prefix its kind's test resolves, and two under the
-// prefix that names two. The ids are written here, not drawn, so "a0000001" names exactly one
-// ask and "a0000002" exactly two.
 func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
@@ -137,20 +115,12 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 	return fixture
 }
 
-// idPrefixRoute is one owner-free route that takes an id of one kind in its path, with what
-// its answer carries and the two answers a value that is no item of its kind gets.
 type idPrefixRoute struct {
-	kind string
-	path func(id string) string
-	// wholeID is the id the 200 carries, which proves the route acted on the resolved item.
-	wholeID func(t *testing.T, response *httptest.ResponseRecorder) string
-	// shortStatus and shortCode are the answer for a path value that is no id written short:
-	// a seven-character stub reaches the handler as written and gets what it always got,
-	// which on a route that parses its id is a 400.
-	shortStatus int
-	shortCode   string
-	// notFoundCode is the 404 the route answers for a whole id of its kind that names no
-	// item, which is what the prefix layer answers for a prefix that names none (its ID).
+	kind         string
+	path         func(id string) string
+	wholeID      func(t *testing.T, response *httptest.ResponseRecorder) string
+	shortStatus  int
+	shortCode    string
 	notFoundCode string
 }
 
@@ -209,8 +179,6 @@ func idPrefixRoutes() []idPrefixRoute {
 	}
 }
 
-// idPrefixKindPrefixes is each kind's three prefixes: the one that names one item, the one two
-// items carry, and one nothing carries.
 var idPrefixKindPrefixes = map[string]struct{ one, two, none string }{
 	"ask":      {one: "a0000001", two: "a0000002", none: "a0000009"},
 	"comment":  {one: "c0000001", two: "c0000002", none: "c0000009"},
@@ -258,7 +226,6 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 				if candidate.Kind != route.kind || candidate.ID != want {
 					t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.kind, want)
 				}
-				// A document is addressed by its slug, every other kind by its id.
 				wantRef := "dispatch://" + fixture.issue + "/" + route.kind + "/" + want
 				if route.kind == "artifact" {
 					wantRef = fmt.Sprintf("dispatch://%s/artifact/notes-%d-md", fixture.issue, nth+1)
@@ -305,7 +272,6 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
-	// 152 runes, so a key after it starts before the cut at 159 and ends after it.
 	lead := strings.Repeat("x", 151) + " "
 	for nth := 1; nth <= 2; nth++ {
 		long := fmt.Sprintf("%sCORE-123%d decides it.", lead, nth)
@@ -347,8 +313,6 @@ func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 	}
 }
 
-// ambiguousCandidates is the candidates of the 409 ID_AMBIGUOUS a GET of target answers: as a
-// person, or with the agent bearer where bearer, and with `Dispatch-Trees: 1` where trees.
 func ambiguousCandidates(t *testing.T, handler http.Handler, target string, bearer, trees bool) []refs.Candidate {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -372,8 +336,6 @@ func ambiguousCandidates(t *testing.T, handler http.Handler, target string, bear
 	return answer.Candidates
 }
 
-// requireFirstLineTree fails unless candidate carries the tree pmdoc.DisplayJSON makes of exactly
-// the first line it carries.
 func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 	t.Helper()
 	if candidate.FirstLine == "" || candidate.FirstLineTree == nil {
@@ -495,9 +457,6 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 		}
 	}
 
-	// The same block prefix, asked of a document whose blocks do not carry it: the block scope
-	// is the document the route names, so nothing resolves and the read answers as it does for
-	// a block that document lacks.
 	elsewhere := dispatchRequest(t, fixture.handler, http.MethodGet, path(fixture.spec, "ab12cd34"), nil, "alice")
 	if elsewhere.Code != http.StatusNotFound {
 		t.Fatalf("a block prefix of another document: status=%d body=%s, want 404", elsewhere.Code, elsewhere.Body.String())
@@ -731,9 +690,6 @@ func TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames(t *testing.T) 
 	handbook := createProjectDocument(t, handler, "PDR", "Handbook", "# Handbook\n")
 	notes := createProjectDocument(t, handler, "PDR", "Notes", "# Notes\n")
 
-	// One ask under the prefix on each document, so the prefix names one item within either and
-	// two across the project; one comment on the handbook, and one ask of the issue under the
-	// comment's prefix, which no document owns.
 	handbookAsk, notesAsk := chosenID("ba000001", 1), chosenID("ba000001", 2)
 	handbookComment, issueAsk := chosenID("bc000001", 1), chosenID("bc000001", 2)
 	for _, item := range []struct{ id, artifact, question string }{
@@ -778,20 +734,16 @@ func TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames(t *testing.T) 
 		})
 	}
 
-	// The same prefix under another owner: the issue's ask carries `bc000001`, and the handbook
-	// holds no ask of it.
 	elsewhere := node("dispatch://PDR/artifact/" + handbook.Slug + "/ask/bc000001")
 	if elsewhere.Code != http.StatusNotFound {
 		t.Fatalf("a prefix only the issue's ask carries: status=%d body=%s, want 404",
 			elsewhere.Code, elsewhere.Body.String())
 	}
-	// And the issue owns neither document's item, so the document's prefix names nothing there.
 	onTheIssue := node("dispatch://" + issue.Key + "/ask/ba000001")
 	if onTheIssue.Code != http.StatusNotFound {
 		t.Fatalf("a document's prefix under the issue: status=%d body=%s, want 404",
 			onTheIssue.Code, onTheIssue.Body.String())
 	}
-	// A whole id is read whatever owner the reference names, as this route has always read one.
 	whole := node("dispatch://PDR/artifact/" + notes.Slug + "/ask/" + handbookAsk)
 	if whole.Code != http.StatusOK || answeredID(whole) != handbookAsk {
 		t.Fatalf("the whole id under another document: status=%d body=%s, want the 200 this route has always given",
@@ -808,14 +760,6 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	settle := clocktest.Held()
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMP", "A spec with a question", "# Spec\n\nA passage.")
-	// The create path seeds the spec through the document service and queues that document's
-	// settlement once its transaction commits, after the response (issue_create.go,
-	// Docs.ScheduleSettlement); a settlement writes a version of its own wherever the document
-	// reads differently from the newest one. Run it and wait for it here, because without this
-	// wait it can commit after the version seeded below, which the document does not hold: it
-	// then writes the create path's spec over that version, and the newest version is a spec with
-	// no `:::ask{#q1}` block: the question map is empty and every read in this test answers 200
-	// with no questions.
 	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
@@ -904,9 +848,6 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	settle := clocktest.Held()
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMU", "A spec with a question", "# Spec\n\nA passage.")
-	// Run and wait for the settlement the create path queues for this spec, as the seed below
-	// writes a version over it; TestTheQuestionMapRouteAnswersEverySourceKind's comment above says
-	// why a settlement that commits later empties the question map this test reads.
 	runCreatedSpecSettlement(t, settle, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
@@ -963,14 +904,6 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	}
 }
 
-// runCreatedSpecSettlement runs the settlement the create path queued for spec and waits until
-// the spec owes no settlement. The settlement runs on a timer of the document service's clock,
-// the fake settle, and that timer is the one the create arms on it (Docs.ScheduleSettlement,
-// scheduleSettleAfterLocked): the helper waits until it is armed, moves the fake to the deadline
-// that wait answers to run it, and then waits until the document owes no settlement. The move is
-// to the timer's own deadline, not by the settle delay the server was built with; it is never
-// back, since a held fake's Now follows the wall clock, which may already be past that deadline,
-// and Advance refuses a negative span.
 func runCreatedSpecSettlement(t *testing.T, settle *clocktest.Fake, database *store.Store, spec string) {
 	t.Helper()
 	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
@@ -1010,34 +943,17 @@ func TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred(t *testing.T) {
 	}
 }
 
-// unknownIDRouteProbe is what one resolving route needs beyond its path to reach its read of
-// the id: the body it refuses a request without, and whether the route is an agent's alone, so
-// a person's cookie is turned away before the row is read. The body is written here rather than
-// drawn from routeProbeBody because what this test needs is the opposite of that one's probe: a
-// request complete in everything but the id it names. A body that holds a time is at's instead,
-// built before each request from the database the handler serves from: a time computed when the
-// package starts can be past by the time a long, loaded package run reaches this test, and a
-// route that judges the time against the database's now() judges it on that clock, not the test
-// process's.
 type unknownIDRouteProbe struct {
 	body   any
 	at     func(t *testing.T, database queryer) any
 	bearer bool
 }
 
-// unknownIDRouteProbes is each resolving route whose default probe - routeProbeBody as a cookie
-// caller - is refused before the route reads the id, with what it takes to reach that read.
-// Every other row is driven with that default, and no row is left out of the test.
 var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
-	"PATCH /api/v1/asks/{id}": {body: map[string]any{"question": "Which way?"}},
-	// The hand-on reads who it hands the ask to before it reads the ask (the pool refuses a
-	// second connection under the transaction), so its probe names a person who has signed in.
-	"PUT /api/v1/asks/{id}/asked-of": {body: map[string]any{"asked_of": "alice"}},
-	// The agree mark refuses a body that names no answer before it reads the ask.
+	"PATCH /api/v1/asks/{id}":         {body: map[string]any{"question": "Which way?"}},
+	"PUT /api/v1/asks/{id}/asked-of":  {body: map[string]any{"asked_of": "alice"}},
 	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
 	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
-	// past the run on that clock.
 	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database queryer) any {
 		return map[string]any{"snoozed_until": databaseNow(t, database).Add(pastTheRun).UTC().Format(time.RFC3339)}
 	}},
@@ -1055,8 +971,6 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"PUT /api/v1/me/documents/{id}/read":                     {body: map[string]any{"version": 1}},
 }
 
-// unknownIDRouteRequest sends one probe of a resolving route: a cookie caller, or the agent
-// bearer the three routes a person may not call need (routes_table_test's "bearer" credential).
 func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {
 	t.Helper()
 	if !probe.bearer {
@@ -1093,7 +1007,6 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // (NoNotFound) is held to that: its answer is anything but a 404.
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()
-	// Every route the table mounts, the test hooks' one that takes a document id included.
 	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := chosenID("e0000009", 7)
@@ -1107,15 +1020,12 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		name := route.Method + " " + route.Pattern
-		// Each /api/v2 route is driven by the route tour, below.
 		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
 			continue
 		}
 		entry := *route.IDs
 		t.Run(name, func(t *testing.T) {
 			probe := unknownIDRouteProbes[name]
-			// Each wildcard the row resolves, with every other value naming something that
-			// exists: the {id} against a document that is there for the {block_id}'s probe.
 			type idProbe struct {
 				what, path string
 				want       apicode.Code

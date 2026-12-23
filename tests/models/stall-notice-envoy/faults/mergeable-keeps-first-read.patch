@@ -1,7 +1,7 @@
-# mergeable-keeps-first-read: a MERGEABLE read leaves the first CONFLICTING read standing, so a later CONFLICTING read confirms across it; violates toldOnlyConfirmed.
+diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 --- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 +++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
-@@ -198,7 +198,7 @@
+@@ -189,7 +189,7 @@
      else if (a.state != OPEN) { ...noRecord, kept: true, owed: false, closed: true, told: x.told,
        history: x.history, observed: x.observed, prepared: x.prepared, closeAge: x.closeAge, merged: x.merged }
      else if (a.mergeable == UNKNOWN) { ...x, ladder: true }

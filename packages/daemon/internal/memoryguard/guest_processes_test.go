@@ -15,15 +15,6 @@ import (
 	"time"
 )
 
-// The tests of the guest watch's processes line: the guard's processes line with the watch's
-// prefix, right after each of its hour lines and after each process the guest kernel killed, named
-// or not, each process sized by the RssAnon plus the RssShmem of its status. Each reads the line
-// back with encoding/json (parseProcessesLine).
-
-// rssStatus is a /proc/<pid>/status of Linux's shape for a live process of one thread, with the
-// keys of the captured ones (testdata/status): anon of RssAnon and shmem of RssShmem, in kB as Linux
-// writes them, beside 4 MiB of RssFile, which its VmRSS adds and the watch does not count; SIGTERM
-// pending for its thread group and SIGKILL in no pending mask, as addGuest's status has.
 func rssStatus(pid int, name string, anon, shmem uint64) string {
 	const file = 4 * mib
 	return fmt.Sprintf("Name:\t%s\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t1\n"+
@@ -32,13 +23,11 @@ func rssStatus(pid int, name string, anon, shmem uint64) string {
 		name, pid, pid, (anon+shmem+file)/kib, anon/kib, file/kib, shmem/kib)
 }
 
-// sizeByStatus writes pid's status as rssStatus gives it.
 func sizeByStatus(pod *fakePod, pid int, name string, anon, shmem uint64) {
 	pod.t.Helper()
 	pod.writeWhole(filepath.Join(pod.proc, strconv.Itoa(pid), "status"), rssStatus(pid, name, anon, shmem))
 }
 
-// guestProcessesLines are the guest watch's processes lines in h's log, in order, read back.
 func guestProcessesLines(t *testing.T, h *guestHarness) []processesRead {
 	t.Helper()
 	var out []processesRead
@@ -48,7 +37,6 @@ func guestProcessesLines(t *testing.T, h *guestHarness) []processesRead {
 	return out
 }
 
-// guestLineIndexes are the indexes in h's log of its lines that start with prefix, in order.
 func guestLineIndexes(h *guestHarness, prefix string) []int {
 	var out []int
 	for i, line := range h.log.all() {
@@ -59,9 +47,6 @@ func guestLineIndexes(h *guestHarness, prefix string) []int {
 	return out
 }
 
-// recordProcessesReads records the pid of each status the watch's reads for its processes lines
-// read (processesStatusRead), and answers those it has recorded so far, in their order. It is set
-// before the watch runs.
 func recordProcessesReads(h *guestHarness) func() []int {
 	var mu sync.Mutex
 	var pids []int
@@ -77,17 +62,6 @@ func recordProcessesReads(h *guestHarness) func() []int {
 	}
 }
 
-// The guest watch's hour line has its processes line right after it: trigger hour, for the hour
-// that line closes, from a read made as it is written, of the cgroup's usage and limit then and of
-// each process by the RssAnon plus the RssShmem of its status, not by its stat's resident size. It
-// names the largest first, each of 16 MiB or more with its role, JSON null for the test database's
-// server, which has none, and its executable; it counts the role-init, the shell command and the
-// exec's shell, each below 16 MiB, in the rest; it sums the tester's eight processes, named or not,
-// and the two of no role apart; and it counts none unread and none left out. Each named process
-// carries its CPU time from its stat as the guard's line does: gopls's 700 and 300 ticks, 10,000
-// ms, the test database's null for a utime that does not parse, and every other the fixture's 80
-// ms. The next hour's line reads the pod again: the agent grew, and the cgroup now sets no limit,
-// which the line writes `-`.
 func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 	pod := newFakePod(t)
 	pod.setSelfScore(0)
@@ -158,7 +132,6 @@ func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 		t.Fatalf("the hour's processes line gives roles %+v, want %+v: each of the tester's processes, named or not", l.roles, want)
 	}
 
-	// The next hour: the agent's anonymous memory grew, and the cgroup sets no limit.
 	sizeByStatus(pod, guestAgent, "omp", 2500*mib, 64*mib)
 	cgroup.setLimit("max")
 	cgroup.setUsage(3500 * mib)
@@ -176,8 +149,6 @@ func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 	if !strings.Contains(next, fmt.Sprintf(" reading=%d limit=- named=", 3500*mib)) {
 		t.Fatalf("the second hour's processes line is %q, want the usage %d and the limit the cgroup does not set written -", next, 3500*mib)
 	}
-	// parseProcessesLine reads each figure as a number: the limit written `-`, checked above, is
-	// read as 0.
 	l = parseProcessesLine(t, guestPrefix, strings.Replace(next, " limit=- ", " limit=0 ", 1))
 	if l.trigger != triggerHour || l.window != "2026-11-14T04:00:00Z" || l.at != stamp(h.clock.Now()) {
 		t.Fatalf("the second hour's processes line is %q, want trigger hour for the hour from 04:00, read at %s", l.line, stamp(h.clock.Now()))
@@ -187,11 +158,6 @@ func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 	}
 }
 
-// A burst of two kills that the guest kernel made, the counter's one rise of two, each kill named
-// at its own scan, has two processes lines, trigger kill, each after its own kill's ended line and
-// the first before the second kill's, each from a read at the scan that named its kill: the cgroup's
-// usage then, and the processes then. A killed process, which stays in /proc while the kernel
-// reaps it, its status with no Rss line, counts unread and is not named.
 func TestGuestWritesAProcessesLineAfterEachNamedKill(t *testing.T) {
 	const omp = "/opt/omp/bin/omp"
 	const agent, cc1, ld = 970, 971, 972
@@ -209,7 +175,6 @@ func TestGuestWritesAProcessesLineAfterEachNamedKill(t *testing.T) {
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
-	// One rise of two: cc1 shows the kernel's kill at the next scan, and ld at the one after.
 	cgroup.setUsage(3900 * mib)
 	reaped(pod, cc1, 9710, "cc1")
 	cgroup.setKills(2)
@@ -247,10 +212,6 @@ func TestGuestWritesAProcessesLineAfterEachNamedKill(t *testing.T) {
 	}
 }
 
-// Each kill that the guest watch writes unnamed has a processes line after the unnamed line: a
-// rise of two that no process shows the kill of has two, right after its one unnamed line of the
-// count two, each from a read of its own. A rise of two of which one process shows its kill has one
-// after the kill's ended line and one after the unnamed line of the other, the one read of each.
 func TestGuestWritesAProcessesLineForEachUnnamedKill(t *testing.T) {
 	const omp = "/opt/omp/bin/omp"
 	const agent, cc1 = 975, 976
@@ -306,8 +267,6 @@ func TestGuestWritesAProcessesLineForEachUnnamedKill(t *testing.T) {
 					t.Fatalf("processes line %d is %q, want trigger kill, the usage %d and the limit %d, none left out, and the agent (%d) first", i, l.line, gib, podLimit, agent)
 				}
 			}
-			// One read of every process the pod shows for each line: cc1 stays in /proc as the
-			// kernel reaps it.
 			if got, want := slices.Sorted(slices.Values(reads())), []int{agent, agent, cc1, cc1}; !slices.Equal(got, want) {
 				t.Fatalf("the reads for the processes lines read the statuses of %v, want %v: one read of each process for each line", got, want)
 			}
@@ -315,31 +274,14 @@ func TestGuestWritesAProcessesLineForEachUnnamedKill(t *testing.T) {
 	}
 }
 
-// A process's size in the guest watch's processes line is the RssAnon plus the RssShmem of its
-// /proc/<pid>/status, in kB times 1,024, read from the captures of a real Linux kernel's status
-// (testdata/status), each checked against the sha256 its capture had. A process of 64 MiB of
-// anonymous memory, a 32 MiB memfd and a 16 MiB shared anonymous map is 117,700 KiB, its RssAnon of
-// 68,548 kB and its RssShmem of 49,152 kB, and not its VmRSS of 120,860 kB; a process of two
-// threads counts once, at 3,328 KiB.
-// A status that gives no Rss line is no proof of no memory: a process the scan listed that is a
-// zombie by its status read, and a live process whose main thread exited while its other thread
-// holds 64 MiB (that thread's own status gives it, which the watch does not read), each count
-// unread, are not named, and add nothing to their role's sum; so does a process whose status does
-// not read, reaped since the scan listed it (ENOENT).
 func TestGuestProcessesLineSizesEachProcessByRssAnonPlusRssShmem(t *testing.T) {
 	const pid, tid = 700, 701
 	for _, tc := range []struct {
-		name string
-		// status is the fixture that is the process's status, "" for none; sum its sha256.
-		status, sum string
-		// zombie and noExe are the process's stat in state Z and its exe unread, as a live
-		// process whose main thread exited reads on Linux.
-		zombie, noExe bool
-		// thread, where set, is the fixture of the status of its live thread tid, and threadSum
-		// its sha256.
+		name              string
+		status, sum       string
+		zombie, noExe     bool
 		thread, threadSum string
-		// size is its size in the line, 0 where it counts unread.
-		size uint64
+		size              uint64
 	}{
 		{name: "anonymous, memfd and shared anonymous memory", status: "anon64-memfd32-sharedanon16.txt",
 			sum: "05e6b82980b9b1f27918a1e084b05725a54dd7c497f2286d6c0f9b0fd230a951", size: 117700 * kib},

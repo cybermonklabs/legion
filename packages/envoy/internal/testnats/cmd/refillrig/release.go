@@ -11,13 +11,6 @@ import (
 	"time"
 )
 
-// runRelease ends the relay's hold of a read (refillrig readhold) on its observation, and never
-// after a set time: it follows a poll's file from its start, complete lines only, as runAwait
-// follows a log, and at the first answer that began inside the read (startedInsideRead), which the
-// poll writes once that answer has ended, it creates the release file at once and prints the
-// answer's end and the file's creation time, in Unix nanoseconds. The poll starts only once the
-// listener has continued, so it waits for the poll's file to exist. At the timeout it creates
-// nothing.
 func runRelease(args []string) error { return releaseWhenObserved(args, os.Stdout) }
 
 func releaseWhenObserved(args []string, out io.Writer) error {

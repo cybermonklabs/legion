@@ -5,18 +5,10 @@ import (
 	"testing"
 )
 
-// The move into a merge decides from, and names, the moving task's own pull request, never the pull
-// request the loader gives the state for the event's task. The state is the one-merge trace of
-// Cores/Workflow/Faults/MergeTakenOffMain.lean: m, the one task that merges, needs x and waits at its
-// merge's gate; x's implementer completes, x is done, and the settle of the same step moves m into its
-// merge. The loader gives the state x's own pull request #31; m's own is #32.
-
 func takeOwnImplStep(claim string) LineStep {
 	return LineStep{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true, Type: TypeImplementation}
 }
 
-// takeOwnState is the issue at x's report, x's own pull request #31 in state xPull and m's own #32 in
-// state mPull.
 func takeOwnState(xPull, mPull string) State {
 	return State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
 		PullRequest: PullRequest{State: xPull, Head: "x1", Repo: "o/r", Number: 31, Task: "x"},
@@ -37,7 +29,6 @@ func takeOwnState(xPull, mPull string) State {
 	}
 }
 
-// takeOwnReport is x's implementer completing at x1.
 var takeOwnReport = Report{Key: "impl-x", Claim: "LEG-7/impl-x", Role: Implementer, Task: "x", Generation: 3, Serving: 3,
 	Entry: 1, Commit: "x1", Body: "{}", Record: "rec-x", Version: 1, Session: "s-x"}
 
@@ -47,14 +38,11 @@ func TestTakeMergeReadsTheMovingTasksOwnPullRequest(t *testing.T) {
 		name         string
 		xPull, mPull string
 		want         TaskState
-		take         *PullRequestKey // the merge take_merge names, or nil where m's merger is owed
+		take         *PullRequestKey
 	}{
-		// x's own #31 merged to main, m's own #32 open: m's work is not on main, so its merger is owed.
 		{name: "event_pull_request_merged_own_open", xPull: PullRequestMerged, mPull: PullRequestOpen, want: TaskRunning},
-		// m's own #32 merged to main while the state holds x's open #31: the move takes #32.
 		{name: "own_pull_request_merged_event_open", xPull: PullRequestOpen, mPull: PullRequestMerged, want: TaskVerifying,
 			take: &PullRequestKey{Repo: "o/r", Number: 32}},
-		// The control: both open, m's merger is owed under either reading.
 		{name: "both_open", xPull: PullRequestOpen, mPull: PullRequestOpen, want: TaskRunning},
 	} {
 		t.Run(c.name, func(t *testing.T) {

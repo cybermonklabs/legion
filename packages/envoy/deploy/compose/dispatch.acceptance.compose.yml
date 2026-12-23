@@ -1,23 +1,8 @@
 services:
-  # Acceptance run of the Playwright suite against a deployed image, isolated from production. The
-  # suite signs in through the fenced dev sign-in route, so it uses cookie identity, loopback
-  # listener, origin, and database, and no signing key is passed or mounted. The server generates
-  # one key for its process alone. ENVOY_URL derives from the harness port, and no Envoy token is
-  # set, so this server reaches only the fake listener Playwright starts. It presents the suite's
-  # stand-in identity token (packages/dispatch/e2e/fake-listener-account-token) to that listener,
-  # which checks no bearer: a Dispatch with no identity refuses every send, to a session: route and
-  # to a role: route alike. The acceptance service builds its own image, the dispatchd-test stage of
-  # the Envoy Dockerfile: the testhooks build of the server, which acts on the DISPATCH_TEST_*
-  # settings below, under a local name no release publishes. So the recipe needs none of the
-  # production service's variables.
   postgres-acceptance:
     image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
     network_mode: host
     shm_size: 1g
-    # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
-    # The command-line settings apply to both new and existing volumes. pg_textsearch's segment
-    # compression is off, as production's Cloud SQL flag sets it: 1.5.1 cannot read a compressed
-    # posting block near a segment's end (timescale/pg_textsearch#584, fixed in 1.6.0).
     command:
       ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=${DISPATCH_ACCEPTANCE_PG_PORT:-55434}",
        "-c", "shared_preload_libraries=pg_textsearch", "-c", "pg_textsearch.compress_segments=off"]
@@ -39,10 +24,6 @@ services:
       context: ../../../..
       dockerfile: packages/envoy/docker/Dockerfile
       target: dispatchd-test
-      # The browser suite's test build of the dashboard, the one that
-      # packages/dispatch/package.json's build:web:test makes: the rows read the page's query
-      # activity (packages/dispatch/e2e/traffic.ts), which only a build made with
-      # DISPATCH_TEST_HOOKS=1 reads out.
       args:
         DISPATCH_TEST_HOOKS: "1"
     network_mode: host

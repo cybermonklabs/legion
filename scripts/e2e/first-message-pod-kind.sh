@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Prove first-message delivery through a whole daemon and listener into a kind issue pod.
-# Needs Docker, kind, kubectl, curl, jq, bun, openssl and this checkout's head worker image by
-# digest (LEGION_E2E_IMAGE, else the image kind_sandbox_worker_image names for this head).
-# The proof itself, live-rig.sh's live_rig_proof of TestFirstMessageInIssuePod, runs in a
-# container of that image on the kind network, beside an isolated PostgreSQL. The daemon is on
-# dispatch_token_broker: it trades its own Dispatch token at the driver's broker, and its
-# runtime.kubernetes.agent_secrets is lib/kind-broker.sh's fake broker, served over https in the
-# cluster under a CA of the run's, where it registers each role's session for its pod and each
-# role trades its pod's exchange identity.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
@@ -40,7 +31,6 @@ cleanup() {
   if docker inspect "$pg" >/dev/null 2>&1; then
     docker rm -f "$pg" >/dev/null || status=1
   fi
-  # The kind volume and Go module cache contain root-owned or read-only entries.
   if docker run --rm --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
@@ -86,7 +76,6 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
   'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "first message issue pod" first-message-pod "^TestFirstMessageInIssuePod\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" pass standin' \
   first-message-pod "$root"
-# The proof went through the broker: the daemon registered at least one role's session there.
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
