@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -1982,7 +1983,7 @@ func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 		tables = append(tables, "dpop_proofs", "session_owners")
 	}
 	switch req.Credential {
-	case credPersonalPerson:
+	case credPersonalPerson, credPersonalSettings:
 		tables = append(tables, "agent_tokens")
 	case credPersonalRead:
 		tables = append(tables, "agent_read_tokens")
@@ -2779,9 +2780,10 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 }
 
 type identifierCredentials struct {
-	PersonCookie        *http.Cookie
-	PersonalPersonToken string
-	PersonalReadToken   string
+	PersonCookie          *http.Cookie
+	PersonalPersonToken   string
+	PersonalReadToken     string
+	PersonalSettingsToken string
 }
 
 type identifierRoleStack struct {
@@ -4564,31 +4566,94 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 		t.Fatalf("%s /auth/callback produced no dsession cookie (status=%d)", s.Role, cb.status)
 	}
 
-	mintPersonal := func(scope string) string {
+	mint := func(name string, scopes ...string) httpAnswer {
 		h := http.Header{
 			"Cookie":     {sessionCookie.Name + "=" + sessionCookie.Value},
 			"Origin":     {idRefCanonicalOrigin},
-			"User-Agent": {"idref-mint-" + scope},
+			"User-Agent": {"idref-mint-" + strings.TrimPrefix(name, "idref-")},
 		}
-		ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/me/agent-tokens"), idRefCanonicalHost, h,
-			fmt.Sprintf(`{"name":"idref-%s","scopes":[%q]}`, scope, scope))
-		if ans.status != http.StatusCreated {
-			t.Fatalf("%s mint personal %s token: status=%d body=%s", s.Role, scope, ans.status, string(ans.body))
+		body, err := json.Marshal(map[string]any{"name": name, "scopes": scopes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/me/agent-tokens"), idRefCanonicalHost, h, string(body))
+	}
+	minted := func(name string, ans httpAnswer) string {
+		if problem := identifierMintProblem(s.Role, name, ans.status, ans.body); problem != "" {
+			t.Fatal(problem)
 		}
 		var out struct {
 			Token string `json:"token"`
 		}
 		if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
-			t.Fatalf("%s decode minted %s token: err=%v body=%s", s.Role, scope, err, string(ans.body))
+			t.Fatalf("%s decode minted token %s: err=%v body=%s", s.Role, name, err, string(ans.body))
 		}
-		s.noteTokenExpiry(t, "idref-"+scope, out.Token)
+		s.noteTokenExpiry(t, name, out.Token)
 		return out.Token
 	}
-
-	return identifierCredentials{
+	mintPersonal := func(scope string) string { return minted("idref-"+scope, mint("idref-"+scope, scope)) }
+	creds := identifierCredentials{
 		PersonCookie:        sessionCookie,
 		PersonalPersonToken: mintPersonal("person"),
 		PersonalReadToken:   mintPersonal("read"),
+	}
+	creds.PersonalSettingsToken = minted("idref-settings", mint("idref-settings", identifierSettingsTokenScopes(s.Input.Role)...))
+	return creds
+}
+
+// identifierSettingsTokenScopes is the scope set idref-settings is minted with on the build role
+// runs (identifierRoleInput.Role). The warning release and production mode's two historical seeds
+// (W 6cece6d2 and B b5d25026, neither holding 05bd599272) know no settings scope: their mint refuses
+// the word 400 TOKEN_SCOPES_INPUT (tokenWords and tokenScopes, api/agent_tokens.go:273,293-296 at W),
+// so their token holds person alone, which their settings writes ask for. Every other build the
+// harness runs, B, H, P and the rehearsal's head, takes the word (tokenWords,
+// api/agent_tokens.go:340 at B d00d0711) and holds person and settings, so a refusal of it there
+// fails the stack's setup (identifierMintProblem).
+func identifierSettingsTokenScopes(role string) []string {
+	switch role {
+	case "W", "HISTORICAL-WARNING-SEED", "HISTORICAL-BASE-SEED":
+		return []string{model.ScopePerson}
+	}
+	return []string{model.ScopePerson, model.ScopeSettings}
+}
+
+// identifierMintProblem is what fails a stack's setup when its mint of fixture token name did not
+// answer 201: the stack, the route, the status and the code the answer names; "" for a 201.
+func identifierMintProblem(role, name string, status int, body []byte) string {
+	if status == http.StatusCreated {
+		return ""
+	}
+	var refused struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &refused)
+	return fmt.Sprintf("%s mint of personal token %s: POST /api/v1/me/agent-tokens answered %d %s (body sha256=%s)",
+		role, name, status, refused.Code, sha256HexString(string(body)))
+}
+
+// TestIdentifierSettingsTokenHoldsTheSettingsScopeOnEachBuildThatKnowsIt holds idref-settings'
+// scopes to the build each role runs (identifierSettingsTokenScopes), and a refusal of them to a
+// setup failure that names the stack, the route, the status and the code: on H, which knows the
+// settings scope, a 400 TOKEN_SCOPES_INPUT fails, with no fallback to person alone.
+func TestIdentifierSettingsTokenHoldsTheSettingsScopeOnEachBuildThatKnowsIt(t *testing.T) {
+	t.Parallel()
+	for role, want := range map[string][]string{
+		"W": {"person"}, "HISTORICAL-WARNING-SEED": {"person"}, "HISTORICAL-BASE-SEED": {"person"},
+		"B": {"person", "settings"}, "H": {"person", "settings"}, "P": {"person", "settings"}, identifierRehearsalRole: {"person", "settings"},
+	} {
+		if got := identifierSettingsTokenScopes(role); !slices.Equal(got, want) {
+			t.Errorf("role %s mints idref-settings with %v, want %v", role, got, want)
+		}
+	}
+	refusal := []byte(`{"code":"TOKEN_SCOPES_INPUT","error":"\"settings\" is no scope this deployment knows"}`)
+	problem := identifierMintProblem("H", "idref-settings", http.StatusBadRequest, refusal)
+	for _, part := range []string{"H mint of personal token idref-settings", "POST /api/v1/me/agent-tokens", "400", "TOKEN_SCOPES_INPUT"} {
+		if !strings.Contains(problem, part) {
+			t.Errorf("an H stack's refused settings mint must fail naming %q: %q", part, problem)
+		}
+	}
+	if problem := identifierMintProblem("H", "idref-settings", http.StatusCreated, []byte(`{"token":"dsp_x"}`)); problem != "" {
+		t.Errorf("a minted token is no problem: %q", problem)
 	}
 }
 
@@ -10236,6 +10301,8 @@ func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCre
 		h.Set("Origin", idRefCanonicalOrigin)
 	case credPersonalPerson:
 		h.Set("Authorization", "Bearer "+s.Creds.PersonalPersonToken)
+	case credPersonalSettings:
+		h.Set("Authorization", "Bearer "+s.Creds.PersonalSettingsToken)
 	case credPersonalRead:
 		h.Set("Authorization", "Bearer "+s.Creds.PersonalReadToken)
 	case credBrokerPerson:
@@ -10460,7 +10527,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 // identifierIdentityCached are the credentials the identity cache keeps an answer for: the
 // person's sign-in cookie, by login, and each personal token, by its hash (identity/cache.go:61-69
 // at B ccd91893).
-var identifierIdentityCached = map[identifierCredentialKind]bool{credPersonCookie: true, credPersonalPerson: true, credPersonalRead: true}
+var identifierIdentityCached = map[identifierCredentialKind]bool{credPersonCookie: true, credPersonalPerson: true, credPersonalRead: true, credPersonalSettings: true}
 
 // identifierIdentityRead is what a settled send (identifierBuiltRequest.SettleIdentity) knows of
 // the identity statements its request ran: Settled, that the cache held no answer for its
@@ -10515,7 +10582,7 @@ func (s *identifierRoleStack) settleIdentity(t *testing.T, kind identifierCreden
 // carries on s; nil for a credential that is no personal token, and for a token never used.
 func (s *identifierRoleStack) tokenLastUse(t *testing.T, kind identifierCredentialKind) *string {
 	t.Helper()
-	secret := map[identifierCredentialKind]string{credPersonalPerson: s.Creds.PersonalPersonToken, credPersonalRead: s.Creds.PersonalReadToken}[kind]
+	secret := map[identifierCredentialKind]string{credPersonalPerson: s.Creds.PersonalPersonToken, credPersonalRead: s.Creds.PersonalReadToken, credPersonalSettings: s.Creds.PersonalSettingsToken}[kind]
 	if secret == "" {
 		return nil
 	}
@@ -11857,9 +11924,10 @@ func bindWriteRecipientRows(req *identifierBuiltRequest, left, right *identifier
 }
 
 // identifierFixtureTokenNames are the personal tokens of idRefPersonEmail that each stack's
-// fixtures mint once on that stack: idref-person and idref-read at its start (signInAndMintTokens)
-// and actrow-approve for the act family's approval forms (actRowEnsurePersonalApproveToken).
-var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "actrow-approve"}
+// fixtures mint once on that stack: idref-person, idref-read and idref-settings at its start
+// (signInAndMintTokens) and actrow-approve for the act family's approval forms
+// (actRowEnsurePersonalApproveToken).
+var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "idref-settings", "actrow-approve"}
 
 // bindFixtureTokenRows binds the id of each fixture token on left to its counterpart on right
 // (identifierBindFixtureTokens), each side's own mint read from its own database
@@ -11964,7 +12032,7 @@ func TestIdentifierFixtureTokenRowsReadEachStacksOwnMint(t *testing.T) {
 		sum := sha256.Sum256([]byte(secret))
 		return sum[:]
 	}
-	tables := map[string]string{"idref-person": "agent_tokens", "idref-read": "agent_read_tokens", "actrow-approve": "agent_tokens"}
+	tables := map[string]string{"idref-person": "agent_tokens", "idref-read": "agent_read_tokens", "idref-settings": "agent_tokens", "actrow-approve": "agent_tokens"}
 	scopes := map[string]string{"agent_tokens": "person", "agent_read_tokens": "read"}
 	ids := map[string]map[string]string{"W": {}, "H": {}}
 	mints := map[string]map[string][][]byte{"W": {}, "H": {}}

@@ -44,7 +44,7 @@ func actRowSeedsLocked(stack *identifierRoleStack) *actRowKnownSeeds {
 	seeds := actRowKnownSeedsBy[stack]
 	if seeds == nil {
 		seeds = &actRowKnownSeeds{
-			TokenNames: []string{"idref-person", "idref-read"},
+			TokenNames: []string{"idref-person", "idref-read", "idref-settings"},
 			Asks:       map[string]actRowKnownAsk{},
 			Comments:   map[string]string{},
 			Messages:   map[string]string{},

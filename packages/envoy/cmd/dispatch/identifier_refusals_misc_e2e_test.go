@@ -5482,7 +5482,7 @@ func famMiscViewerParamsOf(kind identifierCredentialKind) famMiscViewerParams {
 	switch kind {
 	case credPersonCookie:
 		return famMiscViewerParams{person: &person, resolved: true}
-	case credPersonalPerson, credPersonalRead:
+	case credPersonalPerson, credPersonalRead, credPersonalSettings:
 		return famMiscViewerParams{person: &person, agent: true, resolved: true}
 	case credBrokerPerson:
 		return famMiscViewerParams{person: &person, broker: true, agent: true, resolved: true}
@@ -5496,7 +5496,7 @@ func famMiscViewerParamsOf(kind identifierCredentialKind) famMiscViewerParams {
 // acts for, and for a broker token the session and person the rig's stub broker answers for it.
 func famMiscCredentialValues(kind identifierCredentialKind) []string {
 	switch kind {
-	case credPersonCookie, credPersonalPerson, credPersonalRead:
+	case credPersonCookie, credPersonalPerson, credPersonalRead, credPersonalSettings:
 		return []string{idRefPersonEmail}
 	case credBrokerPerson:
 		return []string{idRefBrokerSession, idRefPersonEmail}

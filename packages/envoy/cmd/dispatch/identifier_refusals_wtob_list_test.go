@@ -21,13 +21,17 @@ const wToBCompatibilityListVersion = "w-to-b-compatibility-list-md@v2"
 
 type identifierCredentialKind string
 
+// credPersonalSettings presents idref-settings, the personal token the rows of B's settings writes
+// present (identifierSettingsWrites): it holds person, and settings where the build knows that
+// scope (signInAndMintTokens).
 const (
-	credPersonCookie    identifierCredentialKind = "person-cookie"
-	credPersonalPerson  identifierCredentialKind = "personal-person"
-	credPersonalRead    identifierCredentialKind = "personal-read"
-	credBrokerPerson    identifierCredentialKind = "broker-person"
-	credSharedAgent     identifierCredentialKind = "shared-agent"
-	credUnauthenticated identifierCredentialKind = "unauthenticated"
+	credPersonCookie     identifierCredentialKind = "person-cookie"
+	credPersonalPerson   identifierCredentialKind = "personal-person"
+	credPersonalRead     identifierCredentialKind = "personal-read"
+	credPersonalSettings identifierCredentialKind = "personal-settings"
+	credBrokerPerson     identifierCredentialKind = "broker-person"
+	credSharedAgent      identifierCredentialKind = "shared-agent"
+	credUnauthenticated  identifierCredentialKind = "unauthenticated"
 )
 
 // identifierWToBReplay is how a request stands to its idempotency key. The first four values are

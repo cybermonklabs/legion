@@ -46,13 +46,15 @@ func wtobFxRowPaths(out *identifierWToBRules, entry, table string, rows []r4Tabl
 const wtobWB54Header = "Dispatch-Token-Expires"
 
 // wtobFxPresentedToken is B's window's row of the personal token the request presented, the one
-// the stack minted for its credential: idref-person of agent_tokens for a personal token, and
-// idref-read of agent_read_tokens for a read token.
+// the stack minted for its credential: idref-person or idref-settings of agent_tokens for a
+// personal token, and idref-read of agent_read_tokens for a read token.
 func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
 	name, readOnly := "", false
 	switch c.Request.Credential {
 	case credPersonalPerson:
 		name = "idref-person"
+	case credPersonalSettings:
+		name = "idref-settings"
 	case credPersonalRead:
 		name, readOnly = "idref-read", true
 	default:

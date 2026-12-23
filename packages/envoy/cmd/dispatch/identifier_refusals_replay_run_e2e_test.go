@@ -795,7 +795,7 @@ func famReplayRunT14Unkeyed(t *testing.T, h *identifierRefusalsHarness, head *id
 		"population_authors":      []string{"octocat"},
 		"actor":                   famReplayActor("fam-replay-settings-session"),
 	})
-	headers := head.credentialHeaders(t, credPersonalPerson, http.MethodPut, "/api/v2/settings/delivery")
+	headers := head.credentialHeaders(t, credPersonCookie, http.MethodPut, "/api/v2/settings/delivery")
 	headers.Set(contracts.IdempotencyKeyHeader, key)
 
 	ans, logLines := famKeyedSendRaw(t, head, http.MethodPut, "/api/v2/settings/delivery", headers, body, h.nextUserAgent("replay-t14"))

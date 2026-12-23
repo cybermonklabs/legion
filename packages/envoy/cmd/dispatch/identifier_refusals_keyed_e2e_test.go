@@ -826,6 +826,8 @@ func famKeyedBuiltAuthorization(stack *identifierRoleStack, req identifierBuiltR
 		return "Bearer " + stack.Creds.PersonalPersonToken
 	case credPersonalRead:
 		return "Bearer " + stack.Creds.PersonalReadToken
+	case credPersonalSettings:
+		return "Bearer " + stack.Creds.PersonalSettingsToken
 	}
 	return ""
 }

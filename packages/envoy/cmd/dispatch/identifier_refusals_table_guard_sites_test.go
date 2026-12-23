@@ -3481,10 +3481,10 @@ func identifierActedAs(facts *identifierRequestFacts, delta *identifierRequestEf
 // identifierPresentedToken is the personal token row of tokens the request presented: the one whose
 // hash is that of the bearer token its own headers carry, else the token of idRefPersonEmail the
 // stack minted at its start for its personal credential, under the name its scope gives
-// (signInAndMintTokens): idref-person, and idref-read.
+// (signInAndMintTokens): idref-person, idref-read and idref-settings.
 func identifierPresentedToken(facts identifierRequestFacts, tokens []identifierWindowToken) (identifierWindowToken, bool) {
 	sum := sha256.Sum256([]byte(facts.bearer))
-	name := map[identifierCredentialKind]string{credPersonalPerson: "idref-person", credPersonalRead: "idref-read"}[facts.credential]
+	name := map[identifierCredentialKind]string{credPersonalPerson: "idref-person", credPersonalRead: "idref-read", credPersonalSettings: "idref-settings"}[facts.credential]
 	i := slices.IndexFunc(tokens, func(token identifierWindowToken) bool {
 		if facts.bearer != "" {
 			return token.Hash == `\x`+hex.EncodeToString(sum[:])

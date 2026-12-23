@@ -1843,7 +1843,7 @@ func r4NativePutDeliverySettings(t *testing.T, s *identifierRoleStack, deployRep
 		Method:     http.MethodPut,
 		Path:       "/api/v1/settings/delivery",
 		Body:       string(body),
-		Credential: credPersonalPerson,
+		Credential: credPersonCookie,
 		UserAgent:  s.nextUserAgent("r4-put-delivery-settings-" + s.Role),
 	})
 	return ans
@@ -3423,7 +3423,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		checkWindow := beginR4Window(t, eph.Stack.Pool, role+" unlisted check source")
 		checkSource, checkObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v1/settings/delivery", Body: string(putBody),
-			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d15-unlisted-" + role),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d15-unlisted-" + role),
 		})
 		checkEffects := checkWindow.end(t)
 		if checkSource.status < 400 {

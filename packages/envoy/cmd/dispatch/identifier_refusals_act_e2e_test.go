@@ -288,6 +288,47 @@ func actRowApplyCredential(t *testing.T, stack *identifierRoleStack, req *identi
 	}
 }
 
+// actRowSettingsWrite reports whether entry's route is a write of B's settings scope
+// (identifierSettingsWrites); every act-family entry of PATCH /api/v2/projects/{key} writes
+// default_assignee or proven_sessions, the two fields of it B puts behind that scope.
+func actRowSettingsWrite(entry identifierInventoryEntry) bool {
+	route := entry.Method + " " + entry.Pattern
+	return identifierSettingsWrites[route] || route == "PATCH /api/v2/projects/{key}"
+}
+
+// actRowApplySettingsCredential is actRowApplyCredential for a write of B's settings scope. The
+// personal branch presents idref-settings, the one personal token that holds settings on B and H.
+// A broker branch's project names the broker token's session as its controller, seeded before the
+// window on every stack, so that B's controller rule admits the token as main at 298a7f84 admitted
+// it by its person scope (OAuthAlternative: controllerRule, route_api_v1_projects_{key}_default-assignee+put.go:23,
+// route_api_v1_projects_{key}_proven-sessions+delete.go:21 and
+// route_api_v1_projects_{key}_spec-sources_{owner}_{repo}+delete.go:16, Alternative: controllerRule,
+// route_api_v2_projects_{key}+patch.go:55,57 at B d00d0711; the rule's read,
+// api/project_controller.go:73,84-98 there). W gates these writes by the person scope alone, which
+// the broker token holds, so the seeded row changes no answer of W's.
+func actRowApplySettingsCredential(t *testing.T, stack *identifierRoleStack, req *identifierBuiltRequest, kind actRowCredKind) {
+	t.Helper()
+	actRowEnsureBrokerRelays(t, stack)
+	if req.Headers == nil {
+		req.Headers = http.Header{}
+	}
+	if kind == actRowCredPersonal {
+		req.Credential = credPersonalSettings
+		return
+	}
+	req.Credential = credBrokerPerson
+	parts := strings.Split(strings.Trim(req.Path, "/"), "/")
+	if len(parts) < 4 || parts[2] != "projects" {
+		t.Fatalf("%s %s names no project whose controller the broker branch needs", req.Method, req.Path)
+	}
+	if _, err := stack.Pool.Exec(context.Background(), `
+		INSERT INTO project_controllers (project_key, session, written_at) VALUES ($1, $2, now())
+		ON CONFLICT (project_key) DO UPDATE SET session = EXCLUDED.session, written_at = EXCLUDED.written_at`,
+		parts[3], idRefBrokerSession); err != nil {
+		t.Fatalf("%s seed the broker's session as the controller of %s: %v", stack.Role, parts[3], err)
+	}
+}
+
 func actRowCredKindFromBranch(branch string) actRowCredKind {
 	switch {
 	case strings.HasSuffix(branch, "broker-own-session"):
@@ -1907,7 +1948,14 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 				if entry.Keyed && req.IdempotencyKey == "" {
 					req.IdempotencyKey = fmt.Sprintf("actrow-%s-%s-%d", entry.ID, form, env.Seq)
 				}
-				actRowApplyCredential(t, env.Stack, &req, credKind, def.NeedsApprove)
+				if actRowSettingsWrite(entry) {
+					if def.NeedsApprove {
+						t.Fatalf("%s: a settings write has no approval form", entry.ID)
+					}
+					actRowApplySettingsCredential(t, env.Stack, &req, credKind)
+				} else {
+					actRowApplyCredential(t, env.Stack, &req, credKind, def.NeedsApprove)
+				}
 				if credKind == actRowCredBrokerOwn && len(sideToks) == 0 && r4StringHoldsLoneCR(val) && strings.Trim(val, "\r") != "" {
 					req.UnprotectedLoneCR = actRowOwnSessionLoneCR(t, env.Stack, def.NeedsApprove, val)
 				}

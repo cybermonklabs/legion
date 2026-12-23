@@ -433,6 +433,43 @@ func (c *actorRowCase) expectStoredRefusal(method, path string) {
 	})
 }
 
+// identifierSettingsWrites are the writes B puts behind the settings scope (OAuthScopes:
+// settingsScope at B d00d0711: route_api_v1_projects_{key}_architecture-sources_{owner}_{repo}+delete.go:16
+// and +put.go:18, route_api_v1_projects_{key}_default-assignee+put.go:22,
+// route_api_v1_projects_{key}_default-repository+put.go:24,
+// route_api_v1_projects_{key}_proven-sessions+delete.go:20 and +put.go:38,
+// route_api_v1_projects_{key}_spec-sources_{owner}_{repo}+delete.go:15 and +put.go:17,
+// route_api_v2_projects_{key}_architecture-sources_{owner}_{repo}+delete.go:22 and +put.go:28,
+// route_api_v2_projects_{key}_legion_daemon+delete.go:19 and +put.go:25,
+// route_api_v2_settings_delivery+put.go:18, route_api_v2_settings_new-issue+delete.go:15 and
+// +put.go:19, the last five mounted at both versions). Only the cookie of the harness's other
+// credentials holds that scope on B and H, so a row of these routes presents idref-settings
+// (credPersonalSettings). PATCH /api/v2/projects/{key} asks for it only for default_assignee and
+// proven_sessions (route_api_v2_projects_{key}+patch.go:55,57 at B), which the act family's rows
+// write and the actor row's gated_steps does not.
+var identifierSettingsWrites = map[string]bool{
+	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": true,
+	"DELETE /api/v1/projects/{key}/legion/daemon":                       true,
+	"DELETE /api/v1/projects/{key}/proven-sessions":                     true,
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}":         true,
+	"DELETE /api/v1/settings/new-issue":                                 true,
+	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": true,
+	"DELETE /api/v2/projects/{key}/legion/daemon":                       true,
+	"DELETE /api/v2/settings/new-issue":                                 true,
+	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}":    true,
+	"PUT /api/v1/projects/{key}/default-assignee":                       true,
+	"PUT /api/v1/projects/{key}/default-repository":                     true,
+	"PUT /api/v1/projects/{key}/legion/daemon":                          true,
+	"PUT /api/v1/projects/{key}/proven-sessions":                        true,
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":            true,
+	"PUT /api/v1/settings/delivery":                                     true,
+	"PUT /api/v1/settings/new-issue":                                    true,
+	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":    true,
+	"PUT /api/v2/projects/{key}/legion/daemon":                          true,
+	"PUT /api/v2/settings/delivery":                                     true,
+	"PUT /api/v2/settings/new-issue":                                    true,
+}
+
 func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 	c.t.Helper()
 	raw := r.raw
@@ -444,7 +481,11 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		raw = string(b)
 	}
 	cred := r.cred
-	if cred == "" {
+	switch {
+	case cred != "":
+	case identifierSettingsWrites[c.entry.Method+" "+c.entry.Pattern]:
+		cred = credPersonalSettings
+	default:
 		cred = credSharedAgent
 	}
 	warn, wRoute, wField := c.expectWarning()

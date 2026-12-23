@@ -203,7 +203,7 @@ func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventor
 // person's login, and the session a broker or shared agent token acts as.
 func r4CredentialIdentities(kind identifierCredentialKind) []string {
 	switch kind {
-	case credPersonCookie, credPersonalPerson, credPersonalRead:
+	case credPersonCookie, credPersonalPerson, credPersonalRead, credPersonalSettings:
 		return []string{idRefPersonEmail}
 	case credBrokerPerson:
 		return []string{idRefPersonEmail, idRefBrokerSession}

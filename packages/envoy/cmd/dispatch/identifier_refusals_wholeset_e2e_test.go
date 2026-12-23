@@ -369,7 +369,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 				Method:      http.MethodPut,
 				Path:        "/api/v1/settings/delivery",
 				Body:        mustJSON(fieldRowDeliverySettingsPayload("deploy_workflow_path", famWholeSetLegacyPath)),
-				Credential:  credPersonalPerson,
+				Credential:  credPersonCookie,
 				UserAgent:   h.nextUserAgent("ws-delivery-legacy"),
 				SideTokens:  tokens,
 				ExtraTables: []string{"delivery_settings"},
@@ -382,7 +382,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 				Method:      http.MethodPut,
 				Path:        "/api/v2/settings/delivery",
 				Body:        mustJSON(mixed),
-				Credential:  credPersonalPerson,
+				Credential:  credPersonCookie,
 				UserAgent:   h.nextUserAgent("ws-delivery-mixed"),
 				SideTokens:  tokens,
 				ExtraTables: []string{"delivery_settings"},
@@ -395,7 +395,7 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 				Method:     http.MethodPut,
 				Path:       "/api/v2/settings/delivery",
 				Body:       mustJSON(clean),
-				Credential: credPersonalPerson,
+				Credential: credPersonCookie,
 				UserAgent:  h.nextUserAgent("ws-delivery-corrected"),
 			})
 			if ans.status != http.StatusOK {

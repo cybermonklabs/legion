@@ -760,7 +760,7 @@ func (c *actorRowCase) buildArchitectureSourceDelete(prefix string) identifierBu
 	c.seedCall(http.MethodPut, "/api/v1/projects/"+proj+"/architecture-sources/"+idRefGitHubOwner+"/"+idRefGitHubRepo, map[string]any{
 		"branch": idRefGitHubBranch,
 		"actor":  actorRowSession(actorRowSeedSession),
-	}, credSharedAgent, http.StatusOK)
+	}, credPersonCookie, http.StatusOK)
 	c.recordSeedTime("architecture_sources.created_at", c.seedRowTime(
 		`SELECT created_at FROM architecture_sources WHERE project_key = $1 AND repo = $2`, proj, idRefGitHubFullRepo))
 	return c.built(actorRowReq{
