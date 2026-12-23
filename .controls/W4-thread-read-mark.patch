@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 15a3761df3bdc35a3aca458e8775a9ad0c474ecd..f11bdc04a7cc73020941632aca98a60cafd46a2b 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -374,7 +374,7 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
+ 
+ function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined): DwellRef {
+   return useMarkThreadRead({
+-    enabled: thread.unread,
++    enabled: false,
+     newestShownAt: thread.reply.created_at,
+     owner,
+     threadId: thread.thread_id,

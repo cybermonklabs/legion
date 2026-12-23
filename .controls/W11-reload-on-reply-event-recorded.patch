@@ -1,0 +1,30 @@
+diff --git a/packages/dispatch/e2e/inbox-thread-reply-pairs.ts b/packages/dispatch/e2e/inbox-thread-reply-pairs.ts
+index 580525061836b42c01155a2070216eea90afc7e1..65133bd8193d1e36231a9b0a23493f0f0fe9ab63 100644
+--- a/packages/dispatch/e2e/inbox-thread-reply-pairs.ts
++++ b/packages/dispatch/e2e/inbox-thread-reply-pairs.ts
+@@ -1549,7 +1549,12 @@ async function withReplyFixture<T>(
+     const navigated = [0, 0];
+     for (const [side, page] of pages.entries())
+       page.on("framenavigated", (frame) => {
+-        if (frame === page.mainFrame()) navigated[side] += 1;
++        if (frame !== page.mainFrame()) return;
++        navigated[side] += 1;
++        stages.observe(`${name}/${side === 0 ? "selected" : "control"}/main-frame-navigation-${navigated[side]}`, {
++          at: Date.now(),
++          url: frame.url(),
++        });
+       });
+     outcome = {
+       value: await run({
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 6f6b08ad0dca2cbfb4087f8b7db84617ff7e709c..cb54d0d52904dd10c1ba57762b0dba884ab9aca5 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1840,6 +1840,7 @@ function blockReadinessTargets(event: DispatchEvent): RefreshTarget[] {
+ }
+ 
+ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
++  if (event.type.startsWith("comment.") || event.type.startsWith("message.")) window.location.reload();
+   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+   targets.push(...pageReadRefreshTargets(event, signedInLogin));
+   targets.push(

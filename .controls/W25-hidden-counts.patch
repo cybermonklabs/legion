@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/shell/useDwell.ts b/packages/dispatch/web/src/features/shell/useDwell.ts
+index 27c7e10a6b2ccbcc0eaf5df1f2c262452dceb657..67304b08828d855c2aba9bb71b0def6723d6a8ba 100644
+--- a/packages/dispatch/web/src/features/shell/useDwell.ts
++++ b/packages/dispatch/web/src/features/shell/useDwell.ts
+@@ -17,7 +17,6 @@ function readableHeight(entry: IntersectionObserverEntry): number {
+ }
+ 
+ function readable(entry: IntersectionObserverEntry): boolean {
+-  if (!entry.isIntersecting) return false;
+   if (entry.intersectionRect.height >= DWELL_THRESHOLD * entry.boundingClientRect.height) {
+     return true;
+   }

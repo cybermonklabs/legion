@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/pane-placement.ts b/packages/dispatch/web/src/features/inbox/pane-placement.ts
+index 00b3531d82f0849938473c78e7cf343c7bea2513..c514cc190ff36bed23ae5259d8f54e17a6c2c68f 100644
+--- a/packages/dispatch/web/src/features/inbox/pane-placement.ts
++++ b/packages/dispatch/web/src/features/inbox/pane-placement.ts
+@@ -37,7 +37,6 @@ function holdsOn(column: HTMLElement): Set<() => void> {
+   const acted = () => {
+     still = 0;
+     theirs ??= window.requestAnimationFrame(aFrame);
+-    letGo();
+   };
+   const scrolled = (event: Event) => {
+     if (event.target !== column) {

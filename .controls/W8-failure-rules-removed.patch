@@ -1,0 +1,10 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -1828,7 +1828,6 @@
+       continue;
+     }
+     if (proof.kind !== "stale-selected" && proof.kind !== "stale-list") {
+-      out.push(...selectedFailureDifferences(proof, proof.kind, path));
+       continue;
+     }
+     const stale = proof.stale;

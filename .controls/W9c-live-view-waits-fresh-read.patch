@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+index 997a6c07645bc7e44e4989c9c815573ddca16e35..3682682545351b4cdf53474a70d23f8ac36adb3a 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+@@ -197,7 +197,12 @@ export function AgentConversationPage({
+   const commands =
+     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
+ 
+-  const stored = useQuery(agentMessagesQuery(sessionId));
++  const cached = useQuery({ ...agentMessagesQuery(sessionId), refetchOnMount: "always" });
++  const stored = {
++    ...cached,
++    data: cached.isFetchedAfterMount ? cached.data : undefined,
++    isPending: cached.isPending || !cached.isFetchedAfterMount,
++  };
+   useMarkRepliesRead(sessionId, front ? stored.data : undefined);
+   const viewer = useQuery(whoAmIQuery()).data;
+   const sessionSwitch = useSessionSwitch(sessionId, stored.data);

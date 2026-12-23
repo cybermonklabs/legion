@@ -1,0 +1,17 @@
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 6f6b08ad0dca2cbfb4087f8b7db84617ff7e709c..49bfdf2f353542f8694448406c7399e3369316c7 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1842,11 +1842,7 @@ function blockReadinessTargets(event: DispatchEvent): RefreshTarget[] {
+ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
+   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+   targets.push(...pageReadRefreshTargets(event, signedInLogin));
+-  targets.push(
+-    ...referenceNameTargets(event),
+-    ...questionMapTargets(event),
+-    ...blockReadinessTargets(event)
+-  );
++  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+   const threadsIssue = askThreadsIssue(event);
+   if (threadsIssue !== null) {
+     targets.push(askThreadsOn(threadsIssue));

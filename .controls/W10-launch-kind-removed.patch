@@ -1,0 +1,10 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
+@@ -3,7 +3,6 @@
+     "selected-conversation/refresh",
+     "selected-conversation/withdrawal",
+     "selected-conversation/registry-rename",
+-    "selected-conversation/reply",
+     "issue-comment/add",
+     "issue-comment/edit",
+     "issue-comment/delete",

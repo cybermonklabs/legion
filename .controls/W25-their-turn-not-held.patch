@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 6a878330598cc2228acf454f9e30bf38e017e513..a81b4c5a5dcca6ae69a77c7a3afe9ff8440f1a4f 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -947,7 +947,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+   );
+   useLayoutEffect(() => {
+     const turn = theirTurn.current;
+-    if (placed && turn !== undefined) holdTheirTurn.current(turn);
+   }, [placed]);
+   useLayoutEffect(() => {
+     fellBeforeOpening.current = false;

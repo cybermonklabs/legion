@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/web/src/api/query-client.ts b/packages/dispatch/web/src/api/query-client.ts
+index 777ebcb7891ba6ae4dcfd016104a6dbe23468c5a..f821102d10aea27211c4a71b0170c6c88e5994c7 100644
+--- a/packages/dispatch/web/src/api/query-client.ts
++++ b/packages/dispatch/web/src/api/query-client.ts
+@@ -188,9 +188,9 @@ export class DispatchQueryClient extends QueryClient {
+   }
+ 
+   #refetch(query: Query, options: RefetchOptions): Promise<boolean> {
+-    const running = fetchOut(query);
++    const running = undefined;
+     if (running === undefined) {
+-      const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });
++      const fetched = query.fetch(undefined, { ...options, cancelRefetch: true });
+       const rethrow = options.throwOnError === true;
+       const answered = this.#answered(query, query.promise ?? fetched, fetched, rethrow);
+       return rethrow ? answered : answered.catch(() => false);

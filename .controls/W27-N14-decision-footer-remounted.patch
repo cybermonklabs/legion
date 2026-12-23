@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1775,7 +1775,7 @@
+       {[...decisionFooters].map(([askId, footer]) => (
+         <DecisionFooterPortal
+           footer={footer}
+-          key={askId}
++          key={`${askId}:${placed ? "placed" : "early"}`}
+           selected={askId === item ? { drawn: selectedFooter, item } : undefined}
+         />
+       ))}
