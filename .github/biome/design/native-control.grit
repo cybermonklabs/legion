@@ -79,9 +79,9 @@ pattern input_type_write($element) {
 // Only an immediate type write to the created input proves that it is a native file or hidden input.
 predicate editor_input_type($call) {
   $call <: within or {
-    JsVariableStatement(declaration=JsVariableDeclaration(declarators=some { JsVariableDeclarator(id=$element) })) as $statement where {
-      $statement <: before input_type_write($element)
-    },
+    JsVariableStatement(declaration=JsVariableDeclaration(declarators=some {
+      JsVariableDeclarator(id=$element)
+    })) as $statement where { $statement <: before input_type_write($element) },
     JsExpressionStatement(expression=JsAssignmentExpression(left=$element, right=$call)) as $statement where {
       $statement <: before input_type_write($element)
     }
