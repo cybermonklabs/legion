@@ -8,16 +8,19 @@ import (
 )
 
 // v87NoWayBackAdded and v87NoWayBackReplaced are the fixed schema change the early way back keeps
-// over a fresh legion-v28.13.1 schema: what the ten migrations of v87NoWayBackShapes and
+// over a fresh legion-v28.13.1 schema: what the twelve migrations of v87NoWayBackShapes and
 // step_starts.sign_off_placeholder add to it, and the definitions of it they replace. Each entry
-// is one definition as v87Schema writes it on PostgreSQL 18, the major of every CI server. They
-// were read, not derived at run time, from two databases of one PostgreSQL 18.7 server, both
-// built by the migrations of pausedV87Predecessor, one of them then given each of the ten
-// migrations' SQL in version order and the sign_off_placeholder column: the definitions only the
-// second holds, and those only the first holds. A no-way-back migration whose SQL comes to write
-// more, or other, definitions leaves its schema outside this list, and the comparison refuses it
-// (the v87-widen-no-way-back control). A change to one of the ten migrations changes this list in
-// the same commit.
+// is one definition as v87Schema writes it on PostgreSQL 18, the major of every CI server. Those
+// of the first ten migrations were read, not derived at run time, from two databases of one
+// PostgreSQL 18.7 server, both built by the migrations of pausedV87Predecessor, one of them then
+// given each of the ten migrations' SQL in version order and the sign_off_placeholder column: the
+// definitions only the second holds, and those only the first holds. Those of main's
+// 20261222161500_dismissed_reviews (six pull_requests columns, four of them not null) and
+// 20261222212959_terminal_capability_hash (two claims columns, one of them not null) were written
+// from each migration's SQL as v87Schema prints such a definition, its session in UTC, not read
+// from a server. A no-way-back migration whose SQL comes to write more, or other, definitions
+// leaves its schema outside this list, and the comparison refuses it (the v87-widen-no-way-back
+// control). A change to one of the twelve migrations changes this list in the same commit.
 var v87NoWayBackAdded = []string{
 	`["column", "public.agent_conversations", "harness", "text", true, "", "", "default", null]`,
 	`["column", "public.agent_conversations", "issue", "text", true, "", "", "default", null]`,
@@ -64,6 +67,8 @@ var v87NoWayBackAdded = []string{
 	`["column", "public.answer_tool_calls", "seq", "integer", true, "", "", null, null]`,
 	`["column", "public.answer_tool_calls", "started_at", "timestamp with time zone", true, "", "", null, null]`,
 	`["column", "public.answer_tool_calls", "tool", "text", true, "", "", "default", "'gh'::text"]`,
+	`["column", "public.claims", "terminal_capability_generation", "bigint", true, "", "", null, "0"]`,
+	`["column", "public.claims", "terminal_capability_hash", "bytea", false, "", "", null, null]`,
 	`["column", "public.project_releases", "bound_at", "timestamp with time zone", true, "", "", null, null]`,
 	`["column", "public.project_releases", "ended_at", "timestamp with time zone", false, "", "", null, null]`,
 	`["column", "public.project_releases", "ended_by", "text", false, "", "", "default", null]`,
@@ -75,6 +80,12 @@ var v87NoWayBackAdded = []string{
 	`["column", "public.project_releases_id_seq", "is_called", "boolean", true, "", "", null, null]`,
 	`["column", "public.project_releases_id_seq", "last_value", "bigint", true, "", "", null, null]`,
 	`["column", "public.project_releases_id_seq", "log_cnt", "bigint", true, "", "", null, null]`,
+	`["column", "public.pull_requests", "direct_review", "jsonb", false, "", "", null, null]`,
+	`["column", "public.pull_requests", "dismissed_review_ids", "bigint[]", true, "", "", null, "'{}'::bigint[]"]`,
+	`["column", "public.pull_requests", "review_applied", "bigint", true, "", "", null, "0"]`,
+	`["column", "public.pull_requests", "review_applied_at", "timestamp with time zone", true, "", "", null, "'0001-01-01 00:00:00+00'::timestamp with time zone"]`,
+	`["column", "public.pull_requests", "review_applied_head", "text", true, "", "", "default", "''::text"]`,
+	`["column", "public.pull_requests", "review_fences", "jsonb", false, "", "", null, null]`,
 	`["column", "public.step_starts", "sign_off_placeholder", "boolean", true, "", "", null, "false"]`,
 	`["constraint", "public.agent_conversations", "agent_conversations_harness_check", "CHECK ((harness = ANY (ARRAY['omp'::text, 'claude'::text])))", true]`,
 	`["constraint", "public.agent_conversations", "agent_conversations_harness_not_null", "NOT NULL harness", true]`,
@@ -132,6 +143,7 @@ var v87NoWayBackAdded = []string{
 	`["constraint", "public.answer_tool_calls", "answer_tool_calls_tool_check", "CHECK ((tool = ANY (ARRAY['gh'::text, 'dispatch'::text, 'web_search'::text])))", true]`,
 	`["constraint", "public.answer_tool_calls", "answer_tool_calls_tool_not_null", "NOT NULL tool", true]`,
 	`["constraint", "public.claims", "claims_suspended_by_check", "CHECK ((suspended_by = ANY (ARRAY[''::text, 'unknown'::text, 'operator'::text, 'daemon'::text, 'exit'::text, 'released'::text, 'controller'::text, 'project_release'::text])))", true]`,
+	`["constraint", "public.claims", "claims_terminal_capability_generation_not_null", "NOT NULL terminal_capability_generation", true]`,
 	`["constraint", "public.project_releases", "project_releases_bound_at_not_null", "NOT NULL bound_at", true]`,
 	`["constraint", "public.project_releases", "project_releases_ended_by_check", "CHECK ((ended_by = 'boot'::text))", true]`,
 	`["constraint", "public.project_releases", "project_releases_id_not_null", "NOT NULL id", true]`,
@@ -139,6 +151,10 @@ var v87NoWayBackAdded = []string{
 	`["constraint", "public.project_releases", "project_releases_project_not_null", "NOT NULL project", true]`,
 	`["constraint", "public.project_releases", "project_releases_result_not_null", "NOT NULL result", true]`,
 	`["constraint", "public.project_releases", "project_releases_started_at_not_null", "NOT NULL started_at", true]`,
+	`["constraint", "public.pull_requests", "pull_requests_dismissed_review_ids_not_null", "NOT NULL dismissed_review_ids", true]`,
+	`["constraint", "public.pull_requests", "pull_requests_review_applied_at_not_null", "NOT NULL review_applied_at", true]`,
+	`["constraint", "public.pull_requests", "pull_requests_review_applied_head_not_null", "NOT NULL review_applied_head", true]`,
+	`["constraint", "public.pull_requests", "pull_requests_review_applied_not_null", "NOT NULL review_applied", true]`,
 	`["constraint", "public.step_starts", "step_starts_sign_off_placeholder_not_null", "NOT NULL sign_off_placeholder", true]`,
 	`["index", "public.agent_conversations_pkey", "CREATE UNIQUE INDEX agent_conversations_pkey ON public.agent_conversations USING btree (session)", true, true, null]`,
 	`["index", "public.agent_conversations_token", "CREATE INDEX agent_conversations_token ON public.agent_conversations USING btree (token)", true, true, null]`,

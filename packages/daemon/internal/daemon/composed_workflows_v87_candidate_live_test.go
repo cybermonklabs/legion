@@ -313,8 +313,11 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 		case "issues", "project_pauses":
 			where = "project = $1"
 		case "claims":
+			// A claim's row leaves out the hashes of its secrets: boot_token_hash, capability_hash
+			// and terminal_capability_hash, where 20261222212959 keeps a stopped claim's
+			// capability_hash.
 			where = "lower(project) = lower($1)"
-			value += " - 'boot_token_hash' - 'capability_hash'"
+			value += " - 'boot_token_hash' - 'capability_hash' - 'terminal_capability_hash'"
 		}
 		var rows json.RawMessage
 		q := "select coalesce(jsonb_agg(item order by item), '[]'::jsonb) from (select " + value + " as item from " + tab + " x where " + where + ") entries"
@@ -342,7 +345,9 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 // starts, gives a no-plan issue's starts its default task and place, and 20261215102522 folds a
 // generation-0 copy of a run into its generation-1 twin; a phase keeps its issue and role. Each
 // table of v87EvidenceTables is keyed by its primary key, the same columns in the earlier
-// releases' schema as in this one's where the table is in both.
+// releases' schema as in this one's where the table is in both. An attestation keeps the five
+// columns of its key before 20261222161400_attestation_block_identity, which keeps every row and
+// adds task_block_id and attester_block_id to that key.
 var v87RecordKeys = map[string][]string{
 	"issues": {"key"}, "claims": {"token"}, "project_pauses": {"id"},
 	"issue_plans": {"issue", "generation", "version"}, "plan_tasks": {"issue", "generation", "task"},
