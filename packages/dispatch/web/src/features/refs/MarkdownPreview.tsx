@@ -1,6 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
@@ -12,6 +11,7 @@ import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
+import { useOnWordsComplete } from "./useOnWordsComplete";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
@@ -163,18 +163,6 @@ interface MarkdownPreviewProps {
   wholeText?: boolean;
 }
 
-/** Whether the words in `root` stand as they will be shown: some are drawn, and neither the root
- *  nor anything in it is still formatting or the literal text drawn while the text parses
- *  (`data-markdown-source`), which the formatting replaces before the root says it is no longer
- *  pending. */
-function wordsComplete(root: HTMLElement): boolean {
-  return (
-    root.textContent !== "" &&
-    !root.hasAttribute("data-markdown-pending") &&
-    root.querySelector("[data-markdown-pending], [data-markdown-source]") === null
-  );
-}
-
 /** The preview's element and what draws it. In an Inbox scope it carries `inboxOpenTiming`, and
  *  once its words stand complete after it was drawn it calls `onComplete`, in a commit of its own
  *  in the mutation's microtask, so the element its owner builds again stands before the browser
@@ -285,22 +273,7 @@ function PreviewRoot({
   useLayoutEffect(syncTiming, [syncTiming]);
   // After the paint's own layout effect, so an element painted in the commit that mounts it is
   // complete here and asks for nothing.
-  useLayoutEffect(() => {
-    const element = root.current;
-    if (onComplete === undefined || element === null || wordsComplete(element)) return;
-    const watch = new MutationObserver(() => {
-      if (!wordsComplete(element)) return;
-      watch.disconnect();
-      flushSync(onComplete);
-    });
-    watch.observe(element, {
-      attributeFilter: ["data-markdown-pending"],
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-    return () => watch.disconnect();
-  }, [onComplete]);
+  useOnWordsComplete(root, onComplete);
   const timing =
     inboxOpenTiming === undefined
       ? {}

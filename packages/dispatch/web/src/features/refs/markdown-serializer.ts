@@ -2,6 +2,7 @@ import {
   DISPLAY_HIGHLIGHT_MARK,
   DOMSerializer,
   documentFromJSON,
+  drawDisplayTree,
   type RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";
@@ -149,6 +150,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     displaySchema,
     schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
+    drawDisplayTree,
     heldSerializer: timeSerializer(pictureSerializer(displaySchema, true)),
     serializer: timeSerializer(pictureSerializer(displaySchema)),
     draw(tree) {

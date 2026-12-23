@@ -18,7 +18,7 @@
  *  some later row's shot happened to draw it, and could not say a row passes alone; this names the
  *  row that wrote, whatever any other row draws.
  *
- *  It reads the shot list and the OpenAPI document when it is imported, and imports nothing that
+ *  It reads the shot list and the OpenAPI documents when it is imported, and imports nothing that
  *  reaches `./psql`, as `e2e/visual.e2e.ts` requires of what it imports. */
 
 import { readFileSync } from "node:fs";

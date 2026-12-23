@@ -6,12 +6,7 @@
  */
 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
-import {
-  type DocumentJSON,
-  drawDisplayTree,
-  findBlockHost,
-  type ProseMirrorNode,
-} from "@legion/proof-editor/display";
+import type { DocumentJSON, ProseMirrorNode } from "@legion/proof-editor/display";
 import { hashKey, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
@@ -159,7 +154,7 @@ export function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
     const element = root.current;
     const engine = loadedEngine();
     if (element === null || engine === undefined) return;
-    const drawn = drawDisplayTree(engine.schema.topNodeType.create(null, node), {
+    const drawn = engine.drawDisplayTree(engine.schema.topNodeType.create(null, node), {
       schema: engine.schema,
       serializer: engine.serializer,
     });
@@ -327,7 +322,7 @@ export function RetiredContext({
       drawn =
         tree === undefined
           ? undefined
-          : drawDisplayTree(tree, {
+          : engine.drawDisplayTree(tree, {
               blockIds: answer.blocks?.map((block) => block.id),
               schema: engine.schema,
               serializer: engine.serializer,
@@ -339,7 +334,7 @@ export function RetiredContext({
       return;
     }
     element.replaceChildren(...(drawn === undefined ? [] : [drawn]));
-    const block = findBlockHost(element, blockId);
+    const block = blockElement(element, blockId);
     const headerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-header]") ?? null;
     const footerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-footer]") ?? null;
     if (block === null || headerSlot === null || footerSlot === null) {

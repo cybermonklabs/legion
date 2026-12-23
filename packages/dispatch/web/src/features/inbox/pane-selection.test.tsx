@@ -10,7 +10,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event cannot send bare travel, a cancelled touch, or a move with its settle timer held.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { flushSync } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 
 import { answerInboxDismisses } from "../../__tests__/send-answers";
@@ -611,15 +610,14 @@ test("a key builds no tagged holder of the pane it leaves, and the pane it lands
     },
   });
   try {
+    const user = userEvent.setup();
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     await inbox.land([]);
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const left = await shownGeneration("ask-a");
     const holders = holdersOf("ask-a");
     const tags = holders.map((holder) => holder.getAttribute("elementtiming"));
-    act(() => {
-      flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
-    });
+    await user.keyboard("j");
     expect(selectedIds()).toEqual(["ask-b"]);
     await act(async () => {});
     const kept = holdersOf("ask-a");
