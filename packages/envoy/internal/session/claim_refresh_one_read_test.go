@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -70,16 +69,16 @@ func forgedSessionBody(t *testing.T, sessionID string) []byte {
 
 // requireClearedClaimRefresh fails the test unless sessionID's record, as the stream's leader holds
 // it, is a writer's record naming sessionID with only what a claim refresh over a record no
-// writer's stands for writes (PutClaimRefresh): the machine, the self-subscription, the claim
-// token's projects and a stamped UpdatedAt, and none of the forged fields. It reads the first three.
+// writer's stands for writes: its machine, self-subscription and time, but no credential.
+// A shared claim only records its credential once it lands.
 func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, what string) {
 	t.Helper()
 	after, own, err := r.StoredByWriter(context.Background(), sessionID)
 	if err != nil || !own {
 		t.Fatalf("%s: StoredByWriter(%s) = %+v, %t, %v; want a writer's record", what, sessionID, after, own, err)
 	}
-	if after.SessionID != sessionID || after.MachineID != "edge-a" || !after.SelfSubscribed || !slices.Equal(after.Projects, []string{"PRIV"}) {
-		t.Errorf("%s: the record of %s is %+v, want its own key, edge-a, self-subscribed and the claim token's [PRIV]", what, sessionID, after)
+	if after.SessionID != sessionID || after.MachineID != "edge-a" || !after.SelfSubscribed || len(after.Projects) != 0 || after.BrokerToken || after.CredentialRecorded() {
+		t.Errorf("%s: the record of %s is %+v, want its own key, edge-a, self-subscribed and no credential recorded", what, sessionID, after)
 	}
 	if after.Title != "" || after.Delivery != "" || after.Epoch != "" || after.ClientInstanceID != "" || len(after.unknown) != 0 {
 		t.Errorf("%s: the record of %s keeps the server-written record's fields: %+v", what, sessionID, after)
@@ -113,7 +112,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil)
+	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s) over the record republished at %d: %v", sessionID, stored, err)
 	}
@@ -124,7 +123,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 // A RePublish the server stores between the refresh's read of the session's own record and its
 // write moves the key's revision, so the write, fenced on that read's revision, loses; the refresh
 // reads the leader again, finds the RePublish, and decides again from it: the record it writes is
-// the session's own key with the claim's machine, self-subscription and projects, and none of the
+// the session's own key with the claim's machine and self-subscription, and none of the
 // RePublish's fields, nor the fields of the own record the first read found, since a decision is
 // never carried over from a read whose revision the write lost on.
 //
@@ -147,7 +146,7 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 	useKV(t, r, seam)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, _, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil); err != nil {
+	if _, _, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil); err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", sessionID, err)
 	}
 	if raced == 0 {

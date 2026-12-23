@@ -3,7 +3,7 @@
 // interest row (RemoveChecked) and a role claim's record (RoleClaimRequest.AfterWrite). These cases
 // hold the undo, a write another writer landed over the refused one, and a check that passes; for a
 // role claim whose answer was lost, a copy of the bucket behind its leader that still answers the
-// claim it replaced, and a failed leader read followed by a direct get of its own unchecked grant;
+// claim it replaced, and a failed leader read despite the new grant standing in the bucket;
 // and for a checked removal whose answer was lost, another writer's row of the very same bytes,
 // which is no write of the checked removal's to take back.
 
@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -145,6 +147,34 @@ func TestARemovalItsCheckPassesStands(t *testing.T) {
 	}
 }
 
+func TestCheckedDeregistrationKeepsASupersededRolesLane(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-controller", "ses_checked_deregister_superseded"
+	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+	claim := storedRoleClaim(t, reg, role)
+	if claim.HolderEpoch() <= 1 {
+		t.Fatalf("claim epoch = %d, want an epoch above 1", claim.HolderEpoch())
+	}
+	release := releasedByItsProcess
+	release.HolderEpochs = HolderEpochs{role: 1}
+	lane := contracts.RoleTopicPrefix + role
+	ctx := t.Context()
+
+	if _, err := reg.RemoveChecked(ctx, holder, nil, release, refuse(nil), nil); !errors.Is(err, errCheckRefused) {
+		t.Fatalf("refused deregistration: %v, want %v", err, errCheckRefused)
+	}
+	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, lane)
+
+	removed, err := reg.RemoveChecked(ctx, holder, nil, release, func(context.Context) error { return nil }, nil)
+	if err != nil || len(removed.Removed) != 0 || !slices.Equal(removed.Superseded, []string{role}) {
+		t.Fatalf("deregistration = %+v, %v; want only %s superseded", removed, err, role)
+	}
+	assertInterestTopicsForSession(t, reg, holder, lane)
+	if got := storedRoleClaim(t, reg, role); got.Revision != claim.Revision {
+		t.Errorf("superseded release changed the claim revision from %d to %d", claim.Revision, got.Revision)
+	}
+}
+
 func TestARemovalChecksAuthorityAgainAfterAnInterestConflict(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -242,7 +272,7 @@ func TestARoleClaimItsCheckRefusesWritesTheRecordBack(t *testing.T) {
 		claimant  = "ses_check_claimant"
 		machineID = "example-host"
 	)
-	if _, err := reg.SetRole(holder, machineID, held, false); err != nil {
+	if _, _, err := reg.SetRole(holder, machineID, held, false); err != nil {
 		t.Fatalf("seed %s's claim of %s: %v", holder, held, err)
 	}
 	if _, err := reg.Upsert(Interest{SessionID: claimant, MachineID: machineID}, []string{"notifications.dispatch.issue.ACME.ACME-1.>"}); err != nil {
@@ -252,9 +282,20 @@ func TestARoleClaimItsCheckRefusesWritesTheRecordBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s's claim: %v", held, err)
 	}
+	var unheldEpoch uint64
 	for _, role := range []string{held, unheld} {
-		_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
-			SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role, AfterWrite: refuse(nil),
+		_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role,
+			AfterWrite: func(ctx context.Context) error {
+				if role == unheld {
+					claim, err := reg.RoleClaimFromLeader(ctx, unheld)
+					if err != nil || claim.HolderEpoch() == 0 {
+						t.Errorf("read the stored unchecked claim: %+v, %v", claim, err)
+					}
+					unheldEpoch = claim.HolderEpoch()
+				}
+				return errCheckRefused
+			},
 		})
 		if !errors.Is(err, errCheckRefused) {
 			t.Fatalf("a claim of %s its check refused answered %v, want the check's refusal", role, err)
@@ -270,7 +311,10 @@ func TestARoleClaimItsCheckRefusesWritesTheRecordBack(t *testing.T) {
 	if !bytes.Equal(after.Value(), before.Value()) {
 		t.Errorf("after the refused claim %s's claim reads %s, want %s as %s's claim wrote it", held, after.Value(), before.Value(), holder)
 	}
-	assertRoleHolder(t, reg, unheld, "")
+	marker, err := reg.roles().ReadFromLeader(context.Background(), unheld)
+	if err != nil || marker.Kind != bus.LeaderMarker || marker.Header.Get(roleEpochHeader) != strconv.FormatUint(unheldEpoch, 10) {
+		t.Errorf("undo marker = %+v, %v; want the refused claim's epoch %d", marker, err, unheldEpoch)
+	}
 }
 
 // A refused role claim whose record another claim wrote over before the write back keeps that
@@ -286,11 +330,11 @@ func TestARefusedRoleClaimKeepsAClaimWrittenOverIt(t *testing.T) {
 		machineID = "example-host"
 	)
 	overwrite := func() {
-		if _, err := reg.SetRole(winner, machineID, role, false); err != nil {
+		if _, _, err := reg.SetRole(winner, machineID, role, false); err != nil {
 			t.Errorf("the claim that lands over the refused one: %v", err)
 		}
 	}
-	_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role, AfterWrite: refuse(overwrite),
 	})
 	if !errors.Is(err, errCheckRefused) {
@@ -337,11 +381,8 @@ func (kv *copyBehindRoleBucket) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 // A role claim whose write landed and whose answer was lost is checked though a copy of the role
-// bucket behind its leader still answers the claim it replaced: the read that tells whether the
-// write landed is the leader's (landedClaim), which holds the claim under this call's grant id, so
-// its check runs once and refuses it, the claim it replaced is written back byte for byte, and the
-// claimant's row loses the role's topic. Control: read by a direct get, the copy answers the earlier
-// holder's claim, so the claim answers its write's lost answer, runs no check, and stands.
+// bucket behind its leader still answers the claim it replaced. Only the leader shows the
+// grant that must be checked and undone.
 func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheClaimItReplaced(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -352,7 +393,7 @@ func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheCla
 		claimant  = "ses_copy_behind_claimant"
 		machineID = "example-host"
 	)
-	if _, err := reg.SetRole(holder, machineID, role, false); err != nil {
+	if _, _, err := reg.SetRole(holder, machineID, role, false); err != nil {
 		t.Fatalf("seed %s's claim of %s: %v", holder, role, err)
 	}
 	base := reg.roles()
@@ -372,7 +413,7 @@ func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheCla
 		return lost
 	})
 	checked := 0
-	_, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err = reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role,
 		AfterWrite: func(context.Context) error { checked++; return errCheckRefused },
 	})
@@ -398,14 +439,12 @@ func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheCla
 	}
 }
 
-// unconfirmedClaimBucket fails leader lookups only after the write, when the check must determine
-// whether it landed. It records a direct get after the failed lookup.
+// unconfirmedClaimBucket fails leader lookups only after the claim write.
 type unconfirmedClaimBucket struct {
 	natsgo.KeyValue
 	base        bus.KeyValue
 	write       *lostRoleWriteJS
 	leaderReads int
-	direct      natsgo.KeyValueEntry
 }
 
 func (kv *unconfirmedClaimBucket) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
@@ -416,20 +455,9 @@ func (kv *unconfirmedClaimBucket) NewestFromLeader(ctx context.Context, key stri
 	return nil, natsgo.ErrNoResponders
 }
 
-func (kv *unconfirmedClaimBucket) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := kv.KeyValue.Get(key)
-	if kv.leaderReads > 0 {
-		kv.direct = entry
-	}
-	return entry, err
-}
-
-// A lost-answer claim whose leader lookup fails cannot report its own grant as a concurrent
-// success just because a direct get finds that grant under the same session and process: its
-// required check never ran. Hard and soft claims answer the write's timeout and leave the
-// unconfirmed grant standing. Control: remove SetRoleWithPrevious's !landed own-grant refusal;
-// both claims then answer success without running their required check.
-func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectGetFindsItsOwnGrant(t *testing.T) {
+// Without an answer from the leader, a checked write must not be reported as a success,
+// even if the role bucket actually stored the grant.
+func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFails(t *testing.T) {
 	for name, soft := range map[string]bool{"hard": false, "soft": true} {
 		t.Run(name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -441,7 +469,7 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 				claimant  = "ses_unconfirmed_claimant"
 				machineID = "example-host"
 			)
-			if _, err := reg.SetRole(holder, machineID, role, false); err != nil {
+			if _, _, err := reg.SetRole(holder, machineID, role, false); err != nil {
 				t.Fatalf("seed %s's claim of %s: %v", holder, role, err)
 			}
 			base := reg.roles()
@@ -452,7 +480,7 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 				return handle.write
 			})
 			checked := 0
-			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 				SessionID: claimant, MachineID: machineID, ClientInstanceID: roleClaimInstance, Role: role,
 				Soft: soft, Supersedable: []string{holder},
 				AfterWrite: func(context.Context) error { checked++; return errCheckRefused },
@@ -461,13 +489,8 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 			if lost.write.updates != 1 || lost.write.err != nil || lost.write.revision == 0 {
 				t.Fatalf("the claim made %d updates, answered revision %d, %v; want one that landed", lost.write.updates, lost.write.revision, lost.write.err)
 			}
-			if lost.leaderReads != 1 || lost.direct == nil {
-				t.Fatalf("the claim made %d failed leader lookups and its later direct get saw %v; want one failed lookup followed by its own grant", lost.leaderReads, lost.direct)
-			}
-			claim, decodeErr := DecodeRoleClaim(lost.direct.Value())
-			if decodeErr != nil || lost.direct.Revision() != lost.write.revision || claim.HolderSessionID != claimant || claim.ClientInstanceID != roleClaimInstance || claim.GrantID == "" {
-				t.Fatalf("the direct get after the failed leader lookup saw %s at revision %d (%v), want this call's grant at revision %d naming %s and process %s",
-					lost.direct.Value(), lost.direct.Revision(), decodeErr, lost.write.revision, claimant, roleClaimInstance)
+			if lost.leaderReads != 1 {
+				t.Fatalf("the claim made %d failed leader lookups; want one", lost.leaderReads)
 			}
 			if !errors.Is(err, natsgo.ErrTimeout) {
 				t.Errorf("the unconfirmed claim answered %v after running its required check %d times, want its write's timeout, not unchecked success", err, checked)
@@ -479,9 +502,10 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFailsThoughADirectG
 			if readErr != nil {
 				t.Fatalf("read %s's claim from the real leader: %v", role, readErr)
 			}
-			if after.Revision != lost.write.revision || !bytes.Equal(after.Value, lost.direct.Value()) {
-				t.Errorf("the leader holds %s at revision %d, want the unconfirmed grant %s at revision %d left standing",
-					after.Value, after.Revision, lost.direct.Value(), lost.write.revision)
+			claim, decodeErr := DecodeRoleClaim(after.Value)
+			if decodeErr != nil || after.Revision != lost.write.revision || claim.HolderSessionID != claimant || claim.ClientInstanceID != roleClaimInstance || claim.GrantID == "" {
+				t.Errorf("the leader holds %s at revision %d (%v), want the unconfirmed grant for %s and %s at revision %d",
+					after.Value, after.Revision, decodeErr, claimant, roleClaimInstance, lost.write.revision)
 			}
 			if !holdsTopic(t, reg, claimant, role) {
 				t.Errorf("the unconfirmed claimant %s lost the topic of the role its stored grant still holds", claimant)
@@ -603,12 +627,12 @@ func TestALostAnswerOfACheckedRemovalTakesBackNoIdenticalRowWrittenOverIt(t *tes
 	if landedErr != nil || removeErr != nil || theirsErr != nil {
 		t.Fatalf("read the checked removal's row (%v), make the other removal (%v) and read its row (%v)", landedErr, removeErr, theirsErr)
 	}
-	if landed.Revision != lost.revision || landed.MsgID == "" {
+	if landed.Revision != lost.revision || landed.Header.Get(natsgo.MsgIdHdr) == "" {
 		t.Fatalf("the checked removal's head reads %+v at the leader, want revision %d under an id of its own", landed, lost.revision)
 	}
-	if !bytes.Equal(theirs.Value, landed.Value) || theirs.Revision == landed.Revision || theirs.MsgID != "" {
+	if theirsID := theirs.Header.Get(natsgo.MsgIdHdr); !bytes.Equal(theirs.Value, landed.Value) || theirs.Revision == landed.Revision || theirsID != "" {
 		t.Fatalf("the other removal's row reads %s at revision %d under id %q, want the checked removal's very bytes %s at a revision other than its %d, under no id: the race shows nothing",
-			theirs.Value, theirs.Revision, theirs.MsgID, landed.Value, landed.Revision)
+			theirs.Value, theirs.Revision, theirsID, landed.Value, landed.Revision)
 	}
 	assertLaterRowStands(t, lost.base, sessionID, theirs, err, checked)
 }
@@ -645,9 +669,9 @@ func TestALostRefusalOfACheckedRemovalTakesBackNoIdenticalRowThatBeatIt(t *testi
 	if removeErr != nil || theirsErr != nil {
 		t.Fatalf("make the other removal (%v) and read its row (%v)", removeErr, theirsErr)
 	}
-	if !bytes.Equal(theirs.Value, lost.sent) || theirs.Revision == 0 || theirs.MsgID != "" {
+	if theirsID := theirs.Header.Get(natsgo.MsgIdHdr); !bytes.Equal(theirs.Value, lost.sent) || theirs.Revision == 0 || theirsID != "" {
 		t.Fatalf("the other removal's row reads %s at revision %d under id %q, want the very bytes %s the checked removal sent, which stored at no revision, under no id: the race shows nothing",
-			theirs.Value, theirs.Revision, theirs.MsgID, lost.sent)
+			theirs.Value, theirs.Revision, theirsID, lost.sent)
 	}
 	assertLaterRowStands(t, lost.base, sessionID, theirs, err, checked)
 }

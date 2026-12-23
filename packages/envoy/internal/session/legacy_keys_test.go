@@ -63,6 +63,24 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 			t.Fatalf("get the deleted %d-byte session = %v, want ErrKeyNotFound", len(sessionID), err)
 		}
 	}
+	copyScope := func(context.Context, Stopping) error {
+		t.Error("an unreadable legacy key must not supply a registration to copy")
+		return nil
+	}
+	shared, err := encodeSessionEntry(SessionEntry{MachineID: "earlier", UpdatedAt: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Put(unreadable, shared); err != nil {
+		t.Fatalf("store a legacy-length shared entry: %v", err)
+	}
+	testwait.Until(t, "the registry to observe the shared legacy-length entry", func() (bool, bool) {
+		_, err := reg.Get(unreadable)
+		return true, err == nil
+	})
+	if outcome, err := reg.StopWithin(ctx, unreadable, DeleteConditions{}, copyScope); err != nil || outcome != EntryDeleted {
+		t.Fatalf("stop a shared legacy-length session: %s, %v", outcome, err)
+	}
 	// The old key is too long for a leader read, but the cached revision does
 	// not authorize deleting a bound record.
 	bound, err := encodeSessionEntry(SessionEntry{
@@ -81,6 +99,9 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 	})
 	if err := reg.Delete(ctx, unreadable); !errors.Is(err, ErrEdgeNotBound) {
 		t.Fatalf("delete a bound legacy-length session: %v, want ErrEdgeNotBound", err)
+	}
+	if outcome, err := reg.StopWithin(ctx, unreadable, DeleteConditions{}, copyScope); err != nil || outcome != EntryKeptNotBound {
+		t.Fatalf("stop a bound legacy-length session: %s, %v; want EntryKeptNotBound", outcome, err)
 	}
 	keys, err := raw.Keys()
 	want := []string{"ses_ordinary", unreadable}

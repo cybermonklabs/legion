@@ -231,7 +231,7 @@ func anotherTaskRoleClaim(t *testing.T) {
 	r.awaitCachedRow(t, r.s, "the claim's role topic", func(topics []string) bool {
 		return slices.Contains(topics, contracts.RoleTopicPrefix+role)
 	})
-	// The claim's own write of the entry (PutClearingGap) is no rewrite: the window opens past it.
+	// The window opens after the claim's refresh (PutClaimRefresh).
 	r.opened(t)
 	r.next(t, "a claim of a role for the session on the second listener", false, nil)
 }

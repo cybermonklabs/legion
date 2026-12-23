@@ -521,7 +521,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	go func() { done <- run(ctx, cfg, logger, bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
 			t.Errorf("run: %v", err)
 		}
 	}()
@@ -671,7 +671,7 @@ func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) 
 	go func() { done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
 			t.Errorf("run: %v", err)
 		}
 	}()
@@ -875,12 +875,13 @@ func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
 	}
 }
 
-// runtime.kubernetes.sandbox reaches sandbox.Options member for member: the type, the canary list
-// and the microvm block with its ComputeClass, its RuntimeClass, its guest memory, its storage
+// runtime.kubernetes.sandbox reaches sandbox.Options member for member: the type, the canary list,
+// the microvm block with its ComputeClass, its RuntimeClass, its guest memory, its storage
 // class (the one the loader settled, runtime.kubernetes.storage_class where the file names none),
-// its keep_volume and its metadata endpoint, while leaving the block out runs every pod in gVisor.
-// The block's runtime class and guest memory are values no default gives, so neither a member
-// dropped on the way nor one put back to its default passes here.
+// its keep_volume and its metadata endpoint, and the virtual block with its issues, repositories,
+// disk size as a quantity and lazy listing, while leaving the block out runs every pod in gVisor.
+// The block's runtime class, guest memory, disk size and listing are values no default gives, so
+// neither a member dropped on the way nor one put back to its default passes here.
 func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
@@ -897,6 +898,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
 			},
 		},
+		Virtual: &config.VirtualConfig{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: config.VirtualListingLazy, GitCache: "https://git-cache.example/mirror"},
 	}
 	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
@@ -911,6 +913,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
 			},
 		},
+		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror"},
 	}
 	if !reflect.DeepEqual(opts.Sandbox, want) {
 		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)

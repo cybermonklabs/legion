@@ -686,7 +686,7 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 
 // Remove is RemoveChecked with no check, for a caller whose change of a session's row stands as it
 // lands.
-func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, sent kvchunk.Sent) ([]string, error) {
+func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, sent kvchunk.Sent) (InterestRemoval, error) {
 	return r.RemoveChecked(ctx, sessionID, topics, release, nil, sent)
 }
 
@@ -768,6 +768,13 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 // administrator's force frees them all; neither leaves a mark, since a mark is for the hand-back
 // that could free nothing, whether the claim it marks names a process or none.
 //
+// A release that states holder epochs (RoleReleaseAuthority.HolderEpochs) is refused on each
+// role it states an epoch for whose claim carries a later one and names a holder
+// RoleReleaseAuthority.HolderShown shows: that role's claim is neither freed nor marked, its lane
+// topic stays in the record and out of Removed, and the role is answered in Superseded. A
+// deregistration keeps those lane topics too: it removes the record's other topics rather than
+// deleting the record.
+//
 // A session id under the chunk keys' prefix (kvchunk.Prefix) names no session, and a delete of it
 // would delete a chunk a stored manifest names, so its removal is refused (kvchunk.ReservedKey, a
 // bus.ErrRefused the routes answer 400) before anything is read or released.
@@ -777,36 +784,34 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 // On refusal it restores the previous row only if the refused revision still stands. An empty
 // row is written first: a delete returns no revision to fence an undo. Role releases that had
 // authority when sent are not undone. sent counts interest writes, including undo and chunk deletes.
-func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, check WriteCheck, sent kvchunk.Sent) ([]string, error) {
+func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, check WriteCheck, sent kvchunk.Sent) (InterestRemoval, error) {
 	if kvchunk.IsChunkKey(sessionID) {
-		return nil, kvchunk.ReservedKey(sessionID)
+		return InterestRemoval{}, kvchunk.ReservedKey(sessionID)
 	}
 	if release.BeforeWrite != nil {
 		if err := release.BeforeWrite(ctx); err != nil {
-			return nil, err
+			return InterestRemoval{}, err
 		}
 	}
 	if len(topics) == 0 {
 		record, _, err := r.getWithRevision(ctx, sessionID, readBucket)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
-			return nil, err
+			return InterestRemoval{}, err
 		}
-		if err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release); err != nil {
-			return nil, err
+		superseded, err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release)
+		if err != nil {
+			return InterestRemoval{}, err
 		}
-		if err := r.removeInterestTopicsChecked(ctx, sessionID, topics, release.BeforeWrite, check, sent); err != nil && (check == nil || !errors.Is(err, nats.ErrKeyNotFound)) {
-			return nil, err
-		}
-		return nil, nil
+		return InterestRemoval{Superseded: superseded}, r.deregisterInterests(ctx, sessionID, record.Topics, superseded, release.BeforeWrite, check, sent)
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
-	kept, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
+	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
 	if err != nil {
-		return nil, err
+		return InterestRemoval{}, err
 	}
 	removed := topicsExcept(topics, kept)
 	if len(removed) == 0 {
-		return removed, nil
+		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	// Removing a topic removes every form of it the record holds (Remove), so the answer names
 	// those too: a client that followed both forms reads that the one it did not name is gone,
@@ -815,12 +820,46 @@ func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics [
 	others := r.otherFormsHeld(ctx, sessionID, removed)
 	err = r.removeInterestTopicsChecked(ctx, sessionID, removed, release.BeforeWrite, check, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return nil, nil
+		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
-		return nil, err
+		return InterestRemoval{}, err
 	}
-	return slices.Concat(removed, others), nil
+	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded}, nil
+}
+
+// InterestRemoval is what one Registry.Remove did: the topics it removed, which POST
+// /v1/interests/unsubscribe reports as removed (none for a deregistration), and the roles its
+// release refused as superseded, sorted, which that route reports as its role refusals. A
+// removal that states no holder epochs refuses none.
+type InterestRemoval struct {
+	Removed    []string
+	Superseded []string
+}
+
+// deregisterInterests ends sessionID's interests for a deregistration that read topics, the
+// record's topics, and whose release refused the roles of superseded. It deletes the row
+// unless the row carries a refused role's lane topic, which must stay with the claim.
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, beforeWrite, check WriteCheck, sent kvchunk.Sent) error {
+	var removed []string
+	if len(superseded) != 0 {
+		var kept []string
+		for _, topic := range topics {
+			if role, ok := roleOfTopic(topic); ok && slices.Contains(superseded, role) {
+				kept = append(kept, topic)
+			}
+		}
+		if len(kept) != 0 {
+			removed = topicsExcept(topics, kept)
+			if len(removed) == 0 {
+				return nil
+			}
+		}
+	}
+	if err := r.removeInterestTopicsChecked(ctx, sessionID, removed, beforeWrite, check, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		return err
+	}
+	return nil
 }
 
 // otherFormsHeld is each topic sessionID's record holds that is another form of one of topics

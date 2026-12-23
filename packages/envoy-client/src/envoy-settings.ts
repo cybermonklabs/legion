@@ -1,3 +1,4 @@
+import { usesTokenFile } from "@legion/cipher-client/environment";
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
@@ -20,10 +21,10 @@ import {
 } from "./envoy-config";
 import { messageFor } from "./errors";
 import {
-  brokerNatsCredential,
   NATS_AUTH_VAR,
   type NatsCredential,
   NoSessionNamedError,
+  sessionNatsCredential,
 } from "./nats-credential";
 import { readSecretFile } from "./secret-file";
 
@@ -358,7 +359,7 @@ async function natsCredential(
   // No name at all refuses here; a name read from a function is read at each trade, which refuses
   // a trade the moment it reads none (`NoSessionNamedError`).
   if (session === undefined) throw new NoSessionNamedError(auth.source);
-  return { kind: "broker", broker: brokerNatsCredential(env, session, auth.source) };
+  return { kind: "broker", broker: sessionNatsCredential(env, session, auth.source) };
 }
 
 /** A URL host on this machine: `localhost`, an address of 127.0.0.0/8, or `[::1]`. */
@@ -433,13 +434,11 @@ function plainHttpOffMachine(url: string): string | undefined {
  * `envoy-send`, pi-legion's `legion.ts` extension) takes no inbound messages and resolves no NATS
  * credential, so a seed it would never send can neither run a command nor turn it off.
  *
- * `ENVOY_INBOUND` (or the file's `inbound`) `listener` selects the edge relay. Its listener
- * requests require a configured Dispatch personal agent token and never trade at the broker.
- * With it, a listener at a plain http address of
- * another machine turns Envoy off as a whole, for every caller and before any credential
- * resolves, a NATS server named or not; with one named, the error names that conflict first.
- * This machine's own listener may be plain http, and a session not set to `listener` keeps a
- * plain http listener.
+ * `ENVOY_INBOUND` (or the file's `inbound`) `listener` selects the edge relay. Edge requests
+ * require an explicit listener URL and a configured Dispatch personal agent token; they never
+ * trade at the broker. Plain HTTP is allowed only on loopback, including for callers that do
+ * not open a relay socket. An edge listener on a remote HTTP URL is refused before credentials
+ * are resolved; if NATS servers are also configured, the error names that conflict first.
  */
 export async function envoySettings(
   env: EnvoyEnvironment,
@@ -501,17 +500,8 @@ export async function envoySettings(
       : (section.natsUrls ?? []).length > 0
         ? `envoy.natsUrls in ${config.path}`
         : undefined;
-  // A session set to take its messages through the socket is on a machine outside the
-  // deployment: over plain http to another machine its token, its proofs and every body would
-  // cross networks unencrypted, on the socket and on every call of its tools, so Envoy is off as
-  // a whole, for a caller that opens no inbound connection (`nats: false`: a send command, the
-  // `dispatch` command, a notice publisher) as much as for the session, and before any credential
-  // is resolved, so a file's `!` token command does not run for it. A NATS server named beside
-  // it is a conflict that would turn off the inbound alone and leave the tools sending the token
-  // in the clear, so with plain http Envoy is off too, the conflict named first: an operator who
-  // gave a pod `listener` by mistake drops it. A session not set to `listener` keeps a plain http
-  // listener: a pod reaches its listener so inside its cluster's network, with a token each
-  // request binds to a fresh proof.
+  // The edge uses a bearer even for callers that do not open a relay socket. Refuse remote
+  // HTTP before resolving the credential so a file's token command does not run for that URL.
   if (edge) {
     const host = plainHttpOffMachine(url);
     if (host !== undefined) {
@@ -527,17 +517,21 @@ export async function envoySettings(
   // Why this machine has no broker credential, where it has none and no bearer either.
   let noBrokerRoute = "";
   try {
-    const source = await bearerSource(env, "ENVOY", () =>
-      section.token === undefined
-        ? undefined
-        : {
-            token: section.token,
-            field: "envoy.token",
-            path: config.path,
-            server: listener,
-            checkout: false,
-          }
-    );
+    // A Cipher token file selects the broker route for shared listeners only.
+    const source =
+      !edge && usesTokenFile(env)
+        ? ({ kind: "none" } as const)
+        : await bearerSource(env, "ENVOY", () =>
+            section.token === undefined
+              ? undefined
+              : {
+                  token: section.token,
+                  field: "envoy.token",
+                  path: config.path,
+                  server: listener,
+                  checkout: false,
+                }
+          );
     if (edge && source.kind === "none") {
       return offWithError(
         `${choice.source} requires a Dispatch agent token in ENVOY_TOKEN_FILE, ENVOY_TOKEN or envoy.token`

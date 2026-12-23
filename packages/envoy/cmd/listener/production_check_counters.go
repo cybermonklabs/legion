@@ -16,11 +16,10 @@ import (
 // the session, interest and known-session buckets on a request's or a reap's behalf, each
 // labelled by its term where one counter holds several: Registrations by path ("full",
 // "unchanged"), FullRegistrationWrites by bucket ("sessions", "interests", "known_sessions"),
-// RecordWrites by term ("clean_stop", "unsubscribe", "interest_admin_delete", "role_claim"),
-// EdgeSessionWrites by kind ("binding_create", "binding_release", "binding_recheck"), and
-// KnownSessionReapWrites and SessionConsumerRepairRewrites with no label. A write path is handed
-// one series of them (sentSeries, or the counter itself where it carries no label), so each sent
-// attempt belongs to exactly one path.
+// RecordWrites by term ("clean_stop", "unsubscribe", "interest_admin_delete", "role_claim",
+// "registration_refused", "private_outage_renewal"), EdgeSessionWrites by kind ("binding_create", "binding_release",
+// "binding_recheck"), and KnownSessionReapWrites and SessionConsumerRepairRewrites with no label.
+// A write path is handed one series, so each sent attempt belongs to exactly one path.
 type productionCheckCounters struct {
 	InterestReaperStopped       *metrics.Counter
 	InterestReaperDeleted       *metrics.Counter
@@ -48,7 +47,7 @@ func newProductionCheckCounters(met *metrics.Registry) productionCheckCounters {
 
 		Registrations:                 met.NewCounter("envoy_listener_registrations_total", "Registrations by the path that wrote the session entry (path): unchanged, the one entry write of a heartbeat that changed nothing, counted once as its first send goes out, or full; a heartbeat whose unchanged write is followed by a full-path fallback counts once on each series."),
 		FullRegistrationWrites:        met.NewCounter("envoy_listener_full_registration_writes_total", "Bucket writes a full registration sent, by bucket: sessions, interests or known_sessions."),
-		RecordWrites:                  met.NewCounter("envoy_listener_record_writes_total", "Interest and known-session bucket writes sent by a clean stop, an unsubscribe, an interest admin delete or a role claim, by term."),
+		RecordWrites:                  met.NewCounter("envoy_listener_record_writes_total", "Bucket writes sent by a clean stop, an unsubscribe, an interest admin delete, a role claim, a registration refused for a private project's topic, or a renewal through a private-project lookup outage, by term."),
 		EdgeSessionWrites:             met.NewCounter("envoy_edge_session_writes_total", "Session entry writes for edge token bindings, by kind: binding_create, binding_release or binding_recheck."),
 		KnownSessionReapWrites:        met.NewCounter("envoy_known_session_reap_writes_total", "Bucket writes sent to record a reaped session's last heartbeat in its known-session record."),
 		SessionConsumerRepairRewrites: met.NewCounter("envoy_session_consumer_repair_rewrites_total", "Compare-and-swaps sent to write a session's entry back unchanged, so the listener that answers it registers it in full."),

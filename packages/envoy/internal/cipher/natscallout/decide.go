@@ -199,9 +199,10 @@ func credentialKind(req Request) string {
 	return credentialNone
 }
 
-// serviceGrant is the grant for the entry's kind. The edge's machine ID is checked at config
-// load; a bad ID still returns an empty grant, which guard refuses instead of encoding an open
-// direction. The edge keeps the shared listener's publish deny list. The JetStream reader's
+// serviceGrant is the grant for the entry's kind, before project scoping. Only the webhook
+// listener publishes to GitHub's lane. Dispatch writes the private-projects bucket and the
+// listener and webhook listener read it; edge listeners and static serving users do neither.
+// An invalid edge machine ID yields an empty grant, which the guard refuses. The JetStream reader's
 // is natsgrant.JSRead, which reads every stream's and consumer's names and infos and no message,
 // and is held to no project: config.ParseNATSServices takes a jsread entry only with *, so
 // scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
@@ -226,11 +227,11 @@ func credentialKind(req Request) string {
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return natsgrant.Dispatch(entry.MachineID)
+		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
 	case config.NATSListener:
-		return natsgrant.Listener(entry.MachineID)
+		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSWebhookListener:
-		return natsgrant.WebhookListener(entry.MachineID)
+		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
@@ -266,6 +267,12 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.HoldProbe()
 	}
 	return natsgrant.Permissions{}
+}
+
+// withPublish is grant with subjects after its publish allow list.
+func withPublish(grant natsgrant.Permissions, subjects []string) natsgrant.Permissions {
+	grant.Publish = append(grant.Publish, subjects...)
+	return grant
 }
 
 // operatorLife is the longest the operator's user lives from its decision, whatever its token's

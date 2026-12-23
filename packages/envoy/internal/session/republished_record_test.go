@@ -51,6 +51,20 @@ func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 			return err
 		}},
 		{"ses_republished_deleted", func(victim string) error { return r.Delete(ctx, victim) }},
+		{"ses_republished_stopped", func(victim string) error {
+			var inspected bool
+			outcome, err := r.StopWithin(ctx, victim, DeleteConditions{}, func(_ context.Context, stopping Stopping) error {
+				inspected = true
+				if stopping.Record {
+					return errors.New("a server-written value reached the stop as a registration")
+				}
+				return nil
+			})
+			if err == nil && (outcome != EntryDeleted || !inspected) {
+				return fmt.Errorf("stop returned %s, inspected %t; want deleted after inspecting the server-written revision", outcome, inspected)
+			}
+			return err
+		}},
 	} {
 		if err := r.Put(tc.victim, SessionEntry{MachineID: "edge-a", ClientInstanceID: "instance-victim", Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", tc.victim, err)
@@ -461,7 +475,7 @@ func TestPutClaimRefreshKeepsARegistrationThatWinsTheRace(t *testing.T) {
 		}
 	}}
 	useKV(t, r, seam)
-	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil)
+	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", sessionID, err)
 	}
@@ -514,7 +528,7 @@ func TestPutClaimRefreshKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *
 		return err == nil && cached.Epoch == "e2"
 	})
 	// The refresh's write, as roleSetHandler makes it.
-	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil)
+	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", sessionID, err)
 	}
@@ -536,13 +550,17 @@ func TestPutClaimRefreshKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *
 		t.Errorf("a write of this build stamped written_at %d beside updated_at %d (read before it: %d beside %d)",
 			after.WrittenAt, after.UpdatedAt, prior.WrittenAt, prior.UpdatedAt)
 	}
+	if !after.CredentialRecorded() || !prior.CredentialRecorded() {
+		t.Errorf("the refresh left credential_at %d beside updated_at %d (read before it: %d beside %d), want each recorded at its write",
+			after.CredentialAt, after.UpdatedAt, prior.CredentialAt, prior.UpdatedAt)
+	}
 	got := after
-	got.UpdatedAt, got.WrittenAt = 0, 0
+	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PutClaimRefresh over the standing writer's record wrote %+v, want %+v", got, want)
 	}
 	read := prior
-	read.UpdatedAt, read.WrittenAt = 0, 0
+	read.UpdatedAt, read.WrittenAt, read.CredentialAt = 0, 0, 0
 	if !own || !reflect.DeepEqual(read, wantRead) {
 		t.Errorf("PutClaimRefresh answered %+v (own %t), want the writer's record it read before its write, %+v, and true", read, own, wantRead)
 	}
@@ -572,7 +590,7 @@ func TestPutClaimRefreshKeepsNothingFromAWritersRecordNamingAnotherSession(t *te
 	foreign := SessionEntry{SessionID: "ses_someone_else", MachineID: "edge-a", Projects: []string{"PRIV"},
 		Delivery: DeliveryConsumer, Epoch: "e9", ConsumerStart: 99, ClientInstanceID: "foreign", Capabilities: []string{"forged"}}
 	restore := r.SetStoredByWriterSeamForTest(sessionID, foreign, true, nil)
-	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil)
+	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 	restore()
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", sessionID, err)
@@ -615,7 +633,7 @@ func TestPutClaimRefreshDecidesFromEachPassRecord(t *testing.T) {
 		raced = true
 	}}
 	useKV(t, r, seam)
-	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil)
+	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", sessionID, err)
 	}
@@ -646,7 +664,7 @@ func TestPutClaimRefreshAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const none, noKey = "ses_clear_none", "ses_clear_no_key"
-	prior, own, _, err := r.PutClaimRefresh(ctx, none, "edge-a", true, []string{"PRIV"}, nil)
+	prior, own, _, err := r.PutClaimRefresh(ctx, none, "edge-a", true, nil, nil)
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", none, err)
 	}
@@ -657,7 +675,7 @@ func TestPutClaimRefreshAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.
 	}
 	restore := r.SetStoredByWriterSeamForTest(noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, ClientInstanceID: "instance-no-key",
 		unknown: map[string]json.RawMessage{"forged_key": json.RawMessage(`"forged"`)}}, true, nil)
-	prior, own, _, err = r.PutClaimRefresh(ctx, noKey, "edge-a", true, []string{"PRIV"}, nil)
+	prior, own, _, err = r.PutClaimRefresh(ctx, noKey, "edge-a", true, nil, nil)
 	restore()
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", noKey, err)
@@ -710,7 +728,7 @@ func TestPutClaimRefreshThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			const sessionID = "ses_clear_every_write_lost"
-			_, registered, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"}, nil)
+			_, registered, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept", AdmissionToken: "admission-kept"}, nil)
 			if err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
@@ -719,13 +737,13 @@ func TestPutClaimRefreshThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(
 			}
 			var updates atomic.Int64
 			useKV(t, r, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
-			prior, own, answered, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, []string{"PRIV"}, nil)
+			prior, own, answered, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 			if updates.Load() != entryWriteLosses {
 				t.Fatalf("PutClaimRefresh(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)
 			}
 			if stale {
-				if !errors.Is(err, ErrWriteConflict) || own || answered != 0 {
-					t.Fatalf("PutClaimRefresh over a record stamped at %d, before the call at %d, answered own %t, time %d, error %v; want ErrWriteConflict: nothing refreshed it",
+				if !errors.Is(err, ErrWriteConflict) || own || answered != (ClaimRegistration{}) {
+					t.Fatalf("PutClaimRefresh over a record stamped at %d, before the call at %d, answered own %t, registration %+v, error %v; want ErrWriteConflict: nothing refreshed it",
 						registered, registered+time.Second.Milliseconds(), own, answered, err)
 				}
 				return
@@ -736,9 +754,9 @@ func TestPutClaimRefreshThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(
 			if !own || prior.SessionID != sessionID || prior.ClientInstanceID != "instance-kept" {
 				t.Errorf("PutClaimRefresh answered %+v (own %t), want the session's own record its last read found, instance-kept, and true", prior, own)
 			}
-			if answered != registered || answered != prior.UpdatedAt {
-				t.Errorf("PutClaimRefresh whose every update lost answered the registration time %d, want %d, the time of the record its last read found (the clock reads %d)",
-					answered, registered, now.Now().UnixMilli())
+			if answered.UpdatedAt != registered || answered.UpdatedAt != prior.UpdatedAt || answered.AdmissionToken != "admission-kept" || answered.AdmissionToken != prior.AdmissionToken {
+				t.Errorf("PutClaimRefresh whose every update lost answered the registration %+v, want time %d and the admission token %q of the record its last read found (the clock reads %d)",
+					answered, registered, prior.AdmissionToken, now.Now().UnixMilli())
 			}
 		})
 	}

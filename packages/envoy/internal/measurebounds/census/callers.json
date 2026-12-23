@@ -364,7 +364,7 @@
     "Function": "KeyValue.GetLatest",
     "Helper": "KeyValue.Get",
     "Calls": 1,
-    "RecoversIn": "session.readLatest, store.roleClaimToWrite or latestStored; returns the loss",
+    "RecoversIn": "session.readLatest or latestStored; returns the loss",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -412,11 +412,11 @@
     "Function": "KeyValue.ReadStored",
     "Helper": "KeyValue.Get",
     "Calls": 1,
-    "RecoversIn": "session.readForStop or store.readInterest; returns the failed read",
+    "RecoversIn": "store.readInterest; returns the failed read",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "internal/session.TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheDropNotAtItsBound",
+    "Test": "internal/store.TestAnInterestRefreshLostWithItsConnectionFailsAtTheDropNotAtItsBound",
     "Source": "main"
   },
   {
@@ -1396,23 +1396,11 @@
     "Function": "SessionRegistry.Delete",
     "Helper": "BoundedOn",
     "Calls": 1,
-    "RecoversIn": "DELETE /v1/sessions; writeStoreError answers 503",
+    "RecoversIn": "returns the failed delete to the caller; the HTTP stop uses StopWithin",
     "Kind": "write",
     "OnLoss": "answers-loss",
     "Holds": "none",
     "Test": "internal/session.TestASessionDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/session",
-    "Function": "SessionRegistry.DeleteIf",
-    "Helper": "BoundedOn",
-    "Calls": 2,
-    "RecoversIn": "the stop route; EntryUnanswered becomes writeStoreError 503",
-    "Kind": "write",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/session.TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheDropNotAtItsBound",
     "Source": "main"
   },
   {
@@ -1486,6 +1474,30 @@
     "Holds": "none",
     "Test": "internal/session.TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller",
     "Source": "INFRA-8447"
+  },
+  {
+    "Package": "internal/session",
+    "Function": "SessionRegistry.deleteIf",
+    "Helper": "BoundedOn",
+    "Calls": 4,
+    "RecoversIn": "StopWithin or DeleteIf; the stop route answers an unanswered read or delete with a retryable error",
+    "Kind": "write",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/session.TestAConditionalDeleteLostWithItsConnectionAtItsFencedDeletesLeaderReadFailsAtTheDropNotAtItsBound",
+    "Source": "main"
+  },
+  {
+    "Package": "internal/session",
+    "Function": "SessionRegistry.deleteIf",
+    "Helper": "KeyValue.Get",
+    "Calls": 1,
+    "RecoversIn": "DeleteIf; a direct read that loses its connection returns that failure, not the absence of an entry",
+    "Kind": "read",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/session.TestAConditionalDeleteLostWithItsConnectionAtItsFirstReadFailsAtTheDropNotAtItsBound",
+    "Source": "main"
   },
   {
     "Package": "internal/session",
@@ -1621,18 +1633,6 @@
   },
   {
     "Package": "internal/store",
-    "Function": "Registry.RoleClaimFromLeader",
-    "Helper": "BoundedOn",
-    "Calls": 1,
-    "RecoversIn": "the session relay or kept-lane handover; returns the failed leader read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/store.TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheDropNotAtItsBound",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/store",
     "Function": "Registry.SetRoleWithPrevious",
     "Helper": "BoundedOn",
     "Calls": 1,
@@ -1729,6 +1729,18 @@
   },
   {
     "Package": "internal/store",
+    "Function": "Registry.readRoleRecordFromLeader",
+    "Helper": "BoundedOn",
+    "Calls": 1,
+    "RecoversIn": "SetRoleWithPrevious, whose claim route answers 503 for a failed claim read, and RoleClaimFromLeader's session relay or kept-lane handover; returns the failed leader read",
+    "Kind": "read",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/store.TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery",
+    "Source": "INFRA-7348"
+  },
+  {
+    "Package": "internal/store",
     "Function": "Registry.releaseReadExpiredRoleClaim",
     "Helper": "BoundedOn",
     "Calls": 1,
@@ -1785,18 +1797,6 @@
     "OnLoss": "answers-loss",
     "Holds": "none",
     "Test": "internal/store.TestALaneHoldersReadLostWithItsConnectionFailsAtTheDropNotAtItsBound",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/store",
-    "Function": "Registry.roleClaimToWrite",
-    "Helper": "BoundedOn",
-    "Calls": 2,
-    "RecoversIn": "SetRoleWithPrevious; the claim route answers 503 for a failed claim read, from the leader or by a direct get",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/store.TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery",
     "Source": "main"
   },
   {

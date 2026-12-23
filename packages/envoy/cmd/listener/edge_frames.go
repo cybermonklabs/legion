@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -61,6 +62,8 @@ const (
 	frameDrop
 	// frameHold leaves the original pending, including when a notice cannot be verified.
 	frameHold
+	// frameGiveBack delays redelivery when a shared listener cannot yet place a private frame.
+	frameGiveBack
 )
 
 type frameVerdict struct {
@@ -71,6 +74,7 @@ type frameVerdict struct {
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
 func frameHolds() frameVerdict              { return frameVerdict{action: frameHold, reason: withheldNotAdmitted} }
+func frameGivesBack() frameVerdict          { return frameVerdict{action: frameGiveBack} }
 
 // edgeFrameVerdict is whether the edge withholds from sessionID, whose token lists projects, a
 // frame of the message stored on subject with data, and why. Every field of data it judges by is
@@ -79,7 +83,7 @@ func frameHolds() frameVerdict              { return frameVerdict{action: frameH
 // field's name only in case, is withheld: readers disagree on which of those keys a field is. A
 // frame with a top-level "__proto__" key is withheld too, on every branch: the plugin reads that
 // key's fields as the envelope's own (errPrototypeFrameKey). A Dispatch frame (source "dispatch")
-// is withheld, on every branch and before its subject or topic is judged, unless its payload is an
+// is never a task-subagent frame. On other subjects it is withheld unless its payload is an
 // event the session's plugin shows (contracts.DispatchPayloadIsEvent) of a project the token lists
 // (dispatchFrameWithheld, dispatchEventProject), or a person's message in the session's own
 // conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
@@ -111,13 +115,28 @@ func edgeFrameVerdict(sessionID string, projects []string, subject string, data 
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
+	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
+		// A task subagent is not a role holder and cannot receive forwards of other topics.
+		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		source, _, err := exactFrameField(data, "source")
+		if err != nil {
+			return frameKeyWithheld(err)
+		}
+		role, _, err := exactFrameField(data, "role")
+		if err != nil {
+			return frameKeyWithheld(err)
+		}
+		if source != "agent" || role != "" {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		return framePasses()
+	}
 	// A Dispatch frame (source "dispatch") is judged by the project of the event its payload
-	// carries, on every branch, before its subject or topic: Dispatch routes an issue's event to a
-	// session by the session's name - a route, a claim, a follow, a mention, a targeted message, a
-	// role forward - and sends it on the session's own agent subject or the role's lane, under a
-	// topic that names no project, so only the payload says whose event it is. A person's message
-	// in the session's own conversation, which names no project, is judged below as a message to
-	// the session (dispatchDirectMessage).
+	// carries before the subject or topic can admit it: a route, claim, follow, mention, targeted
+	// message or role forward names its recipient but need not name its project in the topic.
+	// A person's message in their own conversation is the exception.
 	if verdict, withheld := dispatchFrameWithheld(data, sessionID, projects, subject); withheld {
 		return verdict
 	}
@@ -300,8 +319,9 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 // projects, and for such a direct message, each of which the rest of the rule then judges; the
 // verdict beside false is a drop, so a caller that ignores the bool withholds the frame. Every edge
 // token is an outside token, restricted to the projects it lists, and edgeFrameVerdict runs at the
-// edge alone (sessionRelays.edgeWithholds, relaySocket.forward), so a listener that is no edge one
-// hands a Dispatch frame on as before.
+// edge alone (sessionRelays.edgeWithholds, relaySocket.forward); a listener that is no edge one
+// reads a Dispatch frame's event project with the same readers for the private rule alone
+// (privateFrameProjects).
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
 	source, _, err := exactFrameField(data, "source")
 	if err != nil {

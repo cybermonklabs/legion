@@ -1,122 +1,52 @@
 # envoy
 
-Docker-first cross-machine notification routing for AI agent sessions.
+Envoy is Legion's event transport over NATS JetStream: webhooks in, routing, and delivery to agent sessions.
+Envoy's Go packages live in this repository.
+The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, the Dispatch server and the secrets broker.
+The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
+`ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
-## Goals
+## The programs that ship
 
-- Route GitHub, Slack, WhatsApp, and agent-to-agent notifications to the correct agent session
+| Program | Built from | Shipped in |
+| --- | --- | --- |
+| `envoy-listener` | `cmd/listener` | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
+| `envoy-broker` | `cmd/cipherd` | the Envoy image |
+| `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
+| `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
+| `event-jobs` | `cmd/event-jobs` | the Envoy image |
+| `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
+| `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
+| `spec-check` and `architecture-check` | `cmd/spec-check` and `cmd/architecture-check` | the composite actions `.github/actions/spec-check` and `.github/actions/architecture-check`, which build the command from this repository |
 
-- Keep all envoy-owned code and infrastructure in this repo
-
-- Run every envoy component inside Docker containers
-
-- Avoid host installs except Docker on remote machines that need it
-
-- Inject secrets only at runtime via the `secrets` wrapper from `~/.dotfiles/shims/secrets`
-
-## Repo boundaries
-
-This repo owns:
-
-- NATS cluster config and container packaging
-
-- Envoy shared code
-
-- Envoy listener / router / webhook receivers
-
-- Compose files, deploy scripts, and Dockerfiles
-
-This repo does **not** silently absorb changes to other maintained software.
-
-If envoy needs changes in `@sjawhar/whatsapp-mcp` or another maintained repo:
-
-- make that change in the other repo
-
-- keep it as a separate clear jj change/commit
-
-- do **not** bundle it into an existing `sami` octopus merge
-
-- document the dependency here under `docs/external-repos.md`
+`.github/workflows/release-envoy-listener.yaml` builds the Envoy image from `docker/Dockerfile`, the merge window's image from `docker/merge-window.Dockerfile`, and the archives of each `legion-envoy-v` release.
+Development, test and operator tools also live in these modules, but are not deployment programs.
 
 ## Secrets
 
-Secrets are never stored in this repo.
-Runtime injection uses:
-
-```bash
-secrets ENVOY_SLACK_SIGNING_SECRET ENVOY_GITHUB_WEBHOOK_SECRET -- <command>
-```
-
-Current secret names:
-
-- `ENVOY_SLACK_SIGNING_SECRET`
-
-- `ENVOY_GITHUB_WEBHOOK_SECRET`
-
-The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secret create --type` and `secret retag --type`:
-
-- `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
-
-- `github-app-kms`: stores an App id and the full name of the Cloud KMS key version that holds the App's private key, and no key;
-  releases installation tokens as `github-app` does, each App JSON Web Token signed by Cloud KMS, and no App JSON Web Token itself.
-  `BROKER_KMS_APP_SECRETS` binds each such secret, by name, to its one key version (whitespace-separated `<SECRET NAME>=<key version>` entries), and the binding, not the value, chooses what Cloud KMS signs: a secret it binds to no version, or to another, is refused and signs nothing (`class=binding`).
-  The broker's Google identity needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` for each binding check to log the key version's public-key fingerprint, in the form the App's settings page lists its keys in.
-
-- `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
-
-- `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
-  releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, the token's own expiry).
-  Each such secret signs in as its own Kubernetes ServiceAccount: each release asks the cluster's TokenRequest API for a one-hour token, with audience `api://AzureADTokenExchange`, of the ServiceAccount named after the stored secret in the namespace `cipher-azure`, and the broker makes that ServiceAccount at the secret's first release.
-  A profile of the secret signs in as the stored secret's ServiceAccount, whatever its own name, so an Entra identity whose federated credential names the subject `system:serviceaccount:cipher-azure:<secret name>` trusts that one secret alone.
-  The secret's name must be a ServiceAccount name (lowercase letters, digits, `-` and `.`, as `azure.example.probe`), else the release is refused; its tier is its owner's choice, so an agent-tier secret releases on its owner's automatic grant, as other types do.
-  Set `BROKER_AZURE_ISSUER` to the issuer of the cluster's tokens, an absolute `https` URL; unset, these releases are refused, and a token whose `iss` is not that value is refused.
-  The broker reaches the cluster's API as its pod does (`KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, the pod's mounted ServiceAccount token and CA, read again at each release), and its only calls there get and create a ServiceAccount in `cipher-azure` and create a token of one: its Role there needs `get` and `create` on `serviceaccounts` and `create` on `serviceaccounts/token`.
-  `BROKER_AZURE_LOGIN_SECRET` names one stored secret that releases the broker pod's own projected token instead, and makes no Kubernetes call; a profile of that secret releases it under its own name too, and a profile of another secret never does.
-  That secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant; retagged to agent tier, it releases no Azure token.
-  Each of its releases reads the projected token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
-  Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.
-  Mount the token read-only in the broker container alone, with audience `api://AzureADTokenExchange` and a one-hour lifetime.
-  Exactly one Entra identity may trust that projected token's ServiceAccount subject, since a released token can sign in to every identity that trusts it.
-  A broker of the local stack points the TokenRequest path at a stand-in cluster with `BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS`, `BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE` and `BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE`, which name its address, pod token and CA in place of the cluster's own; a production start refuses each of them, naming it.
-
-- `google-service-account`: stores `{"service_account":"<id>@<project>.iam.gserviceaccount.com"}`;
-  releases a bare Google access token for that account, minted by impersonating it with the broker's own credential, good for one hour.
-  Set `BROKER_SERVICE_ACCOUNT_SECRETS` to whitespace-separated `<SECRET NAME>=<account email>` entries, such as `GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com`;
-  it, and not the stored value, chooses the account the broker mints for, and a secret it does not bind releases nothing (`class=binding`).
-  Each entry names a stored secret, never a profile:
-  a profile of a bound secret mints under its source's binding, whatever its own name.
-  `--scopes "cloud-platform bigquery"` names the OAuth scopes the token carries, each the part of a Google scope after `https://www.googleapis.com/auth/`;
-  without it the token carries `cloud-platform` alone, and the flag is refused on any other type.
-  `--admin true` marks a secret whose grant is an administrator's:
-  it is human tier, names its `--requesters`, and takes a `--max-grant` of an hour or less, as a `google-service-account` secret does whether or not it is marked.
-  The secret's `--requesters` name its one person owner, and at human tier the registered services that may ask beside them.
-
-Without a type, the broker releases the stored value unchanged.
-
-One decoder reads each type's stored value, `secrets.ParseValue`, which the minters, the broker's policy load and `agent-secrets secret` all call.
-`secret create --type`, `secret set` on a typed secret, and `secret retag` that changes the type refuse a value that type’s minter would refuse and write nothing.
-A retag whose read of the value the store refuses as access denied writes the tags without the check and says so on standard error.
-The broker reads each typed secret’s value once for each new version or type, and refuses a secret whose value the decoder refuses as `value-malformed`.
+No secret is stored in this repository.
+A command that needs one gets it at run time through `agent-secrets <NAME> -- <command>`, which asks the secrets broker for it and puts it in that command's environment alone.
+`deploy/README.md` lists the listener's webhook secrets among its settings, and the broker's pages of the docs site (`docs/site/src/content/docs/broker/` at the repository root) describe the secret types the broker releases.
 
 ## Layout
 
-- `internal/contracts/generated.go` — generated Go contract output from `packages/contracts/scripts/gen-go.ts`
+- `cmd/`: the programs above and the development, test and operator tools.
 
-- `internal/config` — env parsing
+- `internal/`: the implementation packages, some of which `infra/` imports.
+  Packages the daemon imports, such as `listenerwire`, sit at the module's root (`ARCHITECTURE.md`, "Dependency rules").
 
-- `internal/webhook` — the GitHub and Slack webhook handlers, and the `ENVOY_WEBHOOKS` read at start-up
+- `internal/contracts`, `listenerwire` and `internal/dispatch/pmdoc`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
 
-- `internal/verify` — GitHub and Slack signature verification
+- `infra/`: the Pulumi components and the `envoy-infra` command, a Go module of its own with its own guide.
 
-- `cmd/listener` — per-machine listener service, which serves the webhook routes
+- `docker/`: the Dockerfiles of the two images.
 
-- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
+- `deploy/`: the listener's settings and operations, its compose files and its deploy scripts.
 
-- `docker/Dockerfile` — the Envoy image, including `event-jobs`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `scripts/` and `loadtest/`: each has a README.
 
-- `deploy` — compose files and deploy scripts
-
-- `docs` — architecture, constraints, external repo touchpoints
+- `docs/`: the listener's design (`docs/architecture.md`), the operating constraints (`docs/constraints.md`) and the guide of `spec-check state` (`docs/spec-check-state.md`).
 
 ## Signed GitHub authority events
 
@@ -169,8 +99,8 @@ CI runs the same command, with `--exact` where `.github/scripts/dispatch-modules
 The committed file holds nothing between those markers, so `golangci-lint run -c .golangci-boundaries.yml` alone loads no module rule.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
-run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the repository root, "Go's
-package deadline").
+run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
+repository root).
 
 The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
 `go vet ./...` runs none of them, so the last line builds the tool and vets the module with
@@ -188,50 +118,27 @@ root).
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
 vet `infra/` too (`infra/README.md`, "Changing the module").
 
-The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
-`BROKER_TEST_DATABASE_URL` (the secrets broker). Without them most of those tests skip, and
-`go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres that allows
-10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests
-need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with
-the commands that move its databases to a new container
-(`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
-`scripts/database-skips.sh` (`scripts/README.md`) reads one package's
-`go test -json` report and fails on any skip its table does not expect.
+The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and `BROKER_TEST_DATABASE_URL` (the secrets broker).
+Without them most of those tests skip, and `go test` still prints `ok`.
+`scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
+`scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them
-`natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
-`multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
-(`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show
-how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
+Build tags hold the slow and live suites, which `go test ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
+The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
-`internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
-`pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
-skip, except where `CI` is set, where they fail.
+`internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
+Without `bun` they skip, except where `CI` is set, where they fail.
 
 `modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-The installer requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
+From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`, on a host its header comment describes.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
 
-`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fails without them.
+`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
-Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
-Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
-evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
-the Quint child inherits, and the repository-relative names and contents of every source the
-pinned parser resolves for the main model. A cached call reads both executables the first time it
-needs their digests, once in a test binary for a file whose size and modification time stay the
-same, so a tool rewritten with both kept is not seen; a run without the cache reads neither. The list of sources
-the parser resolves is remembered in the cache directory, with the digest of each file in it,
-so a call runs the parser again only once one of those files has changed.
-Identical inputs reuse traces even in different checkout roots; a change to any of them
-generates new traces. Concurrent producers share a per-key file lock. A caller stops waiting
-for that lock when its test's context ends, and 30 seconds before the test binary's deadline
-at the latest, where it fails naming the lock it waited for rather than reaching go test's
-timeout panic. A run publishes its traces only once it has decoded every one of them, so a
-command that fails, that writes output which does not decode, or that is cancelled leaves no
-entry. With the variable unset, each call generates its own.
+Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share Quint traces across replay packages and fault trees.
+`modelreplay/cache.go` documents the cache inputs (`TraceCacheEnv`), lock wait (`lockTraceCache`) and publication rules (`cached`).
+`executableDigest` (`modelreplay/quint.go`) documents when a cached executable's digest changes.
 
 ## Merge window conflict worker
 
@@ -241,10 +148,10 @@ the layer below it in a stack, adds a conflict to another pull request's head, b
 CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0ba29150f1a6`, at
 `MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
-A request carries at most 64 questions or pairs, and
-the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that is not a full SHA (40 lowercase hex
-digits, or 64 in a SHA-256 repository), is refused
+A request carries at most `maxQuestions` questions or pairs, and
+the Go client sends any number of forward-merge pairs `maxQuestions` at a time; a repository that is not
+`<owner>/<name>` in GitHub's characters, or a commit that `shaRule` refuses (it takes a full SHA: 40
+lowercase hex digits, or 64 in a SHA-256 repository), is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
@@ -257,8 +164,8 @@ A commit beside a parent the branch already holds brings no `base` commit in: bo
 Both rules reject ordinary commits and merges of three or more parents.
 
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
-For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
-It responds immediately if fewer than five seconds remain.
+For a future deadline, the worker returns all completed pairs `deadlineMargin` before it, or sooner if every pair has finished.
+It responds immediately if less than `deadlineMargin` remains.
 Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
 The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
 A request with no deadline, or one already past, waits for every pair as before.
@@ -266,16 +173,14 @@ A worker built before `deadline` was added ignores it.
 The Go client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
-After cancellation or the command's own exit, it waits at most 10 seconds for output pipes held by a descendant, such as a lazy blob fetch.
+After cancellation or the command's own exit, it waits at most `gitWaitDelay` for output pipes held by a descendant, such as a lazy blob fetch.
 If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
 
-An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
-of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a
-response stays within the size the client reads. A stacked head is judged only when the layer
-below it is one of its ancestors; otherwise the answer is `error`, naming the stack as not up to
-date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion` and the commits:
-every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
-the next request asks git again.
+An answer is `clean`, `conflict`, `change_conflicts_base` or `error`.
+`files` holds the first `maxAnswerFiles` of the files git names, sorted, up to `maxAnswerFileBytes` of names, and `file_count` counts them all, so a response stays within the size the client reads.
+A stacked head is judged only when the layer below it is one of its ancestors; otherwise the answer is `error`, naming the stack as not up to date.
+The worker keeps up to `cacheSize` answers in memory, keyed by `MethodVersion` and the commits: every verdict, and that `error`, which is a fact about the commits.
+It keeps no other `error`, so the next request asks git again.
 
 It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
 A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
@@ -284,29 +189,21 @@ If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
-After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the 1,024 fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
+After every `maintainEvery` fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the `keepFetchedRefs` fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
 The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
 A forward-merge request moves no base, since its answer reads only the base it names.
 The method needs git 2.43 or later.
 
-Each request carries the token the fetch uses, and git gets it only through its environment,
-lazy blob reads included: no argument, configuration file or answer holds it. The worker has
-no authentication of its own, so its deployment admits Dispatch's pods alone.
+Each request carries the token the fetch uses, and git gets it only through its environment, lazy blob reads included: no argument, configuration file or answer holds it.
+The worker has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
-| Setting | Default |
-| --- | --- |
-| `MERGE_WINDOW_LISTEN` | `:8780` |
-| `MERGE_WINDOW_GIT_DIR` | `/var/lib/merge-window` |
-| `MERGE_WINDOW_ORIGIN` | `https://github.com` |
-| `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
+`maxQuestions`, `shaRule`, `deadlineMargin`, `gitWaitDelay`, `maxAnswerFiles`, `maxAnswerFileBytes`, `cacheSize`, `maintainEvery` and `keepFetchedRefs` are in `internal/dispatch/mergewindow/conflicts`.
+`run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`. CI builds that file too, in its image target
-`//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
-The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
-app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
-the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
-so an organization owner sets that package public after that first push.
+`docker/merge-window.Dockerfile`; CI builds that file too, in its image target `//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
+The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
+The release's first push creates the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential, so an organization owner sets that package public after that first push.
 
 ## Code survival
 
@@ -325,6 +222,7 @@ For older commits with no stored message, those before the oldest stored message
 For a missing message at or after the oldest stored one, it asks GitHub about the commit.
 It saves each answer in `events.code_commit_pulls`, including when the commit merged no pull request, in batches of at most 500 answers to per-commit questions (50,000 rows in all) while it asks, so a run that fails or is cut off keeps all but its last batch and the next run asks only about the rest.
 The job also fetches a body marked truncated when it needs it.
+When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup.
 A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
@@ -353,275 +251,205 @@ A value that is not a whole number of 0 or more stops the job before it starts.
 
 An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
-## The edge listener
+## Git facts
+
+Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
+For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
+It stores counts, commit IDs, times and file names, not patches or the text of a line.
+
+A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
+It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
+For each pull request created before the store's oldest `pr` or `review` item of the repository, it also reads GitHub's reviews from before that item.
+Every later run reads nothing from GitHub.
+A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
+It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
+Stored items come from `events.github_pull_items`.
+
+Each run writes these tables:
+
+| Table | Rows |
+| --- | --- |
+| `events.git_base_commits` | Each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`. A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed. |
+| `events.git_merges` | Each merge commit on a pull request head's first-parent chain down to its merge base with the default branch. For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges. A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`). |
+| `events.git_pr_runs` | Each pull request the run read, with its head and the state the run found: `open`, `closed` or `merged`. |
+| `events.git_conflicts` | Each open pull request's head against the default branch's tip. When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head. The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back. |
+| `events.git_pair_conflicts` | For each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository. A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`. A store without that view gets no rows, and the run still succeeds. |
+| `events.git_return_fixes` | For each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`: the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head. The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest). |
+| `events.git_approvals` | Each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`. When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`. A later run rebuilds each reviewer's reviews from the stored items, these rows and the `events.git_return_fixes` rows, so a fix that the backfill ended at a later review keeps that end. |
+| `events.git_runs` | One row for each repository and run: the tip the run read, `ok`, the error of a repository that failed, and `backfill_from` (2026-11-01, or the creation time of the oldest pull request that `EVENT_JOBS_GIT_BACKFILL_PRS` names when that is earlier). |
+
+Each pull request's `events.git_pr_runs` row goes in after every other fact of the run, so a run that stops before it leaves the pull request on the next run's list.
+The merge rows go in first, with `insert_quorum` set to every replica that `system.replicas` names for `events.git_merges`, read at the start of the run.
+So a pull request's newest `events.git_pr_runs` row always belongs to a run whose merge rows every replica holds.
+The `events.git_runs` row goes in last.
+An insert the store does not confirm stops the whole run, as it does for code survival.
+A repository that fails on its own, at its fetch, a git command, or a read from GitHub or the store, gets an `events.git_runs` row with `ok = 0` and its error, and the next repository runs.
+A reviewed commit the clone lacks is fetched; the job skips its fix only where the remote answers that it does not have the commit, and any other failed fetch fails the repository.
+The job checks the columns it uses at startup, and sends every statement to one replica, the first address the store's host resolves to.
+
+It reads the settings that code survival reads, with its own login, and one more. It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
+
+| Setting | Value |
+| --- | --- |
+| `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional. More pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
+
+An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
+
+## The edge listener's deployment
 
 Set `ENVOY_EDGE_DISPATCH_URL` to Dispatch's HTTPS base URL to run the listener in edge mode.
-Plain HTTP is allowed only on loopback.
-Without it the listener runs in shared mode. The obsolete `ENVOY_EDGE_PROJECTS` setting
-refuses startup. Edge mode also refuses shared bearer, identity, broker-token and webhook settings.
+Plain HTTP is allowed only on loopback. Without this setting the listener runs in shared mode.
+The obsolete `ENVOY_EDGE_PROJECTS` setting refuses startup, and edge mode refuses shared
+bearer, identity, broker-token and webhook settings.
 
 Each `/v1` request presents a personal Dispatch agent token as `Authorization: Bearer <token>`.
-The edge asks Dispatch's `/api/v1/whoami` with that token. Dispatch names the token's ID and
-the projects on its list that its person can still see. A broker token gets `401 agent_token_required`;
-no allowed project gets `403 agent_token_refused`; an unanswered check gets `503 agent_token_unanswered`.
-The listener holds no Dispatch credential of its own.
+The edge checks that token at Dispatch's `/api/v1/whoami` and uses the projects on the token's
+list that its owner can still see. The listener has no Dispatch credential of its own.
+A broker token gets `401 agent_token_required`, a token with no allowed projects gets
+`403 agent_token_refused`, and an unanswered check gets `503 agent_token_unanswered`.
 
-A first registration binds its session ID to the token before writing interests or creating a
-relay. A competing first registration must wait for that decision. While the binding
-exists, a different credential cannot register or delete the session, claim a role for it,
-or remove its interests or claims, including through a shared listener of this release or later;
-a listener of an earlier release does not check the binding. An agent token can only act for its
-own session IDs. One person can have at most 16 live edge sessions across their tokens.
+First registration binds the session ID to the token before writing interests or starting a
+relay. A competing first registration waits for that decision. If the session store cannot
+answer, the listener returns `503 session_principal_unanswered` with `Retry-After: 1`.
+A previous registration with no recorded identity or one owned by another credential gets
+`403 session_not_bound`. Neither refusal creates a binding. While a binding exists, a
+different credential cannot change the session's registration, interests or claims through
+the edge or through a shared listener that checks the binding. A person can have at most
+16 live edge sessions across their tokens.
 
-Before a first registration writes its binding, the listener checks the session's previous
-registration. If the store is unavailable, the listener answers `503 session_principal_unanswered`
-with `Retry-After: 1`. An existing record without a recorded identity gets `403 session_not_bound`,
-as a record that belongs to another credential does. Neither refusal writes a binding.
+Set `ENVOY_INBOUND=listener` or `envoy.inbound: "listener"` on a client that uses the edge.
+Set `ENVOY_URL` or `envoy.url` to the listener's HTTPS URL (plain HTTP is allowed only on
+loopback). Supply the token in `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`. The client
+does not trade at the broker for this route. Leave NATS servers unset to receive messages
+through the edge's relay socket.
 
-The edge trusts the forwarded caller address only from Google's load balancer or a peer in
-`ENVOY_TRUSTED_PROXY_RANGES`, using the second-to-last entry of the one `X-Forwarded-For` line.
-On a shared listener, a peer in the configured proxy ranges still needs a verified broker token.
+The WebSocket at `GET /v1/sessions/{session}/relay` requires the `envoy-relay.v1`
+subprotocol and the same bearer. It maps the session's relay subscription to a NATS subject
+that contains the token ID and the session ID. The listener refuses subscriptions to GitHub
+topics and withholds GitHub frames and frames outside the token's scope; see
+[`project_scope.go`](cmd/listener/project_scope.go) and [`edge_frames.go`](cmd/listener/edge_frames.go).
+The socket rechecks its token with Dispatch every 20 seconds. A refusal or changed project
+list closes it with `4403 credential_refused`. If Dispatch stops answering, the socket stops
+delivery 40 seconds after the start of the request that gave its last answer, then closes
+with `1013 agent_token_unanswered`. [`relay_socket.go`](cmd/listener/relay_socket.go) documents
+the protocol and limits.
 
-- **Health**: every listener serves `GET /readyz`, which answers whether /v1 can serve; the edge's load balancer health check reads it, and the deployment's health-check policy for the edge names the path.
-  It answers `503 {"status":"starting"}` until the /v1 gate opens, `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer after that, the same check that turns `/healthz` `503` (`busAnswers`), and `200 {"status":"serving"}` otherwise, again as soon as the bus answers. It takes no credential and reads no store (`readyzHandler`).
-  So the load balancer's check drops a replica whose bus is cut, whose `/v1` answers bus-unavailable `503`s, and takes it back when the bus returns. The pod's readiness does not do that: GKE's standalone NEGs keep a NOT-READY endpoint, since ingress-gce's `EndpointsDataFromEndpointSlices` drops only terminating endpoints and records Ready without reading it (`pkg/neg/types/types.go:394-417` at `ba5195c`), and `toZoneNetworkEndpointMap` adds every address with no Ready check (`pkg/neg/syncers/utils.go:254`).
-  `/healthz` is unchanged for its other callers: while the start waits for a required copied bucket it answers `503 {"status":"waiting"}` naming the bucket in `missing_buckets` (`waitingForBuckets`); otherwise, in the fixed naming mode it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, and so does the fresh mode once its selection state admits calls; a fresh start whose bucket is missing, whose sentinel is absent, malformed or of another family, or whose cutover is not done answers `503 {"status":"not_ready"}` instead (`healthzHandler`, `startingSelectionHealth`; `/healthz` under the consumer names below).
-  So a balancer that read it would send requests to a starting pod whose `/v1` answers them `503`.
+The edge trusts the second-to-last entry of the one `X-Forwarded-For` line only from Google's
+load balancer or a peer in `ENVOY_TRUSTED_PROXY_RANGES`. Shared listeners still require a
+verified broker token from a peer in the configured proxy ranges. The starting gate returns
+`503` before either listener checks credentials. An edge retry needs no DPoP proof; a shared
+listener behind a trusted proxy gives back the proof for a request without a body when its
+handler returns `503` (`proofReleasingWriter` in `cmd/listener/brokerauth.go`).
 
-- **Retries**: the closed starting gate answers `503` before checking any credential. An edge request
-  has no DPoP proof to replace before retrying. On a shared listener behind a trusted proxy, a handler's
-  `503` to a request without a body gives back only the proof recorded for that request.
+- `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
+  The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
 
-- **Topics**: registration follows only the session's own agent subject and topics of the token's
-  projects. The edge refuses every GitHub topic with `403 github_not_served` and other out-of-scope
-  topics with `403 topic_not_in_project`. The refusal names the topics. Registration also removes
-  stored interests the token cannot follow and reports the removals in its warnings.
+- Only Google's Application Load Balancer may front the edge port.
+  Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
 
-- **Publishes**: `POST /v1/messages/publish` takes only a role subject in the form that names the project, `notifications.role.<KEY>.<role>`, of one of the token's projects and for a role that works for that project;
-  anything else gets `403 topic_not_published` (`edgePublishRefusal`).
+- An IPv6 caller's subnet key is not a per-person ceiling: a caller with a larger allocation has multiple buckets.
+  A coarser prefix or a ceiling shared by buckets would bound that exposure (`forwardedCallerAddress`, `cmd/listener/edge_forwarded.go`).
 
-- **Senders**: a send or publish takes `source` set to `agent` or omitted, and a `source_session`
-  bound to the presenting token. Another source gets `403 sender_not_session`; another token's
-  session gets `403 session_not_bound`.
+- Before enabling edge access, compare the deployed edge grant with `natsgrant.Edge`. No
+  session-held subscribe grant on the same NATS account, including a host credential, may
+  read the token-specific edge relay subjects.
 
-- **Roles**: `POST /v1/roles/set` and `GET /v1/roles/{role}` take only a role that works for one of the token's projects, else `403 role_not_in_project` (`edgeRoleRefusal`).
-  A role held by a session whose registering token listed none of the token's projects, live or lapsed, reads as one no claim holds (`edgeScope.holderConfirmed`): `GET /v1/roles/{role}` answers it `404 unclaimed`, and a publish to it and a claim's `409` name no holder, client instance, state, last registration, hand-back or claim revision (`edgeScope.namesHolderConfirmed`, `roleHeldElsewhere`). The holder is another project's session, whose id and activity the edge shows no one; a publish still reaches it.
-  A lapsed holder whose session record is gone has no projects to show, so it reads as unclaimed even to a reader of its own project: the rule fails closed, and a soft claim still takes the role from a holder that stopped answering.
-  A read of a holder's session that does not answer is the `503` with `Retry-After: 1` every listener gives it, in the listener's own words, which name no holder, and the read's error goes to the log (`edgeScope.unresolved`): a role read's and a role send's resolution of the holder, and a soft claim's read of the holder's liveness or of the predecessor it names.
-  So is a leader read that confirms a session's stored record and does not answer (`edgeScope.confirmUnanswered`), wherever the edge reads one: the role read's holder, either `409`'s holder, a row of the session list, a Legion agent's session or its replacement, and the session a send, the full view or the registration view names. That `503`'s body names no session, since the read's own error names the session it read, which the read did not confirm and the request may not have named; the read's error goes to the log with that session.
-  A role send whose forward the bus refuses, or whose window ends after its last forward met an earlier forward still in process (the `503` with `maybe_stored`), is answered for a holder the edge does not show in the listener's own words under the same status and code, since the forward's error can name the holder's agent subject (`roleSend.shownForwardError`). So is a repeat whose stored forward cannot be read back (the `503` with `Retry-After: 1`), whose read's error names the subject it read, also where that is the forward to the role's earlier holder that a sender's repeat after it took the role answers (`roleSend.deliveredHeld`).
-  Each registration first releases the claims of another project's roles that the session holds, which another listener granted it or a token that listed more did, and the answer's `warnings` name them (`store.Registry.ReleaseRefusedRoleClaims`).
-  It finds them in the session's stored interest row and in the listener's view of the role claims, which it may serve up to 2 minutes after it stopped following the role bucket, so a claim the view does not show yet is released at a later registration; while the view cannot be served, the release reads the role bucket itself.
-  Each release frees the claim it read: a claim granted to the session again after that read stands, and the next registration's release frees it.
-  A release that fails refuses the registration with the retryable `503`, and nothing of it is stored; the `503` names the claim record the bus answered and the release could not read or free, or says the bus did not answer. It renews only the session's claims of roles of its token's projects.
-  A claimant made live again is handed the kept messages of its token's projects' roles alone.
+- Before enabling edge delivery, upgrade every process that writes the session bucket on
+  the edge's NATS account, including the shared listeners, Dispatch's listener and any
+  host listener, to a release that enforces the edge binding. Keep all writers on such a
+  release while edge delivery is enabled. An older writer can replace a bound registration
+  and relay it on `notifications.envoy.deliver.<session>` while leaving the edge binding
+  field in place. It can also delete the binding. Disable the edge route before rolling any
+  of those writers back to a release that does not check the binding.
 
-- **Sends**: `POST /v1/messages/send` reaches only a session whose registering token listed one of the sender's projects, confirmed by its newest record on the session bucket's stream, read from the stream's leader with its headers (`edgeScope.showsConfirmed`): a record the server wrote, such as a RePublish of another stream at the session's key, reads as absent.
-  Any other target, and one the session registry reads as gone, gets the `404` of a session no listener has heard of, and no wake is reported (`edgeScope.hidesConfirmed`); a confirmation read that did not answer is the bus-unavailable `503`.
+## The listener's conditional role claim
 
-- **Reads**: `GET /v1/sessions`, `GET /v1/registry/{session_id}` and the three `/v1/legion/agents` reads answer only the sessions and Legion agents of the token's projects, each session with only those projects' roles and topics (`edgeScope`);
-  any other session gets the `404` of an unknown one.
-  Each session shown is confirmed by its stored record as a send's target is.
-  A Legion agent is shown only when its session is a session of its issue's project, a record bound to its key, so a gone agent of the token's own project is not shown either; its replacement is shown only when that is such a session too (`edgeScope.showsAgentConfirmed`).
-  `GET /v1/sessions/{session_id}/successors` names only the successors the token's projects show, each confirmed by its stored record as a send's target is (`shownSuccessors`).
-  A session's own `GET /v1/interests/{session_id}` shows the topics of its token's projects alone.
-  `GET /v1/interests/` gets `403 session_not_in_project`, another session's interests get
-  `403 session_not_bound`, and a write of the Legion agent registry gets `403 legion_registry_not_written`.
+`roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim; a comment in its body says why the listener does not authenticate the caller-named predecessor.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
+`POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
-- **Frames**: the owning relay uses the projects of the current answer stored with the session's
-  binding, and the socket uses the projects Dispatch answered for its token. Both withhold GitHub
-  frames and frames outside that scope. A role frame on the session's own agent subject still has
-  to pass the rule for its role's project. A Dispatch frame's payload has to name a project the
-  token holds or a direct message addressed to the session.
-  A relay stops before sending if the binding's answer expires during a reconnect. If an open
-  socket's recheck changes its project list, the socket stops the old delivery before updating
-  the binding, even when a frame was already being written.
+## Private projects on a shared listener
 
-Every refusal of a project rule above has the body `listenerwire.EdgeRefusal`, whose comment in `listenerwire/listenerwire.go` names each reason and says how a client reads a refused registration's `refused` list.
+Every listener that is not an edge listener holds a request made with a broker token to the private projects that token names (`cmd/listener/private_projects.go`).
+A token sees no private project unless it names it, whatever its project scope.
 
-Every listener that checks broker tokens records the registering token's projects on the session's entry in `envoy_sessions` (`session.SessionEntry.Projects`).
-The edge's send and read rules read that record, and no answer of the API carries it.
+- **Roles**: `POST /v1/roles/set` and `GET /v1/roles/{role}` refuse a role that works for a private project the token does not name, in either form of its name, with `403 role_not_in_project`.
+  A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim; a lapsed holder whose session entry is gone is judged by its known-session record.
+  A claim's `503` for a takeover record that did not store names no such holder either, nor the record's failure.
+  A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show; one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
+  While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
+  A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
+  A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed; a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
+  Both writes are fenced to the registration the claim's refresh left - its admission token, which every registration mints afresh, and the registration time the refresh stamped - so a registration that replaced it since, a broker registration after a service claim or a narrower registration after a broad claim, keeps its own credential and scope, whatever millisecond it was stamped in.
+  The known-session record's write reads the record from the bucket's leader first, then the session's live entry, then writes at the revision read, so a registration landing at any point between is caught by the live read or by the compare-and-swap, and judged again, never written over.
+  A heartbeat that takes the unchanged path, the one entry write of a heartbeat that changed nothing, writes its token's projects and broker-token mark with its own registration time as the credential's, so the session keeps its credential; a heartbeat whose token's projects or broker-token mark differ from the registration the listener kept, or whose known-session record does not hold the token's projects as its scope, takes the full path, which writes both again.
+  A clean stop reads the live entry at the bucket's leader and judges its conditions on that revision; only for a revision they admit does it copy that revision's credential - a claim's that landed on it included - and its admission token onto the known-session record, and then delete that same revision, fenced on it, so a registration or a claim's credential write landing between the copy and the delete makes the delete lose and the stop read, judge, copy and delete the newer revision. The copy reads the live entry again after it reads the record and writes only while the leader still holds that revision, whatever registration the record names; otherwise it writes nothing and the stop reads again, and a stop that then finds no live entry - a newer registration registered and stopped while it paused - has nothing left to stop. A stop its conditions keep never reads the record, a copy that fails answers the stop's retryable failure with nothing deleted, and a known-session record no reader can decode is left as it is. A claim whose record write comes after the delete writes only where the record names its own registration's token, so a stopped session keeps the scope of its last claim, and no stop or claim of an older registration writes over a newer registration's record.
 
-A session record and an interest row each name the key they are stored under (`session_id`), which every writer sets.
-The server itself stores a record when a request names a key's subject as its reply subject, so a record that names another key, or names its key with no `machine_id`, no positive `updated_at` or (a session record) no `projects`, is no registration and reads as absent on every listener (`session.DecodeEntry`, the store's `boundInterest`).
-The next write of such a record replaces it at the stream sequence it is really stored at.
-A session record that names no key was written by an earlier build: every listener, the edge included, reads it as before for its sweeps, reapers and role routes, and the edge reads it as no project's (`edgeScope.shows`), so it lists such a session to no one and answers a send to it as to a missing session until the session's own listener writes the key.
-A role claim that renews such a record writes the projects of the claim's own token, as a registration does, and never the record's: written back under its key, the record's projects would read as the session's own registration of them.
+- **Publishes**: `POST /v1/messages/publish` refuses a subject of such a project, a role lane in either form among them, with `403 topic_not_in_project`, and nothing is stored or delivered.
 
-On every listener, a role claim's key is `store.RoleClaimKeyOf` of the name it was claimed under, and that function's comment says which key each name gets.
-A free-form role under a project (`PRIV.lead-reviewer`) is that project's own claim, keyed `<project>.<role>`, beside the claim of the same name under no project;
-every other name keeps its bare role name as its key.
-`POST /v1/roles/set` refuses with `400`, naming both projects, a Legion role under any project but the one its own name gives, and the edge's role and publish rules read a role's project by that function too.
-A role message on a lane in the form that names a project, for a Legion role of another project (`notifications.role.PRIV.legion-infra-reviewer`), reaches no holder: the role lane drops it with the delivery exception `no_holder` on the lane's exception twin, as for any role message that reaches no holder, and `POST /v1/messages/publish` refuses it with `400` naming the role's own project (`roleLaneProjectError`).
+- **Topics**: `POST /v1/interests/subscribe` refuses a topic of such a project, a failed-delivery report of one (`notifications.envoy.exceptions.<subject>`), and a wildcard that reaches either (`notifications.dispatch.issue.>`), with `403 topic_not_in_project` naming each refused topic, so the client drops exactly those and registers the rest.
+  The listener's kept, resume and takeover lanes, and the failed-delivery reports of agent and team subjects, are refused to every session by the rule that keeps another session's inbox out of every row (`bus.ReachesPrivateStreamSubject`).
+  The topics the session's stored row already holds are held to the same rule at each registration, a registration refused `403` for its topics included: each one refused is removed from the row and from the session's consumer, and a stored registration's `warnings` name it.
+  A refused registration decides what to remove on the row as the interest bucket's leader holds it, and reconciles the session's consumer filter and known-session record with the row each time, a row already clean included; a removal, a filter repair or a record write that fails - for the filter, a session lock that was not free or an update the server refused or the listener's grant denied among them - answers `503 registration_repair_failed` with `Retry-After: 1` in place of the `403`, naming no cause, which the listener logs, and the client's next registration repairs it, while the unsubscribe route keeps leaving such a filter failure to the session's next heartbeat.
+  A registration, refused for its topics or not, also releases each claim the session holds of a role of such a project, one taken before the project became private among them, and a stored registration names it in `warnings`.
 
-`POST /v1/roles/set-if-holder` claims a role only when it is unheld, held by `session_id`,
-or held by the caller's `previous_session_id`.
-It accepts `if_holder_session_id` when that value matches `session_id` after whitespace is trimmed.
-It cannot be combined with `if_claim_revision`.
-A third holder is refused with status 409 and, where the caller may see it, the holder's session ID.
-The listener does not authenticate the caller-named predecessor against the worker's registration.
-The worker keeps that predecessor fixed across retries. The condition prevents an accidental
-takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.
-`POST /v1/roles/set` refuses `if_holder_session_id`; the separate route lets a client identify an older listener that cannot enforce the condition.
-The starting gate and a claim refused for contention or an unrecorded takeover answer 503 with
-`code: role_claim_not_written`: that request wrote no claim. `handover_unrecorded` instead means
-the claim landed but its replaced-session handover was not recorded. Other 503s do not establish
-whether the claim landed.
-An unreadable role claim returns 500 rather than a retryable 503, and the stored record is unchanged.
+- **Reads**: the rule hides a session that is a private project's alone, every project its registering token listed being a private project the reader's token does not name.
+  A live session is judged by its entry; a stopped one by one registration's scope, its gone entry's where that entry was written after its known-session record last was or the two agree, and otherwise by both, the session being hidden where either hides it.
+  `GET /v1/sessions`, `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave such a session out; a hidden session is answered with no successors before its chain is read.
+  A successor read that fails keeps the answer the failure maps to - `400` or `413` for a session id the bus refuses, the bus-unavailable `503` otherwise; where the failure is of a successor's own records and the read is held to a scope (the edge, or a broker token the private rule may hide a session from), its text names only the session asked about, and the listener logs the cause; a service credential's read names the cause as it is.
+  `GET /v1/registry/{session_id}`, in either view and with `include=stopped`, answers it word for word as a session no listener has heard of, and `GET /v1/interests/{session_id}` as a session the registry holds no row for.
+  `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/legion/agents/roles/{role_token}` and `GET /v1/legion/agents?issue={key}` leave out each agent whose issue, or else whose role token's claim, works for such a project, answering a single agent as one the registry does not hold, and name no answering flag of such a role.
+  Every other session's row, entry and interest record shows no role and no topic of a private project the reader's token does not name, before a `subject` narrows the topics.
 
-## The relay socket
+- **Sends**: `POST /v1/messages/send` answers a target the rule hides, live or stopped, as a session no listener has heard of, `404`, before anything is stored, handed off or woken.
+  A stopped Legion agent no session store knows is held to the project its Legion agent registry entry says it works for, its issue's or its role token's; a registry lookup of an agent the rule hides answers no `handoff`.
+  While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
 
-`GET /v1/sessions/{session}/relay` is a WebSocket that only the edge listener serves (`cmd/listener/relay_socket.go`).
-A session that holds no NATS connection of its own, such as an outside person's agent, receives its relay frames on it and answers them over HTTPS.
-Every other listener answers the path `404`, an upgrade included, so no shared listener's grant has to cover it.
+- **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
+  The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
+  The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
+  A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
+  A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
+  A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
+  While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
 
-- **The upgrade**: use `envoy-relay.v1` and `Authorization: Bearer <token>`. The session ID must be
-  one NATS subject token. The socket can subscribe before first registration, but a session ID
-  bound to another token gets `403`. The replica also limits sockets per session and person.
+- **Unknown scope**: a session entry an earlier build wrote naming no project carries no record of its credential, so it may be a broker token's of no project or a service's, and a known-session record an earlier build wrote names no scope at all.
+  The rule holds such a session as one of a private project the token does not name while any such project exists: it is hidden from reads, sends to it are answered `404`, and a frame of a private project, or one the readers cannot place, is given back to its consumer until its next registration rewrites the entry; with no such project it is served as every session was before the rule.
+  An entry's credential counts as recorded only when the write that stamped its registration time recorded it (`SessionEntry.CredentialRecorded`), and a known-session record's scope only when it carries the `last_seen` of the write that stored the record, under the principal the record names (`KnownSession.ScopeRecorded`): every write of this build stamps both, and a write of an earlier build during a rolling deploy moves the time and leaves the stamp behind, so either reads unknown rather than stale.
+  The stamps compare milliseconds, so an earlier build's write in the very millisecond of this build's last stamp reads as this build's; that needs two builds writing one session's record in one millisecond, during a rollout.
+  A role claim's refresh that finds no registration of the session's own records no credential until the claim lands; a session cleared so and refused reads unknown until its next registration.
+  A registration whose known-session record write fails stands only where the record the bucket's leader holds names its principal and its projects; otherwise it is the retryable `503`.
 
-- **Frames**: text frames of JSON. The listener sends a frame of more than 4 KiB as one text message in fragments of 4 KiB (`relaySocketWriteFragment`), which a WebSocket client joins again.
-  `{"op":"sub","sid":<int>,"subject":<s>}` accepts the session's own one-token relay subject on the wire.
-  The server subscribes to a NATS subject containing both the token ID and the session ID. Other
-  subjects get `subject_not_granted`; a second subscription gets `subscription_limit`.
-  `{"op":"unsub","sid":<int>}` ends a subscription.
-  `{"op":"pub","subject":<s>,"data":<base64>}` publishes a receipt, whose subject must be the `reply` of a frame the socket forwarded in the last 10 minutes and whose data one of the relay's reply words (`received`, `progress`, `done`, `nak`), a refusal's class the relay parses (`refused:<class>`, one of `busy`, `switch`, `shutdown`, `claim_release`, `startup_deferral` or `other`, sent before a `nak`) or a refusal summary the relay parses (`refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`, at most 128 bytes), else `publish_not_granted`.
-  The server's `{"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>}` is one relay frame; `headers` is always present, each name to every one of its values in order.
-  A frame the socket cannot read gets `{"op":"err","code":"bad_frame"}` and a close `1008`; a frame over 1 MiB closes the socket `1009`, and a binary frame `1003 text_frames_only`.
+A public project, a role or a topic of no project, a GitHub topic and the token's own projects are served; a decision about a project the token does not name needs a list the listener may act on.
+The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held.
 
-- **Order**: the socket handles each frame whole, a `sub`'s subscribe and the flush that makes the server hold it included, before it reads the next one.
-  The client's `flush()` is a WebSocket ping, so its pong comes only after every frame sent before it is handled.
+The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
+The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
+Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
+Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
+After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
+A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
+A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
+Other failed reads keep the last list for 30 seconds.
+Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
+While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
+No alert rule on a listener metric is defined in this repository (the AWS listener's alarms read log lines), so the gauges have none here; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
+A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
+Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
+The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.
 
-- **What it carries**: a frame's receipt subject is the owning machine's, under `notifications.envoy.relayreply.<machine id>.` (`natsgrant.EdgeRelayReplyPrefix`), since the edge's grant publishes no reply inbox and the socket may be on another machine (`startSessionRelays`): the edge's grant publishes every machine's receipts and subscribes only its own, so the socket's replica publishes the client's receipt on the owner's subject, which the owner alone reads.
-  The owning replica holds at most 16 of a session's frames in flight, awaiting `done` or `nak` (its session consumers' MaxAckPending, `relayEdgeInFlight`), so a client that reads promptly takes any backlog with its socket open.
-  The connection probe is never forwarded or answered, and a message on the relay subject whose reply is no receipt of the session's own frame (the receipt family, a machine id, a relay's nuid, the session and a token: `relayReceiptOf`) is not forwarded either, so a client is handed no other session's receipt to publish.
-
-- **While it is open**: the socket rechecks with Dispatch every 20 seconds. A refusal or a changed
-  project list closes it with `4403 credential_refused`. If Dispatch cannot answer, the previous
-  answer is usable for at most 40 seconds from the start of its request. At that limit the socket
-  stops delivery and closes with `1013 agent_token_unanswered`.
-  It closes `1013 nats_unavailable` when its subscription is lost, and `1013 slow_consumer` when its client reads its frames slower than they come: past 32 frames or 16 MiB that the socket holds for it, past 64 MiB that one person's sockets on the replica hold together (`relaySocketCallerPendingBytes`, a quarter of the replica's budget), or past 256 MiB that all of the replica's sockets hold together, whoever opened them (`relaySocketReplicaPendingBytes`, a quarter of the listener container's default 1Gi).
-  Each socket holds its frames in a queue of its own, which one writer drains in order, so the replica's count of what its sockets' queues hold is exact, a frame blocked on a client that reads nothing included; a frame still in the NATS client's own buffer ahead of a queue is not in the count.
-  The listener's stop closes every socket `1012 listener_stopping`.
-  When `relaySocket.end` starts a close with a non-zero code, it first unsubscribes, drops queued frames and logs.
-  For these closes, the close-frame write and the client's answer share up to one second (`relaySocketCloseGrace`), even when the client reads nothing.
-  A close or a ping waits for the 4 KiB fragment being written, not for the whole data frame, so it can reach a client that reads slowly in the middle of a frame; a close frame the socket cannot write within the second, as for a client that reads too little of that fragment, is not sent, and the connection is dropped; and a write that fails drops the connection at once.
-  A frame unanswered at a close, or held by a socket that closed `slow_consumer`, is sent again by the owning relay, so a reopen loses nothing.
-  So is a frame the NATS client drops past its own pending limits ahead of the queue (the socket's 32 frames and 16 MiB): the socket stays open, and the frame comes again after the owning relay's ack wait.
-
-- **Tests**: the socket tests in `cmd/listener` check registration, relay delivery and Dispatch
-  rechecks. The `natslive` tests also run the listener under the edge grant on the hub's NATS image.
-- **Rollout**: the edge grant subscribes to two-token relay subjects. Before enabling edge access,
-  compare the deployed edge grant with `natsgrant.Edge` and check every session-held subscribe
-  grant on the same NATS account, including host credentials. Do not enable the route while
-  any of those grants can read the edge subject.
-  Before edge delivery turns on, and while it stays on, every process that writes the session
-  bucket on the edge's NATS account runs this release or a later one: the shared listeners,
-  Dispatch's listener and any host listener. An earlier build does not check the binding. Its
-  registration writes over a bound record and keeps `edge_token` as an unknown key, so the edge
-  still reads the session as bound while that build relays it on `notifications.envoy.deliver.<session>`.
-  Its delete removes the binding. Disable the edge route before any of those processes rolls back
-  past this release.
+Each Dispatch process writes the bucket at its start, at each event commit and every 5 seconds (`internal/dispatch/privateprojects`), and two processes that write at once converge (`envoybus.PrivateProjects.Sync`); each pass that changed the bucket, or found it lacking the marker, puts the marker last.
+A write reads the private projects before it reads the bucket's stream, and writes nothing only where neither moved since its last list.
+Otherwise it lists the bucket, reads the private projects again, and lists again where a write overtook that read; it puts each private key the list lacks and deletes each listed key that is not private, a delete fenced on the revision it listed.
+A write that deleted a key reads the private projects a third time, lists the bucket again after that read, and puts each key of that read the new list lacks, a key another write deleted since its first list among them.
+So a project private at a write's last read of the private projects holds its key once that write, and every write that deleted the key before that read, has ended; a write whose last read came before the project turned private may delete its key, and the next write whose last read comes after it - at the next event commit, or within 5 seconds - puts it back.
 
 ## Local end-to-end
 
-Run the reusable local acceptance driver from the repository root:
-
-```bash
-packages/envoy/scripts/e2e-local.sh
-```
-
-It builds `cmd/listener` and a throwaway NATS server of its own (`internal/testnats/cmd/natsd`), so it needs no container runtime, starts both, and submits signed public GitHub fixtures plus a three-paragraph direct agent message to a stand-in session that takes every delivery from its own NATS consumer.
-The driver asserts the one-warning response for a never-seen GitHub repository, refuses a registration naming a port, keeps an unheld role's publish and hands it to the stand-in session that claims that role, keeps a publish to a role whose holder is gone and hands it to that session when it claims the role again, refuses a `keep: false` publish to an unheld role, validates settled pull-request checks, lifecycle and comment topics, PR-less workflow and Actions-job behavior, obsolete-topic absence, and the direct-message summary/body contract `renderInbound` prints.
-
-The NATS server is a process of this checkout's own build, stopped on exit with the listener and the two fake clients.
-
-Evidence remains in `packages/envoy/out/e2e/` after the run:
-
-- `envelopes.jsonl` captures the raw NATS frames.
-
-- `session-frames.jsonl` captures the envelopes the session's own consumer delivered to it.
-
-- `rendered-ts.txt` is every frame rendered by `@legion/envoy-client`'s `renderInbound`, the one inbound renderer.
-
-The OS chooses the NATS and listener ports, and the run builds each URL from the port its own process reports.
-`E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly: it is used as given, and one already in use fails the run with `address already in use`.
-The session opens no port of its own.
-CI runs the driver as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
-
-## The listener's session consumers
-
-Each registered session gets a JetStream consumer of its own on `ENVOY_NOTIFICATIONS`, and the
-listener binds a durable of its own. How they are named, and the record behind the fresh names,
-are in [`consumernames/README.md`](consumernames/README.md).
-
-- **Names.** In the fixed mode a session's consumer is `s-<session id>` and the listener's durable
-  is `listener-<machine id>`. In the fresh mode each creation gets a name never made before:
-  `session~<random>`, carrying the metadata `envoy.logical` and `envoy.session_id`, and
-  `listener-<machine id>~<random>`, carrying `envoy.logical`, where `<random>` is 22 characters
-  drawn from `crypto/rand`. Their records live in the KV bucket
-  `envoy_session_consumers`. The start's bind, the monitor's rebuild, the probe, the bound wait and
-  `/healthz` all read the durable through its record. The sweep lists only `session~` names that
-  carry `envoy.session_id`.
-- **The mode setting.** `ENVOY_CONSUMER_NAMES` is `fixed` (also when unset) or `fresh`, read once
-  at the start and exactly: any other value, a padded one among them, refuses the start. The start
-  logs `session consumer naming mode` with `consumer_names` and `streams_operator_made` (the raw
-  `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
-- **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
-  as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
-  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. Its user holds no stream's create or
-  update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the
-  server holds none, and opens only buckets it finds at the deployment's copies. The
-  `host:Listener` component renders the role only under its input `hostUser: true`.
-- **The fixed mode's marker gate.** The session consumers' connection and the main client, on
-  which the durable is created and bound, each make no consumer call and no durable create,
-  correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
-  very connection says the cutover did not convert the bucket. A missing bucket counts as no
-  marker, and so does a read the connection's grant refuses (the listener beside Dispatch holds no
-  such read).
-  - Every disconnect shuts the gate, and each reconnect reads the marker again.
-  - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
-  - A read that fails keeps the gate shut and is read again.
-  - A registration that finds the gate shut, after a reconnect whose read has not answered yet or
-    while a failed read waits to run again, reads the marker on the current connection itself,
-    sharing a read another registration has out, within its own budget. It is answered once that
-    read opens the gate, and `503 consumer_error` naming the marker when the read fails, says the
-    cutover is done or does not answer within the budget.
-  - At the start, a marker the listener cannot read makes the start wait rather than run fixed
-    names unread.
-  - A read the listener's user may not make is no marker, so the gate opens: the listener beside
-    Dispatch holds no read of the bucket in this build. So the session family's convert, which
-    replaces that listener's `listener-<machine id>` too, runs only once that listener's grant
-    reads the bucket; until then a fixed listener there would create the converted name again.
-- **The fresh mode** refuses every session-consumer call until the bucket's sentinel says the
-  cutover is done. A registration over lost or unproven selection state is answered
-  `503 consumer_error`. A key holding no record of its own is answered naming the key and the
-  bucket, for that session alone. An open operation's candidate that is not as the listener creates
-  it is answered naming the consumer. A registration whose NATS user may not read the bucket is
-  answered `503 no_grant`. The listener's grant (`natsgrant.KVRecordStore("envoy_session_consumers")`)
-  holds the bucket's leader read and key writes, the two calls the store makes, and no create or
-  update of its stream.
-- **`/healthz`:**
-  - The healthy answer carries `consumer_names` (`fixed` or `fresh`). When the durable's read
-    fails, it is `UNKNOWN`, with `consumer_names_unknown` naming the failed read and the
-    configured mode.
-  - In the fresh mode, while the start has not bound its durable over a selection state that
-    refuses every call, the answer is `503` `not_ready`, with `bucket` and `reason`: `missing` (no
-    bucket), or, with `key` `envoy.bucket` too, `cutover not done` (with the sentinel's `cutover`,
-    none or `rolled_back`), `absent`, `another family` or `malformed`. The start logs a sentinel's
-    state once per change.
-  - Once serving, a missing bucket, sentinel or cutover marker, or a session's lost key, is
-    `200 degraded` naming `session consumer selection bucket envoy_session_consumers`, with every
-    field of the healthy answer kept. A refusal clears once a call is admitted.
-  - In the fixed mode, a marker read that keeps failing after a reconnect stalls the reconnect
-    hooks after the KV watches are rebuilt. Past a minute the answer is `200 degraded` naming the
-    `cutover marker read`, with `bucket` and `key`, rather than the `KV watch rebuild`.
-- **The counter.** `envoy_session_consumer_names_total{op,outcome}` on `/metrics` counts each
-  selection step in the fresh mode. `op` is one of `select`, `create`, `replace`, `delete`,
-  `recover`, `missing_current`, `last_floor` or `cleanup`. `outcome` is one of `ok`, `adopted`,
-  `retired`, `refused`, `conflict`, `limit` or `error`.
-- **Local runs.** `ENVOY_CONSUMER_NAMES=fresh packages/envoy/scripts/e2e-local.sh` makes the
-  selection bucket and its sentinel, with the cutover done, before the listener serves, and checks
-  the same answers as the default run.
+`scripts/e2e-local.sh` runs the listener end to end against a NATS server of this checkout's own build, with no container runtime.
+`scripts/README.md`, "e2e-local.sh", says what it checks and the evidence it leaves in `out/e2e/`.
+CI runs it as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
 
 ## Contract source of truth
 

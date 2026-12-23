@@ -72,6 +72,12 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			_, _, _, err := reg.PutClaimRefresh(t.Context(), key, "listener", true, nil, nil)
 			return err
 		}},
+		{"claim credential", false, func() error {
+			return reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{AdmissionToken: admitted, UpdatedAt: 9}, []string{"PRIV"}, true)
+		}},
+		{"shared renewal", true, func() error {
+			return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)
+		}},
 		{"unchanged registration", true, func() error {
 			read, err := kv.Get(key)
 			if err != nil {

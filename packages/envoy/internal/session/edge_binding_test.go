@@ -200,8 +200,8 @@ func TestAnUnboundWriterCannotReplaceAnEdgeBinding(t *testing.T) {
 	if revision, updatedAt, err := r.PutWithin(ctx, sessionID, unbound, nil); !errors.Is(err, ErrEdgeNotBound) || revision != 0 || updatedAt != 0 {
 		t.Errorf("register without the bound token: revision %d, time %d, error %v; want ErrEdgeNotBound and zero stamps", revision, updatedAt, err)
 	}
-	if _, own, updatedAt, err := r.PutClaimRefresh(ctx, sessionID, unbound.MachineID, true, nil, nil); !errors.Is(err, ErrEdgeNotBound) || own || updatedAt != 0 {
-		t.Errorf("refresh a claim without the bound token: own %t, time %d, error %v; want ErrEdgeNotBound and no registration", own, updatedAt, err)
+	if _, own, registration, err := r.PutClaimRefresh(ctx, sessionID, unbound.MachineID, true, nil, nil); !errors.Is(err, ErrEdgeNotBound) || own || registration != (ClaimRegistration{}) {
+		t.Errorf("refresh a claim without the bound token: own %t, registration %+v, error %v; want ErrEdgeNotBound and no registration", own, registration, err)
 	}
 	if got, after := newestRecord(t, client, sessionID); after != before || !got.BoundTo("tok-owner") {
 		t.Errorf("the refused writes left token %q at revision %d, want tok-owner at revision %d", got.Edge.Token(), after, before)
@@ -333,6 +333,15 @@ func TestOnlyTheReservingRegistrationCanSettleASharedPlaceholder(t *testing.T) {
 	}
 	if got, err := other.DeleteIf(ctx, id, DeleteConditions{}); got != EntryUnanswered || !errors.Is(err, ErrRegistrationPending) {
 		t.Errorf("conditionally deleting the reservation: %s, %v", got, err)
+	}
+	if got, err := other.StopWithin(ctx, id, DeleteConditions{}, func(context.Context, Stopping) error {
+		t.Error("a pending reservation must not supply a scope to copy")
+		return nil
+	}); got != EntryUnanswered || !errors.Is(err, ErrRegistrationPending) {
+		t.Errorf("stopping the reservation: %s, %v", got, err)
+	}
+	if err := other.RenewWithin(ctx, id, func(SessionEntry) bool { return true }, nil); err != nil {
+		t.Errorf("ignoring the reservation during an outage renewal: %v", err)
 	}
 	if _, outcome, err := other.RewriteUnchanged(ctx, id, nil); err != nil || outcome != RewriteEntryGone {
 		t.Errorf("repair rewrote the reservation: %v (%v)", outcome, err)
@@ -473,10 +482,15 @@ func TestAWriteOfAnEarlierAnswerPutsBackNoProjectALaterAnswerTookAway(t *testing
 		t.Fatalf("write the heartbeat of the earlier ask on %s: %v", sessionID, err)
 	}
 	requireAnswer(t, "a heartbeat's write of an answer asked before the record's", 3_000, "PSEEN")
-	if _, own, _, err := r.PutClaimRefresh(ctx, sessionID, "example-shared", true, []string{"PSEEN", "PTAKEN"}, early); err != nil || !own {
+	_, own, registration, err := r.PutClaimRefresh(ctx, sessionID, "example-shared", true, []string{"PSEEN", "PTAKEN"}, early)
+	if err != nil || !own {
 		t.Fatalf("write the role claim of the earlier ask on %s: own %v, %v", sessionID, own, err)
 	}
 	requireAnswer(t, "a role claim's write of an answer asked before the record's", 3_000, "PSEEN")
+	if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"PSEEN", "PTAKEN"}, true); err != nil {
+		t.Fatalf("try to record the claim's credential separately: %v", err)
+	}
+	requireAnswer(t, "a post-claim credential write without a Dispatch answer", 3_000, "PSEEN")
 
 	if _, _, _, err := r.PutClaimRefresh(ctx, sessionID, "example-shared", true, []string{"PSEEN", "PTAKEN"}, NewEdgeBinding(token, owner, 4_000)); err != nil {
 		t.Fatalf("write the role claim of a later ask on %s: %v", sessionID, err)

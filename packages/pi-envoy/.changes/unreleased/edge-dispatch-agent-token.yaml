@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  The Envoy edge relay uses a personal Dispatch agent token instead of a broker token.
+  If Dispatch cannot check a token during registration, Pi retries on its next heartbeat.
+  The existing relay can deliver only until the last successful token check expires.

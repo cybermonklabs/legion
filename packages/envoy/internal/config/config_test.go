@@ -361,6 +361,20 @@ func TestEdgeModeRefusesEnvoyEdgeProjects(t *testing.T) {
 	}
 }
 
+func TestLoadRefusesNotificationExpiryInEdgeMode(t *testing.T) {
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	fixtureenv.Unset(t, EdgeDispatchURLEnvVar)
+	t.Setenv(bus.ListenerRoleEnvVar, "")
+	t.Setenv(bus.NotificationsAllowMsgTTLEnvVar, "true")
+	if cfg, err := loadWith(t, nil); err != nil || !cfg.NotificationsAllowMsgTTL {
+		t.Fatalf("load expiry for a stream-owning listener: enabled = %v, error = %v", cfg.NotificationsAllowMsgTTL, err)
+	}
+	t.Setenv(EdgeDispatchURLEnvVar, "https://dispatch.example")
+	if _, err := loadWith(t, nil); err == nil || !strings.Contains(err.Error(), "requires a shared stream-owning listener") {
+		t.Fatalf("load expiry for an edge listener: %v, want refusal", err)
+	}
+}
+
 func TestHostName(t *testing.T) {
 	cases := map[string]string{
 		"127.0.0.1:9020":            "127.0.0.1",

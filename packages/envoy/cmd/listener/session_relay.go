@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -423,9 +424,13 @@ type sessionRelays struct {
 	handOverCtx    context.Context
 	handOverEnd    context.CancelCauseFunc
 	handOverBegins func(sessionID string, reason relayCancelReason)
-	ctx            context.Context
-	cancel         context.CancelCauseFunc
-	owned          atomic.Bool
+	// Shared listeners read private project access before delivering to unbound sessions.
+	private         *privateProjects
+	privateWithheld *metrics.Counter
+
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	owned  atomic.Bool
 	// stopChange unregisters the session cache's change callback.
 	stopChange func()
 	// runs counts the relay goroutines; loopDone is closed once the loop has returned.
@@ -2389,13 +2394,10 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	binding, verdict := m.edgeWithholds(run.sessionID, msg)
-	if verdict.action != framePass {
-		return rewind(relayRewindEdgeWithheld)
-	}
-	if taken := m.takeOverFrame(callCtx, run.sessionID, msg, func() bool {
+	binding, verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, func() bool {
 		return m.reserveProbeTakeover(run, frame)
-	}); taken.handled {
+	})
+	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 		}
@@ -2405,6 +2407,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		}
 		m.framesMu.Unlock()
 		return rewind(relayRewindRoleTakenOver)
+	}
+	if verdict.action != framePass {
+		return rewind(relayRewindEdgeWithheld)
 	}
 	if ctx.Err() != nil {
 		return relayEnded
@@ -2580,23 +2585,30 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
-		binding, verdict := m.edgeWithholds(sessionID, msg)
-		switch verdict.action {
-		case frameHold:
-			return relayRetry
-		case frameDrop:
-			m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason)
-			continue
-		}
-		// A role message whose role another session holds, or none does, is copied to the role's
-		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
-		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
-		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
-		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
-		if taken := m.takeOverFrame(ctx, sessionID, msg, nil); taken.handled {
+		// A role takeover settles the old holder's frame without delivering it. A
+		// pending retention gap stays on the next frame this run actually sends.
+		binding, verdict, taken := m.judgeFrame(ctx, sessionID, msg, nil)
+		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 			}
+			continue
+		}
+		switch verdict.action {
+		case frameHold:
+			return relayRetry
+		case frameGiveBack:
+			// Private-project authority is not known yet. Retry without counting a drop.
+			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet; the consumer delivers it again once its ack wait has passed",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
+			}
+			continue
+		case frameDrop:
+			if binding == nil && m.privateWithheld != nil {
+				m.privateWithheld.Inc([2]string{"reason", verdict.reason})
+			}
+			m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason)
 			continue
 		}
 		if err := m.publishFrame(ctx, run, msg, streamID, gap, bus.RelayGapRetention, binding); err != nil {
@@ -2711,19 +2723,48 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	return entry.Edge, edgeFrameVerdict(sessionID, entry.Projects, msg.Subject, msg.Data)
 }
 
-// acknowledgeWithheld acknowledges msg, a frame the edge withholds from sessionID for
-// reason, undelivered, counts it and logs it: the consumer holds it no longer, and nothing else is
-// ever sent for it, so a refusal of it the relay holds ends there, with its line naming
-// edge_withheld (endRefusal; streamID is the stream msg was pulled from). One whose
-// acknowledgement failed keeps that refusal, since the consumer delivers it again.
+// judgeFrame checks the binding before any role takeover. On a shared listener, the
+// private rule for a frame on an agent subject runs after takeover: if the forwarded
+// role message now belongs to another holder, move it rather than drop it; otherwise
+// judge it by the private project list as it stands after the role claim read.
+func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) (*session.EdgeBinding, frameVerdict, roleFrameResult) {
+	binding, verdict := m.edgeWithholds(sessionID, msg)
+	if verdict.action != framePass {
+		return binding, verdict, roleFrameResult{}
+	}
+	if binding != nil || m.private == nil {
+		return binding, verdict, m.takeOverFrame(ctx, sessionID, msg, reserve)
+	}
+	afterTakeover := strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
+	if !afterTakeover {
+		if verdict = m.privateWithholds(sessionID, msg); verdict.action != framePass {
+			return nil, verdict, roleFrameResult{}
+		}
+	}
+	taken := m.takeOverFrame(ctx, sessionID, msg, reserve)
+	if afterTakeover && !taken.handled {
+		binding, verdict = m.edgeWithholds(sessionID, msg)
+		if binding == nil && verdict.action == framePass {
+			verdict = m.privateWithholds(sessionID, msg)
+		}
+	}
+	return binding, verdict, taken
+}
+
+// acknowledgeWithheld settles a dropped frame without delivering it. If the
+// acknowledgement fails, the frame and any pending refusal can be seen again.
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) {
+	who := "edge listener"
+	if m.cfg.edge == nil && m.private != nil {
+		who = "listener"
+	}
 	if err := msg.Ack(); err != nil {
-		m.logger.Warn("edge listener could not acknowledge a frame it withholds; the consumer delivers it again",
+		m.logger.Warn(who+" could not acknowledge a frame it withholds; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 		return
 	}
 	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
-	m.logger.Info("edge listener withheld a frame from a session",
+	m.logger.Info(who+" withheld a frame from a session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 }
 

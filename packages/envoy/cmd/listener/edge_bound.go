@@ -135,6 +135,8 @@ func firstRegistrationInFlight() *edgeRefusal {
 	return refusal
 }
 
+var errEdgePrincipalUnavailable = errors.New("the session's last registered principal could not be read")
+
 func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request, id, machine, admissionToken string) (uint64, *edgeRefusal, error) {
 	caller, edge := agentCallerOf(r)
 	entry := session.SessionEntry{MachineID: machine, AdmissionToken: admissionToken}
@@ -150,11 +152,11 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 		checkEdgePrincipal = func() error {
 			principal, state, err := recordedPrincipal(ctx, d.clk(), d.known, id)
 			if err != nil {
-				return fmt.Errorf("%w: %w", session.ErrPrincipalUnrecorded, err)
+				return fmt.Errorf("%w: %w", errEdgePrincipalUnavailable, err)
 			}
 			switch state {
 			case principalUnavailable:
-				return session.ErrPrincipalUnrecorded
+				return errEdgePrincipalUnavailable
 			case principalUnrecorded:
 				return session.ErrEdgeNotBound
 			case principalRecorded:
@@ -171,7 +173,7 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 		return 0, firstRegistrationInFlight(), nil
 	case errors.Is(err, session.ErrEdgeNotBound):
 		return 0, wrongEdgeBinding(), nil
-	case errors.Is(err, session.ErrPrincipalUnrecorded):
+	case errors.Is(err, errEdgePrincipalUnavailable):
 		refusal := refuseEdge(http.StatusServiceUnavailable, "session_principal_unanswered", "the listener could not confirm the session's last registered principal")
 		refusal.retryAfter = 1
 		return 0, refusal, nil
