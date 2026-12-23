@@ -504,11 +504,16 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
 		}
 	}
+	var architect []corev1.EnvVar
+	if kind := l.spec.ArchitectKind(); kind != "" {
+		architect = []corev1.EnvVar{{Name: runtime.ArchitectKindVariable, Value: kind}}
+	}
 	return slices.Concat(
 		[]corev1.EnvVar{
 			{Name: "LEGION_TREE", Value: l.spec.Tree},
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
+		architect,
 		trailer,
 		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
 		review,

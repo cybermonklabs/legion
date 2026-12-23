@@ -53,7 +53,8 @@ func windowKey(spec runtime.SpawnSpec) string {
 var runtimeOwned = map[string]bool{
 	runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
 	runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true,
-	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
+	runtime.ArchitectKindVariable: true,
+	"LEGION_TREE":                 true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
 	"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 	"GIT_TERMINAL_PROMPT": true, "LEGION_BOOT_TOKEN_FILE": true,
@@ -216,6 +217,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		}
 	}
 	add("LEGION_ROLE", string(spec.Role))
+	if kind := spec.ArchitectKind(); kind != "" {
+		add(runtime.ArchitectKindVariable, kind)
+	}
 	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
 	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)

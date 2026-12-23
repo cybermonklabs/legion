@@ -5,6 +5,10 @@ Each daemon case is a shell file directly under `scripts/e2e/engine-cases/`.
 Additional arguments go to the selected case.
 Live cases use the [single-node rig](single-node-acceptance.md) and its operator session, services and test repository.
 
+Run `scripts/e2e/engine-cases.sh architect-a2-e4 --source CHECKOUT` to check keyed conversations, cancellation and late reports, an architect's wait for a person, sub-owner startup, and acknowledged handover.
+Use separate GitHub Apps for implementation and review so the preparation-step check can distinguish who opened and who approved its pull request.
+The case records Dispatch and daemon reads in the single-node rig's evidence directory.
+
 Run `scripts/e2e/engine-cases.sh dispatch/tap-control` or `scripts/e2e/engine-cases.sh --tier dispatch tap-control` for the same Dispatch-only proof.
 The launcher passes through the proof's verdict and exit status; the [Dispatch proof guide](engine-contract.md) gives its prerequisites and evidence files.
 Only the combined launcher is in the proof inventory, under `elsewhere`.
