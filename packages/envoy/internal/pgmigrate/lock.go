@@ -1138,7 +1138,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	cut, cuts := l.budgetCut()
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, opts...)
 	err := fn(ctx)
-	wait, cancelled, watchErr := watch.stop()
+	wait, cancelled, watchErr := watch.stop(err)
 	if err == nil {
 		return nil
 	}
@@ -1909,7 +1909,7 @@ func (w *watch) observe(wait *LockWait) {
 
 // stop ends the watch and returns the last wait it saw, whether a reading from the cut on
 // signalled the backend, and the last error its reads met.
-func (w *watch) stop() (wait *LockWait, cancelled bool, err error) {
+func (w *watch) stop(_ error) (wait *LockWait, cancelled bool, err error) {
 	w.cancel()
 	<-w.done
 	return w.wait, w.cancelled, w.err
