@@ -11,10 +11,33 @@ private def fixtureMode := OpaqueModeDrain.initial .a2
 def fleetState (s : TimedFleet.State) : State := ⟨s, fixtureMerge, fixtureMode, none, none, none, {}⟩
 
 theorem fleetMove {v : TimedFleet.Audit.Variant} {s t : TimedFleet.State} {owner e}
-    (move : TimedFleet.Audit.MoveWith v s owner e t) :
+    (move : TimedFleet.Audit.MoveWith v s owner e t)
+    (legacy : v ≠ .renudgesAfterRetention := by decide) :
     Step { fleet := v } (fleetState s) owner (.fleet e) (fleetState t) :=
   .fleet _ move (by intro _ noneIsSome; cases noneIsSome) rfl
-    (originalPermitsFleetEvent (rules := { fleet := v }) rfl _ _)
+    (originalPermitsFleetEvent (rules := { fleet := v }) rfl _ _) (Or.inl rfl)
+    (by simp [Rules.permitsNativeFleet, fleetState, legacy])
+
+private theorem fleetNativeMove (v : TimedFleet.Audit.Variant) {s t : TimedFleet.State} {owner e}
+    (move : TimedFleet.Step s owner e t) : Step { fleet := v } (fleetState s) owner (.fleet e) (fleetState t) := by
+  refine .fleet _ (.native move) (by intro i h; cases h) rfl (originalPermitsFleetEvent rfl _ _) (Or.inl rfl) ?_
+  by_cases selected : v = .renudgesAfterRetention
+  · subst v
+    cases e <;> try trivial
+    case base action =>
+      cases action <;> try trivial
+      case engine core =>
+        cases core <;> try trivial
+        case engine event =>
+          cases event <;> try trivial
+          case nudgeArchitect id =>
+            change s.fleet.engine.world.daemon.nudged id = none
+            cases move
+            cases ‹Fleet.Step _ _ _ _›
+            cases ‹V7.Step _ _ _ _›
+            cases ‹Engine.V6.Move _ _ _ _›
+            assumption
+  · simp [Rules.permitsNativeFleet, fleetState, selected]
 
 theorem fleetPrefix {s : TimedFleet.State} (reach : TimedFleet.Reachable s) :
     ∃ start, ∀ v : TimedFleet.Audit.Variant, Path { fleet := v } start (fleetState s) := by
@@ -22,7 +45,7 @@ theorem fleetPrefix {s : TimedFleet.State} (reach : TimedFleet.Reachable s) :
   | initial => exact ⟨_, fun _ => .initial⟩
   | next _ move ih =>
     obtain ⟨start, prelude⟩ := ih
-    exact ⟨start, fun v => .next (prelude v) (fleetMove (.native move))⟩
+    exact ⟨start, fun v => .next (prelude v) (fleetNativeMove v move)⟩
 
 private theorem appendPath {rules a b c} (first : Path rules a b) (rest : Path rules b c) :
     Path rules a c := by
@@ -127,9 +150,10 @@ def WrongCloseRunnerControl (rules : Rules) : Prop :=
     req.completed (bad.state 1).fleet.fleet.engine.world
 
 private theorem embedWrongClose {v : TimedFleet.Audit.Variant} {basis : CloseBasis}
-    (witness : TimedFleet.Audit.WrongCloseControl v basis) : WrongCloseRunnerControl { fleet := v } := by
+    (witness : TimedFleet.Audit.WrongCloseControl v basis)
+    (legacy : v ≠ .renudgesAfterRetention := by decide) : WrongCloseRunnerControl { fleet := v } := by
   obtain ⟨good, bad, _, same, _, _, _, eq, unready, denied, approved, done⟩ := witness
-  exact ⟨embedFleetRun good fixtureMerge fixtureMode, embedFleetRun bad fixtureMerge fixtureMode,
+  exact ⟨embedFleetRun good fixtureMerge fixtureMode, embedFleetRun bad fixtureMerge fixtureMode (noRenudge := legacy),
     _, (congrArg fleetState same).symm, congrArg Event.fleet eq, unready, denied, approved, done⟩
 
 theorem undeliveredCloseRunnerControl : WrongCloseRunnerControl { fleet := .acceptsUndelivered } :=
