@@ -73,7 +73,6 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 			}
 			facts <- fact
 			if fact.State == "running" && withholdReceiptReply.Swap(false) {
-				// Dispatch committed the fact and advanced its issue sequence before losing the reply.
 				revision.Add(2)
 				rw.WriteHeader(http.StatusServiceUnavailable)
 				return

@@ -111,7 +111,6 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		return start, nil
 	}
 	if replacing {
-		// Keep the receipted attempt intact until its terminal fact is durable in Dispatch.
 		if err := w.postEngineSessionFact(ctx, attempt, record.SessionFailed, "process_lost"); err != nil {
 			return start, err
 		}
@@ -212,7 +211,6 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 		identity += ":" + key
 	}
 	request := engineevent.EngineSessionFactRequest{
-		// Session facts are fenced by epoch, not issue revision. The ledger hashes the whole body.
 		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(),
 		RunEpoch:  attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch, ExpectedRevision: attempt.Revision,
 		AuthorityEpoch: json.RawMessage("null"), SessionAttempt: attempt.ID, Role: attempt.Role, State: state, Cause: cause,

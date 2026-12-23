@@ -33,7 +33,6 @@ const (
 	setBack
 	// setBackAndTold: set back, and the tree's architect is told who wrote what.
 	setBackAndTold
-	// standsAsEngineFact: Dispatch owns the terminal status, not the legacy workflow.
 	standsAsEngineFact
 )
 

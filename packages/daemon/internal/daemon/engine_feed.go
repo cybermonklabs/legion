@@ -69,7 +69,6 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 }
 
 func (w *workflowRuntime) applyEngineDelivery(ctx context.Context, wire []byte) error {
-	// JetStream signals that Dispatch's journal moved. It can deliver committed facts out of order.
 	var hint struct {
 		EventSeq int64  `json:"event_seq"`
 		Project  string `json:"project"`

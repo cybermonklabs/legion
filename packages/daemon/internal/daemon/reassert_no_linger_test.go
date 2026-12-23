@@ -103,7 +103,6 @@ func TestQueuedLegacyReassertCannotReopenAnA2Issue(t *testing.T) {
 				Generation: 1, Status: "in_progress",
 			})
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				// Dispatch has committed the close, but the typed status event has not arrived.
 				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
 					IssueKey: key, Project: "LEGION", Status: "in_progress", Mode: mode,
 					RunEpoch: 1, ModeEpoch: 1, Revision: 3, AppliedEventSeq: 3,

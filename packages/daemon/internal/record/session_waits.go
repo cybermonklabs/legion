@@ -103,14 +103,11 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 	return stored, found && err == nil, err
 }
 
-// Each query refers to the same matching obligations. The deadline query needs them
-// even before they can wake the session, so it can arm the timer for the earliest one.
 const matchingEngineWaitObligations = `from jsonb_array_elements(w.ends_on) p
 	join engine_obligations o on o.issue_key = w.issue_key and o.state = 'open'
 	where p->>'type' = 'work.obligation_opened'
 	  and (p->>'id' is null or p->>'id' = o.obligation_id::text)`
 
-// A deferral has a newer event sequence but does not open a new obligation.
 const newlyOpenedEngineWaitObligation = `o.first_open_event_seq > w.declared_event_seq`
 
 const currentEngineWaitRun = `i.issue_key = w.issue_key and i.run_epoch = w.run_epoch

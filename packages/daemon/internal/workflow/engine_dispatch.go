@@ -194,8 +194,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 		if owns {
-			// Dispatch decided the A2 close. Admission records its observation; the
-			// legacy tree must neither set it back nor decide its own close.
 			return intake.Result{}, e.store.DropStatusWrites(ctx, tx, fact.Key)
 		}
 	}
