@@ -36,6 +36,14 @@ func (p threadPosition) activity() string { return p.at.UTC().Format(threadActiv
 
 func (p threadPosition) cursor() string { return p.activity() + "," + p.id }
 
+func parseThreadPosition(cursor string) (threadPosition, bool) {
+	at, id, _ := strings.Cut(cursor, ",")
+	stamp, timeErr := time.Parse(threadActivityTime, at)
+	parsed, idErr := uuid.Parse(id)
+	pos := threadPosition{at: stamp, id: parsed.String()}
+	return pos, timeErr == nil && idErr == nil && pos.cursor() == cursor
+}
+
 func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 	invalid := func(key string) error {
 		return errorf(apicode.InvalidQuery, "%s must be %s", key, threadPageValues(key, people))
@@ -68,12 +76,8 @@ func parseThreadPage(query url.Values, people ...string) (*threadPage, error) {
 		p.limit = limit
 	}
 	if query.Has("before") {
-		before := query.Get("before")
-		at, id, _ := strings.Cut(before, ",")
-		stamp, timeErr := time.Parse(threadActivityTime, at)
-		parsed, idErr := uuid.Parse(id)
-		pos := threadPosition{at: stamp, id: parsed.String()}
-		if timeErr != nil || idErr != nil || pos.cursor() != before {
+		pos, valid := parseThreadPosition(query.Get("before"))
+		if !valid {
 			return nil, invalid("before")
 		}
 		p.before = &pos

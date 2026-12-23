@@ -101,6 +101,12 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+var (
+	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
+	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
+)
+
 // The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
