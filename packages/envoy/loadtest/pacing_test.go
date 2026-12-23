@@ -303,7 +303,7 @@ func TestPacingRecordsTheLargestLateness(t *testing.T) {
 	if !msIs(pacing.Requests.MaxLatenessMs, 2500) || !msIs(pacing.Requests.WarmupMaxLatenessMs, 40) || !msIs(pacing.Events.MaxLatenessMs, 7) || !msIs(pacing.Events.WarmupMaxLatenessMs, -1) {
 		t.Errorf("pacing holds %+v and %+v; want the arrivals' largest lateness", pacing.Requests, pacing.Events)
 	}
-	b, err := json.Marshal(f)
+	raw, err := json.Marshal(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestPacingRecordsTheLargestLateness(t *testing.T) {
 		Events         float64         `json:"events_max_lateness_ms"`
 		EventsWarmup   json.RawMessage `json:"events_warmup_max_lateness_ms"`
 	}
-	if err := json.Unmarshal(b, &output); err != nil {
+	if err := json.Unmarshal(raw, &output); err != nil {
 		t.Fatal(err)
 	}
 	if output.Requests != 2500 || output.RequestsWarmup != 40 || output.Events != 7 || string(output.EventsWarmup) != "null" {
