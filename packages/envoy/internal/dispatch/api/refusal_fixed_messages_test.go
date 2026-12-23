@@ -34,25 +34,44 @@ func fixedMessageRowName(version apiVersion, table string, code apicode.Code) st
 	return strings.TrimPrefix(versionPrefix(version), "/api/") + "/" + table + "/" + fixedMessageCodeName(code)
 }
 
-func v2RichRow(name string) (any, bool) {
-	if strings.HasPrefix(name, "v2/"+brokerFixedRows+"/") {
-		return brokerRefusalV2{}, true
-	}
-	body, rich := v2RichRows[name]
-	return body, rich
-}
-
 type fixedMessageTable struct {
 	rows     string
 	messages map[apicode.Code]string
+	variants map[apicode.Code]map[string]string
 	answer   func(routes []apiRoute, version apiVersion, code apicode.Code) (name, unanswered string)
 }
 
 func fixedMessageTables() []fixedMessageTable {
 	return []fixedMessageTable{
-		{brokerFixedRows, brokerFixedMessages, brokerFixedAnswer},
-		{keptUpstreamRows, upstreamRefusalMessages, keptUpstreamAnswer},
+		{brokerFixedRows, brokerFixedMessages, brokerFixedVariants, brokerFixedAnswer},
+		{keptUpstreamRows, upstreamRefusalMessages, nil, keptUpstreamAnswer},
 	}
+}
+
+type fixedMessageCase struct {
+	code    apicode.Code
+	version apiVersion
+	variant string
+	want    string
+	name    string
+}
+
+func fixedMessageCases(routes []apiRoute, table fixedMessageTable) (cases []fixedMessageCase, unanswered []string) {
+	for _, code := range sortedCodes(table.messages) {
+		for _, version := range []apiVersion{apiV2, apiV1} {
+			name := fixedMessageRowName(version, table.rows, code)
+			want, why := table.answer(routes, version, code)
+			if why != "" {
+				unanswered = append(unanswered, fmt.Sprintf("%s needs no row: %s", name, why))
+				continue
+			}
+			cases = append(cases, fixedMessageCase{code, version, "", want, name})
+			for _, variant := range slices.Sorted(maps.Keys(table.variants[code])) {
+				cases = append(cases, fixedMessageCase{code, version, variant, want, name + "/" + variant})
+			}
+		}
+	}
+	return cases, unanswered
 }
 
 func sortedCodes(messages map[apicode.Code]string) []apicode.Code {
@@ -78,8 +97,8 @@ func brokerAnswerOf(call brokerCall, code apicode.Code) (status int, name string
 	return 0, "", false
 }
 
-// /api/v1 relays the broker's own status and code, so it answers an entry only where the broker
-// names the refusal by the entry's code: the broker's 404 NOT_FOUND is relayed as NOT_FOUND.
+// /api/v1 relays the broker's own status and code, so it answers an entry under the name the broker
+// gives it: an entry for a missing object is the broker's 404 NOT_FOUND there.
 func brokerFixedAnswer(routes []apiRoute, version apiVersion, code apicode.Code) (name, unanswered string) {
 	declaring := map[string]bool{}
 	for _, route := range servedAt(apiV2, routes) {
@@ -98,13 +117,12 @@ func brokerFixedAnswer(routes []apiRoute, version apiVersion, code apicode.Code)
 	}) {
 		return "", "no /api/v1 route relays a call of the secrets broker that answers it"
 	}
-	if !slices.ContainsFunc(brokerCalls, func(call brokerCall) bool {
-		_, named, declared := brokerAnswerOf(call, code)
-		return declared && named == code.Name()
-	}) {
-		return "", "no call of the secrets broker answers it under its own code, which /api/v1 relays"
+	for _, call := range brokerCalls {
+		if _, named, declared := brokerAnswerOf(call, code); declared {
+			return named, ""
+		}
 	}
-	return code.Name(), ""
+	return "", "no call of the secrets broker answers it"
 }
 
 func keptRefusalForm(version apiVersion) apirefusal.Form {
@@ -136,30 +154,25 @@ func keptUpstreamAnswer(routes []apiRoute, version apiVersion, code apicode.Code
 
 func fixedMessageCensus(rows apiRefusalRows, routes []apiRoute, tables []fixedMessageTable) (mismatches, unanswered []string) {
 	for _, table := range tables {
-		counted := map[string]bool{}
-		for _, code := range sortedCodes(table.messages) {
-			answered := false
-			for _, version := range []apiVersion{apiV1, apiV2} {
-				name := fixedMessageRowName(version, table.rows, code)
-				want, why := table.answer(routes, version, code)
-				if why != "" {
-					unanswered = append(unanswered, fmt.Sprintf("%s needs no row: %s", name, why))
-					continue
-				}
-				answered, counted[name] = true, true
-				row, held := rows[name]
-				if !held {
-					mismatches = append(mismatches, fmt.Sprintf("%s of %s has no row %s", fixedMessageCodeName(code), table.rows, name))
-					continue
-				}
-				var body struct {
-					Code string `json:"code"`
-				}
-				if err := json.Unmarshal([]byte(row.Body), &body); err != nil || body.Code != want {
-					mismatches = append(mismatches, fmt.Sprintf("%s answers %s, want %s", name, row.Body, want))
-				}
+		cases, why := fixedMessageCases(routes, table)
+		unanswered = append(unanswered, why...)
+		counted, answered := map[string]bool{}, map[apicode.Code]bool{}
+		for _, c := range cases {
+			counted[c.name], answered[c.code] = true, true
+			row, held := rows[c.name]
+			if !held {
+				mismatches = append(mismatches, fmt.Sprintf("%s of %s has no row %s", fixedMessageCodeName(c.code), table.rows, c.name))
+				continue
 			}
-			if !answered {
+			var body struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal([]byte(row.Body), &body); err != nil || body.Code != c.want {
+				mismatches = append(mismatches, fmt.Sprintf("%s answers %s, want %s", c.name, row.Body, c.want))
+			}
+		}
+		for _, code := range sortedCodes(table.messages) {
+			if !answered[code] {
 				mismatches = append(mismatches, fmt.Sprintf("%s of %s: no route of either version answers it", fixedMessageCodeName(code), table.rows))
 			}
 		}
@@ -192,17 +205,20 @@ func TestEachFixedMessageHasARefusalRow(t *testing.T) {
 		t.Error(mismatch)
 	}
 
-	t.Run("an entry with no row, and a row of no entry, fail it", func(t *testing.T) {
+	t.Run("an entry or a variant with no row, and a row of no entry, fail it", func(t *testing.T) {
 		t.Parallel()
 		tables := fixedMessageTables()
 		broker, upstream := maps.Clone(tables[0].messages), maps.Clone(tables[1].messages)
 		broker[apicode.FeatureOff] = "a scratch entry"
 		delete(upstream, apicode.SourceAccess)
 		upstream[apicode.CheckRunUnreadable] = "a scratch entry"
-		tables[0].messages, tables[1].messages = broker, upstream
+		variants := maps.Clone(tables[0].variants)
+		variants[apicode.ApproverAccountInput] = map[string]string{"scratch": "a scratch text"}
+		tables[0].messages, tables[0].variants, tables[1].messages = broker, variants, upstream
 		mismatches, _ := fixedMessageCensus(rows, routes, tables)
 		for _, want := range []string{
 			"FEATURE_OFF of broker-fixed has no row v2/broker-fixed/FEATURE_OFF",
+			"APPROVER_ACCOUNT_INPUT of broker-fixed has no row v1/broker-fixed/APPROVER_ACCOUNT_INPUT/scratch",
 			"CHECK_RUN_UNREADABLE of kept-upstream has no row v1/kept-upstream/CHECK_RUN_UNREADABLE",
 			"v2/kept-upstream/SOURCE_ACCESS answers no entry of kept-upstream",
 		} {
@@ -305,6 +321,13 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.SigninNotFound:            "no sign-in of that person has that id",
 }
 
+// brokerFixedVariants holds each further text the broker answers under a code, by a label of its
+// own: a row of one text cannot show what the code's other texts become.
+var brokerFixedVariants = map[apicode.Code]map[string]string{
+	apicode.ScopeNotAsked:  {"machine-login": "a machine login takes no scopes"},
+	apicode.ScopesRequired: {"box-approve": `a box-approve approval requires scopes: ["approve"]`},
+}
+
 var brokerFixedRetryAfter = map[apicode.Code]string{apicode.IssuerUnavailable: "5", apicode.RateLimited: "1"}
 
 // The broker writes each refusal with json.NewEncoder, and its answer middleware appends
@@ -324,7 +347,7 @@ func brokerRefusalBody(status int, name, words string) string {
 	return "{" + strings.Join(members, ",") + "}\n"
 }
 
-func brokerFixedRequest(routes []apiRoute, version apiVersion, code apicode.Code, call *brokerCall) (brokerRelayRequest, bool) {
+func brokerFixedRequest(routes []apiRoute, version apiVersion, code apicode.Code, want string, call *brokerCall) (brokerRelayRequest, bool) {
 	for _, route := range servedAt(version, routes) {
 		if !route.BrokerRelay || (version == apiV2 && !declaresCode(route, code)) {
 			continue
@@ -334,21 +357,13 @@ func brokerFixedRequest(routes []apiRoute, version apiVersion, code apicode.Code
 			switch {
 			case request.route != route.Method+" "+route.Pattern, !declared:
 			case call != nil && !slices.Equal(call.Routes, request.call.Routes):
-			case version == apiV1 && name != code.Name():
+			case version == apiV1 && name != want:
 			default:
 				return request, true
 			}
 		}
 	}
 	return brokerRelayRequest{}, false
-}
-
-func refusalErrorOf(response *httptest.ResponseRecorder) string {
-	var body struct {
-		Error string `json:"error"`
-	}
-	_ = json.Unmarshal(response.Body.Bytes(), &body)
-	return body.Error
 }
 
 func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows) {
@@ -363,41 +378,39 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows) {
 	}
 	broker := newRefusingBroker(t)
 	handler, _, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL, clock: clocktest.New(refusalFixtureTime)})
-	for _, code := range sortedCodes(brokerFixedMessages) {
-		words, worded := brokerFixedWords[code]
-		if !worded {
-			t.Errorf("%s: brokerFixedWords holds no words of the broker's for it", code.Name())
+	cases, _ := fixedMessageCases(routes, fixedMessageTables()[0])
+	reached := map[string]*brokerCall{}
+	for _, c := range cases {
+		words := brokerFixedWords[c.code]
+		if c.variant != "" {
+			words = brokerFixedVariants[c.code][c.variant]
+		}
+		if words == "" {
+			t.Errorf("%s: brokerFixedWords holds no words of the broker's for it", c.name)
 			continue
 		}
-		var reached *brokerCall
-		for _, version := range []apiVersion{apiV2, apiV1} {
-			name := fixedMessageRowName(version, brokerFixedRows, code)
-			if _, unanswered := brokerFixedAnswer(routes, version, code); unanswered != "" {
-				continue
-			}
-			request, found := brokerFixedRequest(routes, version, code, reached)
-			if !found {
-				t.Errorf("%s: no request of brokerRelayRequests reaches a call of the secrets broker that answers it", name)
-				continue
-			}
-			reached = &request.call
-			status, brokerName, _ := brokerAnswerOf(request.call, code)
-			broker.refuse(status, brokerRefusalBody(status, brokerName, words), brokerFixedRetryAfter[code])
-			method, _, _ := strings.Cut(request.route, " ")
-			response := dispatchRequest(t, handler, method, request.target, request.body, "alice")
-			if calls := broker.calls(); len(calls) != 1 || !brokerRouteOf(request.call.Routes, calls[0]) {
-				t.Errorf("%s: %s called the broker at %q, want once at one of %q", name, request.route, calls, request.call.Routes)
-			}
-			wantStatus := code.Status()
-			if version == apiV1 {
-				wantStatus = status
-			}
-			var change *messageChange
-			if refusalErrorOf(response) != words {
-				change = &upstreamTextReplaced
-			}
-			rows.record(t, name, code.Name(), wantStatus, response, change)
+		request, found := brokerFixedRequest(routes, c.version, c.code, c.want, reached[fixedMessageCodeName(c.code)])
+		if !found {
+			t.Errorf("%s: no request of brokerRelayRequests reaches a call of the secrets broker that answers it", c.name)
+			continue
 		}
+		reached[fixedMessageCodeName(c.code)] = &request.call
+		status, brokerName, _ := brokerAnswerOf(request.call, c.code)
+		broker.refuse(status, brokerRefusalBody(status, brokerName, words), brokerFixedRetryAfter[c.code])
+		method, _, _ := strings.Cut(request.route, " ")
+		response := dispatchRequest(t, handler, method, request.target, request.body, "alice")
+		if calls := broker.calls(); len(calls) != 1 || !brokerRouteOf(request.call.Routes, calls[0]) {
+			t.Errorf("%s: %s called the broker at %q, want once at one of %q", c.name, request.route, calls, request.call.Routes)
+		}
+		wantStatus := c.code.Status()
+		if c.version == apiV1 {
+			wantStatus = status
+		}
+		var change *messageChange
+		if _, text := refusalOf(t, response); text != words {
+			change = &upstreamTextReplaced
+		}
+		rows.record(t, c.name, c.want, wantStatus, response, change)
 	}
 }
 
@@ -474,41 +487,35 @@ func apiKeptUpstreamRefusalRows(t *testing.T, rows apiRefusalRows, handler http.
 		t.Fatalf("created %s, want %s", key, keptUpstreamIssue)
 	}
 	routes := (&server{}).routes()
-	for _, code := range sortedCodes(upstreamRefusalMessages) {
-		for _, version := range []apiVersion{apiV1, apiV2} {
-			name := fixedMessageRowName(version, keptUpstreamRows, code)
-			codeName, unanswered := keptUpstreamAnswer(routes, version, code)
-			if unanswered != "" {
-				continue
-			}
-			request, listed := keptUpstreamRequests[keptUpstreamKey{version, code}]
-			words, worded := keptUpstreamWords[code]
-			if !listed || !worded {
-				t.Errorf("%s: keptUpstreamRequests or keptUpstreamWords holds nothing for it", name)
-				continue
-			}
-			if !slices.ContainsFunc(routes, func(route apiRoute) bool {
-				return request.route == route.Method+" "+route.Pattern && keyedMethod(route) && (version != apiV2 || declaresCode(route, code))
-			}) {
-				t.Errorf("%s: %s is no route of the table that takes an Idempotency-Key and can write it", name, request.route)
-				continue
-			}
-			_, status, _ := apirefusal.VersionPair(keptRefusalForm(version), code)
-			stored, err := json.Marshal(map[string]string{"code": codeName, "error": words})
-			if err != nil {
-				t.Fatal(err)
-			}
-			key := strings.NewReplacer("/", "-", "_", "-").Replace(name)
-			response := replayKeptUpstream(t, handler, database, request, key, status, append(stored, '\n'))
-			if !replayed(response) {
-				t.Errorf("%s: %s ran its handler, where its key holds a kept refusal", name, request.route)
-			}
-			var change *messageChange
-			if refusalErrorOf(response) != words {
-				change = &upstreamTextReplaced
-			}
-			rows.record(t, name, codeName, status, response, change)
+	cases, _ := fixedMessageCases(routes, fixedMessageTables()[1])
+	for _, c := range cases {
+		request, listed := keptUpstreamRequests[keptUpstreamKey{c.version, c.code}]
+		words, worded := keptUpstreamWords[c.code]
+		if !listed || !worded {
+			t.Errorf("%s: keptUpstreamRequests or keptUpstreamWords holds nothing for it", c.name)
+			continue
 		}
+		if !slices.ContainsFunc(routes, func(route apiRoute) bool {
+			return request.route == route.Method+" "+route.Pattern && keyedMethod(route) && (c.version != apiV2 || declaresCode(route, c.code))
+		}) {
+			t.Errorf("%s: %s is no route of the table that takes an Idempotency-Key and can write it", c.name, request.route)
+			continue
+		}
+		_, status, _ := apirefusal.VersionPair(keptRefusalForm(c.version), c.code)
+		stored, err := json.Marshal(map[string]string{"code": c.want, "error": words})
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := strings.NewReplacer("/", "-", "_", "-").Replace(c.name)
+		response := replayKeptUpstream(t, handler, database, request, key, status, append(stored, '\n'))
+		if !replayed(response) {
+			t.Errorf("%s: %s ran its handler, where its key holds a kept refusal", c.name, request.route)
+		}
+		var change *messageChange
+		if _, text := refusalOf(t, response); text != words {
+			change = &upstreamTextReplaced
+		}
+		rows.record(t, c.name, c.want, status, response, change)
 	}
 }
 

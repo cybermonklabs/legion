@@ -42,6 +42,14 @@ var v2RichRows = map[string]any{
 	"v2/id-prefix-candidates":   idPrefixCandidatesBody{},
 }
 
+func v2RichRow(name string) (any, bool) {
+	if strings.HasPrefix(name, "v2/"+brokerFixedRows+"/") {
+		return brokerRefusalV2{}, true
+	}
+	body, rich := v2RichRows[name]
+	return body, rich
+}
+
 type idPrefixCandidatesBody struct {
 	Candidates []json.RawMessage `json:"candidates"`
 	Code       string            `json:"code"`
