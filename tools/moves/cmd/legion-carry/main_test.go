@@ -119,6 +119,7 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 	}
 
 	t.Run("H an ancestor of U", func(t *testing.T) {
+		t.Parallel()
 		for _, withMove := range []bool{true, false} {
 			name := "over a move"
 			if !withMove {

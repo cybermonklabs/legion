@@ -214,6 +214,7 @@ func TestModuleMergeRaisedRequirement(t *testing.T) {
 		t.Fatalf("map ignore missing: %+v", root.Ignore)
 	}
 	t.Run("map settles folded replacement conflict", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct{ name, folded, replace, wantOld string }{
 			{"module", "example.com/map-replaced", "example.com/map-replaced=example.com/mapfork@v1.0.0", "example.com/map-replaced"},
 			{"every version", "example.com/map-replaced v1.0.0", "example.com/map-replaced=example.com/mapfork@v1.0.0", "example.com/map-replaced"},

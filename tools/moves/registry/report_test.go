@@ -99,14 +99,17 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 		{name: "a pull request whose branch adds an unrelated commit after its move", mode: "head", originMain: mainTip, head: unrelated, moves: asks, problem: "README.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkout := t.TempDir()
+			testrepo.Git(t, dir, "clone", "--quiet", "--shared", "--no-checkout", dir, checkout)
 			originMain := tc.originMain
 			if tc.mode != "" {
 				originMain = malformed
 			}
-			testrepo.Git(t, dir, "update-ref", "refs/remotes/origin/main", originMain)
-			testrepo.Git(t, dir, "checkout", "-q", "--detach", tc.head)
-			report, err := registryReport(ctx, dir, tc.mode, tc.mode != "", tc.originMain, tc.head)
-			matchDeclared(t, projector, dir, tc.mode, tc.originMain, tc.head, report, err)
+			testrepo.Git(t, checkout, "update-ref", "refs/remotes/origin/main", originMain)
+			testrepo.Git(t, checkout, "checkout", "-q", "--detach", tc.head)
+			report, err := registryReport(ctx, checkout, tc.mode, tc.mode != "", tc.originMain, tc.head)
+			matchDeclared(t, projector, checkout, tc.mode, tc.originMain, tc.head, report, err)
 			if tc.refusal != "" {
 				var refusal *refuse.Refusal
 				if !errors.As(err, &refusal) || refusal.Kind != tc.refusal {
