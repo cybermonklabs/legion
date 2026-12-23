@@ -20,15 +20,8 @@ var (
 	awsKind    = proxyrules.Kind{Name: "aws", Hosts: []string{"*.amazonaws.com"}, Ways: []string{proxyrules.WaySign}}
 )
 
-// TestTheReleaseNamesEveryHeldBackNamesVariables is the inventory of that rule: one grant of
-// names behind each shape of kind a release meets - a kind of two variables, one of one, one of
-// none, and aws, whose name is a stored key pair the proxy signs a call with - beside a name
-// behind no kind, every one of them releasable. No name is under an inline binding: that is a dpop
-// capability, which a release refuses (ErrMintedOnly), and whose capabilities only the two OAuth
-// writers answer (internal/cipher/oauth, whose tests hold their entries to no variables). The
-// names the airlock holds back are listed from the test policy and the grant rather than by hand,
-// and the release's airlock names exactly those, each with its own kind's variables and an empty
-// list that is not nil for a kind of none.
+// A release returns each protected name with its own variable list and does not
+// expose its value. A kind with no variables has an empty list, not a nil list.
 // If this test fails because it is brittle, delete it.
 func TestTheReleaseNamesEveryHeldBackNamesVariables(t *testing.T) {
 	t.Parallel()
@@ -69,5 +62,6 @@ func TestTheReleaseNamesEveryHeldBackNamesVariables(t *testing.T) {
 		}
 	}
 	holdsNothingOf(t, release, "utest-v1")
+	holdsNothingOf(t, release, "uone-v1")
 	holdsNothingOf(t, release, "novars-v1")
 }
