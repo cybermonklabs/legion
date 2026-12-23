@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -68,7 +69,11 @@ func startEngineContract(t *testing.T) *engineContractRig {
 	listener := testenvoy.Start(t, testenvoy.PinnedBinary(t), nats.url, testenvoy.Options{
 		MachineID: grants.Machine, NATSSeedFile: nats.listenerSeedFile, SessionAge: rigSessionAge,
 	})
-	return &engineContractRig{t: t, root: proofCheckoutRoot(t), evidence: evidence, grants: grants, nats: nats, listener: listener}
+	root := os.Getenv(testbuild.RootEnv)
+	if root == "" {
+		root = proofCheckoutRoot(t)
+	}
+	return &engineContractRig{t: t, root: root, evidence: evidence, grants: grants, nats: nats, listener: listener}
 }
 
 func (r *engineContractRig) startDispatch(settings ...string) *scratchDispatch {
