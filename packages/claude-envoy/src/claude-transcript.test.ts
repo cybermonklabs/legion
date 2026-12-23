@@ -737,15 +737,19 @@ function steppedClock(resumesAt?: readonly number[]) {
     afterPauses(count: number, action: () => void): void {
       actions.set(pauses + count, action)
     },
-    async finishAppendDuringRetry<T>(read: () => Promise<T>, append: () => void): Promise<T> {
+    async finishAppendDuringRetry<T>(
+      read: () => Promise<T>,
+      append: () => void,
+      retryCount = 1,
+    ): Promise<T> {
       const paused = Promise.withResolvers<void>()
       const writer = Promise.withResolvers<void>()
-      const firstPause = pauses + 1
-      actions.set(firstPause, paused.resolve)
+      const appendAt = pauses + retryCount
+      actions.set(appendAt, paused.resolve)
       const sleep = clock.sleep
       clock.sleep = async (ms) => {
         await sleep(ms)
-        await writer.promise
+        if (pauses === appendAt) await writer.promise
       }
       const reading = read()
       try {
@@ -760,14 +764,19 @@ function steppedClock(resumesAt?: readonly number[]) {
         clock.sleep = sleep
         await reading
       }
-      expect(pauses).toBe(firstPause)
+      expect(elapsed).toBeGreaterThan(0)
+      expect(pauses).toBe(appendAt)
       return reading
     },
   }
 }
 
 const refusalBoundary = [1_490, 1_500] as const
-const sharedReplayWindow = [1_000, AGENT_STREAM_REPLAY_TIMEOUT_MS - 1] as const
+const sharedReplayWindow = [1_000, ...Array.from({ length: 50 }, (_, i) => 1_010 + i * 10)]
+const indexingRefusal = (file: string) =>
+  `${TRANSCRIPT_READ_FAILED} — the ${file} changed during indexing and stayed changed past the read's 1500 ms wait`
+const bodyRefusal = (file: string) =>
+  `${TRANSCRIPT_READ_FAILED} — the ${file} stayed changed in place, without growing, past the read's 1500 ms wait`
 
 async function twoRowTranscript(atFirstRow: (path: string) => void, clock?: TranscriptClock) {
   const configDir = temp()
@@ -869,9 +878,10 @@ test("a read whose transcript's times keep moving without growth is refused at t
   const read = await source.read()
   expect(read).toBeUndefined()
   expect(passes).toBe(3)
-  expect(warnings).toEqual([expect.stringMatching(/transcript changed during indexing/)])
+  expect(warnings).toEqual([indexingRefusal("transcript")])
   expect(time.pauses()).toBe(2)
   expect(time.elapsed()).toBe(refusalBoundary[1])
+  expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
 test("a read whose transcript is replaced while it indexes is refused at once with a warning, and the next read indexes the new file", async () => {
@@ -1089,6 +1099,7 @@ test("a body read that starts while an append is in progress answers once the ap
       appendFileSync(path, appendedRow)
       appended = true
     },
+    3,
   )
   expect(answer).toBe("bodies")
   expect(warnings).toEqual([])
@@ -1104,22 +1115,27 @@ test("a body read whose snapshot's times stay moved without growth through every
     return "bodies"
   })
   expect(answer).toBeUndefined()
-  expect(warnings).toEqual([expect.stringMatching(/transcript .*without growing/)])
+  expect(warnings).toEqual([bodyRefusal("transcript")])
   expect(time.pauses()).toBe(2)
   expect(time.elapsed()).toBe(refusalBoundary[1])
 })
 
 test("a body read whose snapshot's append stays in progress for a second answers once the append completes", async () => {
-  const time = steppedClock([1_000])
+  const time = steppedClock()
   const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
-  const answer = await read.withMessageBodies(async () => {
-    moveTimes(path)
-    time.afterPauses(1, () => appendFileSync(path, appendedRow))
-    return "bodies"
-  })
+  const answer = await time.finishAppendDuringRetry(
+    () =>
+      read.withMessageBodies(async () => {
+        moveTimes(path)
+        return "bodies"
+      }),
+    () => appendFileSync(path, appendedRow),
+    100,
+  )
   expect(answer).toBe("bodies")
+  expect(time.elapsed()).toBe(1_000)
   expect(warnings).toEqual([])
 })
 
@@ -1142,7 +1158,7 @@ test("a body read whose row-identity index's times stay moved without growth is 
     return "bodies"
   })
   expect(answer).toBeUndefined()
-  expect(warnings).toEqual([expect.stringMatching(/row-identity index .*without growing/)])
+  expect(warnings).toEqual([bodyRefusal("row-identity index")])
   expect(time.pauses()).toBe(2)
   expect(time.elapsed()).toBe(refusalBoundary[1])
 })
@@ -1169,6 +1185,7 @@ test("a body read whose row-identity index is in an append during its bodies ans
         return "bodies"
       }),
     () => appendFileSync(identities, appendedIdentity),
+    3,
   )
   expect(answer).toBe("bodies")
   expect(warnings).toEqual([])
@@ -1214,9 +1231,10 @@ test("a read whose row-identity index's times keep moving without growth while i
   try {
     const read = await source.read()
     expect(read).toBeUndefined()
-    expect(warnings).toEqual([expect.stringMatching(/row-identity index changed during indexing/)])
+    expect(warnings).toEqual([indexingRefusal("row-identity index")])
     expect(time.pauses()).toBe(2)
     expect(time.elapsed()).toBe(refusalBoundary[1])
+    expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
   } finally {
     opens.mockRestore()
   }
@@ -1252,10 +1270,11 @@ test("a read whose row-identity index changes for a second before it settles and
     const read = await source.read()
     expect(read).toBeUndefined()
     expect(firstPassAt).toBe(sharedReplayWindow[0])
-    expect(passes).toBe(2)
-    expect(warnings).toEqual([expect.stringMatching(/transcript changed during indexing/)])
-    expect(time.pauses()).toBe(2)
-    expect(time.elapsed()).toBe(sharedReplayWindow[1])
+    expect(passes).toBe(51)
+    expect(warnings).toEqual([indexingRefusal("transcript")])
+    expect(time.pauses()).toBe(51)
+    expect(time.elapsed()).toBe(refusalBoundary[1])
+    expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
   } finally {
     opens.mockRestore()
   }
@@ -1278,9 +1297,10 @@ test("a body read after an index read that waited a second for its transcript is
     return "bodies"
   })
   expect(answer).toBeUndefined()
-  expect(warnings).toEqual([expect.stringMatching(/transcript .*without growing/)])
-  expect(time.pauses()).toBe(2)
-  expect(time.elapsed()).toBe(sharedReplayWindow[1])
+  expect(warnings).toEqual([bodyRefusal("transcript")])
+  expect(time.pauses()).toBe(51)
+  expect(time.elapsed()).toBe(refusalBoundary[1])
+  expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
 })
 
 test("indexes a split UTF-8 row only once complete and drops offsets after a rewrite", async () => {
@@ -2333,7 +2353,9 @@ test("a warm history page reads only the new tail, anchors and selected body dur
     return opened
   })
   try {
+    const begin = performance.now()
     const page = await publisher.history(SESSION, earlier)
+    const elapsed = performance.now() - begin
     expect(overlapped).toBe(true)
     expect(extended).toBe(true)
     expect(page?.frames).toMatchObject([
@@ -2343,6 +2365,7 @@ test("a warm history page reads only the new tail, anchors and selected body dur
       },
     ])
     expect(bytesRead).toBeLessThan(batch.length * 2)
+    expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
   } finally {
     opens.mockRestore()
     atBodyRead.resolve(false)

@@ -187,10 +187,9 @@ describe.skipIf(!envoyStackEnabled)(
       }
     })
 
-    test("a frozen NATS path recovers after a hung redial, shows each message once, and shuts down", async () => {
-      if (stack === undefined) throw new Error("the Envoy stack did not start")
+    async function recoversDelivery(stack: EnvoyStack): Promise<void> {
       const { envoyUrl } = stack
-      const { channel, ended, proxy, server, sessionID, stop, waitFor } = await startChannelServer(
+      const { channel, proxy, sessionID, stop, waitFor } = await startChannelServer(
         stack,
         "ses_stall",
       )
@@ -215,8 +214,6 @@ describe.skipIf(!envoyStackEnabled)(
         expect(await (await fetch(`${envoyUrl}/v1/sessions`)).json()).toContainEqual(
           expect.objectContaining(registration),
         )
-        const firstRedial = proxy.connections.length
-        proxy.stallNext(1)
         await runFreezeScenario({
           label: "claude-envoy stall",
           stack,
@@ -225,15 +222,57 @@ describe.skipIf(!envoyStackEnabled)(
           shown: (marker) => channel.filter((content) => content.includes(marker)),
           waitFor,
         })
-        expect(proxy.connections[firstRedial]?.closedAt).toBeDefined()
-        expect(proxy.connections[firstRedial]?.subscribedAt).toBeUndefined()
+      } finally {
+        await stop()
+      }
+    }
+
+    async function shutsDownAfterHungRedial(stack: EnvoyStack): Promise<void> {
+      const { envoyUrl } = stack
+      const { server, proxy, sessionID, ended, waitFor, stop } = await startChannelServer(
+        stack,
+        "ses_stall_exit",
+      )
+      try {
+        await waitFor(
+          async () =>
+            proxy.connections[0]?.subscribedAt !== undefined &&
+            (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok,
+          undefined,
+          "the session's registration and first subscription",
+        )
+        const firstRedial = proxy.connections.length
+        proxy.stallNext(1)
+        const frozenAt = proxy.freeze()
+        await waitFor(
+          () =>
+            proxy.connections.some(
+              (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
+            ),
+          undefined,
+          "the session to subscribe again after the hung redial",
+        )
         server.kill("SIGTERM")
         await settled("the channel server's exit on SIGTERM", server.exited)
         ended.throwIfAborted()
+        expect(proxy.connections[firstRedial]?.closedAt).toBeDefined()
+        expect(proxy.connections[firstRedial]?.subscribedAt).toBeUndefined()
         expect(server.signalCode).toBeNull()
       } finally {
         await stop()
       }
+    }
+
+    test("a frozen NATS path recovers delivery and a hung redial permits shutdown on resubscription", async () => {
+      if (stack === undefined) throw new Error("the Envoy stack did not start")
+      const outcomes = await Promise.allSettled([
+        recoversDelivery(stack),
+        shutsDownAfterHungRedial(stack),
+      ])
+      const failures = outcomes.flatMap((outcome) =>
+        outcome.status === "rejected" ? [outcome.reason] : [],
+      )
+      if (failures.length > 0) throw new AggregateError(failures, "channel stall scenarios failed")
     })
   },
 )

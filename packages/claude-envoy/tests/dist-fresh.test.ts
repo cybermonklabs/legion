@@ -2,10 +2,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { cp, mkdtemp, readFile, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { assertPinnedBun, buildBundles } from "../scripts/build"
+import ts from "typescript"
+import { assertPinnedBun, BUNDLE_ENTRYPOINTS, buildBundles } from "../scripts/build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -23,6 +24,69 @@ beforeAll(async () => {
 afterAll(async () => {
   if (builtHere) await rm(distDirectory, { recursive: true, force: true })
 })
+
+async function findExternalDependencySpecifiers(source: string): Promise<string[]> {
+  const resolverRoot = await mkdtemp(join(tmpdir(), "claude-envoy-module-resolution-"))
+  try {
+    const parsed = ts.createSourceFile(
+      "bundle.js",
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.JS,
+    )
+    const specifiers: string[] = []
+    const inspectSpecifier = (specifier: string): void => {
+      try {
+        const resolved = Bun.resolveSync(specifier, resolverRoot)
+        const resolvesToBuiltin =
+          resolved.startsWith("node:") ||
+          resolved.startsWith("bun:") ||
+          (resolved === specifier && !specifier.includes(":"))
+        if (!resolvesToBuiltin || isAbsolute(resolved)) specifiers.push(specifier)
+      } catch {
+        specifiers.push(specifier)
+      }
+    }
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        let kind: string | undefined
+        if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+          kind = "require()"
+        } else if (
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === "require" &&
+          ts.isMetaProperty(node.expression.expression) &&
+          node.expression.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+          node.expression.expression.name.text === "meta"
+        ) {
+          kind = "import.meta.require()"
+        } else if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          kind = "import()"
+        }
+        if (kind) {
+          const argument = node.arguments[0]
+          if (!argument || !ts.isStringLiteral(argument)) {
+            specifiers.push(`<non-literal ${kind}>`)
+          } else {
+            inspectSpecifier(argument.text)
+          }
+        }
+      } else if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        inspectSpecifier(node.moduleSpecifier.text)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(parsed)
+    return specifiers
+  } finally {
+    await rm(resolverRoot, { recursive: true, force: true })
+  }
+}
 
 test("the fresh bundle starts without node_modules and, with no envoy.json, says Envoy is off and exits 0 once stdin ends", async () => {
   const scratch = await mkdtemp(
@@ -142,6 +206,14 @@ test("with Envoy off and no session id the bundle still serves the Envoy-off ser
     expect(await run.exited).toBe(0)
   } finally {
     await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+// If this test fails because it is brittle, delete it.
+test("the fresh bundles contain only runtime builtin module specifiers", async () => {
+  for (const name of Object.keys(BUNDLE_ENTRYPOINTS)) {
+    const bundle = await readFile(join(distDirectory, `${name}.js`), "utf8")
+    expect(await findExternalDependencySpecifiers(bundle)).toEqual([])
   }
 })
 
