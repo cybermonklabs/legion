@@ -284,13 +284,12 @@ func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFi
 	return result, nil
 }
 
-// latestApprovedReviewQuery selects the newest approval of the document $1 names. It reads one
-// row from artifact_reviews_by_artifact_event_seq (migration 0120), the index in ReviewOrder's own
-// order, rather than sorting every review of the document.
+// latestApprovedReviewQuery selects the newest approval by a person of the document $1 names.
+// It reads artifact_reviews_by_artifact_event_seq in ReviewOrder rather than sorting reviews.
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
-	where artifact_id = $1 and state = 'approved' and ` + CurrentReviewAuthoritySQL + `
+	where artifact_id = $1 and state = 'approved' and kind = '` + ReviewKindPerson + `'
 	order by ` + ReviewOrder + `
 	limit 1
 `
@@ -306,8 +305,8 @@ const newestReviewQuery = `
 	limit 1
 `
 
-// LatestApprovedReview is the newest approval of artifactID, whoever gave it, or nil when nobody
-// has approved the document at any version.
+// LatestApprovedReview returns the newest approval by a person, or nil if there is none.
+// A parent approval does not set the baseline for a person's approval request.
 func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
