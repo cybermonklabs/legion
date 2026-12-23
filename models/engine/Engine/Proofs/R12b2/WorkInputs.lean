@@ -341,10 +341,8 @@ private theorem reportSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .rep
   change n ≤ 19 at early
   split_work_sample n <;> first | omega | exact ⟨rfl, rfl⟩
 
-private theorem heartbeatSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .heartbeat merge := by
-  intro n early
-  change n ≤ 17 at early
-  split_work_sample n <;> first | omega | exact ⟨rfl, rfl⟩
+private theorem heartbeatSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .heartbeat merge :=
+  fun _ early => WorkerClockControls.heartbeatSharedCut merge early
 
 private theorem retentionSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .retention merge := by
   intro n early
@@ -354,7 +352,7 @@ private theorem retentionSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .
 private theorem earlyWorkLabel (kind : Case) (n : Nat) (early : n < kind.triggerAt) :
     workEvent kind false n = workEvent kind true n := by
   by_cases boot : n < 16
-  · simp only [workEvent, if_pos boot]
+  · simp only [workEvent, ite_eq_left boot]
   · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt boot)
     cases kind <;>
       rcases offset with _ | _ | _ | _ | _ | offset <;>

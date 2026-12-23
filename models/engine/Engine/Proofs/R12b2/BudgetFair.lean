@@ -128,7 +128,7 @@ private theorem attemptOffers (fault : Bool) (merge : OpaqueMerge.State) (n : Na
     rcases older with oldRun | oldMode
     · rw [keyEpoch] at oldRun
       cases oldRun
-    · obtain ⟨_, _, _, _, _, _, _, _, entitled⟩ := oldMode
+    · obtain ⟨_, _, _, _, _, _, _, _, _, entitled⟩ := oldMode
       have noEpoch : (s.native.drain.ledger s.fleet attempt.key.issue).epoch = 0 := by
         rw [onRoot]; cases fault <;> rfl
       rw [noEpoch] at entitled
@@ -158,7 +158,8 @@ private theorem noLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {e
   let s := (view fault merge n).state
   obtain actual | rfl | ⟨_, rfl⟩ := bareFleetProjection (s := s) rfl rfl
     (fun edge => Or.inl (projectFleet fault edge)) move
-  · cases event <;> try exact (show False from launch)
+  · generalize next.fleet = t at actual
+    cases event <;> try exact (show False from launch)
     case start k id =>
       cases actual; expose_names
       cases ‹Fleet.Step _ _ _ _›

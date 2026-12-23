@@ -25,7 +25,7 @@ private theorem mutantAttempts (merge : OpaqueMerge.State) (n id : Nat) :
       put (fun _ => none) 3 (some liveArchitect) id := by
   change put (put (fun _ => none) 3 (some ({ liveArchitect with phase := .pending } : Attempt)))
     3 (some liveArchitect) id = _
-  simp [put]
+  by_cases here : id = 3 <;> simp [put, here]
 
 private theorem onlyArchitect (merge : OpaqueMerge.State) (n id : Nat) (a : Attempt)
     (found : (world (mutantView merge n).state).daemon.attempts id = some a) : id = 3 ∧ a = liveArchitect := by
@@ -72,7 +72,9 @@ private theorem mutantOffers (merge : OpaqueMerge.State) (n : Nat) :
     NativeAttemptOffersClosed silentRules (mutantView merge n).state := by
   let s := (mutantView merge n).state
   refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_⟩
-  · intro id ticket pending; cases (onlyArchitect merge n id _ pending.2.2).2
+  · intro id ticket pending
+    have phase := congrArg Attempt.phase (onlyArchitect merge n id _ pending.2.2).2
+    cases phase
   · intro id _ nudge
     cases nudge; expose_names
     obtain ⟨rfl, _⟩ := soleObligation merge n _ _ recorded
@@ -90,9 +92,9 @@ private theorem mutantOffers (merge : OpaqueMerge.State) (n : Nat) :
     obtain ⟨_, rfl⟩ := mutantIssue merge n _ _ current
     rcases older with run | mode
     · cases run
-    · obtain ⟨_, _, _, _, _, _, _, _, epoch⟩ := mode
-      have impossible : _ < 0 := epoch
-      cases impossible
+    · obtain ⟨_, _, _, _, _, _, _, _, _, epoch⟩ := mode
+      change _ < 0 at epoch
+      omega
   · intro id _ _ _ step
     cases step; cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; expose_names
     cases (onlyArchitect merge n id _ running).2
@@ -105,7 +107,8 @@ private theorem mutantNoLaunch (merge : OpaqueMerge.State) (n : Nat) {event next
     (move : RuleRunner.Step silentRules (mutantView merge n).state .daemon (.fleet event) next)
     (launch : FleetLaunch event) : False := by
   obtain actual | rfl | ⟨_, rfl⟩ := bareFleetProjection rfl rfl (fun edge => Or.inl (mutantProjection edge)) move
-  · cases event <;> try exact (show False from launch)
+  · generalize next.fleet = t at actual
+    cases event <;> try exact (show False from launch)
     case start k id =>
       cases actual; expose_names
       cases ‹Fleet.Step _ _ _ _›

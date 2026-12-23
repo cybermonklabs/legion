@@ -68,7 +68,9 @@ private theorem eligibilityBudget {s t : RuleRunner.State} {part verdict}
   have edge := RuleRunner.Step.eligibility (setBudget s) verdict authorized publish payload applied keepsMode
     (scopeBudget configured drain)
   have capture := captureBudget s.native s.fleet next verdict.event configured (by intro id h; cases h)
-  simpa only [setBudget, capture] using edge
+  simp only [setBudget, capture] at edge ⊢
+  simp only [setNative, RuleRunner.EligibilityVerdict.nextBlockers] at edge ⊢
+  exact edge
 
 private theorem readyBudget {s t : RuleRunner.State} {part id}
     (configured : s.native.limits = some {}) (move : RuleRunner.Step Original s part (.acceptReady id) t) :
@@ -83,7 +85,9 @@ private theorem readyBudget {s t : RuleRunner.State} {part id}
     (scopeBudget configured drain)
   have capture := captureBudget s.native s.fleet (NativeTiming.acceptReady s.fleet id ticket next)
     (.connected id) configured (by intro _ h; cases h)
-  simpa only [setBudget, capture] using edge
+  simp only [setBudget, capture] at edge ⊢
+  simp only [setNative] at edge ⊢
+  exact edge
 
 private theorem choiceBudget {s t : RuleRunner.State} {part key owed}
     (configured : s.native.limits = some {}) (move : RuleRunner.Step Original s part (.openChoice key owed) t) :
@@ -224,13 +228,13 @@ def retentionCutPrefix (merge : OpaqueMerge.State) : Prefix Original 23 :=
     (by exact Or.inr (Or.inl True.intro))
   let s20 := afterTick s19
   let p20 := Contracts.Proofs.R12b2.appendNative p19 .daemon (.fleet .tick) s20
-    (tick s19 rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+    (tick s19 rfl rfl rfl rfl) (by exact Or.inr (Or.inl True.intro))
   let s21 := nudgeWorkerOwner s20
   let p21 := Contracts.Proofs.R12b2.appendNative p20 .daemon (.fleet nudge) s21
     (ownerNudge s20 rfl rfl rfl rfl ⟨rfl, rfl⟩
       ⟨_, rfl, rfl, Or.inl rfl⟩ ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
       (by rintro ⟨_, _, _, missing, _⟩; cases missing) rfl rfl rfl rfl)
-    (Or.inr (Or.inl trivial))
+    (by exact Or.inr (Or.inl True.intro))
   let s22 := keepWorker s21
   let p22 := Contracts.Proofs.R12b2.appendNative p21 .dispatch (.workerClock (.retain 10 retained)) s22
     (by
@@ -240,7 +244,7 @@ def retentionCutPrefix (merge : OpaqueMerge.State) : Prefix Original 23 :=
           (by decide : 2 < 4) rfl) (by intro _ h; cases h))
     (by exact Or.inr (Or.inl True.intro))
   Contracts.Proofs.R12b2.appendNative p22 .daemon (.fleet .tick) (afterTick s22)
-    (tick s22 rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+    (tick s22 rfl rfl rfl rfl) (by exact Or.inr (Or.inl True.intro))
 
 theorem retainedWorkerAtCut (merge : OpaqueMerge.State) :
     let p := retentionCutPrefix merge
@@ -319,10 +323,12 @@ private theorem repeatNativeGuard {s : RuleRunner.State} {f : TimedFleet.State} 
       cases e <;> cases impossible
   · have guard := native.2
     cases e <;> try
-      (simpa [Original, repeatRules, RuleRunner.Rules.permitsCompetingStart, RuleRunner.Rules.permitsEpoch,
-        RuleRunner.Rules.authorizesStartAction, RuleRunner.Rules.permitsReleaseBegin] using guard)
+      (simp [Original, repeatRules, RuleRunner.Rules.permitsCompetingStart, RuleRunner.Rules.permitsEpoch,
+        RuleRunner.Rules.authorizesStartAction, RuleRunner.Rules.permitsReleaseBegin] at guard ⊢ <;> exact guard)
     case base action =>
       cases action <;> try exact guard
+      case work action => cases action <;> exact guard
+      case admission action => cases action <;> exact guard
       case engine action =>
         cases action <;> try exact guard
         case engine event =>
@@ -398,7 +404,7 @@ private theorem replayRetentionStep (merge : OpaqueMerge.State) (n : Nat) (early
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
       _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
     first
-    | exact repeatFleetStep rfl (fun _ selected => by cases selected; rfl) edge
+    | exact repeatFleetStep rfl (fun _ selected => by cases selected <;> rfl) edge
     | exact repeatEligibility edge
     | exact repeatReady edge
     | exact repeatIngress edge
