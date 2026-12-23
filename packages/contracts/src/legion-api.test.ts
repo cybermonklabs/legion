@@ -99,6 +99,7 @@ import {
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
   legionStateMessage,
+  legionWorkerMessage,
 } from "./legion-api";
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
@@ -303,6 +304,7 @@ const CLAIM_SECRET = fixtureSecret("claim");
 /** Every fixture the Go golden test writes, with the schema that must accept it. A new fixture
  * with no entry here fails its row of the drift gate rather than going unchecked. */
 const schemas: Record<string, z.ZodType> = {
+  "worker-events.json": legionWorkerMessage,
   // Written by internal/daemon's TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds: the
   // state route's body for a caller at this contract, over the daemon's own state source of a
   // seeded database.
