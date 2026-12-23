@@ -11,7 +11,7 @@
             { "context": "ci-ok", "integration_id": 15368 },
             { "context": "pr-title", "integration_id": 15368 },
             { "context": "merge-bot", "integration_id": 5341240 },
-            { "context": "Dispatch verification", "integration_id": 5341305 }
+            { "context": "Dispatch verification", "integration_id": 5341240 }
           ],
           "strict_required_status_checks_policy": false
         }
@@ -43,7 +43,7 @@
           { "context": "ci-ok", "integration_id": 15368 },
           { "context": "pr-title", "integration_id": 15368 },
           { "context": "merge-bot", "integration_id": 5341240 },
-          { "context": "Dispatch verification", "integration_id": 5341305 }
+          { "context": "Dispatch verification", "integration_id": 5341240 }
         ]
       }
     }
