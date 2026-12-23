@@ -128,12 +128,12 @@ theorem frozenWakeFinalRowsAreExact (r : Runner Original) (boot : Boots r) {limi
     have after : start ≤ j := Nat.le_add_right _ _
     have self : j ≤ start + (d + 1) := by dsimp [j]; omega
     have last : j + 1 ≤ start + (d + 1) := by dsimp [j]; omega
-    obtain ⟨beforePhase, snapshot, current⟩ := interval j after self
+    obtain ⟨_, snapshot, current⟩ := interval j after self
     have afterPhase := (interval (j + 1) (by omega) last).1
     obtain ⟨noSuccessor, final⟩ := previous (fun k lo hi => interval k lo (Nat.le_trans hi self))
       (fun k lo hi => proposals k lo (Nat.le_trans hi self))
     obtain ⟨stable, writes⟩ := drainingFinalRowHasExactWriter r j key.issue epoch
-      ((r.configurationIsImmutable j).trans config) (.work owed) .a2 .a1 beforePhase afterPhase
+      ((r.configurationIsImmutable j).trans config) (.work owed) .a2 .a1 afterPhase
     refine ⟨stable.trans noSuccessor, ?_⟩
     rcases writes with same | ⟨result, lawful, noncarry, written⟩
     · rcases final with none | ⟨handled, decided⟩

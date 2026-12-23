@@ -19,7 +19,6 @@ private theorem selectedWakeAnswerConclusionRecordsHandling (r : Runner Original
       some ⟨debt, .handled⟩ := by
   have final := (R9BSilent.cutoverWritesTypedRows r m key.issue (epoch + 1) .a1 abort limits
     ((r.configurationIsImmutable m).trans config) conclusion).1
-  dsimp only at final
   simp only [Nat.add_sub_cancel] at final
   rw [final]
   cases prior : (r.state m).native.dutyDrain.dispositions (key.issue, epoch, .work owed) with

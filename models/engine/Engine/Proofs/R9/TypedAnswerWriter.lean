@@ -31,7 +31,7 @@ private theorem nativeFinalRowsUpdate {s t : RuleRunner.State} {p e limits}
     expose_names
     cases identified
     simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config, active, NativeDutyDrain.State.fence]
-    exact .stable rfl rfl
+    cases old <;> exact .stable rfl rfl
   case finishSwitch =>
     expose_names
     cases identified
@@ -73,7 +73,7 @@ private theorem attachedFinalRowsUpdate {s t : RuleRunner.State} {p e limits}
     expose_names
     simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config, active,
       NativeDutyDrain.State.fence]
-    exact .stable rfl rfl
+    cases old <;> exact .stable rfl rfl
   case finishSwitch =>
     expose_names
     have agrees := mirrored issue bound rfl
@@ -115,7 +115,7 @@ successor is unchanged and any new final row comes from the actual
 same-address typed record handler. -/
 theorem drainingFinalRowHasExactWriter (r : Runner Original) {limits : Limits}
     (n issue epoch : Nat) (configured : (r.state n).native.limits = some limits) (duty : NativeDuties.Duty)
-    (old target : Mode) (before : IssueDrainPhase (r.state n) issue old target)
+    (old target : Mode)
     (after : IssueDrainPhase (r.state (n + 1)) issue old target) :
     (r.state (n + 1)).native.dutyDrain.successors (issue, epoch, duty) =
       (r.state n).native.dutyDrain.successors (issue, epoch, duty) ∧
