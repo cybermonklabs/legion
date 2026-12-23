@@ -279,7 +279,7 @@ func (code *builtCode) builtTexts(in *program.TextFunc, text *program.Text) (tex
 	if held, ok := code.rendered[text]; ok {
 		return held.texts, held.more
 	}
-	r := newRenderer(code)
+	r := newTextRenderer(code)
 	rendered := r.render(&renderFrame{fn: in}, *text)
 	if !r.more {
 		for _, each := range rendered {
@@ -295,20 +295,21 @@ func (code *builtCode) builtTexts(in *program.TextFunc, text *program.Text) (tex
 // builtJoins is what the census reads in place of the texts the code that builds text, a statement
 // of in's, gives where it can give more than maxBuiltTexts (builtTexts): each two texts that code
 // joins, where both hold text, read together, up to maxBuiltTexts joins, and each text it then
-// gives, in which a join stands as its two ends (renderer.join); each cut and collapsed as
+// gives, in which each join stands as its ends (joinReading); each cut and collapsed as
 // builtTexts cuts and collapses a text, once each, sorted. Each is a part of the statement, as a
 // string literal of that code is (pieceReadings).
 func (code *builtCode) builtJoins(in *program.TextFunc, text *program.Text) []string {
 	if joins, ok := code.joins[text]; ok {
 		return joins
 	}
-	r := newRenderer(code)
-	r.joins, r.exact = map[string]bool{}, newRenderer(code)
+	read := &joinReading{joins: map[string]bool{}}
+	r := newRenderer[[]string](code, read)
+	r.exact = newTextRenderer(code)
 	for _, each := range r.render(&renderFrame{fn: in}, *text) {
-		r.joins[each] = true
+		read.joins[each] = true
 	}
 	var joins []string
-	for each := range r.joins {
+	for each := range read.joins {
 		joins = append(joins, uncommented(sqltext.Collapse(lineCommentsCut(each))))
 	}
 	slices.Sort(joins)
@@ -353,31 +354,183 @@ func lineCommentsCut(text string) (cut string) {
 	return out.String()
 }
 
-// renderer reads the texts a built statement's code can give: the texts of each package-level
-// declaration and of each parameter of a function no frame enters, which no frame changes, once;
-// the parameters and declarations it is within, which a cycle meets as a part built at run time;
-// and whether it met more texts than maxBuiltTexts. Where joins is set, as builtJoins reads a
-// statement past that cap, it keeps there each join of two texts that both hold text (join), and
-// exact reads each text the renderer compares or parses rather than joins (plain).
-type renderer struct {
+// renderer reads what a built statement's code can give of each text, as its reading keeps it,
+// T: the texts of each package-level declaration and of each parameter of a function no frame
+// enters, which no frame changes, once; the parameters and declarations it is within, which a
+// cycle meets as a part built at run time; and whether it met more texts than maxBuiltTexts. T is
+// opaque to the renderer, so a case that compares or parses a text, such as a guard's argument, a
+// repeat's count or a format, reads it through exact, which keeps each text whole.
+type renderer[T any] struct {
 	code          *builtCode
-	decls, params map[string][]string
+	read          textReading[T]
+	exact         *renderer[[]string]
+	decls, params map[string]T
 	active        map[string]bool
 	more          bool
-	joins         map[string]bool
-	exact         *renderer
 }
 
-func newRenderer(code *builtCode) *renderer {
-	return &renderer{code: code, decls: map[string][]string{}, params: map[string][]string{}, active: map[string]bool{}}
+func newRenderer[T any](code *builtCode, read textReading[T]) *renderer[T] {
+	return &renderer[T]{code: code, read: read, decls: map[string]T{}, params: map[string]T{}, active: map[string]bool{}}
 }
 
-// plain is the renderer that reads a text as it is: exact where joins is set, r otherwise.
-func (r *renderer) plain() *renderer {
-	if r.exact != nil {
-		return r.exact
-	}
+// newTextRenderer is the renderer that keeps each text whole (wholeTexts), which is its own exact.
+func newTextRenderer(code *builtCode) *renderer[[]string] {
+	r := newRenderer[[]string](code, wholeTexts{})
+	r.exact = r
 	return r
+}
+
+// A textReading is how a renderer keeps what a part of a built statement's code can give, and how
+// it composes it: wholeTexts keeps each text whole (builtTexts), and joinReading what builtJoins
+// reads past maxBuiltTexts.
+type textReading[T any] interface {
+	// part stands for a part built at run time (builtPart).
+	part() T
+	// of is texts, each a constant.
+	of(texts ...string) T
+	// union is a's and b's, each once; false where they are more than maxBuiltTexts.
+	union(a, b T) (T, bool)
+	// product joins one of each segment, in order, each once; false where they are more than
+	// maxBuiltTexts.
+	product(segments []T) (T, bool)
+	// repeat is each of t repeated as often as each of times says.
+	repeat(t T, times []int) T
+	// quote is each of t quoted, as fmt's %q quotes a string.
+	quote(t T) T
+}
+
+// wholeTexts is the reading that keeps each text whole, sorted.
+type wholeTexts struct{}
+
+func (wholeTexts) part() []string {
+	return []string{builtPart}
+}
+
+func (wholeTexts) of(texts ...string) []string {
+	return slices.Clone(texts)
+}
+
+func (wholeTexts) union(a, b []string) ([]string, bool) {
+	texts := append(a, b...)
+	slices.Sort(texts)
+	texts = slices.Compact(texts)
+	return texts, len(texts) <= maxBuiltTexts
+}
+
+func (wholeTexts) product(segments [][]string) ([]string, bool) {
+	return productOf(segments, func(text, each string) string { return text + each })
+}
+
+func (wholeTexts) repeat(texts []string, times []int) []string {
+	var repeated []string
+	for _, each := range texts {
+		for _, n := range times {
+			repeated = append(repeated, strings.Repeat(each, n))
+		}
+	}
+	return repeated
+}
+
+func (wholeTexts) quote(texts []string) []string {
+	quoted := make([]string, 0, len(texts))
+	for _, each := range texts {
+		quoted = append(quoted, strconv.Quote(each))
+	}
+	return quoted
+}
+
+// productOf is each text that joins one text of each segment, in order, by join, each once,
+// sorted; false where they are more than maxBuiltTexts.
+func productOf(segments [][]string, join func(text, each string) string) ([]string, bool) {
+	texts := []string{""}
+	for _, segment := range segments {
+		if len(texts)*len(segment) > maxBuiltTexts {
+			return nil, false
+		}
+		joined := make([]string, 0, len(texts)*len(segment))
+		for _, text := range texts {
+			for _, each := range segment {
+				joined = append(joined, join(text, each))
+			}
+		}
+		slices.Sort(joined)
+		texts = slices.Compact(joined)
+	}
+	return texts, true
+}
+
+// joinReading is the reading builtJoins takes past maxBuiltTexts. It keeps texts as wholeTexts
+// does, but it keeps each join of two texts that both hold text in joins, to be read, at most
+// maxBuiltTexts of them (full once it holds that many), and the join stands as its ends.
+type joinReading struct {
+	wholeTexts
+	joins map[string]bool
+	full  bool
+}
+
+func (j *joinReading) product(segments [][]string) ([]string, bool) {
+	texts, ok := productOf(segments, j.join)
+	return texts, ok && !j.full
+}
+
+func (j *joinReading) join(text, each string) string {
+	if text == "" || each == "" {
+		return text + each
+	}
+	joined := text + each
+	if len(j.joins) < maxBuiltTexts {
+		j.joins[joined] = true
+	} else {
+		j.full = true
+	}
+	return ends(joined)
+}
+
+// ends is joined, a join of two texts, as it stands once read: from its start, what a text before
+// it can weld into a call, the rest of a name, the spaces after it and a parenthesis, and at its
+// end what a text after it can, a name and the spaces after it, with builtPart standing between
+// for the rest, which no such call can reach into; joined itself where the two meet. So a name
+// that runs on across many texts stays whole in the join its parenthesis comes in, and the texts
+// stay few.
+func ends(joined string) string {
+	first, _, _ := strings.Cut(joined, builtPart)
+	last := joined
+	if at := strings.LastIndex(joined, builtPart); at >= 0 {
+		last = joined[at+len(builtPart):]
+	}
+	lead := 0
+	for lead < len(first) && nameByte(first[lead]) {
+		lead++
+	}
+	for lead < len(first) && spaceByte(first[lead]) {
+		lead++
+	}
+	if lead < len(first) && first[lead] == '(' {
+		lead++
+	}
+	trail := len(last)
+	for trail > 0 && spaceByte(last[trail-1]) {
+		trail--
+	}
+	for trail > 0 && nameByte(last[trail-1]) {
+		trail--
+	}
+	head, tail := first[:lead], last[trail:]
+	if len(head)+len(tail) >= len(joined) {
+		return joined
+	}
+	return head + builtPart + tail
+}
+
+// nameByte reports whether b can be a byte of a function's name as Postgres's scanner reads one:
+// of an identifier, quoted or not, or the dot of a schema's name.
+func nameByte(b byte) bool {
+	return b == '_' || b == '$' || b == '.' || b == '"' || b >= 0x80 || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
+}
+
+// spaceByte reports whether b is a byte of white space as Postgres's scanner reads it.
+func spaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
 }
 
 // renderFrame is the function a text is read in and, for one entered through a call, that call's
@@ -392,23 +545,22 @@ type renderFrame struct {
 // render is each text text can give, read in frame at: a value no hash holds, which follow
 // answers as a leaf, is a part built at run time; of a function's returns and of a local's values,
 // only those whose guards its frame's arguments can meet (reached).
-func (r *renderer) render(at *renderFrame, text program.Text) []string {
-	part := []string{builtPart}
+func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 	if r.more {
-		return part
+		return r.read.part()
 	}
 	switch text.Kind {
 	case program.TextConst:
-		return []string{text.Name}
+		return r.read.of(text.Name)
 	case program.TextDecl:
 		return r.decl(text.Name)
 	case program.TextCall:
 		callee := r.code.funcs[text.Name]
 		if callee == nil || at.depth > 32 {
-			return part
+			return r.read.part()
 		}
 		entered := &renderFrame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1}
-		var texts []string
+		var texts T
 		for _, returned := range r.reached(entered, callee.Returns) {
 			texts = r.union(texts, r.render(entered, returned))
 		}
@@ -418,13 +570,13 @@ func (r *renderer) render(at *renderFrame, text program.Text) []string {
 	case program.TextPure:
 		return r.pure(at, text)
 	case program.TextAll:
-		var texts []string
+		var texts T
 		for _, each := range r.reached(at, text.Of) {
 			texts = r.union(texts, r.render(at, each))
 		}
 		return texts
 	case program.TextJoin:
-		segments := make([][]string, 0, len(text.Of))
+		segments := make([]T, 0, len(text.Of))
 		for _, each := range text.Of {
 			segments = append(segments, r.render(at, each))
 		}
@@ -434,7 +586,7 @@ func (r *renderer) render(at *renderFrame, text program.Text) []string {
 	case program.TextElem:
 		return r.element(text.Name)
 	}
-	return part
+	return r.read.part()
 }
 
 // reached is each of alternatives, a function's returns or a local's values read in frame at,
@@ -442,7 +594,7 @@ func (r *renderer) render(at *renderFrame, text program.Text) []string {
 // refutes, and a guard of one refutes where its argument, read in the caller's frame, gives one
 // text, with no part built at run time, that the guard does not meet. Where every alternative is
 // refuted the census has misread the guards, and it reads them all.
-func (r *renderer) reached(at *renderFrame, alternatives []program.Text) []program.Text {
+func (r *renderer[T]) reached(at *renderFrame, alternatives []program.Text) []program.Text {
 	refuted := func(each program.Text) bool {
 		return slices.ContainsFunc(each.When, func(guard program.TextGuard) bool {
 			if guard.Param < 0 {
@@ -451,7 +603,7 @@ func (r *renderer) reached(at *renderFrame, alternatives []program.Text) []progr
 			if at.caller == nil || guard.Param >= len(at.args) {
 				return false
 			}
-			argument := r.plain().render(at.caller, at.args[guard.Param])
+			argument := r.exact.render(at.caller, at.args[guard.Param])
 			return len(argument) == 1 && !strings.Contains(argument[0], builtPart) && (argument[0] == guard.Value) != guard.Equal
 		})
 	}
@@ -463,14 +615,14 @@ func (r *renderer) reached(at *renderFrame, alternatives []program.Text) []progr
 
 // decl is each text the package-level declaration name can give: its declared value's, where no
 // function of the module assigns it.
-func (r *renderer) decl(name string) []string {
+func (r *renderer[T]) decl(name string) T {
 	if texts, ok := r.decls[name]; ok {
 		return texts
 	}
 	declared := r.code.decls[name]
 	key := "decl " + name
 	if declared == nil || declared.Var && r.code.assigned[name] || r.active[key] {
-		return []string{builtPart}
+		return r.read.part()
 	}
 	r.active[key] = true
 	texts := r.render(&renderFrame{fn: &program.TextFunc{Name: declared.Name}}, declared.Value)
@@ -483,11 +635,10 @@ func (r *renderer) decl(name string) []string {
 // in the caller's frame, where the frame was entered through a call, and otherwise the argument of
 // each call of the module that hands it one, and a part built at run time where the module takes
 // the function as a value.
-func (r *renderer) param(at *renderFrame, index int) []string {
-	part := []string{builtPart}
+func (r *renderer[T]) param(at *renderFrame, index int) T {
 	if at.caller != nil {
 		if index >= len(at.args) {
-			return part
+			return r.read.part()
 		}
 		return r.render(at.caller, at.args[index])
 	}
@@ -496,16 +647,16 @@ func (r *renderer) param(at *renderFrame, index int) []string {
 		return texts
 	}
 	if r.active[key] {
-		return part
+		return r.read.part()
 	}
 	r.active[key] = true
-	var texts []string
+	var texts T
 	if r.code.taken[at.fn.Name] {
-		texts = part
+		texts = r.read.part()
 	}
 	for _, each := range r.code.callers[at.fn.Name] {
 		if index >= len(each.call.Of) {
-			texts = r.union(texts, part)
+			texts = r.union(texts, r.read.part())
 			continue
 		}
 		texts = r.union(texts, r.render(&renderFrame{fn: each.caller}, each.call.Of[index]))
@@ -520,12 +671,11 @@ func (r *renderer) param(at *renderFrame, index int) []string {
 // times where the census holds no count, which holds each pair of tokens more repeats can hold),
 // fmt.Sprintf's format with each verb's argument where the verb prints a string or an integer as
 // it is (%s, %v, %d) or quotes it (%q), and strconv.Itoa's digits.
-func (r *renderer) pure(at *renderFrame, text program.Text) []string {
-	part := []string{builtPart}
+func (r *renderer[T]) pure(at *renderFrame, text program.Text) T {
 	switch {
 	case text.Name == "strings.Join" && len(text.Of) > 0:
 		elements, separator := text.Of[:len(text.Of)-1], r.render(at, text.Of[len(text.Of)-1])
-		var segments [][]string
+		var segments []T
 		for index, element := range elements {
 			if index > 0 {
 				segments = append(segments, separator)
@@ -534,79 +684,72 @@ func (r *renderer) pure(at *renderFrame, text program.Text) []string {
 		}
 		return r.product(segments)
 	case text.Name == "strings.Repeat" && len(text.Of) == 2:
-		var texts []string
-		for _, count := range r.plain().render(at, text.Of[1]) {
+		var texts T
+		for _, count := range r.exact.render(at, text.Of[1]) {
 			times := []int{0, 1, 2, 3}
 			if n, err := strconv.Atoi(count); err == nil && n >= 0 && n <= 16 {
 				times = []int{n}
 			}
-			for _, repeated := range r.render(at, text.Of[0]) {
-				for _, n := range times {
-					texts = r.union(texts, []string{strings.Repeat(repeated, n)})
-				}
-			}
+			texts = r.union(texts, r.read.repeat(r.render(at, text.Of[0]), times))
 		}
 		return texts
 	case text.Name == "fmt.Sprintf" && len(text.Of) > 0:
-		var texts []string
-		for _, format := range r.plain().render(at, text.Of[0]) {
+		var texts T
+		for _, format := range r.exact.render(at, text.Of[0]) {
 			texts = r.union(texts, r.sprintf(at, format, text.Of[1:]))
 		}
 		return texts
 	case text.Name == "strconv.Itoa" && len(text.Of) == 1:
 		return r.render(at, text.Of[0])
 	}
-	return part
+	return r.read.part()
 }
 
 // sprintf is each text fmt.Sprintf gives of format and arguments, read in frame at: a verb pure
 // does not read, and a directive fmt prints a complaint for, is a part built at run time.
-func (r *renderer) sprintf(at *renderFrame, format string, arguments []program.Text) []string {
+func (r *renderer[T]) sprintf(at *renderFrame, format string, arguments []program.Text) T {
 	printf := sqltext.NewPrintf(len(arguments))
-	var segments [][]string
+	var segments []T
 	start := 0
 	for index := strings.IndexByte(format, '%'); index >= 0; index = strings.IndexByte(format[start:], '%') {
 		index += start
-		segments = append(segments, []string{format[start:index]})
+		segments = append(segments, r.read.of(format[start:index]))
 		verb, end, argument := printf.Directive(format, index)
 		start = end
 		switch {
 		case verb == '%' && argument < 0:
-			segments = append(segments, []string{"%"})
+			segments = append(segments, r.read.of("%"))
 		case argument < 0 || argument >= len(arguments):
-			segments = append(segments, []string{builtPart})
+			segments = append(segments, r.read.part())
 		case verb == 's' || verb == 'v' || verb == 'd':
 			segments = append(segments, r.render(at, arguments[argument]))
 		case verb == 'q':
-			var quoted []string
-			for _, each := range r.render(at, arguments[argument]) {
-				quoted = append(quoted, strconv.Quote(each))
-			}
-			segments = append(segments, quoted)
+			segments = append(segments, r.read.quote(r.render(at, arguments[argument])))
 		default:
-			segments = append(segments, []string{builtPart})
+			segments = append(segments, r.read.part())
 		}
 	}
-	segments = append(segments, []string{format[start:]})
+	segments = append(segments, r.read.of(format[start:]))
 	return r.product(segments)
 }
 
 // field is each text the string field name can give: each value the module's composite literals
 // set it to, where no function stores into it and each sets it to a constant, "" where none sets
 // it.
-func (r *renderer) field(name string) []string {
-	if r.code.stored[name] {
-		return []string{builtPart}
+func (r *renderer[T]) field(name string) T {
+	literals := r.code.fields[name]
+	switch {
+	case r.code.stored[name]:
+		return r.read.part()
+	case len(literals) == 0:
+		return r.read.of("")
 	}
-	texts := []string{}
-	for _, literal := range r.code.fields[name] {
+	var texts T
+	for _, literal := range literals {
 		if !literal.Constant {
-			return []string{builtPart}
+			return r.read.part()
 		}
-		texts = r.union(texts, []string{literal.Text})
-	}
-	if len(texts) == 0 {
-		return []string{""}
+		texts = r.union(texts, r.read.of(literal.Text))
 	}
 	return texts
 }
@@ -614,65 +757,32 @@ func (r *renderer) field(name string) []string {
 // element is each text an element of the package-level map name can give: each value its literal
 // holds, where it holds only constants and no function writes it or hands it on, and "", which a
 // key it does not hold gives.
-func (r *renderer) element(name string) []string {
+func (r *renderer[T]) element(name string) T {
 	declared := r.code.maps[name]
 	if declared == nil || !declared.Constant || r.code.mapWrites[name] {
-		return []string{builtPart}
+		return r.read.part()
 	}
-	return r.union([]string{""}, declared.Values)
+	return r.union(r.read.of(""), r.read.of(declared.Values...))
 }
 
-// union is the texts of both, each once, sorted; it marks the renderer as having met more than
-// maxBuiltTexts where they do.
-func (r *renderer) union(texts, more []string) []string {
-	texts = append(texts, more...)
-	slices.Sort(texts)
-	texts = slices.Compact(texts)
-	if len(texts) > maxBuiltTexts {
+// union is the texts of both, each once (textReading.union); it marks the renderer as having met
+// more than maxBuiltTexts where they are more.
+func (r *renderer[T]) union(a, b T) T {
+	texts, ok := r.read.union(a, b)
+	if !ok {
 		r.more = true
-		return []string{builtPart}
+		return r.read.part()
 	}
 	return texts
 }
 
-// product is each text that joins one text of each segment, in order (join), each once; none
-// where a segment gives none.
-func (r *renderer) product(segments [][]string) []string {
-	texts := []string{""}
-	for _, segment := range segments {
-		if len(texts)*len(segment) > maxBuiltTexts {
-			r.more = true
-			return []string{builtPart}
-		}
-		joined := make([]string, 0, len(texts)*len(segment))
-		for _, text := range texts {
-			for _, each := range segment {
-				joined = append(joined, r.join(text, each))
-			}
-		}
-		slices.Sort(joined)
-		texts = slices.Compact(joined)
+// product is each text that joins one text of each segment, in order (textReading.product); it
+// marks the renderer as having met more than maxBuiltTexts where they are more.
+func (r *renderer[T]) product(segments []T) T {
+	texts, ok := r.read.product(segments)
+	if !ok {
+		r.more = true
+		return r.read.part()
 	}
 	return texts
-}
-
-// join is text and then each. Where joins is set and both hold text, it keeps the join there to be
-// read, and answers in its place text up to its first part built at run time and each from its
-// last, builtPart standing for what lies between: a call across the two is read in the kept join,
-// no call spans builtPart, and the texts stay few. Once joins holds maxBuiltTexts it keeps no more
-// and marks the renderer as having met more.
-func (r *renderer) join(text, each string) string {
-	if r.joins == nil || text == "" || each == "" {
-		return text + each
-	}
-	if len(r.joins) < maxBuiltTexts {
-		r.joins[text+each] = true
-	} else {
-		r.more = true
-	}
-	head, _, _ := strings.Cut(text, builtPart)
-	if at := strings.LastIndex(each, builtPart); at >= 0 {
-		each = each[at+len(builtPart):]
-	}
-	return head + builtPart + each
 }

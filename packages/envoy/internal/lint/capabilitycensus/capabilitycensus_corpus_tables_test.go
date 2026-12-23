@@ -605,6 +605,8 @@ var corpusTables = map[string]corpusTable{
 				Reason: "sprawledStepsStatement reads digests and columns of each key of the table its caller names, a constant"},
 			{"api.readStepsSprawledSeeded", "Exec", 1}: {Code: "2854694f14958e9a",
 				Reason: "sprawledSeededStatement reads the keys of the table its caller names, a constant, and columns of it"},
+			{"api.readStepsSprawledDigested", "Exec", 1}: {Code: "ab5375b8c6cbea96",
+				Reason: "sprawledDigestStatement reads a digest of each key of the table its caller names, a constant, and columns of it"},
 		},
 	},
 	"writesformat": {
