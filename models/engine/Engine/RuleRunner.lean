@@ -52,9 +52,10 @@ theorem NativeState.ingestKeepsLimits (s : NativeState) (now : Nat) (event : Ing
 def NativeState.afterFleet (s : NativeState) (before after : TimedFleet.State) : NativeState :=
   { s with
     spent := if s.limits.isSome then NativeTiming.meters before s.spent after.now else s.spent
-    pendingRelease := match before.fleet.release, after.fleet.release with
+    pendingRelease := s.pendingRelease.bind fun queued =>
+      match before.fleet.release, after.fleet.release with
       | .ready _, .active _ => none
-      | _, _ => s.pendingRelease }
+      | _, _ => some queued }
 
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
@@ -511,11 +512,6 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s .daemon (.applyStop stop) { s with
         fleet := NativeTiming.applyStop s.fleet stop
         native := { s.native with pendingInput := none } }
-  | queueRelease (s : State) (last episode : Nat) (actor : ReleaseActor)
-      (active : s.fleet.fleet.release = .active last) (newer : last < episode)
-      (empty : s.native.pendingRelease = none) :
-      Step rules s .daemon (.queueRelease episode actor) { s with
-        native := { s.native with pendingRelease := some (episode, actor) } }
   | expireQueue (s : State) (id : SessionId) (ticket : StartClock)
       (priority : rules.allowsNormal s.native) (openRelease : s.fleet.fleet.startsOpen)
       (pending : s.fleet.pending id ticket) (unsent : s.fleet.sent id = none)
@@ -582,6 +578,11 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | releaseEndInput (s : State) (episode : Nat) :
       Step rules s .daemon (.releaseEndInput episode) { s with
         native := s.native.recordReleaseEnd s.fleet.fleet.release episode }
+  | queueRelease (s : State) (last episode : Nat) (actor : ReleaseActor)
+      (active : s.fleet.fleet.release = .active last) (newer : last < episode)
+      (empty : s.native.pendingRelease = none) :
+      Step rules s .daemon (.queueRelease episode actor) { s with
+        native := { s.native with pendingRelease := some (episode, actor) } }
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :
@@ -765,6 +766,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   case releaseEndInput => exact ⟨rfl, id⟩
+  case queueRelease => exact ⟨rfl, id⟩
   all_goals exact ⟨rfl, fun _ => by assumption⟩
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
