@@ -81,7 +81,7 @@ func leaderReadError(key string, ended error) error {
 
 // A leader read of a role's claim that its caller's context ended is answered with that end,
 // "read role <role>'s claim: context deadline exceeded". These are the read a hard claim of POST
-// /v1/roles/set makes (roleClaimToWrite) and the one a soft claim of POST
+// /v1/roles/set makes (readRoleRecordFromLeader) and the one a soft claim of POST
 // /v1/roles/set-if-holder makes (RoleClaimFromLeader). The read takes the caller's context too, so
 // the one end ends both the read and bus.BoundedOn's wait for it. The order that could answer the
 // read's own error, "read role <role>'s claim: read key <role> of KV bucket envoy_roles from its
@@ -103,8 +103,8 @@ func TestALeaderReadOfARoleClaimThatItsCallersContextEndedIsAnsweredWithThatEnd(
 		name string
 		read func(r *Registry, ctx context.Context) error
 	}{
-		{"a hard claim's read (roleClaimToWrite)", func(r *Registry, ctx context.Context) error {
-			_, _, err := r.roleClaimToWrite(ctx, role, true)
+		{"a hard claim's read (readRoleRecordFromLeader)", func(r *Registry, ctx context.Context) error {
+			_, _, _, err := r.readRoleRecordFromLeader(ctx, role)
 			return err
 		}},
 		{"a conditional soft claim's read (RoleClaimFromLeader)", func(r *Registry, ctx context.Context) error {
