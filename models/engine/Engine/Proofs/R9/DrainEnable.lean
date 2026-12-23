@@ -1,4 +1,4 @@
-import Engine.Contracts
+import Engine.Proofs.R9.AttachedBoot
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -83,12 +83,13 @@ theorem attachedDrainConclusionEnabled (s : RuleRunner.State) (i epoch : Nat) (l
     exact ⟨_, .mode s (.abortSwitch s.mode old target epoch opaqueLive opaquePhase opaqueEpoch)
       tracked observed guard dutyGuard, quietPriority s quiet _⟩
 
-/-- A pre-fence receipt enables the actual same-address completion edge.
-Ordinary dispositions may still use their native writer on an attached issue. -/
+/-- A pre-fence receipt and any required start result enable the actual
+same-address completion, including on an attached issue's native ledger. -/
 theorem drainReceiptDispositionEnabled (s : RuleRunner.State) (i epoch receipt : Nat)
     (addr : NativeDrain.Addr) (source : OpaqueModeDrain.Effect)
     (live : NativeDrain.InDrain s.native.drain s.fleet i) (opened : NativeDrain.Open s.native.drain i addr source)
     (recorded : (s.native.drain.rows i).receipts addr = some receipt) (earlier : receipt < epoch)
+    (settled : s.native.drain.mayCompleteStart s.fleet i source receipt)
     (generation : (s.native.drain.ledger s.fleet i).epoch = epoch)
     (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet) :
     ∃ t, RuleRunner.Step Original s .dispatch (.drain (.complete i addr)) t ∧
@@ -96,7 +97,7 @@ theorem drainReceiptDispositionEnabled (s : RuleRunner.State) (i epoch receipt :
       NativeDispositionSelects i epoch addr source s (.drain (.complete i addr)) ∧
       (t.native.drain.rows i).dispositions addr = some .completed := by
   obtain ⟨old, target, phase⟩ := live.2
-  refine ⟨_, .drain s rfl (.complete _ _ i addr source receipt live opened recorded (generation.symm ▸ earlier))
+  refine ⟨_, .drain s rfl (.complete _ _ i addr source receipt live opened recorded (generation.symm ▸ earlier) settled)
     mode (Or.inr (Or.inl rfl)), quietPriority s quiet _, ?_, ?_⟩
   · exact ⟨⟨old, target, phase⟩, generation, opened.1, opened.2.2.1, Or.inr (Or.inl rfl)⟩
   · simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put]
@@ -107,7 +108,7 @@ theorem drainCancellationEnabled (s : RuleRunner.State) (i epoch : Nat)
     (addr : NativeDrain.Addr) (source : OpaqueModeDrain.Effect)
     (live : NativeDrain.InDrain s.native.drain s.fleet i)
     (uncommitted : NativeDrain.Uncommitted s.native.drain i addr source)
-    (notStart : addr.1 = .start → ∀ ticket, s.fleet.pending addr.2 ticket → ticket.key.issue ≠ i)
+    (notStart : NativeDrain.NoLiveStart s.fleet i addr)
     (notGrant : ∀ gen, addr.1 = .admissionGrant gen → ¬ NativeDrain.HeldPendingGrant s.fleet i addr.2)
     (generation : (s.native.drain.ledger s.fleet i).epoch = epoch)
     (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet) :
