@@ -859,9 +859,10 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 }
 
 // waitsOnChildren answers supervise's Deps.WaitsOnChildren from the issue record: c's issue waits
-// on its open children (record.Issue.WaitsOnChildren) and c works none of its running steps that
-// take work (record.Issue.TakesWork, workflow.WorksItsRolesStep): a held step, the wait's own
-// among them, keeps no worker at work. An issue the daemon does not record waits on nothing.
+// on its open children (record.Issue.WaitsOnChildren) and c works none of its running steps
+// (workflow.WorksItsRolesStep), which leave out the step the wait holds. A worker of any other
+// running step, held or not, is relaunched as before. An issue the daemon does not record waits on
+// nothing.
 func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
 	waits := false
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -869,7 +870,7 @@ func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim
 		if err != nil || issue == nil || !issue.WaitsOnChildren() {
 			return err
 		}
-		if !slices.ContainsFunc(issue.Running, issue.TakesWork) {
+		if len(issue.Running) == 0 {
 			waits = true
 			return nil
 		}
@@ -878,7 +879,7 @@ func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim
 			return err
 		}
 		waits = !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
-			return issue.TakesWork(step) && workflow.WorksItsRolesStep(c, *issue, step, runs)
+			return workflow.WorksItsRolesStep(c, *issue, step, runs)
 		})
 		return nil
 	}); err != nil {
