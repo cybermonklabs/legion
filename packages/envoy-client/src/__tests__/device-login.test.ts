@@ -20,6 +20,7 @@ import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
+import { loginHelp } from "../dispatch-login-command";
 import { readEnvoyConfig } from "../envoy-config";
 import { deviceLoginStandIns } from "./broker-stand-ins";
 
@@ -306,12 +307,20 @@ test("a login kept whose lock is not let go says so, and asks for no revoke", as
   expect(JSON.parse(readFileSync(file, "utf8")).credential_id).toBe("cred-kept-1");
 });
 
+// one check, which the command reads as its usage error. `settings` is a token scope a sign-in
+// cannot hold: an older Dispatch refuses a whole consented token that carries a scope it does not
+// know, so neither the refusal nor the help offers it.
 test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, and a reason too long", async () => {
   const stub = broker();
   for (const [name, flags, says] of [
     [
       "approve",
       ["--scope", "approve"],
+      `a Dispatch sign-in may ask only for these scopes: ${DISPATCH_SIGN_IN_SCOPES.join(", ")}`,
+    ],
+    [
+      "settings",
+      ["--scope", "person,settings"],
       `a Dispatch sign-in may ask only for these scopes: ${DISPATCH_SIGN_IN_SCOPES.join(", ")}`,
     ],
     ["an empty word", ["--scope", "person,"], "a Dispatch sign-in may ask only for these scopes"],
@@ -330,6 +339,11 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
     expect(stdout, name).toContain(`dispatch login was not called: ${says}`);
   }
   expect(stub.authorizations).toHaveLength(0);
+  expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
+  const scopeFlag = loginHelp().split("\n").indexOf("  --scope <list>");
+  expect(loginHelp().split("\n")[scopeFlag + 1]).toBe(
+    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, or none. Omit it for a machine login."
+  );
 });
 
 test("dispatch login --device --scope says when the broker serves no Dispatch sign-in", async () => {

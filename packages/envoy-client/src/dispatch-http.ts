@@ -201,9 +201,11 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
+ * (JSON included) and is never parsed; a bodiless 204 or 205 answers no bytes. `status` is the
+ * answer's HTTP status, so a caller tells a bodiless 204 from an empty 200.
 export type RouteAnswer =
-  | { readonly payload: unknown }
-  | { readonly body: Uint8Array; readonly type: string | undefined };
+  | { readonly status: number; readonly payload: unknown }
+  | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
 
 type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | "mismatches";
 
@@ -1721,6 +1723,7 @@ export class DispatchClient {
     return this.#route("GET", path, undefined, read);
   }
 
+   *  itself. The answer includes its status so a caller can distinguish 204 from an empty 200. */
   async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
     return this.#route(method, path, body);
   }
@@ -1739,17 +1742,6 @@ export class DispatchClient {
 
   async listProjects(): Promise<Project[]> {
     return this.#json("GET", ["api", "v1", "projects"]);
-  }
-
-  async turnOnProvenSessions(
-    project: string,
-    input: { readonly actor?: Actor } = {}
-  ): Promise<WithWriteRecipients<Project>> {
-    return this.#json("PUT", ["api", "v1", "projects", project, "proven-sessions"], input);
-  }
-
-  async turnOffProvenSessions(project: string): Promise<WithWriteRecipients<Project>> {
-    return this.#json("DELETE", ["api", "v1", "projects", project, "proven-sessions"]);
   }
 
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
@@ -1813,67 +1805,8 @@ export class DispatchClient {
     );
   }
 
-  async putArchitectureSource(
-    project: string,
-    repo: string,
-    branch: string,
-    actor: Actor
-  ): Promise<WithWriteRecipients<ArchitectureSource>> {
-    const [owner, name] = ownerAndName(repo);
-    return this.#json(
-      "PUT",
-      ["api", "v1", "projects", project, "architecture-sources", owner, name],
-      { branch, actor }
-    );
-  }
-
-  async deleteArchitectureSource(
-    project: string,
-    repo: string,
-    actor: Actor
-  ): Promise<undefined | WriteValue<null>> {
-    const [owner, name] = ownerAndName(repo);
-    const answer = await this.#json<"" | WriteValue<null>>(
-      "DELETE",
-      ["api", "v1", "projects", project, "architecture-sources", owner, name],
-      { actor },
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
-    );
-    return answer === "" ? undefined : answer;
-  }
-
   async listSpecSources(project: string): Promise<SpecSource[]> {
     return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
-  }
-
-  async putSpecSource(
-    project: string,
-    repo: string,
-    branch: string,
-    actor: Actor
-  ): Promise<WithWriteRecipients<SpecSource>> {
-    const [owner, name] = ownerAndName(repo);
-    return this.#json("PUT", ["api", "v1", "projects", project, "spec-sources", owner, name], {
-      branch,
-      actor,
-    });
-  }
-
-  async deleteSpecSource(project: string, repo: string): Promise<undefined | WriteValue<null>> {
-    const [owner, name] = ownerAndName(repo);
-    const answer = await this.#json<"" | WriteValue<null>>(
-      "DELETE",
-      ["api", "v1", "projects", project, "spec-sources", owner, name],
-      undefined,
-      undefined,
-      undefined,
-      {},
-      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
-    );
-    return answer === "" ? undefined : answer;
   }
 
   async resolveAsk(id: string, input: ResolveAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
@@ -3103,7 +3036,12 @@ export class DispatchClient {
       undefined,
       writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined
     );
-    if (!response.ok) return { payload: await this.#response(method, url, response, writes) };
+    if (!response.ok) {
+      return {
+        status: response.status,
+        payload: await this.#response(method, url, response, writes),
+      };
+    }
     const answer = await this.#routeAnswer(
       method,
       url,
@@ -3145,10 +3083,17 @@ export class DispatchClient {
         if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
           throw new DispatchCredentialEchoError(response.status);
         }
-        return { payload: this.#payloadOf(method, url, { response, text, json }, writes) };
+        return {
+          status: response.status,
+          payload: this.#payloadOf(method, url, { response, text, json }, writes),
+        };
       }
     }
-    return { body: bytes, type: response.headers.get("Content-Type") ?? undefined };
+    return {
+      status: response.status,
+      body: bytes,
+      type: response.headers.get("Content-Type") ?? undefined,
+    };
   }
 
   async #send(
