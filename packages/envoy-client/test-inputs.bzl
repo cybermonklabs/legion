@@ -46,7 +46,7 @@ def envoy_bun_test(name, srcs, candidates, reads, api = False, **kwargs):
     inputs = name + "_inputs"
     _test_inputs(
         name = inputs,
-        candidates = candidates,
+        candidates = candidates + ["package.json"],
         generated = [API_GENERATED] if api else [],
         reads = reads,
         roots = srcs,
