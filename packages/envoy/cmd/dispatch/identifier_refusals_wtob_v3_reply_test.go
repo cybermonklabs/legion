@@ -335,16 +335,22 @@ var wtobWB52Columns = []string{"started_at", "finished_at"}
 var wtobWB52RewriteColumns = []string{"first_text_at", "refined_at"}
 
 // wtobWB52Answer permits, on a reply case's step that answers a definition its seed created
-// (identifierWToBFixture.DefinitionSeed), B's definitions row's model aid times (wtobWB52Row), and,
-// on a case that starts an ask's rewrite (identifierWToBFixture.RewriteRun), B's ask_rewrites
-// row's (wtobWB52RewriteRow).
+// (identifierWToBFixture.DefinitionSeed), B's definitions row's model aid times bound to the seed's
+// POST (wtobWB52Row); on a POST of a definition both builds answer 201 with no seed, B's times on the
+// row the request itself added, bound to B's request window (wtobWB52OwnRow); and, on a case that
+// starts an ask's rewrite (identifierWToBFixture.RewriteRun), B's ask_rewrites row's
+// (wtobWB52RewriteRow).
 func wtobWB52Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
 		return nil
 	}
-	if seed := c.Fixture.DefinitionSeed; seed != nil && len(w.Tables["definitions"]) > 0 && slices.ContainsFunc(b.Tables["definitions"], wtobWB52Stamped(wtobWB52Columns)) {
-		out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:definitions[*]", wtobWB52Row(seed.Span)))
+	stamped := len(w.Tables["definitions"]) > 0 && slices.ContainsFunc(b.Tables["definitions"], wtobWB52Stamped(wtobWB52Columns))
+	switch seed := c.Fixture.DefinitionSeed; {
+	case seed != nil && stamped:
+		out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:definitions[*]", wtobWB52Row(seed.Span, "the definition seed's POST")))
+	case seed == nil && stamped && wtobOnRoutes(c, wtobWB52DefineRoutes) && wtobFxSucceeded(c.W) && wtobFxSucceeded(c.B):
+		out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:definitions[*]", wtobWB52OwnRow(b.Window)))
 	}
 	if run := c.Fixture.RewriteRun; run != nil && len(w.Tables["ask_rewrites"]) > 0 && slices.ContainsFunc(b.Tables["ask_rewrites"], wtobWB52Stamped(wtobWB52RewriteColumns)) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:ask_rewrites[*]", wtobWB52RewriteRow(run.Outcome, b.Window)))
@@ -353,6 +359,25 @@ func wtobWB52Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB52Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB52DefineRoutes are the definition writes, createDefinition's routes (api/definitions.go:197
+// at B ccd91893).
+var wtobWB52DefineRoutes = []identifierWToBRouteKey{{http.MethodPost, "/api/v1/definitions"}, {http.MethodPost, "/api/v2/definitions"}}
+
+// wtobWB52OwnRow permits B's started_at and finished_at on a definitions row the request itself
+// added (createDefinition takes started at its start and finished after its model calls and inserts
+// both with the row, api/definitions.go:198,321,323 at B ccd91893), each inside window, B's request
+// window, as wtobWB52Row holds them. A row that existed before the window is no row the request
+// created, and is an error.
+func wtobWB52OwnRow(window identifierTimeWindow) func(left, right any) (any, any, bool, error) {
+	row := wtobWB52Row(window, "B's request window")
+	return func(left, right any) (any, any, bool, error) {
+		if r, _ := right.(map[string]any); r != nil && r["before"] != nil {
+			return nil, nil, false, errors.New("B's definitions row existed before the window, which no definition the request creates does")
+		}
+		return row(left, right)
+	}
+}
 
 // wtobWB52Stamped is whether an image of a row holds one of columns.
 func wtobWB52Stamped(columns []string) func(row r4TableRow) bool {
@@ -449,11 +474,11 @@ func wtobWB52RewriteTimes(image map[string]any, outcome string, window identifie
 }
 
 // wtobWB52Row permits B's started_at and finished_at in each image of a definitions row whose
-// images W's lack them: started_at no later than finished_at, both within span, the definition
-// seed's POST on B from the harness's send to its answer (its start at the microsecond Postgres
-// keeps), and each the same in the before and after images, since the row is the seed's and the
-// step's window only updates it. The two are taken out of B's images.
-func wtobWB52Row(span identifierTimeWindow) func(left, right any) (any, any, bool, error) {
+// images W's lack them: started_at no later than finished_at, both within span, named what (the
+// definition seed's POST on B from the harness's send to its answer, or B's request window), its
+// start at the microsecond Postgres keeps, and each the same in the before and after images, since
+// a seed's row the step's window only updates. The two are taken out of B's images.
+func wtobWB52Row(span identifierTimeWindow, what string) func(left, right any) (any, any, bool, error) {
 	from := span.Start.Truncate(time.Microsecond)
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -479,8 +504,8 @@ func wtobWB52Row(span identifierTimeWindow) func(left, right any) (any, any, boo
 					return nil, nil, false, fmt.Errorf("B's definitions %s image holds %s %s, not a time", name, column, wtobFxShownJSON(rImage[column]))
 				}
 				if at.Before(from) || at.After(span.End) {
-					return nil, nil, false, fmt.Errorf("B's definitions %s %s is outside the definition seed's POST, %s to %s",
-						column, at.Format(time.RFC3339Nano), span.Start.Format(time.RFC3339Nano), span.End.Format(time.RFC3339Nano))
+					return nil, nil, false, fmt.Errorf("B's definitions %s %s is outside %s, %s to %s",
+						column, at.Format(time.RFC3339Nano), what, span.Start.Format(time.RFC3339Nano), span.End.Format(time.RFC3339Nano))
 				}
 				if earlier, ok := seen[column]; ok && !earlier.Equal(at) {
 					return nil, nil, false, fmt.Errorf("the window changed B's definitions %s from %s to %s", column, earlier.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
