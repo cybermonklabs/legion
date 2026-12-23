@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh, test-parts.sh, test-pair.sh and
-# test-report.sh hold, broken in a scratch copy of the Job scripts, and the cases of that rule run
-# against the copy (the test with JOB_DIR): every
+# controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh, test-parts.sh, test-pair.sh,
+# test-v1same.sh and test-report.sh hold, broken in a scratch copy of the Job scripts, and the cases
+# of that rule run against the copy (the test with JOB_DIR): every
 # case of a control must fail. Prints CONTROL-OK (each case failed, as it must), CONTROL-MISSED (a
 # case passed with its rule broken) or CONTROL-NOOP (the change matched nothing) per control; exits 1
 # unless every control is CONTROL-OK. NAMEs run those controls alone.
@@ -95,4 +95,9 @@ control pair-mask-issue-only $P v1same_pair.py 's/if bs == "200" and entry == IS
 control pair-coverage $P v1same_pair.py 's/if covered\[cell\] == 0:/if False:/' coverage
 control pair-content-type $P v1same_pair.py 's/        if bt != ht:/        if False:/' content_type
 control pair-status $P v1same_pair.py 's/        if bs != hs:/        if False:/' status_differs
+V=test-v1same.sh
+control v1same-warm-read $V run.sh '/^        v1same_read "\$warm" "\$key"/d' order warm_tsv warm_503_differs
+control v1same-budgeted-alone $V run.sh 's/^        wait$/        :/' order
+control v1same-warm-outside-capture $V run.sh 's/warm=\$1-warm/warm=$1/' order warm_tsv
+control v1same-warm-two-lines $V run.sh 's/    if len(lines) != 2:/    if False:/' warm_tsv
 exit "$bad"

@@ -482,7 +482,7 @@ What run.sh does that the plan leaves to the Job
   fails the run at its bound; each window prints KEPT-WINDOW as its clock starts.
 - Readings beside the checks, none of which changes a read, its order, width, rate, window or bound
   (dispatch://INFRA-7290/comment/688026e5-4a69-416c-aa9d-12c99d3370a9):
-  - Each side's c-v1-same capture, its warm pass included, resets pg_stat_statements before it
+  - Each side's c-v1-same capture, its warm reads included, resets pg_stat_statements before it
     (v1same_readings_begin) and snapshots them after it, before the comparison
     (<phase>/pg-stat-statements.json, v1same_readings_end), as each timed window does.
   - buffer_summary prints, for each of those snapshots and each window's, dispatch's statements summed
@@ -494,16 +494,16 @@ What run.sh does that the plan leaves to the Job
   - During each capture a sampler reads those statements' running totals and dispatch's sum each
     second on one connection (<phase>/buffer-samples.txt: UTC time|kind|queryid|toplevel|calls|hit|
     read|dirtied|written|rows|total ms), so a 503 is placed against what ran beside it; the
-    snapshot gives each queryid's text, and pg-log/start.json's started_at is where the warm pass
-    ends and the capture starts.
-  - Each capture reads the buffer cache three times, at the warm pass's end, at the capture's start
-    and at its end (buffercache_read; the architect, Envoy 1b0cc316): the shared buffers each of
-    the closure's relations holds (BUFFERCACHE_TABLES and BUFFERCACHE_INDEXES: every table and
-    index the closure's H9 plans scan, the indexes the count's plan adds, and graph_tuples), from
-    pg_buffercache created in the database postgres, with the totals of shared_buffers, and each
-    relation's pg_statio_user_tables and pg_statio_user_indexes counters (<phase>/buffercache.txt;
-    BUFFERCACHE lines). Where the image holds no pg_buffercache, the run says so
-    (BUFFERCACHE unavailable) and keeps the statio counters alone.
+    snapshot gives each queryid's text, and pg-log/start.json's started_at is where the capture
+    starts.
+  - Each capture reads the buffer cache twice, at its start and at its end (buffercache_read; the
+    architect, Envoy 1b0cc316): the shared buffers each of the closure's relations holds
+    (BUFFERCACHE_TABLES and BUFFERCACHE_INDEXES: every table and index the closure's H9 plans scan,
+    the indexes the count's plan adds, and graph_tuples), from pg_buffercache created in the
+    database postgres, with the totals of shared_buffers, and each relation's pg_statio_user_tables
+    and pg_statio_user_indexes counters (<phase>/buffercache.txt; BUFFERCACHE lines). Where the
+    image holds no pg_buffercache, the run says so (BUFFERCACHE unavailable) and keeps the statio
+    counters alone.
   - kept-stats.sh reads main's kept count worker (#10660) over each capture and each timed window
     (base, head-fill, head, control): its statements from pg_stat_statements at both ends, and its
     open transactions from pg_stat_activity every 200 ms on one connection (KEPT-WORK lines;
@@ -593,11 +593,26 @@ What run.sh does that the plan leaves to the Job
   for the compatibility run's ordinary routes. Each capture prints ordinary=<width> budgeted=1.
   The ordered plan, credentials, trees headers, expected statuses, masks and required cells stay
   unchanged. A matching unexpected 503 still fails; no read is retried or relabelled.
-  Before each side's capture, a warm pass reads every operation-budgeted request of the plan once,
-  alone and in the plan's order, with the same credential and trees header, and records none of
-  them (one V1SAME warm pass line gives their count and statuses). c-v1-same compares answers, and
-  a cold read that reaches a fixed product bound (the references closure's 2 s) answers by timing,
-  on both sides alike. The recorded reads keep their requests, deadlines and expected statuses.
+  Each operation-budgeted read of each side's capture, L-V's and L-6916's alike, is sent twice: an
+  unrecorded warm read, then right after it the recorded read, with the same path, credential and
+  trees header and nothing between the two, both in the budgeted read's serial lane. Ordinary reads
+  get no warm read. c-v1-same compares bodies between builds, so cache state is a condition both
+  sides hold alike, not something the check measures (the architect, Envoy 739cb9ba). The warm
+  read's status and body files go to the sibling directory <phase>/capture-warm, which the phase
+  archive keeps and no comparison or coverage reads, beside offsets.tsv, the Dispatch log's size
+  before each warm read and after its recorded read. <phase>/capture/warm.tsv has a header and one
+  row per budgeted read: key, entry, variant, target, warm_status, warm_elapsed_ms, warm_db_ms,
+  recorded_status, recorded_elapsed_ms, recorded_db_ms and match. The statuses are the client's.
+  elapsed_ms and db_ms are those of the server's own line of each read (msg="dispatch: request" in
+  the phase's dispatch.log), taken only where the request lines between the two offsets are exactly
+  the two reads' lines: each of the read's route, path and user agent loadgen-v1same, with the status
+  its client read, the warm read's first. Otherwise the row keeps the statuses, puts - for the
+  server's figures and says why in match ("refused: ..."). One line gives the counts:
+    V1SAME warm reads: <n> budgeted, warm statuses <status>×<n> ..., recorded statuses ...; the server's lines matched <m>, refused <r> (<capture>/warm.tsv)
+  or V1SAME-WARM-FAILED where warm.tsv cannot be written; the capture and its comparison stand. The
+  figures decide nothing. No bound, deadline, expected status or re-read rule changes; a warm read
+  is never compared and never replaces a recorded read, and a recorded read that answers 503 while
+  warm still fails the comparison.
   Each capture retains complete PostgreSQL .log/.log.* files written during it under the phase's
   pg-log/files directory. Hard links made at capture start preserve rotated/unlinked logs;
   unchanged earlier files are removed from that directory before the existing phase archive.
@@ -651,8 +666,8 @@ What run.sh does that the plan leaves to the Job
 - Progress: each c-v1-same capture (v1same-base, v1same-head) prints at every 500th read it starts
   "IR-V1SAME-PROGRESS <time> phase=<phase> dir=<capture dir> submitted=<n> of <total> reads
   (started, not all completed)", <time> being date -u +%FT%TZ (2026-12-08T06:08:19Z). A submitted
-  read may still be running, up to V1SAME_PARALLEL ordinary reads or one isolated budgeted read;
-  the capture's "IR-V1SAME captured ..." line, printed after the wait for every read, marks
+  read may still be running, up to V1SAME_PARALLEL ordinary reads or one budgeted read and its warm
+  read; the capture's "IR-V1SAME captured ..." line, printed after the wait for every read, marks
   completion. The capture runs in a subshell of its own, so its waits wait for its reads alone:
   the stub listener (stub_listener) is no child of that subshell and keeps serving after it.
   Coverage prints each read's scan telemetry immediately. At every 500th valid read, after its
@@ -923,9 +938,13 @@ stopping the Job in its template phase, L-6916's route list and pair comparison)
 control judge with no head report; tests/test-pair.sh runs v1same_pair.py on constructed captures
 (equal bodies and refusals, a refusal with the same status and another body failing, statuses or
 Content-Types that differ, the referenced_by_count mask, a missing side, a required cell with no
-equal read); tests/test-report.sh splits a constructed one-Job output into the four Jobs' outputs and
-requires climits_report.py's report of the four to agree with its report of the one, and the key
-match to fail where the control's keys differ from the head's;
+equal read); tests/test-v1same.sh runs run.sh's v1same_capture against tests/fake-dispatch.py (each
+budgeted read's warm read just before it with nothing in flight or between them, the warm answers
+outside the capture, warm.tsv's figures and refusals, and v1same_pair.py finding a recorded 503
+beside a recorded 200 whatever the warm reads answered); tests/test-report.sh splits a constructed
+one-Job output into the four Jobs' outputs and requires climits_report.py's report of the four to
+agree with its report of the one, and the key match to fail where the control's keys differ from
+the head's;
 CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest test_carry_proof, from
 this directory); tests/controls.sh breaks each rule in a scratch copy of these scripts and requires
 its cases to fail.

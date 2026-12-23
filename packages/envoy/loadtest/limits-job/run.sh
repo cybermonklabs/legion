@@ -62,8 +62,10 @@
 # pass of 210,595 reads one at a time ran past two hours on the base server); V1SAME_PARALLEL (8),
 # the ordinary c-v1-same reads in flight at once (128 for the compatibility run). Routes that can
 # reach an answer-operation budget run alone, after every earlier read ends and before any later
-# read starts, and each is read once, unrecorded, before each side's capture (v1same_warm). The
-# capture compares bytes and changes no request, deadline or expected status.
+# read starts, each right after an unrecorded warm read of its own with the same path, credential
+# and trees header, nothing between the two; the capture's warm.tsv gives both reads' statuses and
+# server times (v1same_capture). The capture compares bytes and changes no request, deadline or
+# expected status.
 # HEAD_LOAD_ONLY=1 runs builds (no control build), template, writes, forms-head and head-load
 # alone, for a small read's rehearsal of the fill window (README.txt, "Head-load-only mode"): it
 # needs neither skeletons.json nor DEPLOYED_RELEASE, and its verdicts are no check's.
@@ -576,8 +578,8 @@ buffer_sampler_stop() {
 # The relations the closure's plans read on the copy of R7, at the base and at H9 alike
 # (step2-h9/limits/closure-explain: closure-base.txt and closure-head.txt, statements A to D, each
 # table and index they scan), the indexes the count's plan adds (count-head-as-is.txt) and
-# graph_tuples, for buffercache_read: what the fill can displace between a warm pass and its capture
-# (the architect, Envoy 1b0cc316).
+# graph_tuples, for buffercache_read: what of the closure's relations shared buffers hold at a
+# capture's start and end (the architect, Envoy 1b0cc316).
 BUFFERCACHE_TABLES='artifacts,ask_block_refs,ask_blocks,asks,block_refs,comment_block_refs,comment_blocks,comments,document_blocks,graph_nodes,graph_tuples,issues,message_block_refs,message_blocks,messages,refs'
 BUFFERCACHE_INDEXES='artifacts_id_text,artifacts_issue_key,artifacts_pkey,ask_block_refs_pkey,ask_block_refs_to,ask_block_refs_to_block_range,'\
 'ask_blocks_node_id,ask_blocks_pkey,asks_issue_key,asks_pkey,block_refs_pkey,block_refs_to_block_range,block_refs_to_source,comment_block_refs_to,'\
@@ -586,8 +588,8 @@ BUFFERCACHE_INDEXES='artifacts_id_text,artifacts_issue_key,artifacts_pkey,ask_bl
 'message_blocks_node_id,message_blocks_pkey,messages_issue_roots,refs_pkey,refs_to,refs_to_block_range,'\
 'artifacts_ref_key_key,block_refs_node_address,graph_tuples_as_of_in,graph_tuples_current,issues_parent_key'
 
-# buffercache_read POINT: appends to $PHASE_DIR/buffercache.txt, at POINT of a capture (warm-end,
-# capture-start, capture-end), the shared buffers each of those relations of dispatch holds
+# buffercache_read POINT: appends to $PHASE_DIR/buffercache.txt, at POINT of a capture
+# (capture-start, capture-end), the shared buffers each of those relations of dispatch holds
 # (pg_buffercache, read from the database postgres, so dispatch's schema gains nothing, beside each
 # relation's file node from dispatch's pg_class), as `time|point|buffers|relation|relkind|relpages|
 # buffers|dirty`, with `time|point|totals|shared_buffers|used|dispatch`; and each relation's
@@ -622,11 +624,11 @@ buffercache_read() {
 }
 
 # v1same_readings_begin NAME and v1same_readings_end NAME bound a side's c-v1-same capture, its warm
-# pass included, with readings alone (dispatch://INFRA-7290/comment/688026e5-4a69-416c-aa9d-12c99d3370a9):
+# reads included, with readings alone (dispatch://INFRA-7290/comment/688026e5-4a69-416c-aa9d-12c99d3370a9):
 # pg_stat_statements reset, the buffer sampler, the kept count worker's work, and at the end the
 # phase's snapshot ($PHASE_DIR/pg-stat-statements.json) and its BUFFERS lines; v1same_capture reads
-# the buffer cache at the warm pass's end and at the capture's start and end (buffercache_read). No
-# read, order or width of the capture changes.
+# the buffer cache at the capture's start and end (buffercache_read). No read, order or width of the
+# capture changes.
 v1same_readings_begin() {
   q postgres 'select pg_stat_statements_reset()' > /dev/null || say "BUFFERS-FAILED reset pg_stat_statements before $1's capture"
   if q postgres 'create extension if not exists pg_buffercache' > /dev/null; then
@@ -1268,9 +1270,15 @@ v1same_plan() {
   say "V1SAME plan: $(wc -l < "$dir/requests.tsv") reads of $(grep -c '^GET ' "$V1SAME_LIST") entries; $(wc -l < "$dir/required.tsv") required successful owner/trees/cut/form cells; $(grep -vc '^UNREAD' "$dir/skipped.txt") target-entry pairs skipped (skipped.txt), $(grep -c '^UNREAD' "$dir/skipped.txt") entries read for no target"
 }
 
-# v1same_capture DIR REQUESTS: each read of REQUESTS against the running Dispatch, in the layout of
-# the contract's `issue-reads-v1same compare`: build.json, index.jsonl, <key>.status, <key>.body.
-# index.jsonl keeps the planner's expect: success, refusal or query-refusal.
+# v1same_capture DIR REQUESTS LOG: each read of REQUESTS against the running Dispatch, whose log is
+# LOG, in the layout of the contract's `issue-reads-v1same compare`: build.json, index.jsonl,
+# <key>.status, <key>.body. index.jsonl keeps the planner's expect: success, refusal or query-refusal.
+# An operation-budgeted read runs alone, after every earlier read ends and before any later read
+# starts, right after an unrecorded warm read of its own with the same path, credential and trees
+# header, nothing between the two. c-v1-same compares bodies between builds, so cache state is a
+# condition both sides hold alike, not something the capture measures. The warm read's answer goes
+# to the sibling directory DIR-warm, which no comparison reads, and DIR/warm.tsv gives both reads'
+# statuses and the server's times of each (v1same_warm): a figure that decides nothing.
 # Every 500th read it starts prints a V1SAME-PROGRESS line: reads submitted, up to V1SAME_PARALLEL
 # of them still running; the V1SAME captured line, after the last wait, is the one of completion.
 # Its body runs in a subshell, so each wait there waits for its own reads alone, never for the stub
@@ -1358,41 +1366,127 @@ else:
     (output / "end.json").write_text(json.dumps(result, indent=2) + "\n")
 V1SAME_LOGS
 }
-# v1same_warm REQUESTS: every operation-budgeted read of REQUESTS once, alone and in its order, with
-# the same credential and trees header, before a side's capture, none of them recorded. c-v1-same
-# compares answers, and a cold read that reaches a fixed product bound (the references closure's
-# 2 s) answers by timing, on both sides alike; read once before, the recorded read is not the first.
+# v1same_warm DIR WARM LOG IDENTITY: DIR/warm.tsv, one row for each budgeted read of the capture DIR,
+# in WARM/offsets.tsv's order: its warm read's status (WARM/<key>.status) and its recorded read's
+# (DIR/<key>.status), each beside the elapsed_ms and db_ms of the server's own line of that read in
+# LOG (msg="dispatch: request"). Dispatch writes a request's line before the last byte of its answer,
+# and the two reads ran alone, so the request lines between LOG's sizes before the warm read and
+# after the recorded one (offsets.tsv) are theirs: exactly two, each of the read's route, path and
+# user agent and with the status its client read, the warm read's first. Anything else, or LOG
+# unreadable or no longer the file IDENTITY (device:inode) names, leaves the row's server figures out
+# (-) and says why in its match column. Prints the summary of the V1SAME warm reads line.
 v1same_warm() {
-  local requests=$1 warm key entry variant target path cred trees expect owner n=0
-  warm=$(mktemp -d "$TMPDIR/v1same-warm.XXXXXX") || fail "make the warm pass's directory"
-  while IFS=$'\t' read -r key entry variant target path cred trees expect owner; do
-    v1same_budgeted "$entry" || continue
-    v1same_read "$warm" "$key" "$path" "$cred" "$trees"
-    n=$((n + 1))
-  done < "$requests"
-  say "V1SAME warm pass: $n budgeted reads, unrecorded: $(cat "$warm"/*.status 2> /dev/null | awk 'NR % 2 == 1' | sort | uniq -c | awk '{printf "%s×%s ", $2, $1}')"
-  rm -rf -- "$warm"
+  python3 - "$@" <<'V1SAME_WARM'
+from collections import Counter
+import json
+import os
+import re
+import sys
+from urllib.parse import urlsplit
+
+directory, warm, log, identity = sys.argv[1:]
+pair = re.compile(r'([^ =]+)=("(?:\\.|[^"\\])*"|[^ ]*)(?: |$)')
+
+def parse(line):
+    fields, offset = {}, 0
+    while offset < len(line):
+        match = pair.match(line, offset)
+        if not match or match[1] in fields:
+            raise ValueError("malformed or duplicate access-log field")
+        value = match[2]
+        fields[match[1]] = json.loads(value) if value.startswith('"') else value
+        offset = match.end()
+    return fields
+
+def client_status(path):
+    with open(path) as f:
+        return f.readline().strip()
+
+def server_figures(start, end, entry, path, statuses):
+    if unreadable:
+        return None, f"refused: the log cannot be read ({unreadable})"
+    if identity != current:
+        return None, f"refused: the log is no longer the file the capture started on ({identity}, now {current})"
+    if not (start.isdigit() and end.isdigit() and int(start) <= int(end) <= size):
+        return None, f"refused: no log offsets of the two reads ({start}, {end})"
+    source.seek(int(start))
+    lines = []
+    for raw in source.read(int(end) - int(start)).split(b"\n"):
+        if b'msg="dispatch: request"' not in raw:
+            continue
+        try:
+            fields = parse(raw.decode())
+        except (UnicodeDecodeError, ValueError):
+            return None, "refused: a request line between the offsets does not parse"
+        if fields.get("msg") == "dispatch: request":
+            lines.append(fields)
+    if len(lines) != 2:
+        return None, f"refused: {len(lines)} request lines between the offsets, want 2 (the warm read's, then the recorded read's)"
+    figures = []
+    for which, fields, client in zip(("warm", "recorded"), lines, statuses):
+        seen = tuple(fields.get(k) for k in ("method", "route", "path", "user_agent"))
+        if seen != ("GET", entry.removeprefix("GET "), urlsplit(path).path, "loadgen-v1same"):
+            return None, f"refused: the {which} read's line is another request's ({' '.join(map(str, seen))})"
+        if fields.get("status") != client:
+            return None, f"refused: the {which} read's line has status {fields.get('status')}, its client read {client}"
+        if not (str(fields.get("elapsed_ms", "")).isdigit() and str(fields.get("db_ms", "")).isdigit()):
+            return None, f"refused: the {which} read's line has no elapsed_ms or db_ms"
+        figures += [fields["elapsed_ms"], fields["db_ms"]]
+    return figures, "matched"
+
+def counts(statuses):
+    return " ".join(f"{s}×{n}" for s, n in sorted(statuses.items())) or "none"
+
+try:
+    source = open(log, "rb")
+    stat = os.fstat(source.fileno())
+    current, size, unreadable = f"{stat.st_dev}:{stat.st_ino}", stat.st_size, None
+except OSError as error:
+    unreadable = error
+warm_statuses, recorded_statuses, outcomes = Counter(), Counter(), Counter()
+with open(os.path.join(directory, "warm.tsv"), "w") as out:
+    out.write("key\tentry\tvariant\ttarget\twarm_status\twarm_elapsed_ms\twarm_db_ms\t"
+              "recorded_status\trecorded_elapsed_ms\trecorded_db_ms\tmatch\n")
+    for row in open(os.path.join(warm, "offsets.tsv")):
+        key, entry, variant, target, path, start, end = row.rstrip("\n").split("\t")
+        statuses = (client_status(os.path.join(warm, key + ".status")), client_status(os.path.join(directory, key + ".status")))
+        figures, match = server_figures(start, end, entry, path, statuses)
+        warm_elapsed, warm_db, recorded_elapsed, recorded_db = figures or ["-"] * 4
+        out.write("\t".join((key, entry, variant, target, statuses[0], warm_elapsed, warm_db,
+                             statuses[1], recorded_elapsed, recorded_db, match)) + "\n")
+        warm_statuses[statuses[0]] += 1
+        recorded_statuses[statuses[1]] += 1
+        outcomes["matched" if figures else "refused"] += 1
+print(f"{sum(warm_statuses.values())} budgeted, warm statuses {counts(warm_statuses)}, recorded statuses "
+      f"{counts(recorded_statuses)}; the server's lines matched {outcomes['matched']}, refused {outcomes['refused']} "
+      f"({directory}/warm.tsv)")
+V1SAME_WARM
 }
 v1same_capture() {
   (
-    local dir=$1 requests=$2 running=0 submitted=0 total key entry variant target path cred trees expect owner
-    mkdir -p "$dir"
+    local dir=$1 requests=$2 log=$3 warm=$1-warm running=0 submitted=0 total identity from to figures
+    local key entry variant target path cred trees expect owner
+    mkdir -p "$dir" "$warm"
     total=$(wc -l < "$requests")
     cp -f "$BIN/envoy-dispatch.json" "$dir/build.json"
     jq -R -c 'split("\t") | {key: .[0], entry: .[1], variant: .[2], target: .[3], path: .[4],
       headers: ((if .[6] == "1" then ["Dispatch-Trees: 1"] else [] end) + ["credential: " + .[5]]), expect: .[7]}' "$requests" > "$dir/index.jsonl"
-    v1same_warm "$requests"
-    buffercache_read warm-end
+    identity=$(stat -Lc '%d:%i' "$log") || identity=-
+    : > "$warm/offsets.tsv"
     v1same_logs start || fail "retain compatibility PostgreSQL log start"
     buffercache_read capture-start
     say "V1SAME capture widths ordinary=$V1SAME_PARALLEL budgeted=1"
     while IFS=$'\t' read -r key entry variant target path cred trees expect owner; do
       if v1same_budgeted "$entry"; then
-        # Drain only this subshell's children. Run the budgeted read in the foreground so
-        # neither another budgeted read nor later ordinary work can overlap it.
+        # Drain only this subshell's children. Run the warm read and then the recorded read in the
+        # foreground so neither another budgeted read nor later ordinary work can overlap them.
         wait
         running=0
+        from=$(stat -Lc %s "$log") || from=-
+        v1same_read "$warm" "$key" "$path" "$cred" "$trees"
         v1same_read "$dir" "$key" "$path" "$cred" "$trees"
+        to=$(stat -Lc %s "$log") || to=-
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$entry" "$variant" "$target" "$path" "$from" "$to" >> "$warm/offsets.tsv"
       else
         v1same_read "$dir" "$key" "$path" "$cred" "$trees" &
         running=$((running + 1))
@@ -1408,6 +1502,11 @@ v1same_capture() {
     buffercache_read capture-end
     v1same_logs end || fail "retain compatibility PostgreSQL log end"
     say "V1SAME captured $(wc -l < "$requests") reads, ordinary=$V1SAME_PARALLEL budgeted=1, into $dir: $(cat "$dir"/*.status | awk 'NR % 2 == 1' | sort | uniq -c | awk '{printf "%s×%s ", $2, $1}')"
+    if figures=$(v1same_warm "$dir" "$warm" "$log" "$identity"); then
+      say "V1SAME warm reads: $figures"
+    else
+      say "V1SAME-WARM-FAILED the figures of $dir's warm reads (warm.tsv); the capture and its comparison stand"
+    fi
   )
 }
 
@@ -1932,7 +2031,7 @@ else
   wait_store_block_index base "$PHASE_DIR/block-window-readiness.txt"
   check_store_block_index base "$PHASE_DIR/block-window-readiness.txt"
   v1same_readings_begin base
-  v1same_capture "$BASE_CAPTURE" "$V1SAME/requests.tsv"
+  v1same_capture "$BASE_CAPTURE" "$V1SAME/requests.tsv" "$PHASE_DIR/dispatch.log"
   v1same_readings_end base
 fi
 cp -f "$V1SAME"/*.tsv "$V1SAME"/*.txt "$V1SAME/roster.json" "$PHASE_DIR/"
@@ -2032,7 +2131,7 @@ else
 wait_store_block_index head "$PHASE_DIR/block-window-readiness.txt"
 check_store_block_index head "$PHASE_DIR/block-window-readiness.txt"
 v1same_readings_begin head
-v1same_capture "$PHASE_DIR/capture" "$V1SAME/requests.tsv"
+v1same_capture "$PHASE_DIR/capture" "$V1SAME/requests.tsv" "$PHASE_DIR/dispatch.log"
 v1same_readings_end head
 if [ "${LIMITS_PART:-}" = L-6916 ]; then
 # #6916's sentence: the same status, Content-Type and body on both servers for every read, the
