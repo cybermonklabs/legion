@@ -166,8 +166,9 @@ func requestLineFields(line string) []string {
 // every other field is the server's own. Under -update-cut-fixtures the lines are written to
 // cutRequestLinesFixture; without it they are compared with that file field by field, so the file
 // stays what the server writes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the request lines.
 func TestCaptureCutRequestLineFixtures(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "CUTLINE", "Read at a cut", "")
 	rig.settle(t)

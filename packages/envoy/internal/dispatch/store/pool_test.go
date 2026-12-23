@@ -571,10 +571,13 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		database.Pool.Close()
 	}()
 	// A purpose pool refuses from the moment its close begins.
-	testwait.Until(t, "the close to begin, which the rooms pool shows by answering ErrPoolClosed", func() (error, bool) {
+	refused := testwait.Until(t, "the close to begin, which the rooms pool shows by refusing an Open", func() (error, bool) {
 		_, err := rooms.Open()
-		return err, errors.Is(err, ErrPoolClosed)
+		return err, err != nil
 	})
+	if !errors.Is(refused, ErrPoolClosed) {
+		t.Fatalf("the rooms pool refused an Open with %v once the close began, want ErrPoolClosed", refused)
+	}
 	if _, err := readSchemaVersionOn(ctx, health); err != nil {
 		t.Fatalf("health probe while Close waits for a connection in use: %v, want an answer", err)
 	}
@@ -627,10 +630,13 @@ func TestAnOwnersPoolsRefuseWhileAnOpenOfOneIsUnderWay(t *testing.T) {
 		defer close(closed)
 		ClosePurposePools(appends, rooms)
 	}()
-	testwait.Until(t, "the rooms pool to refuse while an Open of the appends pool is under way", func() (error, bool) {
+	refused := testwait.Until(t, "the rooms pool to refuse while an Open of the appends pool is under way", func() (error, bool) {
 		_, err := rooms.Open()
-		return err, errors.Is(err, ErrPoolClosed)
+		return err, err != nil
 	})
+	if !errors.Is(refused, ErrPoolClosed) {
+		t.Fatalf("the rooms pool refused an Open with %v while an Open of the appends pool was under way, want ErrPoolClosed", refused)
+	}
 	// The error a pgx pool answers an Acquire with once its close has begun, read off a pool closed
 	// here, so that a failed dial cannot stand in for the close.
 	closedPool, err := pgxpool.NewWithConfig(ctx, opened.Config())
@@ -639,17 +645,17 @@ func TestAnOwnersPoolsRefuseWhileAnOpenOfOneIsUnderWay(t *testing.T) {
 	}
 	closedPool.Close()
 	_, closedErr := closedPool.Acquire(ctx)
-	testwait.Until(t, "the close of the opened rooms pool to begin while an Open of the appends pool is under way", func() (error, bool) {
+	acquired := testwait.Until(t, "the close of the opened rooms pool to begin while an Open of the appends pool is under way", func() (error, bool) {
 		conn, err := opened.Acquire(ctx)
 		if err == nil {
 			conn.Release()
 			return nil, false
 		}
-		if !errors.Is(err, closedErr) {
-			t.Fatalf("an Acquire on the opened rooms pool: %v, want the error of a closed pool (%v)", err, closedErr)
-		}
 		return err, true
 	})
+	if !errors.Is(acquired, closedErr) {
+		t.Fatalf("an Acquire on the opened rooms pool: %v, want the error of a closed pool (%v)", acquired, closedErr)
+	}
 	select {
 	case <-closed:
 		t.Fatal("ClosePurposePools returned while an Open of one of its pools was under way")

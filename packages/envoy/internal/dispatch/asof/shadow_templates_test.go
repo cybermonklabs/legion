@@ -15,6 +15,7 @@ import (
 // fractional digit. The test lives in package asof because Definition and Payload are the
 // package's own.
 func TestEachShadowsTemplateWritesItsDefinition(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"0001-01-01T00:00:00Z", "2026-12-01T00:00:00Z", "2026-12-01T12:34:56.789012Z"} {
 		cut, err := ParseCut(raw)
 		if err != nil {
@@ -43,6 +44,7 @@ func TestEachShadowsTemplateWritesItsDefinition(t *testing.T) {
 // with its fill in the set and once with it out: a statement of each shadowed table alone, and one
 // of every shadowed table, whose list keeps the order of shadows.
 func TestBindWithWritesTheHistoryOfEachFillDoneAndThePayloadOfEachOwed(t *testing.T) {
+	t.Parallel()
 	cut, err := ParseCut("2026-12-01T12:34:56.789012Z")
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +101,7 @@ func definitionOf(s shadow, histories store.HistoryDone) string {
 // its cut, one that writes all but the cut's first byte, and one that writes a constant time in
 // place of the sentinel and the cut at any other cut.
 func TestATemplateThatIsNotItsDefinitionPanicsNamingItsTable(t *testing.T) {
+	t.Parallel()
 	for _, row := range []shadow{
 		{Table: "doubled_quotes", Definition: func(cut string) string {
 			return "select * from public.doubled_quotes where created_at <= " + strings.ReplaceAll(cut, "'", "''")

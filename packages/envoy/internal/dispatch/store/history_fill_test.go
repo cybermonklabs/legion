@@ -335,9 +335,9 @@ func TestAnAbsentProgressRowOrTableReadsOwed(t *testing.T) {
 // passed over after it read the rows; the fill waits for the transactions older than its
 // migration; a range that loses its connection runs again whole; and so does a range whose socket
 // closes under its write, which pgx answers with a closed connection and no Postgres error.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads, and so does each of its subtests.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
-	// does each of its subtests.
 	ctx := context.Background()
 
 	for _, entity := range HistoryEntities {

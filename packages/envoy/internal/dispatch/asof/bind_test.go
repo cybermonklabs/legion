@@ -390,6 +390,7 @@ const unicodeLiteral = `select U&'\0065vents' as a from people`
 // a setting that it would pass unchanged and a text of comments alone too. The refusal names the
 // byte of the text, leading comments counted, where the lexer refuses it.
 func TestBindRefusesATextPostgreSQLsLexerRefuses(t *testing.T) {
+	t.Parallel()
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 	for _, row := range lexerRefusedRows {
 		t.Run(row.sql, func(t *testing.T) {
@@ -439,6 +440,7 @@ const bindStatementCorpus = "testdata/bind-statements.txt"
 // line. A row added to a table of rows is in boundStatements already; a test that binds a
 // statement of no table adds it there.
 func TestTheBindStatementCorpusHoldsEveryBindStatement(t *testing.T) {
+	t.Parallel()
 	text, err := os.ReadFile(bindStatementCorpus)
 	if err != nil {
 		t.Fatal(err)

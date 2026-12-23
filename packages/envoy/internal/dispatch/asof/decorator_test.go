@@ -42,6 +42,8 @@ const boundEvents = "public.events where created_at <="
 // untracked, its savepoints, and one whose BeforeCommit step is given the transaction pgx opened;
 // each connection handed out and each copy refused before anything is dialled; the nested-acquire
 // guard before the decorator, naming its caller; and no prepared statement left by a bound one.
+//
+//nolint:paralleltest // its nested-acquire subtest swaps the default logger (logtest.SetDefault) to read the guard's line.
 func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -641,6 +643,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 // with no gate binds every payload derivation. A tracer on each pool (cutTrace) reads which
 // definition each statement it sent binds issue_links by (issueLinksBoundBy).
 func TestTheCutDecoratorReadsTheHistoryGateOncePerStatementOrTransaction(t *testing.T) {
+	t.Parallel()
 	gate := store.NewHistoryGate()
 	database := storetest.OpenWith(t, asof.WithCutDecorator(gate))
 	ctx := context.Background()

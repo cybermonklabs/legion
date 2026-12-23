@@ -30,6 +30,7 @@ var publicRelation = regexp.MustCompile(`\bpublic\.([a-z_][a-z0-9_]*)\b`)
 // and no typed history. Every other shadow has one definition, which reads no typed history. Each
 // entity of store.HistoryEntities registers its history (registerHistory), and no other does.
 func TestTheShadowsThatReadHistoryAreThePickedSet(t *testing.T) {
+	t.Parallel()
 	for table := range historyEntities {
 		if store.HistoryIndex(table) < 0 {
 			t.Errorf("%s registers a history, and store.HistoryEntities has no such entity", table)
