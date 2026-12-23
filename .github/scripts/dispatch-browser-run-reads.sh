@@ -298,8 +298,6 @@ case "$mode" in
     # name must be one of this workflow's nine jobs, with a complete anchored suffix.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
-    # The `layout` job becomes `alone-chromium-layout` because its shard merge publishes one blob
-    # and one row count with the same names as an alone leg.
     # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
     # this workflow's other six jobs: they pass the name filter and get a null leg, so reading one
     # passes them over and reading three names them as holding no row. `visual` is in that filter
