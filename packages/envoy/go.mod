@@ -243,9 +243,8 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
-// The end-to-end scripts, load-test stack, Claude session-title smoke test, live GCP tests
-// and ClickHouse identity rig build nats-server with `GOWORK=off go build
-// github.com/nats-io/nats-server/v2`. The build uses this module's pin and go.sum rather
-// than a version lookup in the proxy. The tool directive keeps the command's checksums
-// when go mod tidy runs.
+// The end-to-end scripts, load-test stack, Claude session-title smoke test, and live GCP
+// tests build nats-server with `GOWORK=off go build github.com/nats-io/nats-server/v2`.
+// The build uses this module's pin and go.sum rather than a version lookup in the proxy.
+// The tool directive keeps the command's checksums when go mod tidy runs.
 tool github.com/nats-io/nats-server/v2
