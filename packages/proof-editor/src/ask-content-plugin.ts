@@ -173,6 +173,8 @@ function guardBrokenPaste(view: EditorView, slice: Slice): boolean {
         view.dispatch(
           view.state.tr
             .replaceSelection(new Slice(inline, 0, 0))
+            // ProseMirror's own transaction flag, as its paste sets it: the editor following
+            // the reader's own paste, not the page holding their place.
             .scrollIntoView()
             .setMeta("paste", true)
             .setMeta("uiEvent", "paste")
