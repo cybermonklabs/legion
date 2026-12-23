@@ -255,16 +255,13 @@ type FullStoreRecord struct {
 
 // fullStore is one fill_mailboxes event's work on a native cluster, apart from the run that makes
 // it, so a test drives it on a cluster of its own. conn is the connection of each stream's owning
-// account; publish stores a source on a subject in ENVOY_NOTIFICATIONS and answers its sequence;
-// reach is the partitions a source on a subject reaches; subjects are the step plan's routed
-// subjects, which the burst takes in turn. hold is how long the stream stays full from the lowering
-// edit, and drainBound how long after the raise the drain may take. burst is each of the burst's
-// sources by its sequence, with the partitions it reaches.
+// account; sources is the step plan's source maker, whose routed subjects the burst takes in turn.
+// hold is how long the stream stays full from the lowering edit, and drainBound how long after the
+// raise the drain may take. burst is each of the burst's sources by its sequence, with the
+// partitions it reaches.
 type fullStore struct {
 	conn       func(stream string) *nats.Conn
-	publish    func(ctx context.Context, subject string) (uint64, error)
-	reach      func(subject string) []uint32
-	subjects   []string
+	sources    sourceMaker
 	partitions uint32
 	router     bool
 	batch      int
@@ -349,17 +346,19 @@ func (f *fullStore) fill(ctx context.Context) error {
 	return f.burstSources(ctx)
 }
 
-// burstSources stores sources on the step plan's routed subjects in turn, each subject only while a
-// partition it reaches has had fewer than fullStoreBurstWindows × Batch of the burst's sources,
-// until every partition has had that many; a source counts once for each partition it reaches. It
-// refuses a partition that no subject reaches, which the burst could never fill.
+// burstSources stores sources on the step plan's routed subjects in turn (sourceMaker.routes, with
+// no partition filter), each subject only while a partition it reaches has had fewer than
+// fullStoreBurstWindows × Batch of the burst's sources, until every partition has had that many; a
+// source counts once for each partition it reaches. It refuses a partition that no subject reaches,
+// which the burst could never fill.
 func (f *fullStore) burstSources(ctx context.Context) error {
 	want := fullStoreBurstWindows * f.batch
 	counts := make([]int, f.partitions)
-	reaches := make([][]uint32, len(f.subjects))
+	routes := f.sources.routes(nil)
+	reaches := make([][]uint32, len(routes))
 	reached := make([]bool, f.partitions)
-	for i, subject := range f.subjects {
-		reaches[i] = f.reach(subject)
+	for i, route := range routes {
+		reaches[i] = slices.Sorted(maps.Keys(route.reach))
 		for _, p := range reaches[i] {
 			reached[p] = true
 		}
@@ -380,13 +379,13 @@ func (f *fullStore) burstSources(ctx context.Context) error {
 		return slices.ContainsFunc(partitions, func(p uint32) bool { return counts[p] < want })
 	}
 	for slices.ContainsFunc(counts, func(n int) bool { return n < want }) {
-		for i, subject := range f.subjects {
+		for i, route := range routes {
 			if !short(reaches[i]) {
 				continue
 			}
-			seq, err := f.publish(ctx, subject)
+			seq, err := f.sources.publish(ctx, route.subject)
 			if err != nil {
-				return fmt.Errorf("full store: the burst's source on %s: %w", subject, err)
+				return fmt.Errorf("full store: the burst's source on %s: %w", route.subject, err)
 			}
 			f.burst[seq] = reaches[i]
 			for _, p := range reaches[i] {
@@ -397,10 +396,17 @@ func (f *fullStore) burstSources(ctx context.Context) error {
 	return nil
 }
 
-// checkpoints reads each partition's committed checkpoint, and on the read-once arm the router's,
-// at envoy_fanout's leader: the last source each passed, 0 before any.
+// checkpoints reads each partition's committed checkpoint, and on the read-once arm the router's
+// (readCheckpoints).
 func (f *fullStore) checkpoints(ctx context.Context) (map[uint32]uint64, *uint64, error) {
-	client := &bus.Client{Conn: f.conn(fullStoreStateStream)}
+	return readCheckpoints(ctx, f.conn, f.partitions, f.router)
+}
+
+// readCheckpoints reads each of partitions' committed checkpoint, and with router the router's, at
+// envoy_fanout's leader through conn's connection of its account: the last source each passed, 0
+// before any.
+func readCheckpoints(ctx context.Context, conn func(stream string) *nats.Conn, partitions uint32, router bool) (map[uint32]uint64, *uint64, error) {
+	client := &bus.Client{Conn: conn(fullStoreStateStream)}
 	read := func(slot uint32) (uint64, error) {
 		msg, err := client.LastBySubject(ctx, fullStoreStateStream, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(slot))
 		if errors.Is(err, bus.ErrNoMessage) {
@@ -414,19 +420,19 @@ func (f *fullStore) checkpoints(ctx context.Context) (map[uint32]uint64, *uint64
 		}
 		checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
 		if err != nil {
-			return 0, fmt.Errorf("full store: %s at %d: %w", store.CheckpointKey(slot), msg.Sequence, err)
+			return 0, fmt.Errorf("%s at %d: %w", store.CheckpointKey(slot), msg.Sequence, err)
 		}
 		return checkpoint.SourceSeq, nil
 	}
-	checkpoints := make(map[uint32]uint64, f.partitions)
-	for p := range f.partitions {
+	checkpoints := make(map[uint32]uint64, partitions)
+	for p := range partitions {
 		seq, err := read(p)
 		if err != nil {
 			return nil, nil, err
 		}
 		checkpoints[p] = seq
 	}
-	if !f.router {
+	if !router {
 		return checkpoints, nil, nil
 	}
 	seq, err := read(store.RouterSlot)
@@ -657,20 +663,15 @@ func (n *nativeEventContext) fillMailboxes(ctx context.Context, e *EventContext,
 	plan := w.native.plan
 	w.native.mu.Unlock()
 	partitions := w.native.run.Setup.Partitions
-	f := &fullStore{conn: w.native.storeConnection, subjects: plan.routed, partitions: partitions, router: w.native.run.Setup.Layout == NativeLayoutRouter,
+	f := &fullStore{conn: w.native.storeConnection, partitions: partitions, router: w.native.run.Setup.Layout == NativeLayoutRouter,
 		batch: batch, hold: hold, drainBound: bound,
-		publish: func(ctx context.Context, subject string) (uint64, error) {
-			id := fmt.Sprintf("load-burst-%d", w.readID.Add(1))
-			return w.publishOfferedSeq(ctx, subject, nativeSource(id, subject, "full-store burst"))
-		},
-		reach: func(subject string) []uint32 {
-			reached := map[uint32]bool{}
-			for _, r := range w.native.ledger.EligibleRecipients(StoredMessage{Subject: subject, StreamSeq: math.MaxUint64, StoredAt: time.Now()}).Recipients {
-				if sid, _, ok := strings.Cut(r.ID, "/"); ok && r.Kind == RecipientSession {
-					reached[native.FanoutPartition(sid, partitions)] = true
-				}
-			}
-			return slices.Sorted(maps.Keys(reached))
+		sources: sourceMaker{
+			publish: func(ctx context.Context, subject string) (uint64, error) {
+				id := fmt.Sprintf("load-burst-%d", w.readID.Add(1))
+				return w.publishOfferedSeq(ctx, subject, nativeSource(id, subject, "full-store burst"))
+			},
+			reach:    nativeReach(w.native.ledger, partitions),
+			subjects: plan.routed,
 		}}
 	fill := &nativeFill{store: f, done: make(chan struct{})}
 	if w.native.trace != nil {

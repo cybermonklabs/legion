@@ -1,0 +1,15 @@
+Control api-tally-counts-after-cut of a native step's JetStream API requests: the cut ends the
+tally's window in the record alone, and the tally counts on each request read after it.
+It must fail the API requests subtest of TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests:
+  go -C packages/envoy test -count=1 -run '^TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests$/^API_requests$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/request_trace.go b/packages/envoy/loadtest/envoyload/request_trace.go
+--- a/packages/envoy/loadtest/envoyload/request_trace.go
++++ b/packages/envoy/loadtest/envoyload/request_trace.go
+@@ -174,5 +174,5 @@
+ 		for tally := range t.tallies {
+-			if api && !r.ReadAt.Before(tally.from) && (tally.to.IsZero() || !r.ReadAt.After(tally.to)) {
++			if api && !r.ReadAt.Before(tally.from) {
+ 				tally.families[family]++
+ 			}
+ 		}

@@ -1,0 +1,17 @@
+Control margin-raises-every-partition of the margin ladder's added sources: the ladder draws them
+from every routed subject of the step, not those whose every recipient is a session of partition 0.
+It must fail the added-source row of TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind$/^scan$/^each_added_source_reaches_partition_0_alone$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
+--- a/packages/envoy/loadtest/envoyload/native_margin.go
++++ b/packages/envoy/loadtest/envoyload/native_margin.go
+@@ -246,7 +246,7 @@ func (l *marginLadder) acts(k int, length time.Duration) ([]ScheduleAct, error)
+ 	if rate <= 0 {
+ 		return nil, nil
+ 	}
+-	routes := l.sources.routes(func(p uint32) bool { return p == marginRaised })
++	routes := l.sources.routes(nil)
+ 	if len(routes) == 0 {
+ 		return nil, fmt.Errorf("raise_partition: no routed subject of the step reaches partition %d alone", marginRaised)
+ 	}

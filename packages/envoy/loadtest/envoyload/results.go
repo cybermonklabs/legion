@@ -316,7 +316,8 @@ type FinalizerResult struct {
 }
 
 // LoadSections are the end record's fields of the load executor, each the JSON its maker wrote.
-// Setup is there only in a run with a setup hook (RegisterSetupHook).
+// Setup is there only in a run with a setup hook (RegisterSetupHook), and Margin only in a run
+// whose phase climbed a raise_partition ladder (MarginRecord).
 type LoadSections struct {
 	Cluster        json.RawMessage `json:"cluster,omitempty"`
 	Programs       json.RawMessage `json:"programs,omitempty"`
@@ -334,6 +335,7 @@ type LoadSections struct {
 	Replay         json.RawMessage `json:"replay"`
 	Evaluator      json.RawMessage `json:"evaluator"`
 	Audit          json.RawMessage `json:"audit"`
+	Margin         json.RawMessage `json:"margin,omitempty"`
 }
 
 // StartedRecord is started.json.

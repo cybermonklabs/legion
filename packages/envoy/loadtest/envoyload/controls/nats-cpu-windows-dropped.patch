@@ -1,0 +1,15 @@
+Control nats-cpu-windows-dropped of each NATS container's CPU windows: a read of the container
+keeps none of the windows its record held, so the next read drops a step's windows.
+It must fail the NATS CPU subtest of TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests:
+  go -C packages/envoy test -count=1 -run '^TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests$/^NATS_CPU$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/workload.go b/packages/envoy/loadtest/envoyload/workload.go
+--- a/packages/envoy/loadtest/envoyload/workload.go
++++ b/packages/envoy/loadtest/envoyload/workload.go
+@@ -1936,6 +1936,3 @@
+ 	container := &NATSContainer{ReadAt: new(answer.At)}
+-	if resource.Container != nil {
+-		container.Windows = resource.Container.Windows
+-	}
+ 	if answer.Cgroup != nil {
+ 		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)

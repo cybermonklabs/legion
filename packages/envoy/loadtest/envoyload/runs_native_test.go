@@ -109,6 +109,16 @@ const nativeFullStoreSeed = 20903
 const nativeFullStorePhase = "  - name: full-store\n    scale: \"1\"\n    ramp: 0s\n    duration: 11m\n    decision_trace: on\n" +
 	"    events:\n      - event: fill_mailboxes\n        at: 0s\n        hold: 1m\n        drain_bound: 10m\n"
 
+// nativeMarginSeed is the seed of the margin files, the one seed the margin run reads.
+const nativeMarginSeed = 20903
+
+// nativeMarginPhase is the margin phase: ten-times load after a ramp of 2 minutes, its
+// raise_partition ladder at its start climbing rungs of 3 minutes, each measured over its last 2,
+// to rung 29 at the most, with a drain bound of 10 after the last, and fanoutproto's decision trace
+// off, since each rung is read against the steady marks.
+const nativeMarginPhase = "  - name: margin\n    scale: \"10\"\n    ramp: 2m\n    decision_trace: off\n" +
+	"    events:\n      - event: raise_partition\n        at: 0s\n        rung: 3m\n        window: 2m\n        ceiling: 29\n        drain_bound: 10m\n"
+
 // nativeRunKind is a stress profile or planted fault of one phase, with the replicas its file stops.
 type nativeRunKind struct {
 	name, phase string
@@ -136,7 +146,8 @@ var (
 
 // nativeRunFiles is every native run file by its path under the package: for each layout and
 // seed, the one-times and ten-times loads at every partition count from 1 to 32, and each kind
-// at each bracket count, the read-once arm's own kinds among them on that arm.
+// at each bracket count, the read-once arm's own kinds among them on that arm; and for each layout
+// at each bracket count, the margin file of seed 20903, which stops one replica as a load file does.
 func nativeRunFiles() map[string]string {
 	files := map[string]string{}
 	for _, layout := range nativeRunLayouts {
@@ -155,6 +166,9 @@ func nativeRunFiles() map[string]string {
 			for _, partitions := range nativeBracketCounts {
 				for _, kind := range kinds {
 					files[fmt.Sprintf("runs/native/%s/%s-p%d-s%d.yaml", layout, kind.name, partitions, seed)] = nativeRunHead(layout, partitions, seed, kind.stopped) + kind.phase + nativeRunSettle
+				}
+				if seed == nativeMarginSeed {
+					files[fmt.Sprintf("runs/native/%s/margin-p%d-s%d.yaml", layout, partitions, seed)] = nativeRunHead(layout, partitions, seed, 1) + nativeMarginPhase + nativeRunSettle
 				}
 			}
 		}
@@ -186,17 +200,22 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // read-once arm's kill of the router's owner among them. The first load file of seed 20903 at each
 // count holds, after its ten-times phase, the full-store phase: one-times load with no ramp for 11
 // minutes, its fill_mailboxes event at its start holding the store full for a minute with a drain
-// bound of 10, and no fault; no other file holds one. Fan-out's decision trace is off in every
-// measured phase, the load files' one-times and ten-times phases and each stress profile's and
-// fault's phase, and on in the full-store phase. Each replica's proxy file the driver writes for
-// the run adds no delay between fan-out and any server, and each server's route proxy file adds
-// production's reading of its link alone; the driver writes both from the run alone, so every
-// phase runs through the same proxies.
+// bound of 10, and no fault; no other file holds one. The margin file of each arm at each bracket
+// count, of seed 20903 alone, holds one phase, margin, at ten times after a ramp of 2 minutes, its
+// raise_partition event at its start climbing rungs of 3 minutes measured over their last 2, to
+// rung 29, with a drain bound of 10: a step for each of its 30 rungs, each step's read of the stored
+// kinds in the run's duration; no other file holds the event. Fan-out's decision trace is off in
+// every measured phase, the load files' one-times and ten-times phases, the margin phase and each
+// stress profile's and fault's phase, and on in the full-store phase. Each replica's proxy file the
+// driver writes for the run adds no delay between fan-out and any server, and each server's route
+// proxy file adds production's reading of its link alone; the driver writes both from the run
+// alone, so every phase runs through the same proxies.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
 		scale, event, owner, fault string
 		trace                      bool
+		steps                      int
 	}
 	cases := []struct {
 		file       string
@@ -217,6 +236,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, 0, []phase{{scale: "10", event: "kill_delivering_replica", owner: killOwnerRouter}}},
 		{"runs/native/router/kill-nats-server-p1-s20903.yaml", NativeLayoutRouter, 1, 20903, 1, []phase{{scale: "1", event: "kill_nats_server"}}},
 		{"runs/native/scan/paused-former-holder-p32-s20904.yaml", NativeLayoutScan, 32, 20904, 0, []phase{{scale: "1", fault: "paused_former_holder"}}},
+		{"runs/native/router/margin-p8-s20903.yaml", NativeLayoutRouter, 8, 20903, 1, []phase{{scale: "10", event: raisePartition, steps: 30}}},
+		{"runs/native/scan/margin-p1-s20903.yaml", NativeLayoutScan, 1, 20903, 1, []phase{{scale: "10", event: raisePartition, steps: 30}}},
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
@@ -255,10 +276,13 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 			if len(eff.Phases) != len(c.phases) {
 				t.Fatalf("the rendered run has %d phases, want %d", len(eff.Phases), len(c.phases))
 			}
+			reads := 0
 			for i, want := range c.phases {
 				got := eff.Phases[i]
-				if len(got.Profiles) != 1 || got.Profiles[0].Scale != want.scale {
-					t.Errorf("phase %s runs %+v, want scale %s", got.Name, got.Profiles, want.scale)
+				steps := max(want.steps, 1)
+				reads += steps
+				if len(got.Profiles) != steps || slices.ContainsFunc(got.Profiles, func(p ResolvedProfile) bool { return p.Scale != want.scale }) {
+					t.Errorf("phase %s runs %+v, want %d steps at scale %s", got.Name, got.Profiles, steps, want.scale)
 				}
 				var event, owner, fault string
 				if len(got.Events) > 0 {
@@ -276,13 +300,19 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 					t.Errorf("the full-store phase is %s at %d, ramp %s, duration %s, its event %+v; want full-store after ten-times, no ramp, 11m, fill_mailboxes at 0 with hold 1m and drain_bound 10m",
 						got.Name, i, got.Ramp, got.Duration, got.Events[0])
 				}
+				if event == raisePartition && (got.Name != "margin" || got.Ramp != 2*time.Minute || got.Events[0].At != 0 || i != 0 ||
+					got.Margin == nil || *got.Margin != (marginSpec{Rung: 3 * time.Minute, Window: 2 * time.Minute, DrainBound: 10 * time.Minute, Ceiling: 29}) ||
+					got.Length != 2*time.Minute+30*3*time.Minute+10*time.Minute) {
+					t.Errorf("the margin phase is %s at %d, ramp %s, ladder %+v, length %s, its event %+v; want margin alone, a ramp of 2m, rungs of 3m measured over 2m to rung 29 with a drain bound of 10m, 102m long, raise_partition at 0",
+						got.Name, i, got.Ramp, got.Margin, got.Length, got.Events[0])
+				}
 				if got.DecisionTrace != want.trace {
 					t.Errorf("phase %s runs with fan-out's decision trace %t, want %t", got.Name, got.DecisionTrace, want.trace)
 				}
 			}
 			// Each step's read of the stored kinds is part of the run, so its bound is in the
 			// run's duration beside the build allowance, the settle bound and each phase.
-			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(len(c.phases))*storedKindsReadBound
+			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(reads)*storedKindsReadBound
 			for _, p := range eff.Phases {
 				want += p.Length
 			}
@@ -300,6 +330,11 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		full := err == nil && seed == nativeFullStoreSeed
 		if holds := strings.Contains(content, "fill_mailboxes"); holds != full {
 			t.Errorf("%s holds the full-store phase %t, want %t: only each load-p<n>-s20903.yaml does", name, holds, full)
+		}
+		_, err = fmt.Sscanf(filepath.Base(name), "margin-p%d-s%d.yaml", &partitions, &seed)
+		margin := err == nil && seed == nativeMarginSeed && slices.Contains(nativeBracketCounts, partitions)
+		if holds := strings.Contains(content, raisePartition); holds != margin {
+			t.Errorf("%s holds the margin phase %t, want %t: only each margin-p<n>-s20903.yaml of a bracket count does", name, holds, margin)
 		}
 	}
 	// Each kill file, of either kind, runs its kill at ten times, where R2 and R5 time a takeover.

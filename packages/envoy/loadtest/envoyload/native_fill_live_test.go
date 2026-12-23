@@ -176,7 +176,8 @@ func fullStoreRows(t *testing.T, setup NativeSetup, refresh time.Duration) {
 		return ack.Sequence, nil
 	}
 	newStore := func(hold, bound time.Duration) *fullStore {
-		return &fullStore{conn: operators.Conn, publish: publish, reach: func(string) []uint32 { return []uint32{0, 1} }, subjects: []string{topic},
+		reach := func(string) map[uint32]int { return map[uint32]int{0: 1, 1: 1} }
+		return &fullStore{conn: operators.Conn, sources: sourceMaker{publish: publish, reach: reach, subjects: []string{topic}},
 			partitions: setup.Partitions, router: setup.Layout == NativeLayoutRouter, batch: batch, hold: hold, drainBound: bound}
 	}
 	deleted := map[uint64]bool{}

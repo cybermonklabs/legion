@@ -32,12 +32,13 @@ func validatesAs(t *testing.T, fragment string, v any) {
 
 // Each native step records its copy lag, each NATS container's CPU and the replicas' JetStream API
 // requests. The copy lag is each copy's stored time less its source's, over the copies of the
-// sources stored in the step's steady window, from the step's read of ENVOY_MAILBOXES. Each NATS
-// container's samples give its steady window of the step, and a fault's from the kill to the step's
-// end, with its peak and mean CPU in cores, as each replica container's do. The API requests are
-// every $JS.API request the replicas' proxies read in the steady window, by family, with their rate
-// a second over it; a request read before the window or after its cut, and a publish that is no
-// API request, stay out.
+// sources stored in the step's steady window, from the step's read of ENVOY_MAILBOXES; a marker,
+// also one that names a source, is no copy. Each NATS container's samples give each step its
+// steady window, and a fault's from the kill to the step's end, with its peak and mean CPU in
+// cores, as each replica container's do, and the container's later reads keep them. The API
+// requests are every $JS.API request the replicas' proxies read in the steady window, by family,
+// with their rate a second over it; a request read before the window or after its cut, and a
+// publish that is no API request, stay out.
 func TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests(t *testing.T) {
 	t.Parallel()
 	t.Run("copy lag", func(t *testing.T) {
@@ -66,10 +67,12 @@ func TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests(t *testing.T) {
 		const mailbox = native.SessionMailboxPrefix + "ses_lag.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		before := time.Now().UTC()
 		// Sources 10 and 11 were stored in the window 2 and 1 seconds before their copies; source 12
-		// was not, and a marker names no source.
-		sources := map[uint64]time.Time{10: before.Add(-2 * time.Second), 11: before.Add(-time.Second)}
+		// was not. Source 13, a registration record stored in the window, has no copy: the
+		// registration marker that names it is none.
+		sources := map[uint64]time.Time{10: before.Add(-2 * time.Second), 11: before.Add(-time.Second), 13: before.Add(-3 * time.Second)}
 		for _, header := range []map[string]string{
-			{native.HeaderSourceSeq: "10"}, {native.HeaderSourceSeq: "11"}, {native.HeaderSourceSeq: "12"}, {native.HeaderMarker: native.MarkerTerm},
+			{native.HeaderSourceSeq: "10"}, {native.HeaderSourceSeq: "11"}, {native.HeaderSourceSeq: "12"},
+			{native.HeaderMarker: native.MarkerRegistration, native.HeaderSourceSeq: "13"},
 		} {
 			msg := nats.NewMsg(mailbox)
 			for key, value := range header {
@@ -93,9 +96,10 @@ func TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests(t *testing.T) {
 		defer serving.Wait()
 		defer cancel()
 		start := time.Date(2026, 12, 22, 7, 0, 0, 0, time.UTC)
-		// Each read comes 10 seconds after the last; the container uses 2, 2.4 and 1.6 cores between
-		// its reads.
-		usage := []uint64{0, 20_000_000, 44_000_000, 60_000_000}
+		// Each read comes 10 seconds after the last; the container uses 2, 2.4, 1.6, 1, 3 and 2 cores
+		// between its reads. Step 0's steady window is 10 to 30 seconds, with a kill at 20; step 1's
+		// is 40 to 60, read after step 0's windows are recorded.
+		usage := []uint64{0, 20_000_000, 44_000_000, 60_000_000, 70_000_000, 100_000_000, 120_000_000}
 		n := 0
 		w := natsContainerWorkload(t, ctx, &serving, func(command string) nodeAnswer {
 			a := natsContainerAnswer(command, start.Add(time.Duration(n)*10*time.Second), 0)
@@ -104,15 +108,18 @@ func TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests(t *testing.T) {
 			return a
 		})
 		w.native = &nativeWorkload{}
-		for i := range 4 {
+		for i := range usage {
 			if i == 2 {
 				w.native.markFault("kill_delivering_replica", start.Add(20*time.Second))
 			}
 			if err := w.sampleProcesses(ctx); err != nil {
 				t.Fatal(err)
 			}
+			if i == 3 {
+				w.recordContainerWindows("ten-times", 0, start.Add(10*time.Second), start.Add(30*time.Second))
+			}
 		}
-		w.recordContainerWindows("ten-times", 0, start.Add(10*time.Second), start.Add(30*time.Second))
+		w.recordContainerWindows("ten-times", 1, start.Add(40*time.Second), start.Add(60*time.Second))
 		container := w.resources["nats-0"].Container
 		fault := "kill_delivering_replica"
 		want := []ReplicaWindow{
@@ -120,6 +127,8 @@ func TestEachNativeStepRecordsItsCopyLagNATSCPUAndAPIRequests(t *testing.T) {
 				PeakMemoryBytes: new(uint64(9 << 30)), PeakCPUCores: new(2.4), MeanCPUCores: new(2.0)},
 			{Phase: "ten-times", Kind: replicaWindowAfterFault, Fault: &fault, From: start.Add(20 * time.Second), To: start.Add(30 * time.Second), Samples: 2,
 				PeakMemoryBytes: new(uint64(9 << 30)), PeakCPUCores: new(1.6), MeanCPUCores: new(1.6)},
+			{Phase: "ten-times", Step: 1, Kind: replicaWindowSteady, From: start.Add(40 * time.Second), To: start.Add(60 * time.Second), Samples: 3,
+				PeakMemoryBytes: new(uint64(9 << 30)), PeakCPUCores: new(3.0), MeanCPUCores: new(2.5)},
 		}
 		if container == nil || !bytes.Equal(workloadRaw(container.Windows), workloadRaw(want)) {
 			t.Errorf("nats-0's container is %s, want the windows %s", workloadRaw(container), workloadRaw(want))

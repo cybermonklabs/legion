@@ -1,0 +1,17 @@
+Control margin-ignores-behind of the margin ladder's stop: a rung whose partition 0 stores under
+90% of the copies it was offered does not end the ladder, which runs on to its ceiling.
+It must fail the delayed-owner row of TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind$/^scan$/^a_delayed_owner_ends_the_ladder_behind_and_its_drain_owes_the_backlog$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
+--- a/packages/envoy/loadtest/envoyload/native_margin.go
++++ b/packages/envoy/loadtest/envoyload/native_margin.go
+@@ -316,8 +316,6 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
+ 	l.record.Rungs = append(l.record.Rungs, rung)
+ 	var stop string
+ 	switch {
+-	case rung.Behind:
+-		stop = marginStopBehind
+ 	case rung.DriverLimited:
+ 		stop = marginStopDriverLimited
+ 	case k >= l.ceiling:

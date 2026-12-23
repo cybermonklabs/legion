@@ -3271,6 +3271,11 @@ func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
 	if len(w.setup) > 0 {
 		sections.Setup = workloadRaw(w.setup)
 	}
+	if w.native != nil {
+		if margin := w.native.marginRecord(); margin != nil {
+			sections.Margin = workloadRaw(margin)
+		}
+	}
 	return sections
 }
 
@@ -3785,11 +3790,15 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 			if err != nil {
 				return out, err
 			}
-			duration := phase.Duration
-			if phase.StepDuration > 0 {
-				duration = phase.StepDuration
+			step := phase
+			if phase.Margin != nil {
+				step = phase.marginRung(stepIndex)
 			}
-			duration += phase.Ramp
+			duration := step.Duration
+			if step.StepDuration > 0 {
+				duration = step.StepDuration
+			}
+			duration += step.Ramp
 			schedule, err := w.opts.Schedule(profile, w.oc.Run.Run.Seed, duration)
 			if err != nil {
 				return out, err
@@ -3800,8 +3809,11 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 			}
 			out.LoadOffered = true
 			last := phaseIndex == len(w.oc.Run.Phases)-1 && stepIndex == len(phase.Profiles)-1
-			if err := w.runStep(workCtx, phase, stepIndex, profile, schedule, last); err != nil {
+			if err := w.runStep(workCtx, step, stepIndex, profile, schedule, last); err != nil {
 				return out, err
+			}
+			if phase.Margin != nil && w.marginStopped(phase) {
+				break
 			}
 		}
 	}
@@ -4942,6 +4954,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	// drain's and its guard's error, which fail the step.
 	var fill *nativeFill
 	var fillErr error
+	// marginDrain is the drain after the last rung of a margin phase's ladder, which this step
+	// climbed, nil on every other step.
+	var marginDrain *FullStoreDrain
 	// sample records the registrations so far and a gauge sample, reads the consumers (previous is
 	// sampleConsumers') and samples the processes. It answers the start of its consumer read.
 	sample := func(ctx context.Context, previous time.Time) (time.Time, error) {
@@ -5063,6 +5078,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		accounting := DeliveryAccounting{Registrations: registrations}
 		if fill != nil && fill.store.record.Drain != nil {
 			drain, partitions := *fill.store.record.Drain, w.native.run.Setup.Partitions
+			accounting.Owed = func(l LostDelivery) bool { return drain.owes(l, partitions) }
+		}
+		if marginDrain != nil {
+			drain, partitions := *marginDrain, w.native.run.Setup.Partitions
 			accounting.Owed = func(l LostDelivery) bool { return drain.owes(l, partitions) }
 		}
 		var counts StorageToReceiptSummary
@@ -5233,6 +5252,12 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		// offsets after it; another fault answers no act.
 		options.Acts = fault.acts(phase.Ramp)
 	}
+	// A margin phase's rung adds its sources as acts of the schedule, in turn with its load.
+	acts, err := w.marginActs(phase, index, schedule.Duration)
+	if err != nil {
+		return fmt.Errorf("load workload: phase %s step %d: %w", phase.Name, index, err)
+	}
+	options.Acts = append(options.Acts, acts...)
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
 			if client := w.clients[replica.InstanceID]; client != nil {
@@ -5456,6 +5481,22 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
+	}
+	// A margin step's rung is measured over its window once the publication log holds it, and the
+	// ladder's last rung settles as the full-store phase does, until its drain ends.
+	if ladder := w.marginOf(phase); ladder != nil {
+		more, err := ladder.end(ctx, index, rampEnd, ended)
+		if err != nil {
+			return err
+		}
+		if !more {
+			drain, err := ladder.drain(ctx, workloadSleep)
+			if err != nil {
+				return err
+			}
+			marginDrain = &drain
+			settleUntil = fullStoreSettleUntil(drain, ended, w.oc.Run.Settle)
+		}
 	}
 	if err := w.settleDeliveries(ctx, sessions, firstSeq, settleUntil); err != nil {
 		return err
