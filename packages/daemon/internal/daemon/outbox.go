@@ -1803,7 +1803,11 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		var stream notify.ErrStreamRefused
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent || errors.As(err, &stream)
 	case record.OutboxKindWorkerEvent:
-		return fault.EnvoyWorkerPublishFailure(err).Class == fault.Permanent
+		// The stream's refusal, as for a state row: the worker lane publishes a project's rows in
+		// their order (record's outboxInOrder), so such a row would hold every later worker event of
+		// the project behind it for ever.
+		var stream notify.ErrStreamRefused
+		return fault.EnvoyWorkerPublishFailure(err).Class == fault.Permanent || errors.As(err, &stream)
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
 	case record.OutboxKindAttestationRecord:
