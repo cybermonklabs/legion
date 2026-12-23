@@ -291,7 +291,9 @@ A commit the origin no longer serves then fails only the questions that name it.
 The worker merges with `git merge-tree` and checks out no tree.
 Every git it runs ignores the system and global configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names can run.
 After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as git's geometric repack does, and keeps the 1,024 fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates.
-The landings and merges it keeps for a base, and the loose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves those loose objects aside for the next pass to delete.
+The clone's own objects are only what its fetches brought. What its comparisons, landings, stagings and forward-merge answers write, and the blobs their merges fetch from the origin, go into a comparison store beside the clone (`comparison-objects/`), an object directory with the clone's objects as its alternate.
+The landings and merges it keeps for a base, and the store whose objects they name, stay until the first comparison request (`POST /v1/conflicts`) at a base that the recorded one does not descend from (a newer base, the first base, or a base after a force-push), which clears them and moves the store aside for the next pass to delete.
+While the base stays still the store would grow without bound, so after every 1,024 units of that work it measures the clone's stores and trash, and where they take more than 2 GiB it runs a pass that also clears the kept landings and merges and deletes the store, as a base move does.
 A forward-merge request moves no base, since its answer reads only the base it names.
 The method needs git 2.43 or later.
 
