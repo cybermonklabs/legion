@@ -45,14 +45,17 @@ theorem NativeState.ingestKeepsLimits (s : NativeState) (now : Nat) (event : Ing
   cases event <;> rfl
 
 def NativeState.afterFleet (s : NativeState) (before after : TimedFleet.State) : NativeState :=
-  { s with spent := if s.limits.isSome then NativeTiming.meters before s.spent after.now else s.spent }
+  { s with
+    spent := if s.limits.isSome then NativeTiming.meters before s.spent after.now else s.spent
+    pendingRelease := match before.fleet.release, after.fleet.release with
+      | .ready _, .active _ => none
+      | _, _ => s.pendingRelease }
 
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
   { s.afterFleet before after with
     drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
-    duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
-    pendingRelease := match event with | .beginRelease _ => none | _ => s.pendingRelease }
+    duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties }
 
 def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
     (after : TimedFleet.State) : NativeState :=
