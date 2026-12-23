@@ -1955,18 +1955,13 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				}
 			}
 			wakeAtKeptEnd()
-			// roomRead is the answer of the project read in flight, nil while none is; readFrom is
-			// when that read began, and readLate whether its timer fired while it was in flight.
+			// roomRead is the answer of the project read in flight, nil while none is. The loop
+			// takes the read's timer only while no read is in flight, as it takes a check's tick
+			// only while no check is, so a timer that fires during a read starts the next read as
+			// soon as that one has answered.
 			var roomRead <-chan error
-			var readFrom time.Time
-			var readLate bool
 			readIsDue := func() {
-				if roomRead != nil {
-					readLate = true
-					return
-				}
-				readFrom = s.clock().Now()
-				reads.ResetAt(readFrom.Add(roomReadInterval))
+				reads.Reset(roomReadInterval)
 				s.roomReadsStarted.Add(1)
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
@@ -1978,10 +1973,14 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				if checked == nil {
 					tick = checks.C()
 				}
+				var due <-chan time.Time
+				if roomRead == nil {
+					due = readDue
+				}
 				select {
 				case <-ctx.Done():
 					return
-				case <-readDue:
+				case <-due:
 					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
@@ -1990,15 +1989,11 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						closeFor(err)
 						return
 					}
-					if readLate {
-						readLate = false
-						reads.ResetAt(readFrom.Add(roomReadInterval))
-					}
 				case <-tick:
 					// A read due at this check's moment starts before the check, so each check
 					// counted in heartbeatChecks has started every read due by its moment.
 					select {
-					case <-readDue:
+					case <-due:
 						readIsDue()
 					default:
 					}
