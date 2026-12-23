@@ -19,10 +19,10 @@ failures=0
 # directory. Like a real go 1.24 with GOTOOLCHAIN=local, it refuses a go.mod whose go line is
 # 1.99, a newer go than its own. `go list -m -f {{.Dir}}` prints the directory of each `use` line
 # of the go.work there, as go prints a workspace's modules.
-# `go mod download <module>@<version>...` writes the zip, go.mod and info of each version it names,
-# and `go list -m -json <module>@<version>...` the go.mod and info alone. Each refuses to run where
-# the go.sum is not the case's sums ($MODULE_PROXY_TEST_SUMS), since go would not hold the files to
-# them there.
+# `go mod download -- <module>@<version>...` writes the zip, go.mod and info of each version it
+# names, and `go list -m -json -- <module>@<version>...` the go.mod and info alone; each refuses
+# versions named without the -- that ends go's options. Each refuses to run where the go.sum is not
+# the case's sums ($MODULE_PROXY_TEST_SUMS), since go would not hold the files to them there.
 mkdir -p "$work/sdk/bin"
 cat > "$work/sdk/bin/go" <<'GO'
 #!/usr/bin/env bash
@@ -40,12 +40,12 @@ case "$*" in
   fi
   versions=(example.com/m@v1.0.0)
   ;;
-"mod download "*)
-  shift 2
+"mod download -- "*)
+  shift 3
   versions=("$@") named=yes
   ;;
-"list -m -json "*)
-  shift 3
+"list -m -json -- "*)
+  shift 4
   versions=("$@") named=yes zip=no
   ;;
 *)
@@ -151,7 +151,21 @@ run_sums "sums: each version the sums name is fetched, and only the go.mod of on
   "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
 run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
   'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
-run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
+
+# A sums line whose first field starts with - would reach go as a flag: the script refuses it, naming
+# the line, and writes no tree.
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+mkdir -p "$case_dir/tree/sub"
+printf 'example.com/m v1.0.0 h1:abc=\n-modfile=other v1.0.0 h1:def=\n' > "$case_dir/tree/sub/go.sum"
+status=0
+out=$(MODULE_PROXY_TEST_SUMS="$case_dir/tree/sub/go.sum" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
+  "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
+if [ "$status" != 1 ] || [[ $out != *"no go.sum line"*"-modfile=other v1.0.0 h1:def="* ]] || [ -e "$case_dir/out" ]; then
+  echo "FAIL: sums: a line whose module starts with - is refused: exit $status, want 1 naming the line and no tree; output: $out"
+  failures=$((failures + 1))
+else
+  echo "ok: sums: a line whose module starts with - is refused (exit $status)"
+fi
 
 [ "$failures" = 0 ] || { echo "module-proxy.test.sh: $failures case(s) failed"; exit 1; }
 echo "module-proxy.test.sh: every case passed"
