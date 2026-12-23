@@ -77,7 +77,11 @@ private theorem nativeRelease {s t : RuleRunner.State} {p event}
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
       simp only [RuleRunner.Rules.afterWorkerClock] <;> exact Or.inl ⟨rfl, rfl⟩
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact Or.inl ⟨rfl, rfl⟩ | contradiction
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | exact Or.inl ⟨rfl, rfl⟩
+    | contradiction
+    | (expose_names; cases successor <;> exact Or.inl ⟨rfl, rfl⟩)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact Or.inl ⟨rfl, rfl⟩
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

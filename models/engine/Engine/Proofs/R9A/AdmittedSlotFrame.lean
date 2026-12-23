@@ -167,6 +167,7 @@ private theorem nativeLease {s t : RuleRunner.State} {p e} (move : RuleRunner.St
     | exact keepsLeaseTables rfl rfl rfl
     | exact timedLease (by assumption)
     | contradiction
+    | (expose_names; cases successor <;> exact keepsLeaseTables rfl rfl rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact keepsLeaseTables rfl rfl rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

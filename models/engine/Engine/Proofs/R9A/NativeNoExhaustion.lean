@@ -67,7 +67,12 @@ private theorem nativeExhaustionFrame {s t : RuleRunner.State} {p e} (move : Rul
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; rfl
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | rfl | exact timedExhaustionFrame (by assumption) | contradiction
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | rfl
+    | exact timedExhaustionFrame (by assumption)
+    | contradiction
+    | (expose_names; cases successor <;> rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

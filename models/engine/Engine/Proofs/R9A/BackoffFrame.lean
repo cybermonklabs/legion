@@ -74,7 +74,11 @@ private theorem nativeRetry {s t : RuleRunner.State} {p e key} (step : RuleRunne
     expose_names
     exact keepRetryAtFailure architect.2 (fun ended => by cases ended) idle
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | rfl | exact timedRetry (by assumption) idle | contradiction
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | rfl
+    | exact timedRetry (by assumption) idle
+    | contradiction
+    | (expose_names; cases successor <;> rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
