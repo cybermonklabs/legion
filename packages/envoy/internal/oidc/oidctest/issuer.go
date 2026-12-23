@@ -161,10 +161,11 @@ type codeFlow struct {
 // off part of the way through, by closing the connection (cutClose),
 // resetting it (cutReset) or sending nothing more (cutStall).
 type tokenFailure struct {
-	status int
-	code   string
-	drop   bool
-	cut    cutAnswer
+	status  int
+	code    string
+	drop    bool
+	cut     cutAnswer
+	stalled chan struct{}
 }
 
 // cutAnswer is how the token endpoint breaks off a body it promised 200 bytes
@@ -602,11 +603,16 @@ func (i *Issuer) ResetToken(status int) {
 
 // StallToken is CutToken with nothing more sent after the 10 bytes until the
 // client hangs up, so the client's own timeout ends its read of the body.
+// The channel it returns receives once an answer has flushed those bytes, so a test ends its
+// caller's context while the body is owed; it holds one report and drops another while that one
+// is unread.
 // FailToken(0, "") undoes it.
-func (i *Issuer) StallToken(status int) {
+func (i *Issuer) StallToken(status int) <-chan struct{} {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.codeFlow.token = tokenFailure{status: status, cut: cutStall}
+	stalled := make(chan struct{}, 1)
+	i.codeFlow.token = tokenFailure{status: status, cut: cutStall, stalled: stalled}
+	return stalled
 }
 
 // DelayToken makes the token endpoint wait d on the wall clock before it answers each grant.
@@ -802,13 +808,16 @@ func (i *Issuer) Authorize(t TB, authURL string) (code, state string) {
 	if err != nil {
 		t.Fatalf("GET %s: %v", authURL, err)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusFound {
-		t.Fatalf("GET %s: status %d, want 302", authURL, response.StatusCode)
+	status, redirect := response.StatusCode, response.Header.Get("Location")
+	if err := response.Body.Close(); err != nil {
+		t.Fatalf("GET %s: close the answer: %v", authURL, err)
 	}
-	location, err := url.Parse(response.Header.Get("Location"))
+	if status != http.StatusFound {
+		t.Fatalf("GET %s: status %d, want 302", authURL, status)
+	}
+	location, err := url.Parse(redirect)
 	if err != nil {
-		t.Fatalf("parse authorization redirect %q: %v", response.Header.Get("Location"), err)
+		t.Fatalf("parse authorization redirect %q: %v", redirect, err)
 	}
 	return location.Query().Get("code"), location.Query().Get("state")
 }

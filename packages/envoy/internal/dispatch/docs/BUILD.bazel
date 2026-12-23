@@ -549,6 +549,7 @@ go_test(
         "version_schema_admission_test.go",
         "waits_on_person_test.go",
         "websocket_test.go",
+        "workspace_room_test.go",
         "write_corpus_reads_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
@@ -746,6 +747,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_norace_test",
+    size = "large",
+    timeout = "long",
     of = "docs_test",
     args = [
         "-test.run",
@@ -754,12 +757,10 @@ go_test_part(
     ],
     deadline = 480,
     shared_inner = True,
-    size = "large",
     tags = [
         "cpu:4",
         "resources:memory:2500",
     ],
-    timeout = "long",
 )
 
 # keep

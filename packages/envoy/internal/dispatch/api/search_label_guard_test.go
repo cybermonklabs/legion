@@ -1,11 +1,13 @@
 //go:build !race
 
-// The guard is static, as issue_route_writer_guard_test.go's is: it reads the repository's files,
-// so the race detector adds nothing to it.
+// The guard is static: it reads the repository's files, so the race detector adds nothing to it.
 
 package api
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -83,4 +85,67 @@ func TestNoMigrationOrScriptMovesASearchItemToAnotherProject(t *testing.T) {
 		t.Fatalf("the module scan read %d files as text, want the module: %s is not its root", scanned, moduleRoot)
 	}
 	t.Logf("%d files of the module read as text; the files allowed are %v", scanned, searchLabelMoveAllowed)
+}
+
+// moduleTextScanSkipped says which files of the module the guard's text scan leaves out, and why:
+// tests write rows directly on purpose, a fixture's or a red proof's; Go source is the code-rule
+// analyzers' (internal/lint), which read each statement as the Go code assembles it; and documents
+// and other data hold no writer.
+func moduleTextScanSkipped(path string, entry fs.DirEntry) bool {
+	if entry.IsDir() {
+		return entry.Name() == "node_modules"
+	}
+	if strings.HasSuffix(path, "_test.go") || strings.Contains(entry.Name(), ".test.") {
+		return true
+	}
+	switch filepath.Ext(path) {
+	case ".sql", ".sh", ".py", ".ts", ".js":
+		return false
+	}
+	return true
+}
+
+// fakeFile is a file entry named name, for moduleTextScanSkipped.
+type fakeFile string
+
+func (f fakeFile) Name() string             { return string(f) }
+func (fakeFile) IsDir() bool                { return false }
+func (fakeFile) Type() fs.FileMode          { return 0 }
+func (fakeFile) Info() (fs.FileInfo, error) { return nil, nil }
+
+// readModuleText reads every file of the module the text scan reads (moduleTextScanSkipped) and
+// hands read each one's module-relative path and its text, lower-cased with its whitespace
+// collapsed. It answers how many files it read.
+func readModuleText(t *testing.T, read func(path, text string)) int {
+	t.Helper()
+	scanned := 0
+	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if moduleTextScanSkipped(path, entry) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scanned++
+		read(moduleRelative(path), sqlWhitespace.ReplaceAllString(strings.ToLower(string(text)), " "))
+		return nil
+	}); err != nil {
+		t.Fatalf("scan the module: %v", err)
+	}
+	return scanned
+}
+
+// moduleRelative is a path under moduleRoot, relative to the module.
+func moduleRelative(path string) string {
+	return strings.TrimPrefix(filepath.ToSlash(path), "../../../")
 }
