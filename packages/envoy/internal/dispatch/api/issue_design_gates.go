@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -205,7 +206,7 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 	}
 	for index, gate := range gates {
 		// kept for one release: steps-write-admits
-		if gate.Step != retiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, gate.Step) {
+		if gate.Step != inboxsql.RetiredDecisionsStep && !slices.Contains(model.GatedStepsKnown, gate.Step) {
 			return nil, errorf(apicode.InvalidIssue,
 				"%q is not a design-gate step: gates names %s", gate.Step, strings.Join(model.GatedStepsKnown, ", "))
 		}
@@ -220,7 +221,7 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 		warnOfALoneCR(r, "artifact_id", gate.ArtifactID)
 	}
 	// kept for one release: steps-write-admits
-	gates = slices.DeleteFunc(gates, func(gate issueDesignGate) bool { return gate.Step == retiredDecisionsStep })
+	gates = slices.DeleteFunc(gates, func(gate issueDesignGate) bool { return gate.Step == inboxsql.RetiredDecisionsStep })
 	slices.SortFunc(gates, func(left, right issueDesignGate) int {
 		return slices.Index(model.GatedStepsKnown, left.Step) - slices.Index(model.GatedStepsKnown, right.Step)
 	})

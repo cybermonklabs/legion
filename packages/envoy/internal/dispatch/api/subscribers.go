@@ -226,10 +226,8 @@ func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, 
 // access.Resolve's (viewerAt), tested as every reader of a viewer tests it (viewerReads): a browser
 // sees what its person sees, and an agent credential what its person sees and its list covers, so
 // the shared token, which names nobody and lists nothing, sees the public projects. An issue's
-// subscriber list belongs to the issue's project, and reads the listener's answer without reading
-// the row, so it holds the caller here before the listener is asked; so does a removal by a caller
-// that removes without the person scope. A person's removal of an issue's subscriber is held to no
-// project (removesAsPerson).
+// subscriber list checks visibility before asking the listener. For a person's removal, the
+// handler leaves visibility to the sight gate (removesAsPerson).
 func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, caller model.Actor, project string, missing error) bool {
 	if project != "" {
 		viewer, err := s.viewerAt(r.Context(), caller)
@@ -332,13 +330,12 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 
 // removesAsPerson answers whether a subscriber DELETE's caller removes as a person: a person at a
 // browser, or a credential holding the person scope, which the route's caller rule admits to the
-// removal of any session's subscription (callerSubscriptionRemover). Such a caller's removal of an
-// issue's subscriber is held to no project, whatever projects its credential lists; every other
-// caller's issue is held first to the projects it sees, by the late part of that rule
-// (requireSeenIssue, gateCallerRuleLate). A document's subscriber removal holds every caller to the
-// document's project before the handler runs (the sight gate, holdToSight). It reads the caller the
-// route's caller gate admitted, and ok is false once admittedCaller has answered a request that
-// carries none.
+// removal of any session's subscription (callerSubscriptionRemover). For such a caller the issue
+// handlers skip requireSeenIssue: the sight gate (holdToSight) checks visibility before the handler
+// runs, leaving project-scoped writes to the project check. Every other caller's issue is held to
+// the projects it sees by the late part of that rule (requireSeenIssue, gateCallerRuleLate), which
+// also checks that the issue exists. It reads the caller the route's caller gate admitted, and ok is
+// false once admittedCaller has answered a request that carries none.
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
 	caller, human, ok := s.admittedCaller(w, r)
 	if !ok {

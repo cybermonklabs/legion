@@ -726,9 +726,10 @@ func personNodeOn(page personNodes, id string) bool {
 // requireOneAuthorRule is two of the author rule's three parts, and the going routes' caller rule:
 // the deployment's shared agent bearer proves no author, a write that asks to reserve a node for
 // its author on that bearer is refused and the refusal says why, and each going route that asks for
-// a run states callerAuthor, the caller rule that asks the one author rule in the caller gate. The
-// third part, that neither the going routes nor the caller gate keeps a copy of the rule, is the
-// code-rule analyzer goingauthorrule (internal/lint/goingauthorrule).
+// an answer run (a going request) states callerAuthor, the caller rule that asks the one author
+// rule in the caller gate. The third part, that neither the going routes nor the caller gate
+// keeps a copy of the rule, is the code-rule analyzer goingauthorrule
+// (internal/lint/goingauthorrule).
 func requireOneAuthorRule(t *testing.T) {
 	t.Helper()
 	// The shared bearer resolves as {}: it names no session, no person and no workload, and
@@ -756,8 +757,9 @@ func requireOneAuthorRule(t *testing.T) {
 		t.Errorf("a node written on the shared bearer = %q, %v; want %q", written, err, graphstore.VisibilityProject)
 	}
 	for _, route := range (&server{}).routes() {
-		if strings.Contains(route.Pattern, "going") && route.Method == http.MethodPost && route.Caller.Kind != callerAuthor {
-			t.Errorf("%s %s asks for a run and states %s, want callerAuthor", route.Method, route.Pattern, route.Caller.Kind)
+		request := strings.Contains(route.Pattern, "going-requests") || strings.Contains(route.Pattern, "going/requests")
+		if request && route.Method == http.MethodPost && route.Caller.Kind != callerAuthor {
+			t.Errorf("%s %s asks for an answer run and states %s, want callerAuthor", route.Method, route.Pattern, route.Caller.Kind)
 		}
 	}
 }

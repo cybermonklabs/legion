@@ -445,7 +445,7 @@ func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *s
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunTaskProgressReconciliation(ctx)
+		service.RunTaskProgressReconciliation(ctx, nil, nil)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()

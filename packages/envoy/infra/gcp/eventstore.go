@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -34,6 +35,9 @@ const (
 	// Autopilot's least pod size.
 	eventStoreReaderCPU    = "250m"
 	eventStoreReaderMemory = "512Mi"
+	// maxEventStoreReplicas is the most servers a store runs: as many as the Keeper ensemble has
+	// members, one for each zone of a region of three.
+	maxEventStoreReplicas = 3
 )
 
 // EventStoreArgs are the inputs of an envoy-infra:gcp:EventStore. Every field of a plain Go type
@@ -69,10 +73,43 @@ type EventStoreArgs struct {
 	NatsSeedSecretKey  string `pulumi:"natsSeedSecretKey"`
 	// The namespaces admitted to the server's HTTP and native ports: at least one.
 	ClientNamespaces []string `pulumi:"clientNamespaces"`
+	// How many ClickHouse servers run, each a replica of the database events: 1, 2 or 3, 1 when
+	// unset. Above 1, ClickHouse Keeper runs as a StatefulSet of three pods of its own. A running
+	// store moves between 1 and more only by a backup and a restore (README.md).
+	Replicas *int `pulumi:"replicas,optional"`
+	// A scheduled backup of the store into a Cloud Storage bucket; unset, none. It needs the
+	// consumer's gcp provider.
+	Backup *EventStoreBackupArgs `pulumi:"backup,optional"`
 }
 
-// EventStore is Legion's event store on a Kubernetes cluster: one ClickHouse server with
-// ClickHouse Keeper inside it, and the bus reader beside it.
+// EventStoreBackupArgs is gcp:EventStore's backup: when it runs, how many backups it keeps, and
+// the bucket it writes them to.
+type EventStoreBackupArgs struct {
+	// When the backup runs, a Kubernetes CronJob schedule in UTC: five fields, or a macro such as
+	// @daily.
+	Schedule string `pulumi:"schedule"`
+	// How many backups the prefix keeps, the newest: 7 when unset, 1 to 1000.
+	Keep *int `pulumi:"keep,optional"`
+	// An existing bucket the deployment owns, which the backups go to, by name, which may come
+	// from another resource; unset, the component makes one in location.
+	Bucket pulumi.StringInput `pulumi:"bucket,optional"`
+	// The location of the bucket the component makes, such as us-central1; refused with bucket.
+	Location *string `pulumi:"location,optional"`
+	// The prefix of each backup's object name: lowercase letters, digits, '.', '_' and '-' in
+	// segments, each ending in '/'. events/ when unset.
+	Prefix *string `pulumi:"prefix,optional"`
+	// The id of the Google service account the component makes for the backups, which the
+	// servers sign their writes with and the backup job its deletes: <name>-backup when unset.
+	AccountId *string `pulumi:"accountId,optional"`
+}
+
+func (b *EventStoreBackupArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "EventStoreBackup")
+}
+
+// EventStore is Legion's event store on a Kubernetes cluster: ClickHouse, one server with
+// ClickHouse Keeper inside it or several beside a Keeper ensemble, the bus reader beside it, and
+// with backup, the scheduled backup.
 type EventStore struct {
 	pulumi.ResourceState
 	Namespace     pulumi.StringOutput `pulumi:"namespace"`
@@ -87,6 +124,9 @@ type EventStore struct {
 	// The login of the role legion_dispatch_reader and its password.
 	DispatchReaderUser     pulumi.StringOutput `pulumi:"dispatchReaderUser"`
 	DispatchReaderPassword pulumi.StringOutput `pulumi:"dispatchReaderPassword" provider:"secret"`
+	// With backup, the bucket the backups are in and the prefix of their names; empty without.
+	BackupBucket pulumi.StringOutput `pulumi:"backupBucket"`
+	BackupPrefix pulumi.StringOutput `pulumi:"backupPrefix"`
 }
 
 // eventStoreSettings are the store's plain inputs, validated, with the defaults applied, and what
@@ -101,6 +141,10 @@ type eventStoreSettings struct {
 	clientNamespaces              []string
 	configXML, accessSync         string
 	readerConfig                  string
+	// replicas is the servers' count; keeperHosts, above one, the Keeper ensemble's members.
+	replicas    int
+	keeperHosts []string
+	backup      *eventStoreBackup // nil without backup
 }
 
 // address is the server's in-cluster DNS name, its headless Service's.
@@ -132,6 +176,14 @@ func eventStoreSeededInput(args *EventStoreArgs) (string, bool) {
 	}
 	for i, namespace := range args.ClientNamespaces {
 		fields = append(fields, field{fmt.Sprintf("clientNamespaces[%d]", i), namespace})
+	}
+	if b := args.Backup; b != nil {
+		fields = append(fields, field{"backup.schedule", b.Schedule})
+		for path, value := range map[string]*string{"backup.location": b.Location, "backup.prefix": b.Prefix, "backup.accountId": b.AccountId} {
+			if value != nil {
+				fields = append(fields, field{path, *value})
+			}
+		}
 	}
 	for _, f := range fields {
 		if bus.HoldsSeed(f.value) {
@@ -207,14 +259,31 @@ func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 		return eventStoreSettings{}, err
 	}
 	s.clientNamespaces = args.ClientNamespaces
-	s.configXML, s.accessSync, s.readerConfig = eventstore.ConfigXML(), eventstore.AccessSync(), eventstore.ReaderConfig()
+	s.replicas = 1
+	if args.Replicas != nil {
+		if *args.Replicas < 1 || *args.Replicas > maxEventStoreReplicas {
+			return eventStoreSettings{}, core.InputErrorf("replicas", "replicas %d must be 1, 2 or %d: each server is a replica of the whole store, and more than %d buys no read the others cannot answer", *args.Replicas, maxEventStoreReplicas, maxEventStoreReplicas)
+		}
+		s.replicas = *args.Replicas
+	}
+	s.configXML = eventstore.ConfigXML()
+	if s.replicas > 1 {
+		s.keeperHosts = eventStoreKeeperHosts(s)
+		s.configXML = eventstore.EnsembleConfigXML(s.keeperHosts)
+	}
+	if s.backup, err = resolveEventStoreBackup(s.name, args.Backup); err != nil {
+		return eventStoreSettings{}, err
+	}
+	s.accessSync, s.readerConfig = eventstore.AccessSync(), eventstore.ReaderConfig()
 	return s, nil
 }
 
 // NewEventStore registers an event store. It refuses a seed in its name, then every invalid plain
-// input, then requires the random provider, which its passwords take, all before it registers
-// anything; then it registers its passwords and its Kubernetes children on the provider it builds
-// from kubeconfig (newEventStoreKubernetes), and sets the outputs after the component registers.
+// input, then requires the random provider, which its passwords take, and with backup the gcp
+// provider, which its bucket and Google account take, all before it registers anything; then it
+// registers its passwords, with backup its Google objects (newEventStoreBackupCloud), and its
+// Kubernetes children on the provider it builds from kubeconfig (newEventStoreKubernetes), and
+// sets the outputs after the component registers.
 func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts ...pulumi.ResourceOption) (*EventStore, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.
@@ -228,6 +297,11 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	if err := providers.Require(ctx.Context(), eventStoreType, "random", opts...); err != nil {
 		return nil, err
 	}
+	if s.backup != nil {
+		if err := providers.Require(ctx.Context(), eventStoreType, "gcp", opts...); err != nil {
+			return nil, err
+		}
+	}
 
 	comp := &EventStore{}
 	if err := ctx.RegisterComponentResource(eventStoreType, name, comp, opts...); err != nil {
@@ -236,6 +310,12 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	passwords, err := newEventStorePasswords(ctx, comp, s)
 	if err != nil {
 		return nil, err
+	}
+	var cloud *eventStoreBackupCloud
+	if s.backup != nil {
+		if cloud, err = newEventStoreBackupCloud(ctx, comp, name, s); err != nil {
+			return nil, err
+		}
 	}
 	// Registering replaces every output field with one the engine's answer resolves, so the
 	// outputs are set after it.
@@ -248,7 +328,11 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	comp.ReaderPassword = pulumi.ToSecret(passwords.reader).(pulumi.StringOutput)
 	comp.DispatchReaderUser = pulumi.String(eventstore.DispatchReaderUser).ToStringOutput()
 	comp.DispatchReaderPassword = pulumi.ToSecret(passwords.dispatchReader).(pulumi.StringOutput)
-	if err := newEventStoreKubernetes(ctx, comp, name, args, s, passwords); err != nil {
+	comp.BackupBucket, comp.BackupPrefix = pulumi.String("").ToStringOutput(), pulumi.String("").ToStringOutput()
+	if cloud != nil {
+		comp.BackupBucket, comp.BackupPrefix = cloud.bucket, pulumi.String(s.backup.prefix).ToStringOutput()
+	}
+	if err := newEventStoreKubernetes(ctx, comp, name, args, s, passwords, cloud); err != nil {
 		return nil, err
 	}
 	return comp, nil

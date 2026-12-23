@@ -96,8 +96,9 @@ func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer,
 // That refusal is the one answer it writes; every other outcome, another refusal included, is the
 // route's to answer as it always was. While no list names an entry, or for a request presenting
 // no JWT-shaped bearer, it resolves nothing. The paths the router mounts outside the table
-// (/healthz, /livez, /metrics, /auth/*, the dashboard) read no bearer, so this does not reach them; the
-// live socket resolves its caller through serviceTokenActor, which refuses such a token there.
+// (/healthz, /livez, /readyz, /metrics, /auth/*, the dashboard) read no bearer, so this does not
+// reach them; the live socket resolves its caller through serviceTokenActor, which refuses such a
+// token there.
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) {
@@ -127,7 +128,7 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 // (projectrepos.readAnswer); refs.ProjectRepositories answers an empty list, never nil.
 type projectRepositories struct {
 	Project      string   `json:"project" description:"The project's key, as the path names it."`
-	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
+	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one, but a pull request of a fork's parent that Dispatch read through the fork, which adds the parent by no attribution. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
 }
 
 // projectRepositoryReaderRefusal is the route's refusal of a caller that readsProjectRepositories

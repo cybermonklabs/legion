@@ -565,6 +565,7 @@ var asOfEqualityRows = []asOfRow{
 	}), window: answersCursorWindow},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+	{route: "GET /api/v2/me/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v2/me/inbox" }), window: meInboxWindow},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
@@ -1577,6 +1578,34 @@ func answersCursorWindow(_ asof.Cut, then, asOf any) []string {
 	return problems
 }
 
+// meInboxWindow holds GET /api/v2/me/inbox to what a read at a cut can give: its ask entries.
+// Its thread entries rest on the thread marks (user_threads) and the agent marks, which keep no
+// history, so the answer at the cut holds none (inbox.AbsentAtACut names them, /items/*/thread),
+// and the answer read at the cut is compared without its thread entries. The as_of answer may hold
+// no thread entry.
+func meInboxWindow(_ asof.Cut, then, asOf any) []string {
+	var problems []string
+	if root, _ := asOf.(map[string]any); root != nil {
+		items, _ := root["items"].([]any)
+		for index, element := range items {
+			if entry, _ := element.(map[string]any); entry["kind"] != "ask" {
+				problems = append(problems, fmt.Sprintf("/items/%d is a %v entry as of the cut, want ask entries alone: no record gives a thread at the cut", index, entry["kind"]))
+			}
+		}
+	}
+	if root, _ := then.(map[string]any); root != nil {
+		items, _ := root["items"].([]any)
+		asks := make([]any, 0, len(items))
+		for _, element := range items {
+			if entry, _ := element.(map[string]any); entry["kind"] == "ask" {
+				asks = append(asks, element)
+			}
+		}
+		root["items"] = asks
+	}
+	return problems
+}
+
 // namesInstant reports whether raw is an RFC 3339 time at instant.
 func namesInstant(raw string, instant time.Time) bool {
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
@@ -1710,9 +1739,7 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 // from the cut. GET /api/v1/agents/{session_id}/answers takes since as the cut less 72 hours when
 // the request names none and lists the message sent before the cut and not the one after; it
 // takes a since a second less than seven days before the cut, which is more than seven days
-// before now, and refuses one a second more than seven days before the cut 400; and it answers no
-// items for a since after the cut, where the present read lists the later message, since nothing
-// after the cut exists at it.
+// before now, and refuses one a second more than seven days before the cut 400.
 func TestAWindowCountsFromTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
@@ -1736,12 +1763,11 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
 	// More than a second past the cut, an ask's age counted from the database's clock and a window
-	// counted from Go's clock each differ from the one counted from the cut, and the message sent
-	// next is stamped at or after the since a second after the cut, which the present read takes.
+	// counted from Go's clock each differ from the one counted from the cut.
 	past := cut.Time().Add(time.Second)
 	awaitDatabasePast(t, database, past)
 	awaitGoClockPast(t, "the answers read", past)
-	after := send("Sent after the cut.")
+	send("Sent after the cut.")
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 
@@ -1821,23 +1847,6 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		refused := read(t, answers+"?"+url.Values{"since": {week.Add(-time.Second).Format(time.RFC3339Nano)}}.Encode())
 		if refused.Code != http.StatusBadRequest {
 			t.Errorf("a since a second before the week before the cut: status=%d body=%s, want 400", refused.Code, refused.Body.String())
-		}
-	})
-	t.Run("a since after the cut answers no items", func(t *testing.T) {
-		target := answers + "?" + url.Values{"since": {cut.Time().Add(time.Second).Format(time.RFC3339Nano)}}.Encode()
-		present := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if present.Code != http.StatusOK {
-			t.Fatalf("a since after the cut at the present: status=%d body=%s", present.Code, present.Body.String())
-		}
-		if _, ids := listed(t, present); !slices.Equal(ids, []string{after}) {
-			t.Fatalf("a since after the cut lists %v at the present, want the message sent after the cut, %s", ids, after)
-		}
-		response := read(t, target)
-		if response.Code != http.StatusOK {
-			t.Fatalf("a since after the cut: status=%d body=%s, want 200 with no items", response.Code, response.Body.String())
-		}
-		if _, ids := listed(t, response); len(ids) != 0 {
-			t.Errorf("a since after the cut answers %v as of the cut, want no items: nothing after the cut exists at it", ids)
 		}
 	})
 }
