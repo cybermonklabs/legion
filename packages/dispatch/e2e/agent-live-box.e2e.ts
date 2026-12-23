@@ -584,13 +584,16 @@ test("agent live composer: an input method's composition lands once, the box fit
   ).toEqual({ compositions: [1, 1], lineBreaks: [] });
 });
 
-// SLOW(>=2s): Opens the live view at 1600 px wide, loads a draft that wraps, then narrows the screen to 1280 px and widens it again, reading the box after each.
+// SLOW(>=2s): Opens the live view at 1600 px wide, closes its activity pane, loads a draft that wraps, then narrows the screen to 1280 px and widens it again, reading the box after each.
 test("agent live composer: a narrower screen makes the box taller for a draft that wraps, and a wider one shorter again", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE_SCREEN);
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "agent live composer");
+  // The open activity pane takes the width at 1600 px, so the row closes it to compare the box alone.
+  await page.getByRole("button", { name: "Close the activity pane" }).click();
+  await expect(page.getByTestId("agent-activity-pane")).toHaveCount(0);
   await load(field, WRAPPING);
   const wide = await expectBox(
     field,

@@ -584,10 +584,11 @@ export function AgentConversationPage({
 
   // The shell hands this route the viewport below its header as a flex column; the page takes
   // all of it and the thread is its only scroller, so the header and composer never leave the
-  // screen and the document never scrolls. The activity pane is the column beside it.
+  // screen and the document never scrolls. The activity pane is the column beside it, and the view
+  // is the container whose width shows it (`ActivityPane`).
   return (
     <div
-      className={`relative flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
+      className={`@container relative flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
       data-testid="agent-conversation"
       ref={viewRef}
     >

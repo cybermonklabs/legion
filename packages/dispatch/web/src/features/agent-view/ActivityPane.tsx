@@ -245,9 +245,12 @@ export function ActivityPane({
   const subagentsShown =
     subagents !== undefined && subagentCounts(subagents).total > 0 ? subagents : undefined;
   return (
+    // The view's container query takes the pane away in the layout that narrows the view under
+    // `ACTIVITY_PANE_FITS_PX`, a render before `wide` does: for that frame the pane would squeeze
+    // the transcript to a sliver, whose rewrapped height carries the reader's place off.
     <aside
       aria-label="Activity"
-      className={`flex min-h-0 w-80 shrink-0 flex-col border-l pl-4 ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}
+      className={`flex min-h-0 w-80 shrink-0 flex-col border-l pl-4 @max-[768px]:hidden ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}
       data-testid="agent-activity-pane"
     >
       <div
