@@ -15,7 +15,8 @@ import {
   NOT_LIVE,
 } from "./attempt-record"
 import type { NativeRowSync } from "./claude-transcript"
-import type { InboxDrop, InboxTakenReport } from "./legion-inbox"
+import type { InboxTakenReport } from "./inbox-taken-report"
+import type { InboxDrop } from "./legion-inbox"
 import {
   type RecordTurnState,
   readUserTurnState,

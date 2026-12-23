@@ -1,13 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
-import {
-  type DeliveryCapability,
-  DeliveryTakeReasonSchema,
-  DeliveryTakeToolRecordSchema,
-  RELAY_ATTEMPTS_BEFORE_FAILED,
-  TAKEN_TOOL_NAME_MAX_BYTES,
-  TAKEN_TOOL_NAMES_MAX,
-} from "@legion/contracts"
+import { type DeliveryCapability, RELAY_ATTEMPTS_BEFORE_FAILED } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -19,6 +12,7 @@ import type {
   ChannelNotificationOutcome,
   ChannelNotifier,
 } from "./envoy-channel-server"
+import { type InboxTakenReport, InboxTakenReportSchema } from "./inbox-taken-report"
 import { inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 
 /**
@@ -205,30 +199,6 @@ export interface InboxHeldLines {
   readonly since: number
   readonly lines: readonly InboxHold[]
 }
-
-const InboxTakenReportSchema = z.object({
-  reason: DeliveryTakeReasonSchema,
-  tools: z
-    .array(
-      z
-        .string()
-        .min(1)
-        .refine((name) => Buffer.byteLength(name) <= TAKEN_TOOL_NAME_MAX_BYTES),
-    )
-    .max(TAKEN_TOOL_NAMES_MAX)
-    .exactOptional(),
-  tool_record: DeliveryTakeToolRecordSchema.exactOptional(),
-  turn_ended: z.boolean().exactOptional(),
-  history_lost: z.boolean().exactOptional(),
-})
-
-/** The bridge's report of a take whose transcript record is missing, on a `transcript_unread`
- *  answer or line, or on a `taken` line: Claude Code took the Send, proved by evidence other than
- *  its row. The session posts it to Dispatch as the attempt's taken receipt in place of, or over,
- *  the cannot-tell reply (`DeliveryTake` in `@legion/contracts`, whose fields, words and limits it
- *  carries). A report past those limits, which Dispatch would refuse, reads as none, and the
- *  session posts the cannot-tell reply, or nothing over it. */
-export type InboxTakenReport = z.output<typeof InboxTakenReportSchema>
 
 /** Where a receipt-capable notifier saves its holds (`InboxReceipts.bind`). Each method that
  *  answers a promise resolves once what it changes is saved, and rejects where it cannot be: the

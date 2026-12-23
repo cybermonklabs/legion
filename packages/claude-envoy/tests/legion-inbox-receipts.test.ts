@@ -6,13 +6,13 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ChannelHold, ChannelNotificationOutcome } from "../src/envoy-channel-server"
+import type { InboxTakenReport } from "../src/inbox-taken-report"
 import {
   createInboxNotifier,
   InboxGiveUpError,
   type InboxHeldLines,
   type InboxHold,
   type InboxReceiptsHost,
-  type InboxTakenReport,
   InboxUnrecordedSendError,
 } from "../src/legion-inbox"
 
