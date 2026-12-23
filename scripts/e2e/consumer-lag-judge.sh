@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Judges a day of scripts/e2e/consumer-lag-sample.sh's samples of the daemon's durable consumers,
-# one JSON object a line on stdin (INFRA-9065's c-production check, reading 4):
-#   consumer-lag-judge.sh --project P --from S --to E --started T
-# E must be S + 24 h exactly (c-production's run line), else it refuses the window. T is the
-# daemon.startedAt of the first sample at or after S; it refuses a T before S. Of the
-# samples in [S, E), every readable one must be of project P, of that boot (its startedAt and boots),
-# and name P's Dispatch, GitHub and wake consumers, legion-go-<P>-dispatch, -github and -wake. A
-# consumer NATS does not find fails at once: its unavailable begins "read the consumer's info:" and
-# carries err_code=10014 (consumer not found) or err_code=10059 (stream not found) followed by a
-# character that is not a digit. In every readable sample, counted or not, each consumer entry that
-# reads an oldestAgeSeconds must have it at most 300. A sample the sampler could not read, or in
-# which a consumer reads unavailable or has a null oldestAgeSeconds while waiting is above 0, does
-# not count: a run of more than 5 minute buckets in a row with no counted sample fails, the spans
-# from S to the first counted sample and from the last one to E included, and the counted samples
-# must cover at least 1,380 distinct minutes. Each of the three consumers must handle a message in
-# every whole hour [S + k h, S + (k + 1) h) of the window: some sample reads its lastHandledAt within
-# that hour. Every readable sample must carry a give-up list (intakeGiveUps, the state's
-# intakeGiveUps.consumers; a consumer it does not list has 0 open), and between any two samples less
-# than 60 minutes apart no consumer's open give-ups may rise by more than 10. No consumer's
-# lastHandledAt may be later than its sample's at plus 120 s. stalled is not judged. A line that does
-# not parse (a sampler killed while writing it) is a fault of the instrument: the verdict is UNKNOWN,
-# naming the line's number, unless a FAIL among the other lines outranks it. An empty input is
-# UNKNOWN. It prints one verdict line and exits 0 for PASS, 1 otherwise.
 set -euo pipefail
 project= from= to= started=
 while [ "$#" -gt 0 ]; do
@@ -36,7 +13,6 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 [ -n "$project" ] && [ -n "$from" ] && [ -n "$to" ] && [ -n "$started" ] || { echo 'FAIL: --project, --from, --to and --started are required' >&2; exit 2; }
-# Each instant as microseconds since the epoch: exact in jq's numbers, which are doubles.
 micros() { local s ns; s=$(date -u -d "$1" +%s) && ns=$(date -u -d "$1" +%N) && echo $((s * 1000000 + 10#${ns:0:6})); }
 from_us=$(micros "$from") || { echo 'FAIL: invalid --from' >&2; exit 2; }
 to_us=$(micros "$to") || { echo 'FAIL: invalid --to' >&2; exit 2; }
