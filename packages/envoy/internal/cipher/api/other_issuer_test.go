@@ -134,6 +134,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/oauth/exchange/pod-sessions":                  "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions/release":          "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/introspect":                             "401 ACCOUNT_TOKEN_INVALID",
+		"POST /v1/oauth/introspect/batch":                       "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/revoke":                                 "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/token":                                  "400 invalid_request",
 		"POST /v1/person-signins/{id}/revoke":                   "401 ACCOUNT_TOKEN_INVALID",

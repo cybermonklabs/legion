@@ -92,7 +92,7 @@ func TestAPersonsPodIsItsPersonsAtEveryRead(t *testing.T) {
 			if owner, err := m.EnrollmentOwner(ctx, enr); err != nil || owner != want {
 				t.Fatalf("EnrollmentOwner(%s's pod) = %q, %v; want %q", pod.of.person, owner, err, want)
 			}
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, "needs the shared token", personPodShared), "")
+			req, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "needs the shared token", personPodShared), "")
 			if err != nil || req.State != "granted" || req.GrantID == nil {
 				t.Fatalf("Create(%s) from %s's pod = %+v, %v; want it granted", personPodShared, pod.of.person, req, err)
 			}

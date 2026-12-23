@@ -18446,7 +18446,6 @@ describe("envoy OMP extension", () => {
       });
 
       test("trades once for the addressed session when the host leaves while its command runs", async () => {
-        useRowGuard(30_000);
         const broker = stubBroker("shell-left-while-running");
         const other = otherSessionDirectory();
         const gate = mkdtempSync(join(tmpdir(), "envoy-shell-gate-"));

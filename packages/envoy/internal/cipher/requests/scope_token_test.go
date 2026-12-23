@@ -214,7 +214,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
 		ScopeTokenCheck: func(ctx context.Context, token string) (bool, error) {
 			f.confirms.Add(1)
@@ -246,7 +246,7 @@ func (f *scopeFixture) grant(t *testing.T, name, target string) (grantID, enroll
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := f.Create(t.Context(), enrollmentID, signed, "")
+	request, err := f.Create(t.Context(), fixturePrincipal(t, f.Machine, enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s, %s) = %+v, %v; want a grant at once", name, target, request, err)
 	}
@@ -446,10 +446,12 @@ func TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails(t *testing.T) {
 // TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid: a session's release of a scope
 // whose token the broker holds mints nothing, and answers what the release that minted the token
 // answered: the one value slot, which it hands a placeholder for and never the token, and the
-// entry the cut of the profile's permissions left out. A release of the same scope's value outside
-// the airlock, which hands the session the token itself, mints a token of its own. Nothing is given
-// back to GitHub: the airlock releases' token is the scope's, which other releases hold, and the
-// session holds the other.
+// entry the cut of the profile's permissions left out. Each is a release of a profile for a
+// repository, whose provider check mints (secrets.Metadata.CheckMints); a release whose check its
+// metadata answers mints nothing at all. A release of the same scope's value outside the airlock,
+// which hands the session the token itself, mints a token of its own. Nothing is given back to
+// GitHub: the airlock releases' token is the scope's, which other releases hold, and the session
+// holds the other.
 //
 // The named revert: mint for every release, and the second release mints; serve a release outside
 // the airlock from the scope's token, and the session is handed the token the proxy swaps in.
@@ -460,7 +462,7 @@ func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.
 	var placeholders []string
 	var lastGrant string
 	for i := range 2 {
-		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget)
+		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget+"/"+standInRepository)
 		release, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
 		if err != nil {
 			t.Fatalf("release %d: %v", i+1, err)
@@ -591,18 +593,20 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 }
 
-// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name starts its
-// scope's mint, and a reread drops the name while GitHub is still answering. The token that mint
-// answers may be of the value as it stood before the reread, so it is not held for the scope, and
-// nobody else holds it: the session is handed placeholders, and the token is given back to GitHub
-// as any value a release minted and handed to nobody. The next release of the scope mints anew.
+// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name whose provider
+// check mints (a profile for a repository) starts its scope's mint, and a reread drops the name
+// while GitHub is still answering. The token that mint answers may be of the value as it stood
+// before the reread, so it is not held for the scope, and nobody else holds it: the session is
+// handed placeholders, no pod's proxy takes the check's token, and the token is given back to
+// GitHub as any value a release minted and handed to nobody. The next release of the scope mints
+// anew.
 //
 // The named revert: mark every token a release minted for its scope as one other releases hold,
 // and the dropped mint's token is never revoked.
 func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
-	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget)
+	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget+"/"+standInRepository)
 	gate := f.holdTokens()
 	released := make(chan error, 1)
 	go func() {

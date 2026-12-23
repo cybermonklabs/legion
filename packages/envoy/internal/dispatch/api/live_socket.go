@@ -106,6 +106,8 @@ type liveSocket struct {
 	// it subscribes (subscribeLive, access.Resolve): a hidden project's board is refused, and a
 	// board's numbers are read for the projects the caller sees.
 	caller model.Actor
+	readMu sync.Mutex
+	read   liveSocketRead
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
 	// stream holds the frames of the events and agent subscriptions (SendWait).
@@ -181,6 +183,57 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 // caller may watch, which is model.Credential.Holds over the credential the upgrade kept.
 func (socket *liveSocket) holds(scope string) bool {
 	return socket.credential.Holds(scope)
+}
+
+type liveSocketRead struct {
+	epoch  <-chan struct{}
+	viewer *model.Viewer
+}
+
+type liveSocketReadKey struct{}
+
+func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	epoch := s.socketAccess.Epoch()
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err == nil && resolved {
+		r = r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer}))
+	}
+	return r, viewer, resolved, err
+}
+
+func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (model.Actor, <-chan struct{}, error) {
+	socket.readMu.Lock()
+	defer socket.readMu.Unlock()
+	epoch := s.socketAccess.Epoch()
+	caller := socket.caller
+	if socket.read.epoch != epoch {
+		viewer, err := s.viewerOf(ctx, caller)
+		if err != nil {
+			return model.Actor{}, nil, err
+		}
+		socket.read = liveSocketRead{epoch, &viewer}
+	}
+	caller.Viewer = socket.read.viewer
+	return caller, epoch, nil
+}
+
+func (s *server) socketViewContext(ctx context.Context, stream liveStreamer) (context.Context, <-chan struct{}, error) {
+	socketStream, ok := stream.(*liveSubscriptionStream)
+	if !ok {
+		return ctx, nil, nil
+	}
+	reader, epoch, err := s.liveSocketReader(ctx, socketStream.socket)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return model.WithSocketReader(ctx, reader), epoch, nil
+}
+
+func withSocketRequestReader(ctx context.Context, reader model.Actor) context.Context {
+	if lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && lazy.read.Load() && lazy.err == nil {
+		reader.Viewer = &lazy.viewer
+	}
+	return model.WithSocketReader(ctx, reader)
 }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or
@@ -396,10 +449,7 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, p
 		if taken.from != nil && len(socket.queue) == 0 {
 			queued := taken
 			taken = liveStreamFrame{}
-			if queued.from.stopped.Load() {
-				continue // its subscription has stopped, and what replaced it may already have written
-			}
-			if !socket.writeFrame(ctx, queued.frame) {
+			if !socket.writeStreamFrame(ctx, queued) {
 				return
 			}
 			continue
@@ -455,14 +505,40 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, p
 				taken = queued
 				continue
 			}
-			if queued.from.stopped.Load() {
-				continue // its subscription has stopped, and what replaced it may already have written
+			if !socket.writeStreamFrame(ctx, queued) {
+				return
 			}
-			frame = queued.frame
+			continue
 		}
 		if !socket.writeFrame(ctx, frame) {
 			return
 		}
+	}
+}
+
+func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStreamFrame) bool {
+	if queued.from.stopped.Load() {
+		return true
+	}
+	switch frame := queued.frame.(type) {
+	case eventCursorBarrier:
+		frame <- queued.from.progress
+		queued.from.progress.dropped = nil
+		return true
+	case LiveEventFrame:
+		select {
+		case <-frame.epoch:
+			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
+			return true
+		default:
+		}
+		if !socket.writeFrame(ctx, queued.frame) {
+			return false
+		}
+		queued.from.progress.written = frame.position
+		return true
+	default:
+		return socket.writeFrame(ctx, queued.frame)
 	}
 }
 
@@ -550,6 +626,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.caller = actor
+	socket.read, _ = r.Context().Value(liveSocketReadKey{}).(liveSocketRead)
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {

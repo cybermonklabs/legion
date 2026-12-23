@@ -43,7 +43,8 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return
 	}
-	ctx, cancel := s.clock().WithTimeout(r.Context(), agentStreamReplayTimeout)
+	readerCtx := withSocketRequestReader(r.Context(), s.requestReader(r))
+	ctx, cancel := s.clock().WithTimeout(readerCtx, agentStreamReplayTimeout)
 	defer cancel()
 	frame, err := source.History(ctx, sessionID, before)
 	switch {

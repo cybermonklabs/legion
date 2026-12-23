@@ -5,13 +5,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // serverLiveState holds live socket subscriptions and their test-hook fanout.
 type serverLiveState struct {
 	// liveSockets is every open GET /ws/live socket, which the test hooks close.
-	liveSockets liveSocketSet
+	liveSockets  liveSocketSet
+	socketAccess store.AccessChanges
 	// agentFrameRelayLatency measures how long a session's published output took to reach the
 	// Dispatch live socket writer.
 	agentFrameRelayLatency *metrics.Histogram

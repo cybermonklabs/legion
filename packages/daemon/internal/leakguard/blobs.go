@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // binaryHead is how much of a file git's diff reads to tell whether it is binary
@@ -25,7 +26,8 @@ type gitBatch struct {
 	program string
 	// in is git's standard input, which each question is written to, and asks the reading end of
 	// it, which this process holds until git has ended (close): a write to in then never fails for
-	// a git that ended first, and the read of git's answer that follows meets git's own failure.
+	// a git that ended first, and where git alone holds its standard output, the read of git's
+	// answer that follows meets git's own failure.
 	in, asks *os.File
 	// out is git's standard output, through pipe, whose reading end close shuts.
 	out  *bufio.Reader
@@ -33,9 +35,57 @@ type gitBatch struct {
 	// stop ends the context git runs under, and ran answers how git ended.
 	stop context.CancelFunc
 	ran  chan error
-	// stderr is git's standard error (Guard.gitFed), which exec's copy writes while git runs and
-	// close reads only once ran has answered, when git and that copy have ended.
-	stderr bytes.Buffer
+	// stderr is git's standard error (Guard.gitFed), which exec's copy writes while git runs.
+	stderr batchStderr
+}
+
+// batchStderr is a batch's git's standard error as exec's copy writes it. A git that dies for want
+// of the object it was asked (diedLacking) ends the read of its answer as it writes that line, at
+// once. Any other death ends the read where git's standard output ends, which is at git's exit
+// where git alone holds that output; a program that runs git and outlives it can hold it open, and
+// the read then ends at its bound.
+type batchStderr struct {
+	mu   sync.Mutex
+	said bytes.Buffer
+	// asked is the object the batch's last question named (blobBatch.ask), and pipe the reading
+	// end of git's standard output (gitBatch.pipe), which a death for want of it closes.
+	asked string
+	pipe  *io.PipeReader
+}
+
+func (s *batchStderr) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.said.Write(p)
+	if s.lackedAsked() {
+		_ = s.pipe.CloseWithError(errors.New("git died for want of the object asked"))
+	}
+	return len(p), nil
+}
+
+// ask names id as the object the batch's question asks for.
+func (s *batchStderr) ask(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = id
+}
+
+// lacked is whether git died for want of the object asked.
+func (s *batchStderr) lacked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lackedAsked()
+}
+
+func (s *batchStderr) lackedAsked() bool {
+	lacked, ok := diedLacking(s.said.String())
+	return ok && lacked == s.asked
+}
+
+func (s *batchStderr) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.said.String()
 }
 
 // startGit starts git args in dir as a batch, in a goroutine of its own, its standard output
@@ -48,8 +98,9 @@ func (g *Guard) startGit(ctx context.Context, dir string, args ...string) (*gitB
 	ctx, stop := context.WithCancel(ctx)
 	pipe, into := io.Pipe()
 	batch := &gitBatch{program: args[0], in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
+	batch.stderr.pipe = pipe
 	go func() {
-		_, err := g.gitFed(ctx, child{dir: dir, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
+		_, err := g.gitFed(ctx, child{dir: dir, env: untranslated, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
 		// A read past the last thing git wrote meets git's own failure, where it failed.
 		_ = into.CloseWithError(err)
 		batch.ran <- err
@@ -117,13 +168,18 @@ type blobBatch struct {
 
 // ask asks for object id, of type kind, and reads its header, "<id> <kind> <size>", and answers its
 // size, the bytes of content git writes next. A header of anything else, "<id> missing" for no such
-// object or an object of another type, fails quoting what cat-file answered (answerError).
+// object or an object of another type, fails quoting what cat-file answered (answerError). A git
+// that died for want of the object (batchStderr) answered it missing, as git 2.45 and later answer.
 func (b *blobBatch) ask(id, kind string) (size int64, err error) {
 	b.id, b.kind = id, kind
+	b.stderr.ask(id)
 	if _, err := io.WriteString(b.in, id+"\n"); err != nil {
 		return 0, err
 	}
 	header, err := b.out.ReadSlice('\n')
+	if err != nil && b.stderr.lacked() {
+		header, err = []byte(id+" missing\n"), nil
+	}
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
 		return 0, err
 	}

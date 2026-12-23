@@ -125,7 +125,8 @@ env:
     packages/envoy/consumernames/pgstore/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/githubrateevents/ packages/envoy/httpoutage/
     packages/envoy/githubrate/quotametrics/
-    packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
+    packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/jws/
+    packages/envoy/internal/cipher/oauthwire/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/
     packages/envoy/internal/cipherclient/
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/

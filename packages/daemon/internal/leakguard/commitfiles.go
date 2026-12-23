@@ -59,7 +59,7 @@ func (g *Guard) fileLines(ctx context.Context, dir, kind, commit string, parents
 	var entry rawEntry
 	var status byte
 	paths := 0
-	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
+	_, err := g.gitFed(ctx, child{dir: dir, env: untranslated}, func(out io.Reader) error {
 		err := eachField(out, 0, func(field []byte) error {
 			field, ended := bytes.CutSuffix(field, []byte{0})
 			switch {

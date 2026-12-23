@@ -484,6 +484,7 @@ func TestAJWTIdIsAcceptedOnce(t *testing.T) {
 func TestAnExchangeSessionRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	request := exchangeRequest(t, s, "request-1")
 	stored := request.Session.(*oauthstore.ExchangeSession)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", request); err != nil {
@@ -528,6 +529,7 @@ func TestAnExchangeSessionRoundTrips(t *testing.T) {
 func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", exchangeRequest(t, s, "request-1")); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
 	}
@@ -560,6 +562,7 @@ func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	credentialID := newCredential(t, pool)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", credentialID)); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
@@ -583,5 +586,32 @@ func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	}
 	if _, err := s.GetAccessTokenSession(ctx, "access-2", &otherSession{}); err == nil {
 		t.Error("a read into a third session type = nil, want an error")
+	}
+}
+
+// TestCreateAccessTokenSessionRefusesUnsupportedActorClaim verifies that an ExchangeSession whose
+// SetClaimActor received an act map with an extra member (such as a nested act map copied from a
+// subject token by rfc8693's buildActClaim) fails issuance with ErrUnsupportedActorClaim and
+// stores no access-token row.
+func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
+	request := exchangeRequest(t, s, "request-unsupported-act")
+	session := request.Session.(*oauthstore.ExchangeSession)
+	session.SetClaimActor(map[string]any{
+		"sub": "outer-actor",
+		"act": map[string]any{
+			"sub": "prior-actor",
+			"iss": "https://issuer.example",
+		},
+	})
+	err := s.CreateAccessTokenSession(ctx, "access-unsupported-act", request)
+	if !errors.Is(err, oauthstore.ErrUnsupportedActorClaim) {
+		t.Fatalf("CreateAccessTokenSession = %v, want ErrUnsupportedActorClaim", err)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where signature = 'access-unsupported-act'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("oauth_access_tokens rows for refused issuance = %d (%v), want 0", rows, err)
 	}
 }

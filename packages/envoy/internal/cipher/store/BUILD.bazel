@@ -51,6 +51,7 @@ go_test(
         "iam_test.go",
         "identity_test.go",
         "migrate_guard_test.go",
+        "migrations_test.go",
         "nontransactional_runner_test.go",
         "person_signin_fold_test.go",
         "person_signin_test.go",
@@ -93,6 +94,7 @@ filegroup(
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",
+        "//packages/envoy/internal/cipher/oauthstore:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )

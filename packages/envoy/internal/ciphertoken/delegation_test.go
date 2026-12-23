@@ -24,6 +24,7 @@ func delegationShapeAnswer(jkt string) map[string]any {
 		"exp":           time.Now().Add(10 * time.Minute).Unix(),
 		"client_id":     ciphertoken.ExchangeClientID,
 		"jkt":           jkt,
+		"valid_for":     8,
 	}
 }
 
@@ -291,6 +292,9 @@ func TestDelegationTokenShape(t *testing.T) {
 			const token = "delegation-cache-expiry"
 			answer := delegationShapeAnswer(caller.jkt)
 			answer["exp"] = rig.clock.now().Add(2 * time.Second).Unix()
+			// The broker counts an answer's validity no later than a second before the token
+			// expires, and the verifier holds a kept answer to that validity alone.
+			answer["valid_for"] = 1
 			rig.broker.SaysRaw(token, delegationShapeJSON(t, answer))
 			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 				t.Fatalf("the unexpired control was refused: %v", err)

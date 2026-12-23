@@ -10,7 +10,8 @@
 // behind the one kind its profiles file declares (rereadKind), whose allow list is present and
 // empty, so it allows no method or path at all: every request through the proxy is refused by the
 // airlock's own decision — which runs after the values are read — and the rows need no service
-// for the proxy to reach.
+// for the proxy to reach. A row of another file that gives the rig an upstream
+// (airlockRereadExtras.upstream) gets a kind that allows GET under /v1/ and a service it reaches.
 package main
 
 import (
@@ -126,21 +127,25 @@ func startAirlockReread(t *testing.T, hosts []string, profiles ...string) *airlo
 
 // rereadKinds is the kinds list of the rig's profiles file: rereadKind, binding hosts, carried in
 // Authorization, served by its stored value or by a token the proxy mints from an App's key, with
-// an allow list that is present and empty and so allows nothing.
-func rereadKinds(t *testing.T, hosts []string) string {
+// allow as its allow list: "[]", present and empty, allows nothing.
+func rereadKinds(t *testing.T, hosts []string, allow string) string {
 	t.Helper()
 	bound, err := json.Marshal(hosts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return `[{"name": "` + rereadKind + `", "hosts": ` + string(bound) + `, "headers": ["authorization"], "ways": ["swap", "mint"], "allow": []}]`
+	return `[{"name": "` + rereadKind + `", "hosts": ` + string(bound) + `, "headers": ["authorization"], "ways": ["swap", "mint"], "allow": ` + allow + `}]`
 }
 
 // airlockRereadExtras is what a row adds to the rig's broker: entries of its memory store beside
-// AIRLOCK_TOKEN's, each one entry's JSON, and settings beside the rig's own.
+// AIRLOCK_TOKEN's, each one entry's JSON, and settings beside the rig's own. upstream, where a row
+// gives one, is the service every bound host of the rig resolves to: the rig's kind then allows
+// GET under /v1/, and the proxy may dial that service on loopback and trusts its certificate, so
+// an allowed call through the proxy reaches it.
 type airlockRereadExtras struct {
-	secrets []string
-	env     []string
+	secrets  []string
+	env      []string
+	upstream *proxyrulestest.Service
 }
 
 // startAirlockRereadWith is startAirlockReread with extras added to the broker it starts.
@@ -151,9 +156,20 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 	podKey := issuer.PublishKey(t, "signing-key")
 	r := &airlockRereadRig{t: t, databaseURL: databaseURL, memorySecretsFile: filepath.Join(t.TempDir(), "memory-secrets.json")}
 	r.writeSecrets(extras.secrets...)
+	address, allow, env := rereadBoundAddress, "[]", extras.env
+	if extras.upstream != nil {
+		address, allow = extras.upstream.Addr(), `[{"method": "GET", "pathPrefix": "/v1/"}]`
+		caFile := filepath.Join(t.TempDir(), "upstream-ca.pem")
+		writeWhole(t, caFile, string(extras.upstream.Authority().CertificatePEM()))
+		dial := make([]string, len(hosts))
+		for i, host := range hosts {
+			dial[i] = host + ":443"
+		}
+		env = append([]string{"BROKER_AIRLOCK_TEST_DIAL_ALLOW=" + strings.Join(dial, " "), "BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE=" + caFile}, env...)
+	}
 	resolve := make([]string, len(hosts))
 	for i, host := range hosts {
-		resolve[i] = host + "=" + rereadBoundAddress
+		resolve[i] = host + "=" + address
 	}
 	certFile, keyFile := airlockCAFiles(t)
 	broker := startBroker(t, brokerOptions{Env: append([]string{
@@ -171,8 +187,8 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 		"BROKER_AIRLOCK_CA_KEY_FILE=" + keyFile,
 		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + strings.Join(resolve, " "),
-		"BROKER_PROFILES_FILE=" + profilesFile(t, policytest.KindsFileOf(rereadKinds(t, hosts), profiles...)),
-	}, extras.env...)})
+		"BROKER_PROFILES_FILE=" + profilesFile(t, policytest.KindsFileOf(rereadKinds(t, hosts, allow), profiles...)),
+	}, env...)})
 	requireHealthy(t, broker.Addr)
 	r.broker, r.certFile, r.proxyAddr = broker, certFile, airlockProxyAddr(t, broker)
 	r.api = podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: podKey, audience: rereadPodAudience}

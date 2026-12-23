@@ -84,8 +84,7 @@ MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
 # Dispatch, or its Postgres, on the event store. These tests run in event_store_containers_test.
 # keep
 EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+    "TestDispatchEventStore",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
@@ -940,6 +939,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -955,8 +956,6 @@ go_test_part(
         "nats_event_store",
         "postgres",
     ],
-    size = "medium",
-    timeout = "moderate",
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a

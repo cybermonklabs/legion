@@ -72,9 +72,9 @@ func TestARetriedReleaseIsANewRelease(t *testing.T) {
 					_, grantID := grantOf(t, m, enr, key, "read the value", name)
 					var reads, mints atomic.Int64
 					m.Secrets = countedReads{Reader: m.Secrets, source: memory.Source(policytest.ID(name)), reads: &reads}
-					m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+					m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 						return secrets.Minted{Value: fmt.Sprintf("minted-access-token-%d", mints.Add(1))}, nil
-					}}
+					}}}
 					// release answers the value this release handed over for name: the session's
 					// value, or the real value behind the proxy's one slot of it.
 					release := func() (string, error) {
@@ -209,7 +209,7 @@ func TestARetryWhoseGrantEndedBeforeItsCheckGivesBackWhatItMinted(t *testing.T) 
 						_, err := m.Store.Pool.Exec(ctx, `update grants set expires_at=now()-interval '1 second' where id=$1`, grantID)
 						return err
 					}
-					m.Minters = map[string]Minter{policy.TypeGitHubApp: minter.mint}
+					m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: minter.mint}}
 					m.GiveBacks = map[string]GiveBack{policy.TypeGitHubApp: minter.giveBack}
 					// release answers how many values the release handed over, and its error.
 					release := func() (int, error) {

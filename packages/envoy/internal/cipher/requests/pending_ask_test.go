@@ -86,7 +86,7 @@ func TestAnAskARequestPendingRefusesMintsNothingAndSpendsNoCheck(t *testing.T) {
 	}
 	mark := len(f.stand.tokenRequests())
 	for run := 1; run <= 21; run++ {
-		refused, err := f.Create(t.Context(), f.enrollmentID, f.signedFor(t, "APP_KEY", new(1200)), "")
+		refused, err := f.Create(t.Context(), fixturePrincipal(t, f.Machine, f.enrollmentID), f.signedFor(t, "APP_KEY", new(1200)), "")
 		if !errors.Is(err, requests.ErrRequestPending) || refused.ID != "" {
 			t.Fatalf("ask %d for APP_KEY of 1200s beside request %s = %+v, %v; want ErrRequestPending", run, first.ID, refused, err)
 		}
@@ -119,9 +119,10 @@ func TestAnAskWhoseBlockerEndsBeforeItsLocksIsCheckedBeforeAPersonIsAsked(t *tes
 	mark := len(f.stand.tokenRequests())
 	hold := f.holdNames(t, "APP_KEY")
 	signed := f.signedFor(t, "APP_KEY", new(3600))
+	principal := fixturePrincipal(t, f.Machine, f.enrollmentID)
 	done := make(chan created, 1)
 	go func() {
-		request, err := f.Create(context.Background(), f.enrollmentID, signed, "")
+		request, err := f.Create(context.Background(), principal, signed, "")
 		done <- created{request, err}
 	}()
 	testwait.Until(t, "the ask to wait on APP_KEY's lock", func() (int, bool) {
@@ -210,9 +211,10 @@ func TestAnIdenticalAskGetsTheGrantAnApprovalMadeBeforeItsLocks(t *testing.T) {
 		return waiting, waiting == 1
 	})
 	signed := f.signedFor(t, "PLAIN_KEY", nil)
+	principal := fixturePrincipal(t, f.Machine, f.enrollmentID)
 	asked := make(chan created, 1)
 	go func() {
-		request, err := f.Create(context.Background(), f.enrollmentID, signed, "")
+		request, err := f.Create(context.Background(), principal, signed, "")
 		asked <- created{request, err}
 	}()
 	testwait.Until(t, "the identical ask to wait on PLAIN_KEY's lock behind the approval", func() (int, bool) {

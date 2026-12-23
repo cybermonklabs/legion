@@ -90,7 +90,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if byHash, err := grants.MintedByPlaceholder(context.Background(), grant.PlaceholderSHA256); err != nil || byHash.ID != grant.ID {
 		t.Fatalf("the grant by its placeholder's hash = %+v, %v", byHash, err)
 	}
-	if len(grant.Scopes) != 1 || grant.Scopes[0] != "approve" || grant.Session != "ada-box-1" || grant.Extra[oauth.ClaimPerson] != person ||
+	if len(grant.Scopes) != 1 || grant.Scopes[0] != "approve" || grant.Session != "ada-box-1" || grant.Claims.Person != person ||
 		grant.EntryDigest != approveSettings().EntryDigest {
 		t.Fatalf("the grant = %+v; want the scope approve, session ada-box-1, %s and the entry digest", grant, person)
 	}
@@ -132,8 +132,8 @@ func TestAnApproveGrantNamesNoProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if projects, named := grant.Extra[oauth.ClaimProjects]; named || grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopePerson {
-		t.Fatalf("the grant's claims hold projects %v (%v) and project scope %v; want no projects and the project scope person", projects, named, grant.Extra[oauth.ClaimProjectScope])
+	if grant.Claims.Projects != nil || grant.Claims.ProjectScope != oauthwire.ProjectScopePerson {
+		t.Fatalf("the grant's claims hold projects %v (held %t) and project scope %v; want no projects and the project scope person", grant.Claims.Projects, grant.Claims.Projects != nil, grant.Claims.ProjectScope)
 	}
 	minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, newKey(t)))
 	if err != nil {

@@ -190,6 +190,10 @@ type LiveEventFrame struct {
 	Sub   string          `json:"sub"`
 	ID    string          `json:"id"`
 	Event json.RawMessage `json:"event"`
+
+	epoch     <-chan struct{}
+	position  int64
+	createdAt time.Time
 }
 
 // LiveAgentFrame is one message of a session's agent stream: Event names it ("responder",

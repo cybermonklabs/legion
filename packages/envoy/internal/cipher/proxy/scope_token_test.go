@@ -47,18 +47,18 @@ func carriedToken(t *testing.T, seen seenRequest) string {
 	return token
 }
 
-// TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations: two agent sessions' grants of
-// GITHUB_READ for one repository are one scope, so the broker mints one installation token for
-// both: the first session's release mints it, and the second session's release and both grants'
-// reads at the proxy are served it. Each grant's first read at the proxy is still a release of its
-// own (AirlockValues), which writes that grant's grant.used row. Both reads go out under the one
-// token, so the second grant's read of the path the first one read sends the first read's ETag,
-// and GitHub, which answers 304 only to the token it gave that ETag, answers it 304: a read GitHub
-// counts against no rate limit.
+// TestTwoGrantsOfOneScopeShareOneToken: two agent sessions' grants of GITHUB_READ for one
+// repository are one scope, so the broker mints one installation token for both: the first
+// session's release mints it, and the second session's release and both grants' reads at the
+// proxy are served it. Each grant's first read at the proxy is still a release of its own
+// (AirlockValues), which writes that grant's grant.used row. Both reads go out under the one
+// token, while the conditional cache keeps each grant's entries apart (it is keyed by grant): the
+// second grant's first read of the path the first one read sends no validator of the first read's,
+// and GitHub answers it 200.
 //
 // The named revert: mint for every release, as each did before the scope's token was kept, and
-// four tokens are minted, the two reads carry two tokens, and the second carries no ETag.
-func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
+// four tokens are minted and the two reads carry two tokens.
+func TestTwoGrantsOfOneScopeShareOneToken(t *testing.T) {
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{GitHubAPIHost: boundHost})
 	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
 	before := len(pr.mintsAsked(t))
@@ -75,7 +75,7 @@ func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
 	pr.logs.callsAtLeast(t, 1)
 	answer, body = pr.get(pr.client(second.ProxyPassword), commits, "Authorization", "Bearer "+placeholderOf(t, second, profileName, requests.SlotValue))
 	if answer.StatusCode != http.StatusOK || !strings.Contains(body, proxyrulestest.GitHubCommitSHA) {
-		t.Fatalf("the second grant's GET %s = %d %s; want 200 and the commits the first read stored", commits, answer.StatusCode, body)
+		t.Fatalf("the second grant's GET %s = %d %s; want 200 and the commits", commits, answer.StatusCode, body)
 	}
 	lines := pr.logs.callsAtLeast(t, 2)
 
@@ -89,8 +89,8 @@ func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
 	if token := carriedToken(t, carried[0]); carriedToken(t, carried[1]) != token {
 		t.Errorf("the two grants' reads carried two tokens; want the scope's one token in both")
 	}
-	if etag == "" || carried[1].Header.Get("If-None-Match") != etag {
-		t.Errorf("the second read sent If-None-Match %q; want the ETag %q GitHub gave the first read", carried[1].Header.Get("If-None-Match"), etag)
+	if etag == "" || carried[1].Header.Get("If-None-Match") != "" {
+		t.Errorf("the second read sent If-None-Match %q after the first read was given ETag %q; want none, since the first grant's entry is not the second's", carried[1].Header.Get("If-None-Match"), etag)
 	}
 	var secondLine map[string]any
 	for _, line := range lines {
@@ -98,8 +98,8 @@ func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
 			secondLine = line.fields
 		}
 	}
-	if secondLine["upstream_status"] != int64(http.StatusNotModified) || secondLine["cache"] != "revalidated" {
-		t.Errorf("the second grant's call line = %v; want upstream_status 304 and cache revalidated", secondLine)
+	if secondLine["upstream_status"] != int64(http.StatusOK) || secondLine["cache"] == "revalidated" {
+		t.Errorf("the second grant's call line = %v; want upstream_status 200 and no revalidation", secondLine)
 	}
 	for _, grantID := range []string{firstGrant, secondGrant} {
 		if rows := pr.airlockReleases(t, grantID); rows != 1 {

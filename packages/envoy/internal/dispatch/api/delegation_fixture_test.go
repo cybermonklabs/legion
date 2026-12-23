@@ -41,7 +41,7 @@ func delegationWireAnswer(t *testing.T, jkt, session string) string {
 		"act":    map[string]any{"sub": "legion-daemon:ACME"},
 		"person": "alice", "project_scope": "delegated", "projects": []string{"ACME"},
 		"scope": "", "exp": time.Now().Add(time.Hour).Unix(),
-		"client_id": ciphertoken.ExchangeClientID, "jkt": jkt,
+		"client_id": ciphertoken.ExchangeClientID, "jkt": jkt, "valid_for": 8,
 	})
 	if err != nil {
 		t.Fatal(err)
