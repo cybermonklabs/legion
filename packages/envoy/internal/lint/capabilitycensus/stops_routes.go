@@ -272,9 +272,9 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		Facts: Facts{
 			Code: map[string]string{
 				"api.artifactMetadata":            "e93c46fce1444de1",
-				"api.SpecForm.readSpecForm":       "69c1d0635b62d518",
+				"api.SpecForm.readSpecForm":       "0e311898903bc2a7",
 				"api.artifactIsUntouched":         "50a9dc0a4371b7ad",
-				"api.server.openRestoredRequests": "76517430d1824b89",
+				"api.server.openRestoredRequests": "c8725ca3094009ea",
 				"api.server.removeArtifact":       "c6b9ec4d8e88be44",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}},
@@ -313,9 +313,23 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"docs.QueueNewArtifact":     {"api.server.storeArtifact", "docs.CreateDocument"},
 			},
 		}},
-	"api.specFormRestoreReason": {Kind: Drops, Reason: "a reopen's judgment of each withdrawn approval request it restores by the form of The Spec (openRestoredRequests): " +
-		"it answers the words of the form's refusal and whether there is one, never the refusal, and a breach leaves the request resolved with those words as its " +
-		"reason while the reopen goes on to answer 200"},
+	"api.specFormRestoreReason": {Kind: Holds, Reason: "a reopen's form judgment leaves a request resolved with the refusal's words, rather than returning SPEC_FORM " +
+		"(specFormRestoreReason); its audience filtering (specFormRefusal.heldToAskReaders, heldFrom) returns every read error to the reopen. The only missing-row " +
+		"read selects the project of the withdrawn ask that readIssueAsksWithScope just read in prepareRestoration; no statement deletes an ask " +
+		"(Census.Undeleted). The remaining filtering reads collect rows, treating absent or hidden issues and documents as withheld detail, not as missing-row " +
+		"refusals (specFormHeldFrom, hiddenIssueKeys, seenIssueKeys)",
+		Facts: Facts{
+			Code: map[string]string{
+				"api.specFormRestoreReason":            "ec58de006b622acf",
+				"api.specFormRefusal.heldToAskReaders": "d9f821f8c4ccaca7",
+				"api.specFormRefusal.heldFrom":         "120e536bb822a998",
+				"api.specFormHeldFrom":                 "",
+				"api.hiddenIssueKeys":                  "69e275ea7b69623b",
+				"api.seenIssueKeys":                    "",
+				"api.server.prepareRestoration":        "78252c9abb6a44d2",
+				"api.server.openRestoredRequests":      "c8725ca3094009ea",
+			},
+		}},
 	"specform.ExtractStoredDocument": {Kind: Holds, Reason: "the parse of the stored version texts a reopen's judgment of each withdrawn approval request reads " +
 		"(specFormJudge.read): " + specFormParseReason},
 	"api.writeIDTaken": {Kind: Holds, Reason: "the unique index of event_write_ids, which only a marked status write (POST /api/v2/issues/{key}/status-writes) gives a write id: " +

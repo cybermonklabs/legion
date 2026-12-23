@@ -230,6 +230,17 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 		}
 	}
 	for _, name := range got.seams {
+		// Only an unstored input uses main's pinned dependency contract; module stores stay followed.
+		if field, input := strings.CutPrefix(name, "api.DepsInput."); input {
+			canonical := "api." + depsType + "." + field
+			if _, named := r.unread.depsFields[canonical]; named {
+				r.unread.met[canonical] = true
+				continue
+			}
+			s.faults = append(s.faults, callFault{"it calls " + expression + ", " + canonical + ", a func-typed field main wires in through DepsInput, which " +
+				"Census.DepsFields does not name", "name it there with what the write does with its error and its results, checked against main's implementation"})
+			continue
+		}
 		s.faults = append(s.faults, callFault{"it calls " + expression + ", " + name + ", a func-typed variable or field that no non-test file of its package " +
 			"stores, which Census.Seams does not name a test seam, nor Census.DepsFields a field main wires in", "name it in one with its reason, or store the " +
 			"functions it calls"})

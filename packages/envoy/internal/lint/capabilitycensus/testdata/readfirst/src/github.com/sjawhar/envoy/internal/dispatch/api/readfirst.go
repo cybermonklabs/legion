@@ -397,6 +397,7 @@ func (s *server) resolveAskCorrectly(w http.ResponseWriter, r *http.Request) {
 	s.editCommentAs(w, r)
 	s.retractCheckAs(w, r)
 	s.requireRowV2(w, r)
+	s.lockedRowForCorrection(w, r, nil)
 }
 
 func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -427,5 +428,18 @@ func (s *server) recordResolutionChain(w http.ResponseWriter, r *http.Request) {
 	s.recordResolution(w, r)
 	if isServiceAccount(r) {
 		s.recordResolutionChain(w, r)
+	}
+}
+
+type queryer interface{}
+
+func (s *server) lockedRowForCorrection(w http.ResponseWriter, r *http.Request, q queryer) {
+	s.loadRow(r.Context(), r.PathValue("id"))
+}
+
+func (s *server) resolveAskBeforeReadCheck(w http.ResponseWriter, r *http.Request) {
+	s.lockedRowForCorrection(w, r, nil)
+	if !s.requireCallerReads(w, r) {
+		return
 	}
 }

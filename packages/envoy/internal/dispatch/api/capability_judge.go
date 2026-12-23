@@ -215,24 +215,28 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 
 func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
 	route := *step.route
+	if route.Sight != sightOwn && route.Sight != sightDeployment {
+		ctx = withHeldViewer(ctx, caller.viewer)
+	}
 	if !holdsEveryCaller(route) && caller.project != "" {
-		return layerJudgement{}, nil
+		holdListedProject(ctx, caller.viewer, caller.project)
+		return layerJudgement{marked: ctx}, nil
 	}
 	if err := sightClassRefusal(route, caller.viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
 	if route.Sight != sightPath || s.heldByTheHiddenTargetCheck(route) {
-		return layerJudgement{}, nil
+		return layerJudgement{marked: ctx}, nil
 	}
 	viewer, err := caller.rowViewer(ctx, q)
 	if err != nil {
 		return layerJudgement{}, err
 	}
 	if viewerSeesEveryRow(viewer) || route.AdminsReach && adminReachesCaller(viewer, caller.actor, caller.human, step.path.PathValue("key"), s.deps.Admins) {
-		return layerJudgement{}, nil
+		return layerJudgement{marked: ctx}, nil
 	}
 	found, sees, err := readSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, step.path, viewer)
-	return layerJudgement{unreadable: !found || !sees}, err
+	return layerJudgement{marked: ctx, unreadable: !found || !sees}, err
 }
 
 type stepTargetRead uint8

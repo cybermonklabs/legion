@@ -512,6 +512,7 @@ var _ = capabilityMatrixStates{
 	"PUT /api/v2/asks/{id}/state api.SpecForm.approvedSpecTexts": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormMarkdown":           {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormResult.refusal":     {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
+	"PUT /api/v2/asks/{id}/state api.specFormRefusal.heldFrom":   {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state docs.ScanArtifact":              {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"POST /api/v2/artifacts/{id}/asks docs.ScanArtifact": {noFixture: "the anchor's document is read by the path's id, the project " +
 		"document the handler reads first (documentOwnerForHandler), which answers 404 where no row holds it and refuses an issue's document " +

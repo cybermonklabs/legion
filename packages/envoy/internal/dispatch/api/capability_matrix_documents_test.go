@@ -1,16 +1,21 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
 const (
@@ -23,6 +28,7 @@ const (
 	matrixDocumentsClosed
 	matrixDocumentsSpecRoot
 	matrixDocumentsBrokenSpec
+	matrixDocumentsHiddenDefinition
 )
 
 func matrixDocumentIssue(number int) string {
@@ -67,7 +73,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	private: matrixDocumentsPrivate,
 	public:  matrixDocuments,
 	options: func(*testing.T) testServerOptions {
-		return testServerOptions{specRoots: matrixDocumentIssue(matrixDocumentsSpecRoot)}
+		return testServerOptions{specRoots: matrixDocumentIssue(matrixDocumentsSpecRoot) + "," + matrixDocumentsPrivate + "-1"}
 	},
 	fill:  fillCapabilityMatrixDocuments,
 	cases: capabilityMatrixDocumentsCases,
@@ -76,6 +82,85 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 func TestCapabilityMatrixDocuments(t *testing.T) {
 	t.Parallel()
 	runCapabilityMatrix(t, "documents")
+}
+
+func TestCapabilityFormFilteringPropagatesReadErrors(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	issue := matrixDocumentIssue(matrixDocumentsBrokenSpec)
+	form := specFormResult{documents: []specFormDocument{{
+		artifact: model.Artifact{ID: capabilityMissingID, IssueKey: &issue, Name: "spec.md"},
+		version:  1, specScope: specScope{scope: specScopeCovered},
+		findings: []specFormFinding{{Document: "spec.md", ArtifactID: capabilityMissingID, Version: 1, Finding: specform.Finding{
+			Node: "gale", Kind: specform.KindDefinition, Where: "spec.md version 1",
+			Rule: "term-second-definition", Detail: "Another document already defines this term.", Issue: issue,
+		}}},
+	}}}
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := withHeldViewer(t.Context(), model.Viewer{Restricted: true})
+	if _, err := refusedSpecForm(ctx, tx, form, nil, specform.ActRequest); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("the approval request's failed filtering read returned %v, want pgx.ErrTxClosed", err)
+	}
+	if reason, breaks, err := specFormRestoreReason(ctx, tx, capabilityMissingID, form); !errors.Is(err, pgx.ErrTxClosed) || reason != "" || breaks {
+		t.Errorf("the restoration's failed filtering read returned %q, %t, %v; want no reason, false, pgx.ErrTxClosed", reason, breaks, err)
+	}
+	if reason, breaks, err := specFormRestoreReason(ctx, database.Pool, capabilityMissingID, form); !errors.Is(err, pgx.ErrNoRows) || reason != "" || breaks {
+		t.Errorf("the restoration's missing ask returned %q, %t, %v; want no reason, false, pgx.ErrNoRows", reason, breaks, err)
+	}
+}
+
+func TestCapabilityApprovalRefusalWithholdsHiddenDefinition(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []struct {
+		class string
+		sees  bool
+	}{{"browser", true}, {"person-broker", false}, {"writing-personal", false}} {
+		t.Run(reader.class, func(t *testing.T) {
+			rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["documents"], reader.class)
+			var artifactID string
+			if err := rig.check.database.Pool.QueryRow(t.Context(), matrixSpecOf(matrixDocumentIssue(matrixDocumentsHiddenDefinition))["artifact"]).Scan(&artifactID); err != nil {
+				t.Fatal(err)
+			}
+			targets := map[string]string{"artifact": artifactID}
+			policy := map[string]any{"summary": "Approve this definition."}
+			step := oneStep(t, "the approval request", rig.ask(t, rig.class, "dispatch_request_approval", targets, policy).answer)
+			if step.Method != http.MethodPost || step.Route != "/api/v2/artifacts/{id}/approval-requests" ||
+				step.Path != "/api/v2/artifacts/"+artifactID+"/approval-requests" ||
+				step.Verdict != "denied" || step.Code != "SPEC_FORM" || step.Reason != "" {
+				t.Fatalf("the approval request answered %+v, want its route denied SPEC_FORM", step)
+			}
+			call := rig.makeCall(t, rig.class, "dispatch_request_approval", callArguments(targets, policy), nil)
+			requireStepAsCall(t, "the approval request", step, call, wantDenied("SPEC_FORM"))
+			if call.status != http.StatusConflict {
+				t.Fatalf("the approval request answered %d %s, want 409 SPEC_FORM", call.status, call.body)
+			}
+			var refusal specFormError
+			if err := json.Unmarshal([]byte(call.body), &refusal); err != nil {
+				t.Fatal(err)
+			}
+			root := matrixDocumentsPrivate + "-1"
+			if refusal.FindingsTotal != 1 || len(refusal.Findings) != 1 {
+				t.Fatalf("the approval request's findings are %+v, total %d; want one retained finding", refusal.Findings, refusal.FindingsTotal)
+			}
+			finding := refusal.Findings[0]
+			if finding.Document != "spec.md" || finding.ArtifactID != artifactID || finding.Version != 1 ||
+				finding.Node != "gale" || finding.Kind != specform.KindDefinition || finding.Rule != "term-second-definition" ||
+				finding.Excerpt != "A light wind." {
+				t.Errorf("the approval request's finding is %+v, want the requested document's second definition of gale", finding)
+			}
+			for _, hidden := range []string{root, "terms.md"} {
+				if strings.Contains(step.Message, hidden) != reader.sees || strings.Contains(call.body, hidden) != reader.sees {
+					t.Errorf("the approval request's step %+v and body %s name %q contrary to reader visibility %t", step, call.body, hidden, reader.sees)
+				}
+			}
+		})
+	}
 }
 
 func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) error {
@@ -138,11 +223,22 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 	ids["the closed issue's "+matrixPlan] = document(closed, matrixPlan, "# Plan\n\nThe closed issue's plan.\n")
 	ids[matrixProjectDocument] = document("/api/v1/projects/"+matrixDocuments, matrixProjectDocument, "# Project\n\nThe project's own words.\n")
 	ids[matrixPrivateDocument] = document("/api/v1/issues/"+private.Key, matrixPrivateDocument, "# Private\n\nWords of a private project.\n")
+	ids["the hidden terms"] = document("/api/v1/issues/"+private.Key, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+	hiddenDefinition := createdIssue(t, "file the spec under the private root", fill.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": matrixDocuments, "title": "Defines a term of the private root", "force": true, "parent": private.Key,
+		"spec": specWithTerms(termLine("gale", "A light wind.")),
+	}))
+	if hiddenDefinition.Key != matrixDocumentIssue(matrixDocumentsHiddenDefinition) {
+		return fmt.Errorf("filed %s, want %s", hiddenDefinition.Key, matrixDocumentIssue(matrixDocumentsHiddenDefinition))
+	}
+	ids["the spec under the private root"] = hiddenDefinition.PrimaryArtifactID
 	settled := make([]string, 0, len(ids))
 	for _, id := range ids {
 		settled = append(settled, id)
 	}
 	awaitSettled(t, fill.database, settled...)
+	requireTaken(t, "approve the hidden terms", fill.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+ids["the hidden terms"]+"/reviews",
+		map[string]any{"state": "approved"}), http.StatusCreated)
 
 	requireTaken(t, "request the approval of "+matrixWaiting, fill.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+ids[matrixWaiting]+"/approval-requests",
 		map[string]any{"summary": matrixWaitingSummary}), http.StatusCreated)
@@ -280,6 +376,9 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_request_approval", state: "breaks-the-form",
 		lookup: matrixSpecOf(matrixDocumentIssue(matrixDocumentsBrokenSpec)), policy: map[string]any{"summary": "Approve a spec that breaks the form."},
 		want: matrixIssuesWant(wantDenied("SPEC_FORM"), nil)},
+	{tool: "dispatch_request_approval", state: "defines-a-hidden-term-again",
+		lookup: matrixSpecOf(matrixDocumentIssue(matrixDocumentsHiddenDefinition)), policy: map[string]any{"summary": "Approve this definition."},
+		want: matrixIssuesWant(wantDenied("SPEC_FORM"), nil)},
 	{tool: "dispatch_request_approval", state: "actor-of-another-session",
 		lookup: matrixDocument(matrixApprovedByActor), policy: map[string]any{"summary": "A session asks for this approval.", "actor": matrixOtherSession},
 		added:      map[string]any{"actor": matrixOtherSession},
@@ -382,7 +481,8 @@ var _ = capabilityMatrixStates{
 	"api.server.approvalRequestDocuments": {cases: []string{"dispatch_request_approval/a-plan", "dispatch_request_approval/verification-beside-no-spec"}},
 	"api.server.verificationDocumentFor":  {cases: []string{"dispatch_request_approval/spec-with-no-verification"}},
 	"api.readApprovalRenewal":             {cases: []string{"dispatch_request_approval/waits-on-the-human"}},
-	"api.specFormResult.refusal":          {cases: []string{"dispatch_request_approval/breaks-the-form"}},
+	"api.specFormResult.refusal":          {cases: []string{"dispatch_request_approval/breaks-the-form", "dispatch_request_approval/defines-a-hidden-term-again"}},
+	"api.specFormRefusal.heldFrom":        {cases: []string{"dispatch_request_approval/breaks-the-form", "dispatch_request_approval/defines-a-hidden-term-again"}},
 	"api.validateAskInputLength": {cases: []string{
 		"dispatch_request_approval/summary-past-the-input-bound", "dispatch_request_approval/raw-summary-past-the-input-bound",
 		"dispatch_request_approval/blank-summary-past-the-input-bound", "dispatch_request_approval/summary-past-the-bound",

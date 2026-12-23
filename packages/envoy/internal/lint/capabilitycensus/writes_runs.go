@@ -96,6 +96,7 @@ var methodsRun = map[string]runEntry{
 	"encoding/json/jsontext.Decoder.SkipValue":    {runs: ioRead, reason: decodeReason},
 	"encoding/json/jsontext.Decoder.Reset":        {reason: "it keeps the reader it is handed for the decoder's reads, which their entries run, and reads nothing (decode.go)"},
 	"encoding/json/jsontext.Decoder.InputOffset":  {reason: jsontextStateReason},
+	"encoding/json/jsontext.Decoder.StackDepth":   {reason: jsontextStateReason},
 	"encoding/json/jsontext.Decoder.StackPointer": {reason: jsontextStateReason},
 	"encoding/json/jsontext.Token.Kind":           {reason: jsontextStateReason},
 	"encoding/json/jsontext.Token.String":         {reason: jsontextStateReason},

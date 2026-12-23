@@ -8,6 +8,7 @@ readfirst PATCH /api/v2/comments/{id}	api.server.editCommentV2 api.server.requir
 readfirst POST /api/v1/asks/{id}/answer	api.server.recordAnswer api.server.requireCommentReads	1
 readfirst POST /api/v1/asks/{id}/decline	api.server.declineAsk api.server.requireCommentReads	1
 readfirst POST /api/v1/asks/{id}/resolve	api.server.resolveAsk api.server.requireCallerReads	1
+readfirst POST /api/v1/asks/{id}/resolve-before-check	api.server.resolveAskBeforeReadCheck api.server.requireCallerReads	1
 readfirst POST /api/v1/asks/{id}/resolve-chain	api.server.recordResolutionChain api.server.requireCallerReads	1
 readfirst POST /api/v1/asks/{id}/resolve-unchecked	api.server.resolveAskWithoutWorkerCheck api.server.requireCallerReads	1
 readfirst POST /api/v1/checks/{id}/retract	api.server.retractCheckAs api.server.requireCallerReads	1

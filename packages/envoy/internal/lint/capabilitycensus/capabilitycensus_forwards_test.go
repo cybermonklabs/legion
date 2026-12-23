@@ -1,6 +1,7 @@
 package capabilitycensus
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -431,4 +432,178 @@ func TestMainsStoresOfAFieldItWiresInArePinned(t *testing.T) {
 			servedVariant + `cmd/dispatch/main.go:3: capabilitycensus: unread: served.Options.Then: Census.MainHashes pins main's functions that store it at ` +
 				`"0000000000000000", and they hash to "2febdfe7b0a4ae83" (wire)`,
 		}, servedReports[7:])...)
+}
+
+func TestMainWiredDepsInputAliasesKeepCanonicalChecks(t *testing.T) {
+	const field = "api.Deps.BeforeCommit"
+	const apiSource = `package api
+
+import "net/http"
+
+type DepsInput struct {
+	BeforeCommit func() string
+	Unsupported func() string
+}
+
+type Deps struct {
+	BeforeCommit func() string
+	Unsupported func() string
+}
+
+type inputHooks struct{ beforeCommit func() string }
+
+var wiredInput DepsInput
+var wiredDeps Deps
+var wiredHooks inputHooks
+
+func NewInputDeps(input DepsInput) Deps {
+	return Deps{BeforeCommit: input.BeforeCommit, Unsupported: input.Unsupported}
+}
+
+func RegisterInputHooks(deps Deps) {
+	hook := deps.BeforeCommit
+	wiredHooks.beforeCommit = func() string { return hook() }
+}
+
+func (s *server) handleDepsInput(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, wiredInput.BeforeCommit())
+	WriteJSON(w, http.StatusOK, wiredHooks.beforeCommit())
+	WriteJSON(w, http.StatusOK, wiredDeps.BeforeCommit())
+}
+
+func (s *server) judgeDepsInput(input string) (*ruleAtCall, error) { return nil, nil }
+
+func (s *server) handleUnsupportedInput(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, wiredInput.Unsupported())
+}
+
+func (s *server) judgeUnsupportedInput(input string) (*ruleAtCall, error) { return nil, nil }
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/deps-input", Handler: s.handleDepsInput, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/forwards/unsupported-input", Handler: s.handleUnsupportedInput, Versions: onlyV2}
+})
+
+func init() {
+	declareCapabilityJudge("POST /api/v2/forwards/deps-input", (*server).judgeDepsInput)
+	declareCapabilityJudge("POST /api/v2/forwards/unsupported-input", (*server).judgeUnsupportedInput)
+}
+`
+	const optionsSource = `package served
+
+import "github.com/sjawhar/envoy/internal/dispatch/api"
+
+type AppContextOptions struct{ BeforeCommit func() string }
+
+func BuildInputContext(opts AppContextOptions) api.Deps {
+	return api.NewInputDeps(api.DepsInput{BeforeCommit: opts.BeforeCommit})
+}
+`
+	const mainSource = `package main
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/served"
+)
+
+func appContextOptions() served.AppContextOptions {
+	return served.AppContextOptions{BeforeCommit: func() string { return "main" }}
+}
+
+func prepareInputContext() {
+	api.RegisterInputHooks(served.BuildInputContext(appContextOptions()))
+}
+`
+	tree := filepath.Join(analysistest.TestData(), "forwards")
+	baseline := linttest.Reported(t, tree, newAnalyzer(held(t, forwarded, "forwards")), linttest.Unmatched, apiTree, serverTree)
+	for _, row := range []struct {
+		name, extra, want string
+	}{
+		{name: "main-wired"},
+		{name: "module-written", extra: `
+var unknownInputCallback func() string
+
+func replaceInputCallback() {
+	wiredInput.BeforeCommit = func() string { return unknownInputCallback() }
+}
+`, want: "api.unknownInputCallback"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := copiedTree(t, tree)
+			for name, source := range map[string]string{
+				"internal/dispatch/api/z_deps_input.go":       apiSource + row.extra,
+				"internal/dispatch/served/z_input_context.go": optionsSource,
+				"cmd/dispatch/z_input_context.go":             mainSource,
+			} {
+				path := filepath.Join(dir, "src", "github.com/sjawhar/envoy", filepath.FromSlash(name))
+				if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tools := filepath.Join(dir, "src", "github.com/sjawhar/envoy/internal/dispatch/goingtools/tools.go")
+			source, err := os.ReadFile(tools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source = []byte(strings.Replace(string(source), "var writeRoutesV2 = map[string][]Route{", `var writeRoutesV2 = map[string][]Route{
+	"dispatch_forwards_deps_input": {{Method: http.MethodPost, Pattern: "/api/v2/forwards/deps-input"}},
+	"dispatch_forwards_unsupported_input": {{Method: http.MethodPost, Pattern: "/api/v2/forwards/unsupported-input"}},`, 1))
+			if err := os.WriteFile(tools, source, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			table := held(t, forwarded, "forwards")
+			table.DepsFields = map[string]string{
+				endpointToken: forwarded.DepsFields[endpointToken],
+				field:         "appContextOptions stores the callback through AppContextOptions and DepsInput",
+			}
+			table.MainHashes = map[string]string{endpointToken: dialHash, field: "0000000000000000"}
+			found := linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, apiTree, serverTree)
+			remaining := make(map[string]int, len(baseline))
+			for _, line := range baseline {
+				remaining[line]++
+			}
+			var admitted, unsupported, pins, module, servedStores []string
+			for _, line := range found {
+				if remaining[line] > 0 {
+					remaining[line]--
+					continue
+				}
+				switch {
+				case strings.Contains(line, "Census.MainHashes") && strings.Contains(line, field):
+					pins = append(pins, line)
+				case strings.Contains(line, "z_deps_input.go:") && strings.Contains(line, "api.server.handleUnsupportedInput:") && strings.Contains(line, "Census.DepsFields"):
+					unsupported = append(unsupported, line)
+				case strings.Contains(line, "z_deps_input.go:") && row.want != "" && strings.Contains(line, row.want):
+					module = append(module, line)
+				case row.want != "" && strings.Contains(line, "it writes internal/dispatch/api.DepsInput.BeforeCommit, whose func values"):
+					servedStores = append(servedStores, line)
+				default:
+					admitted = append(admitted, line)
+				}
+			}
+			for line, count := range remaining {
+				if count != 0 {
+					t.Errorf("the fixture lost an existing diagnostic:\n%s", line)
+				}
+			}
+			if len(admitted) != 0 {
+				t.Errorf("the canonical main-wired callback reports:\n%s", strings.Join(admitted, "\n"))
+			}
+			if len(unsupported) == 0 {
+				t.Errorf("an unlisted input field has no canonical dependency diagnostic:\n%s", strings.Join(found, "\n"))
+			}
+			if len(pins) != 1 || !strings.Contains(pins[0], "(appContextOptions)") || !strings.Contains(pins[0], `pins main's functions that store it at "0000000000000000"`) {
+				t.Errorf("the canonical main-writer pin reports %q, want appContextOptions' changed pin", pins)
+			}
+			if row.want != "" && len(module) == 0 {
+				t.Errorf("the module-written input callback is hidden:\n%s", strings.Join(found, "\n"))
+			}
+			if row.want != "" && len(servedStores) != 1 {
+				t.Errorf("the module-written input has %d served-store diagnostics, want one:\n%s", len(servedStores), strings.Join(found, "\n"))
+			}
+		})
+	}
 }

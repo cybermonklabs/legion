@@ -255,6 +255,49 @@ func TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone(t *testing.T) {
 	)
 }
 
+func TestDecoderStateDoesNotReadButDecoderReadsRunTheModuleReader(t *testing.T) {
+	t.Parallel()
+	const rows = "internal/dispatch/api/rows_rows.go"
+	tree := filepath.Join(analysistest.TestData(), "writelayers")
+	source, err := os.ReadFile(filepath.Join(tree, "src", filepath.FromSlash(apiTree), "rows_rows.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, CheckLayers: []string{"api.server.countAnswers"},
+		AtCut: map[string]string{cutEnd: "a test entry"}}, "writelayers")
+	for _, row := range []struct {
+		method, call string
+		reads        bool
+	}{
+		{"StackDepth", "_ = decoder.StackDepth()", false},
+		{"ReadToken", "_, _ = decoder.ReadToken()", true},
+		{"ReadValue", "_, _ = decoder.ReadValue()", true},
+	} {
+		t.Run(row.method, func(t *testing.T) {
+			dir := copiedTree(t, tree)
+			path := filepath.Join(dir, "src", filepath.FromSlash(apiTree), "rows_rows.go")
+			if err := os.WriteFile(path, []byte(strings.Replace(string(source), "_ = decoder.StackDepth()", row.call, 1)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var writes []string
+			for _, line := range linttest.Reported(t, dir, newAnalyzer(census), linttest.Unmatched, apiTree) {
+				if strings.Contains(line, "capabilitycensus: writes:") {
+					writes = append(writes, line)
+				}
+			}
+			want := []string{
+				reported("internal/dispatch/api/layers.go", 37, "writes", "api.countingWriter.WriteHeader",
+					`it sends "insert into answer_counts (status) values ($1)", a write off the check's read-only transaction`),
+			}
+			if row.reads {
+				want = append(want, reported(rows, 68, "writes", "api.stepJSONReader.Read",
+					`it sends "insert into step_json_reads (read_at) values (now())", a write off the check's read-only transaction`))
+			}
+			linttest.Expect(t, writes, want...)
+		})
+	}
+}
+
 // settleAPI is the path of the writesettle tree's package api, and the hashes of the code that
 // builds the texts of its three built reads (rows_built.go).
 const (

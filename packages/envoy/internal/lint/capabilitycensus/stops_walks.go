@@ -9,30 +9,32 @@ package capabilitycensus
 // depsFields are the func-typed fields whose functions main wires in (Census.DepsFields), each
 // with what the write does with its error and its results, as main's implementation reads.
 var depsFields = map[string]string{
-	"agentloop.Endpoint.Token": "main sets it in modelGroup.agentloopModel (cmd/dispatch/writing_settings.go) to the stand-in model's " +
-		"constant token, an Entra token source's Token (embed.NewEntraTokenSource) or a literal that reads the anthropic group's key file; " +
-		"agentloop reads it for each HTTP attempt (modelTransport.readToken, transport.go) and fails that attempt on its error, so it refuses " +
-		"nothing of a write the capability check judges",
-	"api.Deps.ResolveWriteDestinations": "main wires outbox.SelectWriteDestinations (cmd/dispatch/startup_application.go), one read of " +
-		"destinations that publishes nothing; writeRecipients sets answer.Known = false on its error and refuses nothing (write_recipients.go)",
+	"agentloop.Endpoint.Token": "modelGroup.agentloopModel (cmd/dispatch/writing_settings.go) stores the stand-in token, an " +
+		"embed.NewEntraTokenSource's Token or a literal rereading the anthropic group's key file; newDecider (cmd/dispatch/decision.go) " +
+		"stores going.FileTokenSource.Token, which rereads the decision token file and errors if it is unreadable or empty. " +
+		"agentloop's modelTransport.readToken fails the HTTP attempt on a token error; api.Decider.Reachable returns false on it, " +
+		"and Decider.decide maps it to ErrDecisionModelUnreachable",
+	"api.Deps.ResolveWriteDestinations": "startupState.buildAppContext (cmd/dispatch/startup_application.go) stores a closure over " +
+		"startup.roleHolderDeps(database) that calls outbox.SelectWriteDestinations with the write's event ids; it reads stored events " +
+		"and current routing without publishing. writeRecipients retains the returned items and sets answer.Known = false on its error, " +
+		"without refusing the write (write_recipients.go)",
 	"ciphertoken.Options.Address": "main sets it to auth.ForwardedAddress (cmd/dispatch/startup_auth.go, brokerTokenVerifier), which reads " +
 		"the request's address, returns no error and refuses nothing",
-	"outbox.Deps.Listen": "main sets it to database.Pool.Listener (cmd/dispatch/startup_outbox.go), which dials a connection; the " +
-		"listener answers its error as a failed dial and refuses nothing",
-	"pglisten.Hub.Dial": "main sets it to a literal that dials database.Pool.Dedicated (cmd/dispatch/startup_wakes.go); the listener " +
-		"answers its error as a failed dial and refuses nothing",
+	"outbox.Deps.Listen": "startupState.startOutbox (cmd/dispatch/startup_outbox.go) stores database.Pool.Listener, which obtains a " +
+		"hijacked connection from its separate LISTEN pool; outbox.listen passes it to pglisten.Listener, which logs dial failures and " +
+		"redials after backoff without refusing an API write",
+	"pglisten.Hub.Dial": "startupState.buildAppContext (cmd/dispatch/startup_application.go) stores a literal calling " +
+		"database.Pool.Dedicated with docs.ListenerApplicationPrefix+startup.documentService.ProcessID() for the shared hub's named " +
+		"LISTEN connection; pglisten.Listener logs dial failures and redials after backoff without refusing an API write",
 }
 
-// mainHashes pins main's functions that store each field of depsFields (Census.MainHashes):
-// modelGroup.agentloopModel (Token), startupState.buildAppContext (ResolveWriteDestinations),
-// brokerTokenVerifier (Address), startupState.startOutbox (Listen) and startupState.configureWakes
-// (Dial).
+// Pin the startup writers so a changed callback cannot retain an unchecked depsFields reason.
 var mainHashes = map[string]string{
-	"agentloop.Endpoint.Token":          "44f52ba613be4d5a",
-	"api.Deps.ResolveWriteDestinations": "04f7d450a67553e9",
+	"agentloop.Endpoint.Token":          "28c029a555e67594",
+	"api.Deps.ResolveWriteDestinations": "ef75a7a20d1dcffa",
 	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
-	"outbox.Deps.Listen":                "e9ff925d5168a2d0",
-	"pglisten.Hub.Dial":                 "f6b5273237104eb4",
+	"outbox.Deps.Listen":                "7af09510f0611c41",
+	"pglisten.Hub.Dial":                 "ef75a7a20d1dcffa",
 }
 
 // implementers lists, for each interface of the module whose values an assertion of any or of
@@ -63,16 +65,15 @@ var testSeams = map[string]string{
 	"api.eventStreamRelay.aroundPage":              "only test files of internal/dispatch/api set it",
 	"api.eventStreamRelay.aroundRead":              "only test files of internal/dispatch/api set it",
 	"api.eventStreamRelay.dial":                    "only test files of internal/dispatch/api set it",
-	"api.serverCommentsState.beforeCommentCommit":  "only test files of internal/dispatch/api set it",
-	"api.serverCommentsState.mentionLookupBound":   "only test files of internal/dispatch/api set it",
+	"api.serverCommentsState.afterDeliveryCommit":  "only test files of internal/dispatch/api set it",
 	"api.serverDeliveryState.beforeTreeStore":      "only test files of internal/dispatch/api set it",
 	"api.serverLiveState.liveWriterBeforePick":     "only test files of internal/dispatch/api set it",
 	"api.serverSearchState.adviceQueryHook":        "only test files of internal/dispatch/api set it",
 	"api.serverSearchState.beforeCrossProjectRead": "only test files of internal/dispatch/api set it",
 	"api.serverSearchState.beforeDuplicateRead":    "only test files of internal/dispatch/api set it",
 	"api.serverSearchState.nearCopyRowID":          "only test files of internal/dispatch/api set it",
+	"api.serverWriteState.afterControllerAdmitted": "only test files of internal/dispatch/api set it",
 	"api.serverWriteState.afterIssueLoad":          "only test files of internal/dispatch/api set it",
-	"api.serverWriteState.afterMentionCopyRule":    "only test files of internal/dispatch/api set it",
 	"api.serverWriteState.repeatFoundInFlight":     "only test files of internal/dispatch/api set it",
 	"api.serverWriteState.statusChangeAfterStep":   "only test files of internal/dispatch/api set it",
 	"architecture.Importer.afterCalledAt":          "only test files of internal/dispatch/architecture set it",
@@ -178,7 +179,6 @@ var testSeams = map[string]string{
 	"events.Horizon.afterObservationBoundary":      "only test files of internal/dispatch/events set it",
 	"events.Horizon.afterObservationParked":        "only test files of internal/dispatch/events set it",
 	"oidc.Keys.Now":                                "only test files of internal/oidc set it; NewKeysAt leaves it nil, which Keys.now reads as time.Now",
-	"oidc.lazyOptions.arm":                         "only WithWaitArm sets it, and only tests and identitytest, a test helper no non-test file imports, call that; the fields copied from it are read through their writes",
 	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
 	"pglisten.Hub.disconnected":                    "only OnDisconnected sets it, and only tests call that",
 	"pmdoc.blockIDGenerator.mint":                  "only SetBlockIDGenerator sets it, and only tests call that",
@@ -208,6 +208,7 @@ var requestScoped = map[string]string{
 var undeletedTables = map[string][]string{
 	"asks": {"route PATCH /api/v2/issues/{key} api.artifactMetadata", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
 		"route PUT /api/v2/asks/{id}/state docs.Ledger.CommitReading", "route POST /api/v2/artifacts/{id}/approval-requests docs.Ledger.CommitReading",
+		"route PATCH /api/v2/issues/{key} api.specFormRestoreReason",
 		"route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions", "state api.server.loadAskOwnerAndScope"},
 	"comments": {"state api.scanComment"},
 	"events":   {"route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions"},
@@ -483,7 +484,7 @@ var atCalls = map[SiteKey][]string{
 	// version's carry judges that version by (specFormCarry; the rest of it is held on PATCH
 	// /api/v2/issues/{key} by issuePatchStops).
 	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit",
-		"api.specFormResult.refusal"},
+		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
 	{Function: "api.server.judgeIssueStatusChange", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}:       {"api.nearCopyRefusal"},
 	// The spec's whole-text write (its seed, version, task count and references), its commit, its
@@ -526,8 +527,8 @@ var atCalls = map[SiteKey][]string{
 // its root (whose read answers one row, issueDescendantsRow) and each document's row (readSpecForm's
 // artifactMetadata). No read before the write holds that version, so only the write decides them,
 // at-call.
-var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "specform.ExtractStoredDocument",
-	"refs.IssueDescendants", "docs.ScanArtifact"}
+var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "api.specFormRefusal.heldFrom",
+	"specform.ExtractStoredDocument", "refs.IssueDescendants", "docs.ScanArtifact"}
 
 // afterUploadText are a document's work, which an upload reaches only after docs.WriteDocumentText:
 // the commit of the text and its block index, the move and the carry of a replaced document's

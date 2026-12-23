@@ -29,8 +29,8 @@ var walkStops = map[string]WalkStop{
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
 		"delivery.Attributor.resolveAttributionCandidates":                    "100c926dfffb6262",
-		"delivery.upsertHeadRow":                                              "782af1a8102631c7",
-		"delivery.upsertPullRequestHeadInTx":                                  "95750a1625336025",
+		"delivery.upsertHeadRow":                                              "3d456f9a2d9f96f2",
+		"delivery.upsertPullRequestHeadInTx":                                  "86d8950f8f07b601",
 		"events.Broker.QueueAppendWithLogins":                                 "ca8c1a5908990de8",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
 		"store.QueueLockOwner":                                                "053033f591d7c935",
@@ -69,9 +69,6 @@ var walkStops = map[string]WalkStop{
 		"(s.clock.AfterFunc) and answers nothing: the settlement runs on that timer's goroutine after the request has answered, wherever a write or a " +
 		"read (a fork's forkPoint) scheduled it, and followUpSettlement logs a failed one and arms it again (retrySettle), so no refusal beneath it is " +
 		"the call's answer"},
-	"api.mentionSender.serve": {Kind: Drops, Reason: "the mention sender's lane worker, which runs on a goroutine of its own (work.Go, from queueLocked " +
-		"and unpark) and sends the attempts a comment queued once its transaction committed (enqueue): it answers nothing, and a send that fails is logged " +
-		"where it is made (sendCommentMention), so no refusal beneath it is the call's answer"},
 	"api.drainingWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit (BodyLimit), that limit's 413, which it writes in place of whatever " +
 		"answer the handler began, whatever error that answer was made of: judgeStep holds a step's body to the same limit and refusal first " +
 		"(judgeBodyDrain, through bodyBoundOf), and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
@@ -85,7 +82,7 @@ var walkStops = map[string]WalkStop{
 var siteStops = map[string]map[string]SiteStop{
 	"api.lockPatchOwnersAndParent": {
 		"PARENT_CONTENDED": {Count: 2, Reason: "a bounded retry whose target, the issue's parent or the issues above it, another writer moved at every attempt, which no read can judge"},
-		"NOT_FOUND": {Count: 2, Code: "5bf2b1ae2b1a0596", Reason: "its reads of the path's issue by its key, before the locks and under them " +
+		"NOT_FOUND": {Count: 2, Code: "bfdc2608e64f520e", Reason: "its reads of the path's issue by its key, before the locks and under them " +
 			"(lockChainRead or authorityLockChainRead), which the judge's issueProject, loadIssue or readStatusChange read first by the same key " +
 			"and refused where missing; each statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign " +
 			"key cascades into issues"},
@@ -97,7 +94,6 @@ var siteStops = map[string]map[string]SiteStop{
 	},
 	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": {Count: 1, Reason: "a bounded retry whose check another writer reworded at every attempt, which no read can judge"}},
 	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}, "": {Count: 21, Reason: unreadOriginsReason}},
-	"api.server.deliverMessageResuming":     {"MESSAGE_TARGET_CHANGED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt (resolveThenLock), which no read can judge"}},
 	"api.server.writeIssue":                 {"RANK_CONTENDED": {Count: 1, Reason: "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"}},
 	"api.writeReasoningNodes": {
 		"NODE_GONE": {Count: 1, Reason: "the store's write finds the document a lens stands on removed while the write waited for the issue's owner lock (graphstore.NoDocumentRowError), another writer's change, which no read can judge"},
@@ -127,7 +123,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"NOT_FOUND": {Count: 2, Reason: "the read of a lens's on or triggered_by, a body-named row readStepTargets judges as a target, which answers an address that decodes to no node, a missing node and one the caller may not see alike"},
 	},
 	"api.writeDesignGates": {
-		"NOT_FOUND": {Count: 1, Code: "e4f8de11279c3f13", Insert: "design_gate_publications", Upsert: true, Reason: "both forms of the statement its QueryRow builds INSERT one " +
+		"NOT_FOUND": {Count: 1, Code: "33305db593a346d4", Insert: "design_gate_publications", Upsert: true, Reason: "both forms of the statement its QueryRow builds INSERT one " +
 			"VALUES tuple into design_gate_publications ON CONFLICT (issue) DO UPDATE with no WHERE, RETURNING, which returns the inserted row or the one " +
 			"it updated: a VALUES tuple answers one row whatever a request gives, and no tuple at all is a syntax error, not pgx.ErrNoRows; the WITH's " +
 			"inserts into design_gates and design_gate_changes add no row to its RETURNING, and design_gate_publications has no trigger, rule or row " +
@@ -153,7 +149,6 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.requireCommentReads":  {"NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.requireMessageReads":  {"NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.requireAskReads":      {"NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.viewerReadsRow":              {"api.viewerReads": {Count: 1, Reason: targetReason}},
 	"api.server.hiddenRowRefusal": {
 		"PROJECT_SCOPE":         {Count: 1, Reason: hiddenScopeReason},
 		"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: hiddenScopeReason},
@@ -171,7 +166,7 @@ var siteStops = map[string]map[string]SiteStop{
 	// The functions that hand a writer errors of origins the census cannot read, each origin held
 	// by its pin and its kind's reason.
 	"api.server.answerIssueWrite":                 {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.answerMessageDelivery":            {"": {Count: 13, Reason: unreadOriginsReason}},
+	"api.server.answerMessageDelivery":            {"": {Count: 15, Reason: unreadOriginsReason}},
 	"api.server.applyEdits":                       {"": {Count: 11, Reason: unreadOriginsReason}},
 	"api.server.changeIssueStatusFrom":            {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.claimCycle":                       {"": {Count: 1, Reason: unreadOriginsReason}},
@@ -200,7 +195,7 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.recordResolution":                 {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.removeArtifact":                   {"": {Count: 10, Reason: unreadOriginsReason}},
 	"api.server.reopenCommentAs":                  {"": {Count: 7, Reason: unreadOriginsReason}},
-	"api.server.requestApproval":                  {"": {Count: 13, Reason: unreadOriginsReason}},
+	"api.server.requestApproval":                  {"": {Count: 14, Reason: unreadOriginsReason}},
 	"api.server.requireArtifactV2":                {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.respondWithExistingExternalIssue": {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.restoreArtifact":                  {"": {Count: 1, Reason: unreadOriginsReason}},
@@ -232,28 +227,31 @@ var siteStops = map[string]map[string]SiteStop{
 		"answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
 	"the function literal #1 in api.queueRequestKeyRecovery": {"KEY_IN_FLIGHT": {Count: 1, Code: "74946726e456cafe", Reason: keyedReason}},
 	"the function literal #1 in api.queueStatusChangeStep":   {"KEY_IN_FLIGHT": {Count: 1, Code: "58b20f7355b446ad", Reason: keyedReason}},
-	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Code: "596235bda8e878a7", Reason: "the commit hook refuses a " +
+	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Code: "34e99e6cef442360", Reason: "the commit hook refuses a " +
 		"request whose Idempotency-Key another attempt took over while it ran (errRequestKeyTakenOver), which only that concurrent writer decides, and the " +
 		"hook runs only as a write's transaction commits, which the check's rolled-back transaction never does"}},
+	"the function literal #1 in api.recheckAdmittedController": {"OAUTH_SCOPE_REQUIRED": {Count: 1, Code: "ee31e0f3ae38be09", Reason: "the commit hook " +
+		"rechecks the project/session binding admission already matched; only another writer's replacement or clear can make that binding absent, " +
+		"because no controller-admitted handler or earlier commit step writes it; the static scope and authority refusals are judged separately"}},
 	"the function literal #1 in api.server.refuseUploadToAClosedIssue": {
-		"ISSUE_NOT_FOUND": {Count: 1, Code: "f78c3e47fa31276c", Reason: "the upload gate's not-found of its issue is the target's answer, which judgeStep " +
+		"ISSUE_NOT_FOUND": {Count: 1, Code: "dcb63dd5be2a4af7", Reason: "the upload gate's not-found of its issue is the target's answer, which judgeStep " +
 			"answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
-		"NOT_FOUND": {Count: 1, Code: "f78c3e47fa31276c", Reason: "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's " +
+		"NOT_FOUND": {Count: 1, Code: "dcb63dd5be2a4af7", Reason: "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's " +
 			"answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
-		"": {Count: 1, Code: "f78c3e47fa31276c", Reason: unreadOriginsReason},
+		"": {Count: 1, Code: "dcb63dd5be2a4af7", Reason: unreadOriginsReason},
 	},
 	"the function literal #1 in api.server.gateApproveOnlyAskAnswer": {
-		"NOT_FOUND": {Count: 1, Code: "45bb9fec92ae87ad", Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing " +
-			"one, pgx.ErrNoRows (hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing " +
-			"or unreadable"},
-		"ASK_NOT_FOUND": {Count: 1, Code: "45bb9fec92ae87ad", Reason: "an approve-only token's answer for an ask its person may not read is what an id no " +
-			"ask has (askNotFoundV2); the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such an " +
-			"ask unreadable, which judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
+		"NOT_FOUND": {Count: 1, Code: "4469d6470cce6e28", Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing " +
+			"one, pgx.ErrNoRows (hiddenRowRefusal): readStepTargets reads the ask through the same readSightRow and answers at-call TARGET_NOT_READABLE " +
+			"where it is missing or unreadable"},
+		"ASK_NOT_FOUND": {Count: 1, Code: "4469d6470cce6e28", Reason: "an approve-only token's answer for an ask its person may not read is what an id no " +
+			"ask has (askNotFoundV2); readStepTargets reads the ask through the same readSightRow and answers at-call TARGET_NOT_READABLE where it is " +
+			"missing or unreadable"},
 	},
 	"the function literal #1 in api.server.gateDelegatedWrite": {"": {Count: 2, Code: "ee42c46004cec660", Reason: unreadOriginsReason}},
 	"the function literal #1 in api.server.readV2Body":         {"": {Count: 1, Code: "2ab4e288b41c0ff6", Reason: unreadOriginsReason}},
 	"the function literal #1 in api.server.readV2Upload":       {"": {Count: 1, Code: "222a9c141d617c30", Reason: unreadOriginsReason}},
-	"the function literal #1 in api.server.resolveIDPrefixes":  {"": {Count: 1, Code: "7f2a31031dfc4280", Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.resolveIDPrefixes":  {"": {Count: 1, Code: "d2169beb36bbff6d", Reason: unreadOriginsReason}},
 }
 
 // unreadOriginsReason is why a site stop of a code the census cannot read counts none of its
@@ -357,8 +355,6 @@ var unreadOrigins = map[string]string{
 		"it never answers pgx.ErrNoRows, and writeHandlerError maps none of them",
 	"call io.ReadAll": "the os or io error of reading an upload's spooled file part, which multipart.FileHeader.Open opened (readUpload), " +
 		"which writeHandlerError maps none of",
-	"call itemblocks.UTF16Offset": "its errors are fmt.Errorf texts with no %w (a byte offset outside the body or inside a character), which " +
-		"writeHandlerError maps none of",
 	"call mime/multipart.FileHeader.Open": "the os error of opening an upload's spooled file part (readUpload), which writeHandlerError maps none of",
 	"call mime/multipart.Reader.ReadForm": "the error of reading a multipart body, which readUpload hands on only where it holds an *fs.PathError, " +
 		"the os error of its spool file, and otherwise answers as limit.TooLarge, CAP_EXCEEDED or an INVALID_BODY text that formats it with %v",
@@ -369,6 +365,8 @@ var unreadOrigins = map[string]string{
 		"context's end answers 500)",
 	"call net/http.Request.MultipartReader": "net/http's refusal of a body that is no multipart body (ErrNotMultipart, ErrMissingBoundary), " +
 		"which readUpload formats with %v into its INVALID_BODY refusal and writeHandlerError maps none of",
+	"call text.WriteOffset16": "its errors are fmt.Errorf texts with no %w (a byte offset outside the body or inside a character), which " +
+		"writeHandlerError maps none of",
 	"field docs.askedRead.err": "the error of the read askedFrom's callers, askedText and askedTexts, run themselves before they call it: " +
 		"storedText's (ask_text.go:207), coldRead's (:128) or coldReadAt's (:166): " + countedWhereMade,
 	"field docs.batchTree.err": "pmdoc.ValidateDocument's refusal of the batch's tree, ErrSchema refusals and unknownElementError: " + pmdocMapped,
@@ -487,10 +485,14 @@ var rowIndependent = map[string]string{
 	"api.v2Body":                      "it answers the body the body layer decoded for the route, the request's shape",
 	"api.v2BodyArm":                   "it answers the arm of the body the body layer decoded for the route, the request's shape",
 	"pmdoc.LineFeeds":                 "it rewrites a text of the request's body with line feeds alone, the request's shape",
+	"api.readBodyParties":             "it reads references already parsed from the request's body into the supplied parties and deduplication map, the request's shape",
+	"text.ExtractAt":                  "it parses references and their offsets from the supplied text against configured origins, the request's shape",
+	"pmdoc.ReadBodyReferences":        "it parses references from the supplied markdown and excludes reference-image alt text against configured origins, the request's shape",
 	"api.retractionReasonRefusal":     "it refuses a retraction reason by its text, the request's shape",
 	"api.messageBody":                 "it refuses a blank or an over-bound message body by its text, the request's shape",
 	"api.rewordInputRefusal":          "it refuses an ask edit that names no field, the request's shape",
 	"api.personPodRequest":            "it reads whether the request's credential is a person's pod's token, the caller's class",
+	"api.actsAsPerson":                "it reads the supplied person-scope flag and whether the request's credential is a person's pod's token, the caller's class and scopes",
 	"api.personPodDecisionRefusal":    "it refuses a person's pod's token a person's own decision, the caller's class",
 	"api.server.callerHoldsScope":     "it reads whether the request's credential holds a scope, the caller's scopes",
 	"api.allowedLogin":                "reads only people for the login the body names (signedIn: select exists(select 1 from people where email = $1)), no row of the ask or its project",
@@ -511,6 +513,7 @@ var rowIndependent = map[string]string{
 	"api.server.requireActor":         "it resolves the writer from the request's credential and its body's actor, the caller's class",
 	"api.server.correctionActor":      "it resolves the writer of a correction from the request's credential and its body's actor, the caller's class",
 	"api.server.actingPerson":         "it resolves the person the request's credential acts for, the caller's class",
+	"api.server.personWithAgent":      "it resolves the credential's person through actingPerson and checks the body's actor session through actSessionFromBody, the caller's class",
 	"api.server.writeHandlerError":    "it writes the error its caller hands it: a refusal that depends on the row needs a read of the row, which the rule reports",
 	"api.writeError":                  "it writes the code and the text its caller hands it, constants at every call before a read check",
 	"api.errorf":                      "it builds an apiError of the code and the text its caller hands it",
@@ -604,24 +607,22 @@ var builtStops = map[string]map[string]string{
 	"access.Resolve": {"f2f5a094c704133f": "its FROM is one VALUES row, the credential, cross joined to a lateral select whose WITH reads one " +
 		"viewer row from selects with no FROM, and whose select over viewer, left-joined to projects, groups by viewer's columns alone, so it " +
 		"answers one row"},
-	"api.heldV2": {"7d87f589266357b9": "each statement its callers hand it is select exists (…) with no FROM, which answers one row; an id " +
+	"api.heldV2": {"6f1449ceed1a182b": "each statement its callers hand it is select exists (…) with no FROM, which answers one row; an id " +
 		"that is no uuid, or one ctx marks hidden (hidesID), is not read"},
-	"api.readsRowOfNoProject": {"88a87f3f3ff668df": "each statement its callers hand it (noProjectMessageRead, noProjectCommentRead, " +
-		"noProjectAskRead) is select exists (…) with no FROM, which answers one row"},
 	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"9d3182818797907c": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"4fe49514c04fd936": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
-	"docs.rewriteApprovalAsk": {"befd19a9351c705b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
+	"docs.rewriteApprovalAsk": {"53fb53365aa89394": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
 	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
 	"api.sameProjectAncestors": {"8f1694bac7b961ab": "its select has no FROM, only sameProjectAncestorsTerm's scalar subselect, " +
 		"coalesce(array_agg(key order by depth), '{}') over the recursive WITH with no GROUP BY, an aggregate, so it answers one row"},
 	"api.legionManagedStatusBy": {"7c3a03bde8962d07": "each statement its callers hand it, legionManagedStatusSQL and the claim's walk " +
 		"(claimWalkStatement, which only a test makes another), selects exists (…) over a recursive WITH with no FROM at its top, which answers one row"},
-	"api.readChildStatusScope": {"d8d96c39f657f477": "its statement, childStatusScopeSQL, selects from root, which is max(depth) over the chain " +
-		"with no GROUP BY, an aggregate, which answers one row over no rows too, so it answers one row"},
+	"api.readChildStatusScope": {"22a3b78eca291999": "its statement, childStatusScopeSQL, selects from root cross joined to a lateral holder read: " +
+		"root's max(depth) and the holder's bool_or and array_agg have no GROUP BY, so each answers one row over no rows too and their cross join answers one row"},
 }
 
 // sameReadStops are the reads of one row whose row an earlier read the route's judge reaches

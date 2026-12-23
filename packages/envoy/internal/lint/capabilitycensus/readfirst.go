@@ -208,7 +208,7 @@ func (o *readOrder) routeFaults(handler *node) []finding {
 }
 
 func (o *readOrder) httpWorker(n, handler *node) bool {
-	if !n.takesWriter || n.takesRow || n.inherits || n.object == nil || slices.Contains(o.c.errorWriters, n.name) ||
+	if !n.takesWriter || n.takesRow || n.takesStore || n.inherits || n.object == nil || slices.Contains(o.c.errorWriters, n.name) ||
 		!slices.ContainsFunc(n.paramTypes, func(t types.Type) bool { return namedKey(t) == "net/http.Request" }) {
 		return false
 	}

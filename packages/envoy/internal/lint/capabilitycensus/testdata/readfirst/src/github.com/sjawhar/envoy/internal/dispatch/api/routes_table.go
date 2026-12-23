@@ -89,3 +89,5 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-unchecked", Handler: (*server).resolveAskWithoutWorkerCheck, HidesRow: missingRow})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-chain", Handler: (*server).resolveAskThroughWorker, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-before-check", Handler: (*server).resolveAskBeforeReadCheck, HidesRow: missingRow})

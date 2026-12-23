@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"io"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -53,6 +55,18 @@ func pooled(key string) queryer {
 // is never a poolQueryer and whose rows are its own and never a stashRow, so no walk enters
 // poolQueryer's QueryRow or stashRow's Scan from here.
 func scanStep(ctx context.Context, q queryer, key string) error {
+	var decoder jsontext.Decoder
+	decoder.Reset(stepJSONReader{})
+	_ = decoder.StackDepth()
 	var count int
 	return q.QueryRow(ctx, `select count(*) from steps where key = $1`, key).Scan(&count)
+}
+
+type stepJSONReader struct{}
+
+func (stepJSONReader) Read(p []byte) (int, error) {
+	if _, err := sharedPool.Exec(context.Background(), `insert into step_json_reads (read_at) values (now())`); err != nil {
+		return 0, err
+	}
+	return 0, io.EOF
 }

@@ -14,12 +14,13 @@ import (
 
 // The projects of the issues family's states: matrixIssues, public, and matrixIssuesPrivate,
 // private and owned by brokerTestPerson, which holds an open child of an issue of matrixIssues.
-// matrixIssuesUnruled is public too, and the parent-status rule, which holds in matrixIssues, does
-// not list it.
+// matrixIssuesProven is public and requires daemon proof of role holders; matrixIssuesUnruled is
+// public too, and the parent-status rule, which holds in the other two public projects, omits it.
 const (
 	matrixIssues        = "MXISS"
 	matrixIssuesPrivate = "MXISSP"
 	matrixIssuesUnruled = "MXISSU"
+	matrixIssuesProven  = "MXISSPR"
 )
 
 // The issues the issues family's fill files in matrixIssues, by their number there.
@@ -68,12 +69,24 @@ const (
 	// valid place and its labels replaced, which the close-rights check refuses a class that is no
 	// person before the move's plan (refuseUnauthorizedCloseBeforeSettlement, planBoardMove).
 	matrixLegionMovedClose
+	matrixArchitectChild
 	// matrixDeepRoot is the root of a chain of parentDepthCap+1 issues, each the parent of the next,
 	// down to matrixDeepBottom, under which a new child would stand past the depth cap.
 	matrixDeepRoot
 )
 
 const matrixDeepBottom = matrixDeepRoot + parentDepthCap
+
+const (
+	matrixUnprovenArchitectRoot = iota + 1
+	matrixUnprovenArchitectChild
+	matrixProvenArchitectRoot
+	matrixProvenArchitectChild
+)
+
+func matrixProvenIssue(number int) string {
+	return matrixIssuesProven + "-" + strconv.Itoa(number)
+}
 
 // The issues the issues family's fill files in matrixIssuesUnruled, by their number there: the
 // states the parent-status rule refuses in matrixIssues. matrixUnruledParent and
@@ -120,7 +133,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	private: matrixIssuesPrivate,
 	public:  matrixIssues,
 	options: func(*testing.T) testServerOptions {
-		return testServerOptions{parentStatusRuleProjects: []string{matrixIssues}, issueCreateScope: true}
+		return testServerOptions{parentStatusRuleProjects: []string{matrixIssues, matrixIssuesProven}, issueCreateScope: true}
 	},
 	fill:  fillCapabilityMatrixIssues,
 	cases: capabilityMatrixIssuesCases,
@@ -133,10 +146,11 @@ func TestCapabilityMatrixIssues(t *testing.T) {
 
 // fillCapabilityMatrixIssues files the issues family's states: matrixIssues' issues in the order
 // of their constants, the chain under matrixDeepRoot, the open child of matrixPrivateChildParent in
-// matrixIssuesPrivate, matrixIssuesUnruled's issues, the four closed issues, the four claims, the
-// external links, and then matrixIssuesPrivate made private.
+// matrixIssuesPrivate, matrixIssuesUnruled's issues, matrixIssuesProven's architect trees, the four
+// closed issues, the four claims, the architect publications, the external links, and then
+// matrixIssuesPrivate made private.
 func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
-	for _, project := range []string{matrixIssues, matrixIssuesPrivate, matrixIssuesUnruled} {
+	for _, project := range []string{matrixIssues, matrixIssuesPrivate, matrixIssuesUnruled, matrixIssuesProven} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
 	}
 	labels := make([]string, contracts.MaxIssueLabels)
@@ -174,6 +188,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 		matrixValidMoveClose:     {"title": "An issue the matrix closes with a move to a valid place"},
 		matrixLabelCapMoved:      {"title": "An issue that holds the label cap, moved under a done parent", "labels": labels},
 		matrixLegionMovedClose:   {"title": "An issue that carries the legion label, closed with a move and its labels replaced", "labels": []string{legion.Label}},
+		matrixArchitectChild:     {"title": "An unstarted child whose architect was published without daemon proof", "parent": matrixIssue(matrixLegionRoot)},
 	} {
 		if number == 0 {
 			continue
@@ -211,6 +226,22 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixUnruledIssue(number))
 		}
 	}
+	for number, issue := range []map[string]any{
+		matrixUnprovenArchitectRoot:  {"title": "A Legion root whose architect has no daemon publication proof", "labels": []string{legion.Label}},
+		matrixUnprovenArchitectChild: {"title": "An unstarted child whose architect needs daemon republication", "parent": matrixProvenIssue(matrixUnprovenArchitectRoot)},
+		matrixProvenArchitectRoot:    {"title": "A Legion root whose architect has daemon publication proof", "labels": []string{legion.Label}},
+		matrixProvenArchitectChild:   {"title": "An unstarted child whose architect the daemon proved", "parent": matrixProvenIssue(matrixProvenArchitectRoot)},
+	} {
+		if number == 0 {
+			continue
+		}
+		issue["project"], issue["force"] = matrixIssuesProven, true
+		if created := createdIssue(t, "file "+matrixProvenIssue(number), fill.asPerson(t, http.MethodPost, "/api/v1/issues", issue)); created.Key != matrixProvenIssue(number) {
+			return fmt.Errorf("filed %s, want %s", created.Key, matrixProvenIssue(number))
+		}
+	}
+	requireTaken(t, "require proven sessions in "+matrixIssuesProven, fill.asPerson(t, http.MethodPut,
+		"/api/v1/projects/"+matrixIssuesProven+"/proven-sessions", map[string]any{}), http.StatusOK)
 	for _, key := range []string{matrixIssue(matrixDoneParent), matrixIssue(matrixClosed), matrixIssue(matrixClosedChild), matrixUnruledIssue(matrixUnruledDone)} {
 		requireTaken(t, "close "+key, fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
 	}
@@ -225,6 +256,27 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	} {
 		if err := writeIssueClaim(fill.ctx, tx, matrixIssue(number), &holder); err != nil {
 			return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
+		}
+	}
+	// The legacy mirror would otherwise clear the proof stored by the by-session publication.
+	if _, err := tx.Exec(fill.ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
+		return err
+	}
+	for _, holder := range []struct {
+		key    string
+		proven bool
+	}{
+		{matrixIssue(matrixLegionRoot), false},
+		{matrixProvenIssue(matrixUnprovenArchitectRoot), false},
+		{matrixProvenIssue(matrixProvenArchitectRoot), true},
+	} {
+		if _, err := tx.Exec(fill.ctx, `with published as (
+			insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
+			values ($1, 'architect', $2, $3)
+		)
+		insert into issue_role_holders (issue_key, role, session) values ($1, 'architect', $2)`,
+			holder.key, brokerTestSession, holder.proven); err != nil {
+			return fmt.Errorf("publish the architect of %s: %w", holder.key, err)
 		}
 	}
 	for number, url := range map[int]string{
@@ -446,6 +498,21 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixLegionChild)}, policy: map[string]any{"status": "in_progress"},
 		want: matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
 		pod:  new(wantDenied("STATUS_WRITE_NOT_PERMITTED"))},
+	{tool: "dispatch_issue_update", state: "legion-child-todo-with-legacy-architect",
+		targets: map[string]string{"issue": matrixIssue(matrixArchitectChild)}, policy: map[string]any{"status": "todo"},
+		want: matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
+		pod:  new(wantAllowed())},
+	{tool: "dispatch_issue_update", state: "legion-child-todo-with-unproven-architect",
+		targets: map[string]string{"issue": matrixProvenIssue(matrixUnprovenArchitectChild)}, policy: map[string]any{"status": "todo"},
+		want: matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
+		pod: new(matrixWant{verdict: "denied", code: "STATUS_WRITE_NOT_PERMITTED",
+			message: "The daemon must republish MXISSPR-1's role holders with its own credential."}),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_issue_update", state: "legion-child-todo-with-daemon-proven-architect",
+		targets: map[string]string{"issue": matrixProvenIssue(matrixProvenArchitectChild)}, policy: map[string]any{"status": "todo"},
+		want:       matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
+		pod:        new(wantAllowed()),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_issue_update", state: "legion-label-removed",
 		targets: map[string]string{"issue": matrixIssue(matrixLegionLabelled)}, policy: map[string]any{"labels": []any{"matrix-unlabelled"}},
 		want: matrixIssuesWant(wantDenied("LEGION_LABEL_NOT_PERMITTED"), matrixPersonScoped),
@@ -454,8 +521,8 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixClosedChild)}, policy: map[string]any{"status": "todo"},
 		want: matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
 		pod:  new(wantDenied("STATUS_WRITE_NOT_PERMITTED"))},
-	// The parent-status rule holds in matrixIssues alone, so no step of a write in
-	// matrixIssuesUnruled meets it: not a status change's later step, whose own check reads only
+	// The parent-status rule does not hold in matrixIssuesUnruled, so no step of a write there
+	// meets it: not a status change's later step, whose own check reads only
 	// what the rule holds in (ParentStatusRule.reach), and not the plan's check. A move under the
 	// done parent goes on to the wait-path check of its parent link, which only the write reads.
 	{tool: "dispatch_issue_update", state: "children-closed-where-the-rule-does-not-hold",
@@ -626,7 +693,10 @@ var _ = capabilityMatrixStates{
 	"api.recheckStatusController": {noFixture: "it repeats the status controller read of decidePatchReopen, authorizeChildStatus and " +
 		"checkLegionLabelRemoval under the write's lock, so on one snapshot it holds whatever they decided: only a binding another writer " +
 		"changed between the two reads makes it refuse"},
-	"api.server.authorizeChildStatus":  {cases: []string{"dispatch_issue_update/legion-child-started"}},
+	"api.server.authorizeChildStatus": {cases: []string{"dispatch_issue_update/legion-child-started",
+		"dispatch_issue_update/legion-child-todo-with-legacy-architect",
+		"dispatch_issue_update/legion-child-todo-with-unproven-architect",
+		"dispatch_issue_update/legion-child-todo-with-daemon-proven-architect"}},
 	"api.checkLegionLabelRemoval":      {cases: []string{"dispatch_issue_update/legion-label-removed"}},
 	"api.requireChildReopenController": {cases: []string{"dispatch_issue_update/closed-child-reopened"}},
 	"api.issueWriteCall.canUndoAcceptanceClose": {noFixture: "its statement selects two values with no from, so it answers one row " +
