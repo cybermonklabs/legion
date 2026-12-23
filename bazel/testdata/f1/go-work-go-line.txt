@@ -378,6 +378,7 @@
 # expect: //packages/envoy/internal/verify:verify_test
 # expect: //packages/envoy/internal/webhook:webhook_test
 # expect: //packages/envoy/internal/weborigin:weborigin_test
+# expect: //packages/envoy/internal/wirecheck:wirecheck_test
 # expect: //packages/envoy/legiontasks:legiontasks_test
 # expect: //packages/envoy/listenerwire:listenerwire_test
 # expect: //packages/envoy/listenfd:listenfd_test
@@ -1311,6 +1312,7 @@
 //packages/envoy/internal/weborigin:weborigin
 //packages/envoy/internal/weborigin:weborigin_test
 //packages/envoy/internal/wirecheck:wirecheck
+//packages/envoy/internal/wirecheck:wirecheck_test
 //packages/envoy/legiontasks:legiontasks
 //packages/envoy/legiontasks:legiontasks_test
 //packages/envoy/listenerwire:listenerwire
