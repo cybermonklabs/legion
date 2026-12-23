@@ -208,8 +208,7 @@ theorem temporalFromPulseTail {rules : Rules} {r : Runner rules} {finish : Nat} 
   by_cases owner : p = .daemon
   · subst p
     exact fires e selected n
-  · have impossible : False := by simpa only [ite_eq_right owner] using selected
-    exact impossible.elim
+  · simp only [ite_eq_right owner] at selected
 
 /-- Once all selected offers settle, their recurring-enabled antecedents
 are false even if some were enabled in the prefix. -/
