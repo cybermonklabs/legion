@@ -466,6 +466,29 @@ def PausedFrom {rules : Rules} (r : Runner rules) (n : Nat) (kept : RuleRunner.S
   ∃ episode, ∀ k ≥ n, (fleet (r.state k)).release = .active episode ∧
     (∃ owner, (timed (r.state k)).releaseActor = some owner) ∧ kept (r.state k)
 
+inductive OwedLaunch where
+  | architect (key : EscalationKey)
+  | worker (key : EscalationKey) (attempt : SessionId)
+  | send (attempt : SessionId) (ticket : StartClock)
+
+def OwedLaunch.key : OwedLaunch → EscalationKey
+  | .architect key | .worker key _ => key
+  | .send _ ticket => ticket.key
+
+def LaunchRunnable {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) : OwedLaunch → Prop
+  | .architect key => OfferedStart r b n key ∧ ¬ (world (r.state n)).openPersonWait key
+  | .worker key id => WorkerOwed (r.state n) key id ∧ (fleet (r.state n)).startsOpen
+  | .send id ticket => PendingStart (r.state n) id ticket ∧ (fleet (r.state n)).startsOpen ∧
+      ¬ StartNoLongerOwed r b n id ticket.key
+
+/-- Reconnect and boot must overlap while this exact launch remains owed and
+otherwise runnable. The premise commits no handler, intent, send or receipt. -/
+def JointLaunchAvailability {rules : Rules} (r : Runner rules) (b : Boundary) (launch : OwedLaunch) : Prop :=
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, LaunchRunnable r b m launch) →
+    ∀ k ≥ n, ∃ m ≥ k, LaunchRunnable r b m launch ∧
+      (∀ cursor, (r.state m).gap = some cursor → cursor.connected = true) ∧
+      ((r.state m).native.drain.ledger (timed (r.state m)) launch.key.issue).process ≠ .crashed
+
 def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n episode id ticket, (fleet (r.state n)).release = .active episode → PendingStart (r.state n) id ticket →
     ¬ StartNoLongerOwed r b n id ticket.key →
@@ -484,7 +507,9 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ticket.key = key ∧ ticket.role = .architect ∧ SubmittedStart r b before id ticket ∧ StartSent r m id key
     (∀ key, ArchitectOwed s key →
       let due := ((fleet s).engine.retries key |>.getD {}).nextAt
-      (due ≤ (timed s).now → ∃ m, inGap m ∧ (clears m key ∨ starts (n + 1) m key)) ∧
+      (due ≤ (timed s).now → JointLaunchAvailability r b (.architect key) →
+        (∀ id ticket, ticket.key = key → ticket.role = .architect → JointLaunchAvailability r b (.send id ticket)) →
+        ∃ m, inGap m ∧ (clears m key ∨ starts (n + 1) m key)) ∧
       ((timed s).now < due →
         (∃ m ≥ n + 1, clears m key ∧ ∀ k, n < k → k < m → ¬ eligibleAt due k) ∨
         ∃ begin ≥ n + 1, ∃ nextEpisode, eligibleAt due begin ∧
@@ -500,15 +525,16 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
         (timed (r.state (m + 1))).results id = some (.obsolete (timed (r.state m)).now))))
 
 def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  (∀ n key, OfferedStart r b n key → ∃ m ≥ n,
+  (∀ n key, OfferedStart r b n key → JointLaunchAvailability r b (.architect key) → ∃ m ≥ n,
     (∃ id ticket, ticket.key = key ∧ ticket.role = .architect ∧ SubmittedStart r b m id ticket) ∨
     IssueReplaced r m key ∨ (world (r.state m)).openPersonWait key ∨ PausedFrom r m (ArchitectOwed · key) ∨
     (∃ x y, (world (r.state n)).dispatch.issues key.issue = some x ∧
        (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch)) ∧
   (∀ n key id, WorkerOwed (r.state n) key id → (fleet (r.state n)).startsOpen →
+    JointLaunchAvailability r b (.worker key id) →
     ∃ m ≥ n, (∃ ticket, ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r b m id ticket) ∨
       IssueReplaced r m key ∨ b.cancelledStart m id ∨ PausedFrom r m (WorkerOwed · key id)) ∧
-  (∀ n id ticket, SubmittedStart r b n id ticket →
+  (∀ n id ticket, SubmittedStart r b n id ticket → JointLaunchAvailability r b (.send id ticket) →
     ((∃ m > n, StartDisposition r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket)) ∧
     ((∃ m > n, StartSettled r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket))) ∧
   (∀ n id ticket, StartWritten r n id ticket → SubmittedStart r b n id ticket) ∧
@@ -518,7 +544,9 @@ def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     ((fleet (r.state (n + 1))).admission.wanted key →
       ArchitectOwed (r.state (n + 1)) key ∧ key ∉ (world (r.state (n + 1))).daemon.exhausted ∧
       ∃ retry, (fleet (r.state (n + 1))).engine.retries key = some retry ∧
-        retry.nextAt ≤ (timed (r.state n)).now + (timed (r.state n)).backoffCap))
+        retry.nextAt ≤ (timed (r.state n)).now + (timed (r.state n)).backoffCap)) ∧
+  (∀ n id ticket, (timed (r.state n)).pending id ticket → (timed (r.state n)).sent id = some () →
+    ∃ m ≥ n, StartSettled r b m id ticket)
 
 def DutyOpen (s : RuleRunner.State) (key : EscalationKey) : DutyId → Prop
   | .work id => ∃ d, (world s).dispatch.obligations id = some d ∧ d.key = key ∧
