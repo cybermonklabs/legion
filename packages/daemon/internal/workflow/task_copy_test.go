@@ -53,20 +53,13 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// needs is the needs of each task of the plan, by id.
-		needs map[string][]string
-		// starts is the tasks that start, in order.
-		starts []string
-		// branches is the branch each task holds after the starts.
+		name     string
+		needs    map[string][]string
+		starts   []string
 		branches map[string]string
-		// rows is the task each task_branch row names, in the order they were queued.
-		rows []string
+		rows     []string
 	}{
 		{
-			// Task z, needing a and b and never started, is the plan's one task that no task needs,
-			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
-			// the workflow core refuses the start of a (Events.Start answers the hold).
 			name:     "the second task takes the first give of its slug and queues its row",
 			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
@@ -81,10 +74,6 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			rows:     []string{"b"},
 		},
 		{
-			// A state no start writes: once plans with needs run, a task starts after the tasks it
-			// needs, so the issue's branch, which the generation's first task to start takes, is
-			// given already. The case holds joinsNeeds's rule alone: a task that needs others
-			// queues its row whatever branch it holds, so its branch joins the work of its needs.
 			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
 			starts:   []string{"a"},
@@ -130,8 +119,6 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 				return nil
 			})
 
-			// The plan is read in a fact's transaction (factTx), with no boot pass before it, as the
-			// starts above left it.
 			var stored *record.StoredPlan
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error

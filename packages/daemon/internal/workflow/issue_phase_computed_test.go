@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// writtenOver writes key as the store holds it, stale copy and all, through the aggregate write
-// of the workflow and of admission (Engine.WriteIssue), which gives no phase, as a fact applies it
-// (factTx), and answers the record after it: the copy Dispatch's status and the state route read.
 func writtenOver(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.Issue {
 	t.Helper()
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -30,8 +27,6 @@ func writtenOver(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) r
 	return storedIssue(t, pool, key)
 }
 
-// sameHold says whether a and b are one hold, from one phase for one reason, whenever it began;
-// two nils are one.
 func sameHold(a, b *record.Hold) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -39,7 +34,6 @@ func sameHold(a, b *record.Hold) bool {
 	return a.From == b.From && a.Reason == b.Reason
 }
 
-// planNow is the plan of key's run at the generation the record holds now, nil for none.
 func planNow(t *testing.T, pool *pgxpool.Pool, key string) *record.StoredPlan {
 	t.Helper()
 	var stored *record.StoredPlan
@@ -57,8 +51,6 @@ func planNow(t *testing.T, pool *pgxpool.Pool, key string) *record.StoredPlan {
 	return stored
 }
 
-// soleTask is the one task of key's plan now (planNow), which fails t where the plan holds no
-// task or several.
 func soleTask(t *testing.T, pool *pgxpool.Pool, key string) record.PlanTask {
 	t.Helper()
 	stored := planNow(t, pool, key)
@@ -68,8 +60,6 @@ func soleTask(t *testing.T, pool *pgxpool.Pool, key string) record.PlanTask {
 	return stored.Tasks[0]
 }
 
-// servedIssue is key as the state route serves it (projection.Project), in a transaction that
-// writes nothing, with no claim live.
 func servedIssue(t *testing.T, pool *pgxpool.Pool, key string) api.Issue {
 	t.Helper()
 	var state api.State
@@ -119,9 +109,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
 		return records.StopTask(ctx, tx, task, "the owner stopped it")
 	}
-	// originUnknown holds a, at no act, from no phase the record knows, as the step-run upgrade
-	// writes the hold of an issue the release before held with no phase (plan_tasks.hold_origin_unknown,
-	// store migration 20261207052831_step_runs): no write of this release sets that origin.
 	originUnknown := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
 		tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_origin_unknown = true
 			where issue = $1 and generation = $2 and task = $3`, task.Issue(), int64(task.Generation()), task.String())
@@ -131,25 +118,17 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		return err
 	}
 	for _, tc := range []struct {
-		name string
-		// ids are the ids of tasks a and b, "a" and "b" where it is empty.
+		name   string
 		ids    [2]string
 		aSteps []string
 		a      record.TaskPlace
-		// needs are the tasks a needs: b, where a is the plan's one task no task needs, the one that
-		// merges (record.StoredPlan.MergingTask), whose line alone holds a retro and a merge.
-		needs []string
-		// b is b's place, where b runs; b waits at no act where it is none.
-		b record.TaskPlace
-		// then writes a once both stand where they are seeded, nil for none.
-		then taskOf
-		at   phase.Phase
-		want claim.Role
-		// waits is a's start that the issue's wait on its open children holds, a being the wait's
-		// owner; none where the issue waits on no children.
-		waits phase.Phase
-		// hold is the hold the issue stands under, where the case names one.
-		hold *record.Hold
+		needs  []string
+		b      record.TaskPlace
+		then   taskOf
+		at     phase.Phase
+		want   claim.Role
+		waits  phase.Phase
+		hold   *record.Hold
 	}{
 		{name: "a at its checker's step ahead of b implementing", a: checker, b: implementer, at: phase.Step, want: "checker"},
 		{name: "b at its checker's step behind a implementing", a: implementer, b: checker, at: phase.Implementing},
@@ -205,9 +184,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			}
 			seedTasks(t, pool, root.Key, root.Generation, planned...)
 			for _, task := range []planTask{a, b} {
-				// The open run of a running task's step. A retro's or a merge's run names no role the
-				// read serves (record's stepRoleSQL), and the boot pass before the read opens it
-				// (bootBefore).
 				if task.state == record.TaskRunning && task.place.Kind == record.PlaceStep {
 					seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task.id, Kind: record.PlaceStep, Place: task.place.Position},
 						agentClaim(t, root.Key, task.agents[task.place.Position-1]), record.RunEntry{}, stepClock, true)
@@ -220,8 +196,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 				})
 			}
 			if tc.waits != "" {
-				// The wait holds a's start, as the owner migration leaves a plan of several tasks
-				// (cwOwnedWait).
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					records := record.NewStore()
 					issue, err := records.Issue(t.Context(), tx, root.Key)

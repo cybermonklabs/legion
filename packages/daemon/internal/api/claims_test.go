@@ -398,7 +398,6 @@ func TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel(t
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/ready", bytes.NewReader(encoded))
-	// The agent's connection is gone before the handler runs: its request context is already done.
 	hungUp, hangUp := context.WithCancel(context.Background())
 	hangUp()
 	recorder := httptest.NewRecorder()
@@ -560,14 +559,11 @@ func TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence(t *testing.T) {
 				http.StatusForbidden, "Invalid session secret")
 			wantRefusal(t, send(token, "ses_other", registered.Secret, 1), http.StatusConflict, claim.SameAgentRefusal.Message)
 
-			// The death revoked the first launch's secret: before the relaunch registers, the old
-			// process's secret authenticates nothing.
 			boot = h.relaunch(token)
 			wantRefusal(t, send(token, "ses_implementer", registered.Secret, 1), http.StatusForbidden, "Invalid session secret")
 			if stored := h.stored(token); stored.State != supervise.StateLaunching || stored.Generation != 2 {
 				t.Errorf("stored %s at generation %d, want the relaunch untouched by the refused %s", stored.State, stored.Generation, route)
 			}
-			// Once the relaunch registers, its secret with the first launch's generation is fenced.
 			relaunched := h.registered(boot, "ses_implementer")
 			wantRefusal(t, send(token, "ses_implementer", relaunched.Secret, 1), http.StatusConflict, "Stale generation")
 		})

@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// runsStep gives issue, at generation 1, a plan of one task whose steps are line, each named for
-// its agent as a plan's write names it (record.NameAgents), the task running at the step place,
-// and starts the run of that step under token as the daemon's start writes it (workflow's
-// startStep), raising entry (0 for none): so the record names token the claim of the open run of
-// the role the plan names at place (record.Run.Role).
 func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -53,10 +48,6 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 	}
 }
 
-// keyedTester records a child of a root, testing, and the open run of its tester's
-// step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`,
-// on the tester's entry 2: the plan's rows and the run first, and the issue seeded over them
-// (recordtest.SeedAt).
 func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -125,14 +116,8 @@ func TestTheControllersFreshSessionOfARoleNamesTheClaimOfItsStepsAgent(t *testin
 		unsettledRefusal(keyed, supervise.StateLaunching, wantFreshSessionReaches))
 }
 
-// acmeImplementer is the claim ACME's daemon runs on ACME-7, an issue of project ACME, idle in its
-// own session.
 const acmeImplementer claim.Token = "legion-acme-acme-7-implementer"
 
-// otherProjectsStep records ACME-7 and the open run of its implementer's step as ACME's daemon
-// writes them on the database the two projects share: the run of step 2 of task default, under
-// ACME's claim, which the claims table holds idle, and the issue over its plan's rows (recordtest.SeedAt). It
-// returns that claim as the store holds it.
 func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	t.Helper()
 	runsStep(t, h, "ACME-7", plan.DefaultTask, []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer, 0)
@@ -151,8 +136,6 @@ func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	return h.stored(acmeImplementer)
 }
 
-// wantUntouched holds ACME's claim to what ACME's daemon wrote of it: its project, its session and
-// its state.
 func wantUntouched(t *testing.T, h *harness, want supervise.Claim) {
 	t.Helper()
 	if got := h.stored(acmeImplementer); got.Project != want.Project || got.Session != want.Session || got.State != want.State {
@@ -209,9 +192,6 @@ func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
 	})
 }
 
-// movesTheTesterStep starts the tester's next run of the child's task a under another agent,
-// `…-reviewer`, at entry 3: the fact that overtakes a route between its read of the step's claim
-// and its act on that claim.
 func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	later, err := claim.NewToken(testProject, "LEGION-209", claim.RoleReviewer)
@@ -244,10 +224,6 @@ func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
 	return later
 }
 
-// runsReadTwice is the record a spawn reads the step's claim from, which answers the issue's open
-// runs twice, to the route's read and to the judgment under the machine's lock
-// (supervise.Standing), and fails every read after them: a spawn that names no planTask reads the
-// claim of the role's open run from them (workerToken).
 type runsReadTwice struct {
 	record.Store
 	reads *int
@@ -320,8 +296,6 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 	}
 }
 
-// afterCreatingClaim lets another request use the machine after Create stores it but before
-// the creating request can ask it to launch.
 type afterCreatingClaim struct {
 	*testSupervisor
 	hook func()

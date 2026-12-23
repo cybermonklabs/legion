@@ -43,9 +43,6 @@ func TestTheSplitRecordMainLeavesStillClosesFromVerifying(t *testing.T) {
 	t.Parallel()
 	rig, gen := heldWhileVerifying(t)
 
-	// The record main's unguarded settle left: a back at its implementation step, running, its
-	// pass raised, and r waiting for its attestation. The rows put the issue at implementing while
-	// its own state is verifying, which is the split.
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `update plan_tasks
 			set state = case task when 'a' then 'running' else state end,
@@ -63,7 +60,6 @@ func TestTheSplitRecordMainLeavesStillClosesFromVerifying(t *testing.T) {
 			issue.Phase, issue.OwnState)
 	}
 
-	// a passes again at head-a.
 	again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
 	again.Generation, again.Commit, again.HandoffRecord = gen, "head-a", "a-again"
 	again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry
@@ -89,7 +85,6 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 	t.Parallel()
 	rig, gen := verifyingBesideAAndR(t)
 
-	// r runs at its step waiting for its attestation, its tester's row failed.
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), record.NewStore()
 		if _, err := tx.Exec(ctx, `update plan_tasks set state = 'running', step_wait = 'attestation', step_wait_since = $3
@@ -116,7 +111,6 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 		t.Fatalf("control: r waiting for its attestation stands the issue in %s with own state %q, want testing", issue.Phase, issue.OwnState)
 	}
 
-	// A fact that writes only the issue's record runs the settle (held_release_test.go).
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.engine.store.DeleteHandover(ctx, tx, waitRoot)
 	})
@@ -161,11 +155,9 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 				Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 			member.Tree, member.Parent = treeRoot, &treeRoot
 			seedIssue(t, rig.pool, member)
-			// This project closes on the Dispatch check alone.
 			rig.engine.cfg.ProductionCheckRole = ""
 			suspensions := rig.rows(waitRoot, string(record.OutboxKindIssueSuspend))
 			apply := applyFactsRaw(t, rig.pool, rig.engine)
-			// The checks reader fills the base of an incomplete merge before reading its checks.
 			merge := member.Merge
 			merge.Base = member.DefaultBranch
 			mustTake(t, "the member's merge snapshot read", apply("member-merge-snapshot", intake.MergeSnapshotRead{
@@ -196,9 +188,6 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 	}
 }
 
-// verifyingBesideAAndR walks m into its merge beside a, passed, and r, a tester of a, passed with
-// its join of a at head-a and its pass of a at head-a (walkedMergeBesideTasks), merges m's own pull
-// request and reports its retro, so m verifies and the issue stands in verifying.
 func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
@@ -222,15 +211,10 @@ func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	return rig, gen
 }
 
-// heldWhileVerifying stands the issue in verifying beside a and r (verifyingBesideAAndR); seeds
-// main's rejoin of r while m verifies, r running again at its step with its start taken; and
-// applies r's failure of a. It asserts the hold: a stands passed and waits for the verifying, and r
-// waits for it in place of its attestation.
 func heldWhileVerifying(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
 	rig, gen := verifyingBesideAAndR(t)
 
-	// Main's rejoin of r while m verifies: r runs again at its step, its start taken.
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `update plan_tasks set state = 'running', step_wait = ''
 			where issue = $1 and generation = $2 and task = 'r'`, waitRoot, int64(gen))
@@ -240,8 +224,6 @@ func heldWhileVerifying(t *testing.T) (*waitRig, uint64) {
 		agentClaim(t, waitRoot, "test-r"), record.RunEntry{Entry: 2}, stepClock, true)
 	standAsRows(t, rig.pool, waitRoot)
 
-	// r fails a. The guard holds each input the failure would return: a stands passed, waiting for
-	// the verifying, and r waits for it in place of its attestation, so no split record arises.
 	fail := completedBy(t, waitRoot, claim.RoleTester, "test-r", "r", "fail")
 	fail.Generation, fail.HandoffRecord, fail.FailedTasks = gen, "r-fails-a", []string{"a"}
 	fail.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleTester).Entry.Entry
@@ -254,10 +236,6 @@ func heldWhileVerifying(t *testing.T) (*waitRig, uint64) {
 	return rig, gen
 }
 
-// closeFromVerifying closes the issue the rig stands in verifying, as a merge the walk stood in
-// verifying closes (retroRig.closeOnChecks): the read of its checks, which finds no check and no
-// child and opens the production check, the tester's pass of that check's first look, and the read
-// after the pass. The issue then stands done, and the close leaves no task waiting.
 func closeFromVerifying(t *testing.T, rig *waitRig, gen uint64) {
 	t.Helper()
 	read := func(after time.Duration) {

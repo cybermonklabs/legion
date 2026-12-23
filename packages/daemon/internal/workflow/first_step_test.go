@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// todaysStoredSteps is the steps of a project that names no default_steps, as the walk stores
-// them (stepsOfTask): today's line up to the owner's acceptance, each with the type of its role,
-// the tester before the reviewer.
 var todaysStoredSteps = []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}
 
-// engineRunningByDefault is returnEngine for a project whose default_steps are words
-// (config.Project.RunsByDefault, which the daemon wires as Config.DefaultSteps).
 func engineRunningByDefault(t *testing.T, words ...string) *Engine {
 	t.Helper()
 	steps, err := plan.ParseSteps(strings.Join(words, " "))
@@ -30,9 +25,6 @@ func engineRunningByDefault(t *testing.T, words ...string) *Engine {
 	return engine
 }
 
-// assertDefaultPlan fails unless key's run at generation holds the plan of the default steps
-// alone: version 0 of the source default, with no document and no giver, and one task,
-// default, whose block text says so and whose steps are steps, run by default.
 func assertDefaultPlan(t *testing.T, stored *record.StoredPlan, key string, generation uint64, steps []string) {
 	t.Helper()
 	if stored == nil {
@@ -180,7 +172,6 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 		if strings.Contains(logged.String(), notTaken) || len(noticesOf(t, pool, "LEGION-209", "plan-not-taken")) != 0 {
 			t.Fatalf("the carry of the owner's plan logged or told a plan not taken:\n%s", logged.String())
 		}
-		// The child's architect is told the phase the child starts, its plan's first step.
 		started := []record.Notice{{Kind: "child-status", Role: claim.RoleArchitect,
 			Reason: "LEGION-209 starts implementing under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership}}
 		if got := noticesOf(t, pool, "LEGION-209", "child-status"); !reflect.DeepEqual(got, started) {
@@ -283,8 +274,6 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 	t.Run("the twin: an issue recorded past admitted with no plan rows is refused with StartedBeforePlans", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		// An issue that left the workflow before Legion took plans stands at done (OwnState
-		// IssueDone) with no plan rows; its generation is still refused StartedBeforePlans.
 		root := stepRoot(t, pool, phase.Done)
 		seedAt(t, pool, root, phase.Done)
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)

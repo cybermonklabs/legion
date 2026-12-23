@@ -22,9 +22,6 @@ type StallStoppedRequest struct {
 	Exits      int    `json:"exits,omitempty"`
 }
 
-// stallStops are the stops a stall watch reports, each with the words the alert says of it
-// (pi-shared's StallStopKind): the evidence of the call unwritten, the stall exit count unreadable
-// or unwritable, and the cap of exits reached.
 var stallStops = map[string]string{
 	"evidence-unwritten":    "the evidence for the call was not written, so its process was not ended",
 	"exit-count-unreadable": "its stall exit count could not be read, so its process was not ended",
@@ -32,28 +29,13 @@ var stallStops = map[string]string{
 	"exit-cap":              "it has already ended itself %d times for a stuck call, which is its cap, so its process was not ended",
 }
 
-// Tool call IDs can contain a pipe between provider-specific parts. Tool names cannot.
-// Bound both fields so the alert carries identifiers, not free-form text.
 var (
 	stallCallID   = regexp.MustCompile(`^[A-Za-z0-9_.:|-]{1,128}$`)
 	stallCallPart = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 )
 
-// stallStoppedSource is the source a report is marked processed under (record.Store.MarkProcessed),
-// as `<architect's claim>:<toolCallId>:<stop>`, so one stop of one call queues one alert however
-// often it is reported.
 const stallStoppedSource = "stall-stopped"
 
-// stallStopped queues a root architect's stopped stall watch as an alert: one controller notice of
-// kind stall-stopped on the architect's own issue (record.StallStoppedNotice), whose class is an
-// alert, so the outbox delivers it to the daemon's alert route and never to the controller. An
-// alert with no topic reaches no one and is logged as undelivered (alertline.ErrNoTopic).
-// A repeat of the same claim, call and stop queues nothing and is answered
-// the same, so a caller may send it again. Its text is the daemon's own, built from the report's
-// typed fields. It takes an architect's grant alone (`403 ARCHITECT_REQUIRED`) whose claim is an
-// architect of its own issue's tree now (`403 ISSUE_OUTSIDE_TREE`, `404 ISSUE_NOT_FOUND`), a known
-// stop (`400 INVALID_STALL_STOP`) and a bounded call id and tool name (`400 INVALID_STALL_CALL`).
-// The mark of the report and the notice are written in one transaction.
 func (s *server) stallStopped(w http.ResponseWriter, r *http.Request) {
 	var req StallStoppedRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,

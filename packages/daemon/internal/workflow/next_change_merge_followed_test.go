@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// inRepository is block with each basis in repo, as Dispatch names the branch a check compares
-// with in the repository of the merge it reads, here a linked pull request's of another
-// repository than the issue's (record.CloseFacts' mergeBranchBasis).
 func inRepository(block dispatch.CheckBlock, repo string) dispatch.CheckBlock {
 	block.ComparedWith = slices.Clone(block.ComparedWith)
 	for at := range block.ComparedWith {
@@ -41,8 +38,7 @@ func inRepository(block dispatch.CheckBlock, repo string) dispatch.CheckBlock {
 func TestANextChangeKeepsTheNewestMergeOfTheSetAsItsSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// linkedAt is GitHub's merged_at of acme/deploy#6990, beside #42's at waitMergedAt.
+		name     string
 		linkedAt time.Time
 		want     record.Merge
 	}{
@@ -107,19 +103,15 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 	t.Parallel()
 	deploy := intake.PullRequestLink{Repo: "acme/deploy", Number: 42}
 	const deployMerge = "merge-deploy-42"
-	// link links acme/deploy#42 on the root, which stands in merging, open, so it holds the close.
 	link := func(rig *waitRig) {
 		rig.t.Helper()
 		rig.fact(linksOf(waitRoot, 2, "retro", deploy))
 		rig.fact(linkRead(waitRoot, deploy.Repo, deploy.Number, record.PullRequestOpen, "fix/deploy"))
 	}
-	// deployMerges is GitHub's merge of acme/deploy#42 at at.
 	deployMerges := func(rig *waitRig, at time.Time) {
 		rig.t.Helper()
 		rig.fact(intake.PullRequestMerged{Repo: deploy.Repo, Number: deploy.Number, MergeSHA: deployMerge, HeadSHA: "head-42", MergedAt: at})
 	}
-	// clearedRead is the read of acme/deploy#42's link that the change's start queued, finding it
-	// merged: it records nothing, and the link holds nothing of the change's close.
 	clearedRead := func(rig *waitRig, at time.Time) {
 		rig.t.Helper()
 		read := linkRead(waitRoot, deploy.Repo, deploy.Number, record.PullRequestMerged, "fix/deploy")
