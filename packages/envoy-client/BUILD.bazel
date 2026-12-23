@@ -125,6 +125,38 @@ _DISPATCH_TESTS = glob(
     exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
 )
 
+_DISPATCH_A = [
+    "src/__tests__/dispatch-advice.test.ts",
+    "src/__tests__/dispatch-answer.test.ts",
+    "src/__tests__/dispatch-api-routes.test.ts",
+    "src/__tests__/dispatch-asked-of.test.ts",
+    "src/__tests__/dispatch-clear-parent.test.ts",
+    "src/__tests__/dispatch-command-outcomes.test.ts",
+    "src/__tests__/dispatch-config-concurrency.test.ts",
+    "src/__tests__/dispatch-dead-token.test.ts",
+    "src/__tests__/dispatch-deploy.test.ts",
+    "src/__tests__/dispatch-execute.test.ts",
+    "src/__tests__/dispatch-expected-sequence.test.ts",
+    "src/__tests__/dispatch-hostless.test.ts",
+    "src/__tests__/dispatch-href.test.ts",
+    "src/__tests__/dispatch-images.test.ts",
+    "src/__tests__/dispatch-merge-bot-shadow.test.ts",
+    "src/__tests__/dispatch-needs-spelling.test.ts",
+    "src/__tests__/dispatch-payload-reader.test.ts",
+    "src/__tests__/dispatch-proof-user-info.test.ts",
+    "src/__tests__/dispatch-review.test.ts",
+    "src/__tests__/dispatch-review-proxy.test.ts",
+    "src/__tests__/dispatch-run-wait.test.ts",
+    "src/__tests__/dispatch-spec-form.test.ts",
+    "src/__tests__/dispatch-subscribe.test.ts",
+    "src/__tests__/dispatch-text.test.ts",
+    "src/__tests__/dispatch-token-files.test.ts",
+    "src/__tests__/dispatch-write-identity.test.ts",
+    "src/__tests__/dispatch-write-landed.test.ts",
+]
+
+_DISPATCH_B = [file for file in _DISPATCH_TESTS if file not in _DISPATCH_A]
+
 _CONNECTION_TESTS = glob(
     [
         "src/__tests__/broker-*.test.ts",
@@ -189,7 +221,8 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_device_login", _DEVICE_LOGIN),
-        ("bun_test_dispatch", _DISPATCH_TESTS),
+        ("bun_test_dispatch_a", _DISPATCH_A),
+        ("bun_test_dispatch_b", _DISPATCH_B),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
         ("bun_test_dispatch_io", _DISPATCH_IO),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),

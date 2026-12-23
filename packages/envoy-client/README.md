@@ -58,8 +58,12 @@ So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms de
 For the whole local suite, run `bun run test`.
 
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
-API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommands`
-runs focused command cases such as artifact uploads and historical reads.
+API over HTTP, in-process config, delivery-rank and next-issue commands, and the
+entry's five subprocess rows for pipes and process exits.
+`:bun_test_dispatch_a` and `:bun_test_dispatch_b` divide the remaining Dispatch
+tests by measured file times.
+`:bun_test_dispatch_subcommands` runs focused command cases such as artifact
+uploads and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential
 refresh tests.
 
