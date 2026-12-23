@@ -1423,7 +1423,9 @@ private theorem quietAfterCheck (s : RuleRunner.State) (row : Issue) (id : Nat) 
       simpa only [NativeDrain.State.ledger, control, Option.getD_some] using crashed
     | none =>
       simp only [NativeDrain.State.ledger, control, Option.getD_none] at crashed
-      cases (NativeDrain.world (appendCheck s row id).fleet).dispatch.issues issue <;> cases crashed
+      cases lookup : (NativeDrain.world (appendCheck s row id).fleet).dispatch.issues issue <;>
+        try rw [lookup] at crashed
+      all_goals cases crashed
   · intro key since found
     change (s.native.captureChoice s.fleet (appendCheck s row id).fleet).candidate key since at found
     simp only [RuleRunner.NativeState.captureChoice, configured, Option.isSome_some, ite_true,
@@ -1477,8 +1479,8 @@ private theorem fixedFinishedControl (merge : OpaqueMerge.State) :
     (fixedLateFinished merge).native.drain.control =
       put (fun _ => none) 0 (some ⟨.active .a1, 1, .running⟩) := by
   funext i
-  change put (put (fun _ => none) 0 (some ⟨.draining .a2 .a1, 1, .running⟩))
-      0 (some ⟨.active .a1, 1, .running⟩) i = _
+  change put (put (fun _ => none) 0 (some (⟨.draining .a2 .a1, 1, .running⟩ : NativeDrain.Control)))
+      0 (some (⟨.active .a1, 1, .running⟩ : NativeDrain.Control)) i = _
   by_cases root : i = 0 <;> simp [put, root]
 
 private theorem fixedTailQuietOffers (merge : OpaqueMerge.State) (n : Nat) :
@@ -1560,7 +1562,8 @@ private theorem initialTimedQuiet (merge : OpaqueMerge.State) (fixed finished : 
       (by change 1 ≤ 1; exact Nat.le_refl _), ?_, ?_,
       (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
       (fun child => by change put (fun _ => none) 0 none child = none; simp [put]),
-      (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl)⟩
+      (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
+      (fun _ => rfl), (fun _ => rfl), (fun _ => rfl)⟩
   all_goals first
   | intro key active
     obtain ⟨row, known, _, mode, phase, _⟩ := active
@@ -1702,7 +1705,8 @@ private theorem growingScopedNeverRecurrent (merge : OpaqueMerge.State) (sender 
   | dutyDisposition issue epoch duty =>
     let bound := match duty with | .work id => 3 * (id + 1) | _ => 0
     obtain ⟨m, past, ⟨e, t, ⟨record, _, offered⟩, _, _⟩⟩ := recurring (max n bound) (Nat.le_max_left ..)
-    obtain ⟨_, _, epochAt, _, target, phase, _⟩ := offered
+    have facts := offered
+    obtain ⟨_, _, epochAt, _, target, phase, _⟩ := facts
     by_cases root : issue = 0
     · subst issue
       have installed : ((lateTailState merge m).native.drain.ledger (lateTailState merge m).fleet 0).epoch = 1 := by
