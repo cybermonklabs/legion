@@ -18,17 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// unattestedReason is the reason the workflow gives for task, whose one step is the implementer and
-// whose work no step attests.
 func unattestedReason(task string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: "task " + task + " has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs " + task + " with a tester or reviewer step and no step of the type implementation."}
 }
 
-// seedInForce writes version 1 of planDocument as LEGION-208's plan in force at generation 1, as a
-// release before the check of attestation took it from the architect of LEGION-208: one task a
-// whose steps are words, each `role` or `role:key`, with the type plan.BuiltinRoles gives its role,
-// waiting at no act.
 func seedInForce(t *testing.T, pool *pgxpool.Pool, words ...string) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -65,12 +59,12 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 	}
 	for _, tc := range []struct {
 		name    string
-		inForce []string // the steps of task a in version 1, none for no plan in force
+		inForce []string
 		version int
 		tasks   func(t *testing.T) []plan.Task
 		refused []plan.Refusal
 		warned  []plan.Refusal
-		rows    [3]int // issue_plans, plan_tasks and plan_steps after the give: one task row of each id, one step row of each place
+		rows    [3]int
 	}{
 		{name: "a first plan with a task no step attests", version: 1,
 			tasks:   func(t *testing.T) []plan.Task { return []plan.Task{task(t, "a", "implementer")} },
@@ -91,8 +85,6 @@ func TestTheWorkflowRefusesNewInputNoStepAttestsAndWarnsOfAStoredTask(t *testing
 				return []plan.Task{a, b}
 			},
 			refused: []plan.Refusal{unattestedReason("b")}, rows: [3]int{1, 1, 2}},
-		// a is left as it was, and would be warned of; b is new, so the give is refused for b
-		// alone, and nothing is logged as warned, since nothing is taken.
 		{name: "a later version that leaves one such task as it was and adds another", inForce: []string{"implementer"}, version: 2,
 			tasks: func(t *testing.T) []plan.Task {
 				a, b := task(t, "a", "implementer"), task(t, "b", "implementer")
@@ -177,12 +169,12 @@ func TestTheWorkflowJudgesTheStepsAVersionKeepsAtTheirStoredTypes(t *testing.T) 
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		aSteps  []string  // the steps of task a in version 1
-		bType   plan.Type // the type b's step checker is stored at in version 1
+		aSteps  []string
+		bType   plan.Type
 		version int
 		refused []plan.Refusal
 		warned  bool
-		rows    [3]int // issue_plans, plan_tasks and plan_steps after the give
+		rows    [3]int
 	}{
 		{name: "a later version that takes a's reviewer off, b stored at planning", aSteps: []string{"implementer", "reviewer"}, bType: plan.TypePlanning, version: 2,
 			refused: []plan.Refusal{unattestedReason("a")}, rows: [3]int{1, 2, 3}},
@@ -268,7 +260,7 @@ func TestAGiveOverAPlanAnEarlierOwnerGaveIsJudgedAsAFirstPlan(t *testing.T) {
 		name    string
 		tree    string
 		version int
-		read    int // the version in force the route read before the fact, as intake.HeldPlan holds it
+		read    int
 		refused bool
 	}{
 		{name: "the owner changed, a later version read against version 2", tree: "LEGION-209", version: 3, read: 2, refused: true},

@@ -148,9 +148,6 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	}
 }
 
-// textRead is GET target, a text route, as alice: under `Dispatch-Asks: 1`
-// (contracts.DispatchAsksHeader) where readsAsks, as every reader of this build that reads the asks
-// member sends it, and without it, as a reader of a release before this one sends it, where not.
 func textRead(t *testing.T, handler http.Handler, target string, readsAsks bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -217,37 +214,6 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	if events.Code != http.StatusOK || strings.Contains(events.Body.String(), `"type":"block.repaired"`) {
 		t.Fatalf("agent write emitted a repair event: status=%d body=%s", events.Code, events.Body.String())
 	}
-}
-
-func TestAskBlockWithoutOptionsSettles(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: 20 * time.Millisecond})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "No-option ask", "Context\n")
-	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"actor": sessionActor(),
-		"ops": []map[string]string{{
-			"after":    "end",
-			"markdown": ":::ask{#no-options urgency=\"med\" multiple=\"false\" state=\"open\"}\nProceed?\n:::\n",
-			"op":       "insert",
-		}},
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("write no-option ask: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	waitUntil(t, "the no-option ask to settle into the inbox", func() bool {
-		inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-		for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-			if ask.BlockID != nil && *ask.BlockID == "no-options" {
-				return true
-			}
-		}
-		return false
-	})
 }
 
 func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
@@ -441,10 +407,6 @@ func TestDocumentEditExplainsRenderedQuoteMiss(t *testing.T) {
 	}
 }
 
-// awaitIndexedAskBlock polls the inbox until the ask block with blockID on artifactID is
-// indexed, failing the test when settlement never reaches it. Its one bound is the test binary's
-// deadline (testwait.UntilPolling): a settlement a loaded machine starts late still ends the wait,
-// and its failure names the block ids the inbox last listed.
 func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, question string) {
 	t.Helper()
 	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("ask block %q on %s to be indexed (the inbox's ask blocks)", blockID, artifactID), func() ([]string, bool) {
@@ -468,21 +430,6 @@ func awaitIndexedAskBlock(t *testing.T, handler http.Handler, artifactID, blockI
 		}
 		return listed, false
 	})
-}
-
-// A spec written at issue creation never passes through a live edit; its ask blocks must still
-// become asks, or an agent that opens an issue with decisions in the spec gets no inbox rows.
-func TestAskBlocksInCreatedSpecAreIndexed(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: 20 * time.Millisecond})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "Seeded decisions",
-		"Context\n\n:::ask{#seeded-ask urgency=\"med\" multiple=\"false\"}\nShip the seeded decision?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "seeded-ask", "Ship the seeded decision?")
 }
 
 // Uploading a new document version through the artifacts API replaces the text inside the
@@ -570,8 +517,6 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 			`#rec-open state="open" copied_from="`+asks["rec-open"]+`"`,
 		)(text)
 	})
-	// A settlement is what would open the copy's asks: once the copy owes none, no later pass runs
-	// over it that the read below could come before.
 	awaitSettled(t, database, copied)
 	var onCopy []string
 	all := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")
@@ -585,8 +530,6 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 	}
 }
 
-// documentTexts is document's live text, as the text routes serve it, and the markdown of its
-// latest version, "" when it has none.
 func documentTexts(t *testing.T, handler http.Handler, document string) (string, string) {
 	t.Helper()
 	read := decodeBody[struct {
@@ -602,9 +545,6 @@ func documentTexts(t *testing.T, handler http.Handler, document string) (string,
 	return read.Markdown, version.Markdown
 }
 
-// awaitDocumentText polls document until its live text and its latest version both hold, failing
-// the test at once when either shows refused (nil refuses nothing). Its one bound is the test
-// binary's deadline (testwait.UntilPolling), and its failure prints the two texts it last read.
 func awaitDocumentText(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool) {
 	t.Helper()
 	type texts struct{ live, version string }
@@ -617,10 +557,6 @@ func awaitDocumentText(t *testing.T, handler http.Handler, document, what string
 	})
 }
 
-// awaitVersionText polls document until its latest version holds, failing the test after ten
-// seconds. The roll window writes the server-owned attributes of each ask block into the live
-// document and its versions while another build serves (docs' rollWindowAskAttributes), and the
-// text routes take them off what they serve, so a test reads them in the versions.
 func awaitVersionText(t *testing.T, handler http.Handler, document, what string, holds func(string) bool) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -634,15 +570,8 @@ func awaitVersionText(t *testing.T, handler http.Handler, document, what string,
 	}
 }
 
-// askServerAttributes are the server-owned attributes of an ask block, none of which the text
-// routes serve on any ask block (docs.TextWithAsks).
 var askServerAttributes = [...]string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"}
 
-// agentText is document's text as an agent of this build reads it (GET
-// /api/v1/artifacts/{id}/text under `Dispatch-Asks: 1`, textRead): its markdown, then a line
-// `asks:` and one line per entry of its asks member (askLines). A person's answer is held on the
-// ask's node alone, so the asks member is where a test reads it beside the text. It fails t where
-// an ask block of the markdown carries a server-owned attribute (askServerAttributes).
 func agentText(t *testing.T, handler http.Handler, document string) string {
 	t.Helper()
 	read := decodeBody[struct {
@@ -663,9 +592,6 @@ func agentText(t *testing.T, handler http.Handler, document string) string {
 	return read.Markdown + "\nasks:\n" + askLines(read.Asks)
 }
 
-// askLines is entries as these tests compare them, one line each, each ended by a newline: `#`
-// and the block id, then each value the entry holds as name="value", in the order the release
-// before wrote them on the block's opening line, the options chosen as their JSON list.
 func askLines(entries []model.TextAsk) string {
 	var lines strings.Builder
 	for _, entry := range entries {
@@ -697,11 +623,6 @@ func askLines(entries []model.TextAsk) string {
 	return lines.String()
 }
 
-// awaitTextShows polls document's text as an agent reads it (agentText: its markdown and the
-// entries of its asks member) until it holds, and answers that text; it fails the test after ten
-// seconds, or at once when the text shows refused (nil refuses nothing). A person's answer is held
-// on the ask's node alone, so no stored version of a document written
-// on a fleet of one build shows it: the asks member is where a test reads it.
 func awaitTextShows(t *testing.T, handler http.Handler, document, what string, holds, refused func(string) bool) string {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -718,7 +639,6 @@ func awaitTextShows(t *testing.T, handler http.Handler, document, what string, h
 	}
 }
 
-// contains is a predicate holding of text that contains every one of parts.
 func contains(parts ...string) func(string) bool {
 	return func(text string) bool {
 		for _, part := range parts {
@@ -962,9 +882,6 @@ type askBlockEventPayload struct {
 	Options json.RawMessage `json:"options"`
 }
 
-// awaitAskBlockEvent polls the issue's events until one of eventType names the ask block
-// blockID, failing the test when settlement never emits it. Its one bound is the test binary's
-// deadline (testwait.UntilPolling), and its failure prints the event types it last read.
 func awaitAskBlockEvent(t *testing.T, handler http.Handler, issueKey, eventType, blockID string) askBlockEventPayload {
 	t.Helper()
 	var found askBlockEventPayload

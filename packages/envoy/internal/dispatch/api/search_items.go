@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// searchItemsWorkerGap is the least time between the starts of two passes of the worker, so a
-// stream of writes, each of whose commits notifies, is drained in batches rather than in a
-// transaction for each write.
 const searchItemsWorkerGap = time.Second
 
-// searchItemsWorkerRetry is the first wait before the worker tries again after a read of its queue
-// or a batch that failed, doubled at each failure in a row up to searchItemsWorkerRetryMax: the rows
-// the queue holds are still owed a write, and no notification is owed for rows already queued.
 const (
 	searchItemsWorkerRetry    = time.Second
 	searchItemsWorkerRetryMax = time.Minute
@@ -49,8 +43,6 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-cha
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
 
-// searchItemsWorker is RunSearchItemsWorker's loop on wake, with its gap and its retries on c, so
-// a test runs it on a wake it signals itself and a clock it moves.
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
 	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
 	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
@@ -62,10 +54,6 @@ func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Cloc
 	}}
 }
 
-// drainSearchItemsQueue reads whether the queue holds a row and, where it does, runs the worker's
-// batches until one takes fewer than a full batch (store.SearchItemsQueueBatch), fails, or ctx
-// ends. It uses the head schema (versions.HeadForm) and reports whether the queue was drained:
-// false where the read or a batch failed or ctx ended.
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
 	queued, err := database.SearchItemsQueued(ctx)
 	if err != nil {
@@ -92,17 +80,8 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
 	return false
 }
 
-// searchItemsFillLease names the lease the one pass of the search items fill runs under, so one
-// process of a roll fills and the other skips: two would walk the same keyset, each batch of the
-// second waiting on the shared lock behind the first's and writing nothing the first had not.
-// Lower case and hyphenated, as every other lease name is (they are listed in
-// duty.LeasePoolSize's comment).
 const searchItemsFillLease = "search-items-fill"
 
-// searchItemsFillRetry is how long a process waits before trying for the lease again after a try
-// that neither finished the fill nor ran at all, for the reason embeddingProjectKeyFillRetry gives:
-// a holder that dies mid-pass costs the fill that wait rather than lasting until something next
-// boots.
 const searchItemsFillRetry = 5 * time.Minute
 
 // RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
@@ -125,8 +104,6 @@ func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }
 
-// runSearchItemsFillOn is RunSearchItemsFill with its wait between tries on c, so a test moves a
-// fake to the next try.
 func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
 	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
 		fill:           database.FillSearchItems,

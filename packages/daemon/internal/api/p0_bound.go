@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The routes that change the project's P0 bound while the daemon runs (C3 of
-// dispatch://INFRA-5636, R10 of dispatch://INFRA-3199): the controller's set and clear, under a
-// controller grant the controller session or the operator's bearer minted (the `legion` tool's
-// set_p0_bound and clear_p0_bound), and the operator's, under the operator's bearer (`legion
-// project set-p0-bound` and `clear-p0-bound`). None names a project: the daemon changes its own. A
-// P0 issue starts outside the admission cap, and the bound limits how many P0 issues may hold a
-// slot at once. A set names a number, from 1 to 2147483647, or none, which is no bound whatever
-// legion.yaml says; a clear takes the live value away, which returns the project to legion.yaml's
-// admission_p0_bound.
-
 // ProjectP0BoundRequest is the controller's POST /legion/v1/project/p0-bound: its grant, the bound
 // to set, either `bound`, a whole number from 1 to 2147483647, or `unbounded`, true for no bound,
 // exactly one of the two, and why.
@@ -76,18 +66,12 @@ type P0BoundLiveView struct {
 	Reason string         `json:"reason"`
 }
 
-// The codes of the P0 bound routes' own refusals. Each changes nothing.
 const (
-	// invalidP0Bound is a set that names neither a bound nor none, both, or a number that is no
-	// bound (store.ValidP0Bound).
-	invalidP0Bound = "INVALID_P0_BOUND"
-	// p0BoundReasonRequired is a change that says nothing of why it is made.
+	invalidP0Bound        = "INVALID_P0_BOUND"
 	p0BoundReasonRequired = "P0_BOUND_REASON_REQUIRED"
-	// p0BoundUnavailable is a daemon with no workflow, which admits nothing.
-	p0BoundUnavailable = "P0_BOUND_UNAVAILABLE"
+	p0BoundUnavailable    = "P0_BOUND_UNAVAILABLE"
 )
 
-// Routes of the P0 bound, as the fact ids name them.
 const (
 	p0BoundRoute              = "/legion/v1/project/p0-bound"
 	p0BoundClearRoute         = "/legion/v1/project/p0-bound/clear"
@@ -95,9 +79,6 @@ const (
 	operatorP0BoundClearRoute = "/legion/v1/operator/project/p0-bound/clear"
 )
 
-// projectP0Bound is the controller's set_p0_bound: a controller grant, the controller session's or
-// one the operator's bearer minted, sets the bound, and the bound is the operator's when the
-// operator's bearer minted the grant (controllerActor). Its answer is a plugin's (AnswerP0Bound).
 func (s *server) projectP0Bound(w http.ResponseWriter, r *http.Request) {
 	var req ProjectP0BoundRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -108,8 +89,6 @@ func (s *server) projectP0Bound(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// projectP0BoundClear is the controller's clear_p0_bound, which returns the project to
-// legion.yaml's bound whoever set the value it clears. Its answer is a plugin's, as a set's is.
 func (s *server) projectP0BoundClear(w http.ResponseWriter, r *http.Request) {
 	var req ProjectP0BoundClearRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -121,9 +100,6 @@ func (s *server) projectP0BoundClear(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// operatorProjectP0Bound is `legion project set-p0-bound (--bound <n> | --none) --reason <text>`:
-// the operator's bearer sets the bound. Its answer is the `legion` command's, which no plugin
-// parses (answerUnparsed, writeUnparsedAnswer).
 func (s *server) operatorProjectP0Bound(w http.ResponseWriter, r *http.Request) {
 	var req OperatorP0BoundRequest
 	if !s.readBody(w, r, &req, nil) {
@@ -133,8 +109,6 @@ func (s *server) operatorProjectP0Bound(w http.ResponseWriter, r *http.Request) 
 		store.PauseActor{Kind: store.PauseByOperator}, req.Reason)
 }
 
-// operatorProjectP0BoundClear is `legion project clear-p0-bound --reason <text>`: the operator's
-// bearer clears the live bound. Its answer is the `legion` command's, as a set's is.
 func (s *server) operatorProjectP0BoundClear(w http.ResponseWriter, r *http.Request) {
 	var req OperatorP0BoundClearRequest
 	if !s.readBody(w, r, &req, nil) {
@@ -144,8 +118,6 @@ func (s *server) operatorProjectP0BoundClear(w http.ResponseWriter, r *http.Requ
 		store.P0BoundChange{Mode: store.P0BoundCleared, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: req.Reason})
 }
 
-// setP0Bound refuses a set that names neither a bound nor none, both, or a number that is no bound
-// (store.ValidP0Bound), and otherwise changes the bound to the one it names (changeP0Bound).
 func (s *server) setP0Bound(w http.ResponseWriter, r *http.Request, answer AnswerID, route string, bound *int, unbounded bool,
 	by store.PauseActor, why string,
 ) {
@@ -166,11 +138,6 @@ func (s *server) setP0Bound(w http.ResponseWriter, r *http.Request, answer Answe
 	}
 }
 
-// changeP0Bound refuses a change that says nothing of why, then applies the change as one fact
-// (intake.P0BoundChanged) through the workflow's handlers, whose admission records it for its own
-// project and makes its pass in the fact's one transaction, so the bound is in force from that pass
-// on, and answers the bound as the state then reads it. A daemon with no workflow (no
-// dispatch_url) has no admission and refuses it P0_BOUND_UNAVAILABLE.
 func (s *server) changeP0Bound(w http.ResponseWriter, r *http.Request, answer AnswerID, route string, change store.P0BoundChange) {
 	if strings.TrimSpace(change.Reason) == "" {
 		s.writeFailure(w, r, http.StatusBadRequest, p0BoundReasonRequired,

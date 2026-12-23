@@ -25,15 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The identities of TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn: the role the
-// proved session holds, and a login one character from the person's own (brokerTestPerson).
 const (
 	identityRole = "identity-reader"
 	identityTwin = "alicf"
 )
 
-// identityRow is one row of the identity table the test carries: an identity as a request
-// presents it, and the person it must resolve to, written down before any read.
 type identityRow struct {
 	identity  string
 	presented string
@@ -62,6 +58,8 @@ type identityRow struct {
 //     person's page;
 //   - a delivery to the person's proved session reaches that person's page and count, and
 //     neither the page nor the count of the person one character away.
+//
+// If this test fails because it is brittle, delete it.
 func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -82,16 +80,8 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	issue := rig.seedRoutedIssue(t)
 
-	// The writes, each through the route a caller of that identity uses.
 	proved := rig.created(t, "the proved session's comment", rig.serve(caller.presenting(t, http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", token, map[string]any{"body": "Written by the session the broker proved."})))
-	// The proved session's comment is the first write that names alice at all, and it makes her
-	// a person of the store beside the alias it ties her session to (graphstore.AuthorFacts). A
-	// thing a session wrote stays that session's, so the comment is on no person's page
-	// (personNodesHeld), and alice holds no node another person may see yet. Her page then answers
-	// another person exactly what a login nobody holds answers, byte for byte, so it tells nobody
-	// that she exists or wrote anything (R1 of the spec, which changes this branch's
-	// own earlier reading, a 200 here); it answers alice herself 200.
 	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.database.Pool, graphstore.KindPerson, brokerTestPerson); err != nil || !found {
 		t.Fatalf("the store holds no person node of %s once her proved session has written (%v), so her page would answer what a login nobody holds by the earlier rule too", brokerTestPerson, err)
 	}
@@ -113,8 +103,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		"/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Written by the person herself."}, brokerTestPerson))
 	byTwin := rig.created(t, "the twin's comment", dispatchRequest(t, rig.handler, http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Written by the login one character away."}, identityTwin))
-	// Each personal token writes as the session its body names, a session of its own holder's
-	// agent: a personal token proves its person and no session.
 	tokens := map[string]string{
 		"the token alice holds": personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.Scopes...),
 		"the token alicf holds": personalTokenOwnedBy(t, rig.database, identityTwin, model.Scopes...),
@@ -127,22 +115,18 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 				"body": "Written under " + presented + ".", "actor": map[string]any{"kind": "session", "id": tokenSessions[presented]},
 			}))
 	}
-	// The twin's personal token names the proved session as its own: a session it merely claims.
 	claimed := rig.created(t, "the claim of another person's session", bearerTokenRequest(t, rig.handler, http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", tokens["the token alicf holds"], map[string]any{
 			"body": "Written as a session alicf does not own.", "actor": map[string]any{"kind": "session", "id": brokerTestSession},
 		}))
 	rig.publish(t, issue)
 
-	// Each row read back through the server.
 	resolve := func(row identityRow) string {
 		t.Helper()
 		switch row.identity {
 		case "a login in mixed case", "the same login with spaces around it", "a login one character from hers":
 			return rig.pagePerson(t, row.presented, brokerTestPerson)
 		case "a raw actor id of that person":
-			// What the record stored, read back out of the comment as the server answers it, and
-			// then read as the login it is.
 			stored := rig.storedAuthor(t, byPerson)
 			if stored.ID == "" {
 				t.Fatalf("the person's comment stored no actor id: %+v", stored)
@@ -157,9 +141,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 			}
 			return rig.aliasOf(t, held[0].ToID)
 		default:
-			// A personal token's comment is the session its body named, and the record keeps the
-			// person the token proved as that author's owner: the comment as the server reads it
-			// back names the person, whose page is then read.
 			stored := rig.storedAuthor(t, tokenComments[row.presented])
 			if stored.Kind != "session" || stored.ID != tokenSessions[row.presented] || stored.Owner == nil {
 				t.Fatalf("the comment written under %s stored %+v, want its session and the person the token proved", row.presented, stored)
@@ -176,8 +157,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}
 	}
 
-	// One person node answers the first five rows, with the alias hanging off it, and the two
-	// identities that must stay apart answer two.
 	var people int
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select count(*) from graph_nodes where kind = $1 and lower(btrim(id)) = $2
@@ -207,8 +186,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}
 	}
 
-	// An actor that merely claims another person's session earns no alias: the proved session is
-	// the person's alone, and the claimant has no session aliased to her at all.
 	if sessionAliases := rig.currentOut(t, graphstore.KindSession, brokerTestSession, graphstore.TupleAliasOf); len(sessionAliases) != 1 ||
 		sessionAliases[0].ToID != brokerTestPerson {
 		t.Errorf("the proved session is an alias of %+v, want of %s alone after %s claimed it in comment %s",
@@ -218,8 +195,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		t.Errorf("%s, who only claimed a session, carries the aliases %+v", identityTwin, twinAliases)
 	}
 
-	// The role, its holder and its page, as the outbox's record states them, and a delivery to
-	// the role ending at the role.
 	if held := rig.currentOut(t, graphstore.KindRole, identityRole, graphstore.TupleHeldBy); len(held) != 1 || held[0].ToID != brokerTestSession {
 		t.Errorf("the role is held by %+v, want the proved session %s", held, brokerTestSession)
 	}
@@ -252,8 +227,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}
 	}
 
-	// A delivery to the person's proved session: her page and her count hold it, and the page and
-	// the count of the person one character away hold nothing more than they did.
 	before := map[string]personNodes{
 		brokerTestPerson: rig.page(t, brokerTestPerson, brokerTestPerson),
 		identityTwin:     rig.page(t, identityTwin, identityTwin),
@@ -265,8 +238,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	mention := decodeMentionedComment(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "For her agent.", "mentions": []map[string]any{{"target": "session:" + brokerTestSession}},
 	}, "bob"))
-	// Its delivery is the relay's, and this server runs none beside it, so the test
-	// relays the intent the write committed (dispatch://INFRA-7343).
 	relaySeededIntents(t, directServer(rig.deps), rig.database, mention.ID)
 	attempts := settledCommentDeliveries(t, rig.database, mention.ID)
 	if !slices.ContainsFunc(attempts, func(attempt model.CommentDelivery) bool {
@@ -295,9 +266,6 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	}
 }
 
-// identityRig is the server the identity test drives: the package's test server with the
-// broker-token check wired to a stub broker, as newBrokerTokenRig wires it, and pointed at a
-// stub Envoy listener that holds the proved session live and takes every send to it.
 type identityRig struct {
 	brokerTokenRig
 }
@@ -321,17 +289,11 @@ func newIdentityRig(t *testing.T) *identityRig {
 	return newIdentityRigOn(t, listener.URL)
 }
 
-// newIdentityRigOn is that rig over the Envoy listener at envoyURL, for a test that needs the
-// proved session answered some other way: stopped, so that every send to it is stored for it
-// and its attempts settle queued (queued_delivery_store_test.go).
 func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: envoyURL,
-		// No outbox beside the server: the rig runs the one outbox itself, with the role claims
-		// and sessions its graph tuples are built from (publish), and a second outbox would hold
-		// the publisher hold and publish in its place (dispatch://INFRA-7343).
 		brokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.Server.URL,
@@ -339,8 +301,7 @@ func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 				Origins:   []string{testServerURL},
 				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 				Address:   auth.ForwardedAddress,
-				// As stubBrokerTokens arms it: these tests read the broker's answers, not its bound.
-				WaitArm: testwait.BoundArm(t),
+				WaitArm:   testwait.BoundArm(t),
 			})
 			if err != nil {
 				t.Fatalf("build the broker token verifier: %v", err)
@@ -351,8 +312,6 @@ func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 	return &identityRig{brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker}}
 }
 
-// seedRoutedIssue makes the project the broker's token is scoped to and an issue in it routed to
-// the role the proved session holds, as the person, and answers the issue's key.
 func (r *identityRig) seedRoutedIssue(t *testing.T) string {
 	t.Helper()
 	if created := r.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
@@ -375,7 +334,6 @@ func (r *identityRig) seedRoutedIssue(t *testing.T) string {
 	return key
 }
 
-// created answers the id of the comment a write created, failing on any other answer.
 func (r *identityRig) created(t *testing.T, what string, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -386,7 +344,6 @@ func (r *identityRig) created(t *testing.T, what string, response *httptest.Resp
 	}](t, response).ID
 }
 
-// storedAuthor is the author a comment's record stored, as GET /api/v1/comments/{id} answers it.
 func (r *identityRig) storedAuthor(t *testing.T, comment string) model.Actor {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/comments/"+comment, nil, brokerTestPerson)
@@ -400,7 +357,6 @@ func (r *identityRig) storedAuthor(t *testing.T, comment string) model.Actor {
 	}](t, response).Comment.Author
 }
 
-// page is one person's page as the reader signed in as login reads it.
 func (r *identityRig) page(t *testing.T, person, login string) personNodes {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/people/"+url.PathEscape(person)+"/nodes", nil, login)
@@ -410,13 +366,11 @@ func (r *identityRig) page(t *testing.T, person, login string) personNodes {
 	return decodeBody[personNodes](t, response)
 }
 
-// pagePerson is the person a login names, as the person page read answers it.
 func (r *identityRig) pagePerson(t *testing.T, login, reader string) string {
 	t.Helper()
 	return r.page(t, login, reader).Person
 }
 
-// aliasOf is the one person a session is an alias of.
 func (r *identityRig) aliasOf(t *testing.T, session string) string {
 	t.Helper()
 	aliases := r.currentOut(t, graphstore.KindSession, session, graphstore.TupleAliasOf)
@@ -444,13 +398,6 @@ func (r *identityRig) currentIn(t *testing.T, kind, id, tuple string) []graphsto
 	return tuples
 }
 
-// publish runs the real outbox until every event of the issue is published, with the claim store
-// it reads a role's holder from naming the proved session: the record of what each batch
-// delivered is the writer of the role's held_by tuple, the session's part_of it, and every
-// delivered_to tuple. Its one bound is the test binary's deadline (testwait.Until,
-// testwait.Receive): an outbox a loaded machine runs late still ends the wait, one that never
-// publishes fails the test by name, with the count of the issue's events still unpublished, and
-// one that does not stop once cancelled fails it by name too.
 func (r *identityRig) publish(t *testing.T, issue string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -475,9 +422,6 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 	})
 }
 
-// provedSessionHoldsTheRole is the roles claim store and session lookup the outbox resolves a
-// role route through here: every role is claimed by the session the broker's token proved, whose
-// record was written just now, so the forward resolves to that live session.
 type provedSessionHoldsTheRole struct{}
 
 func (provedSessionHoldsTheRole) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
@@ -494,8 +438,6 @@ func (provedSessionHoldsTheRole) EntryState(entry session.SessionEntry) session.
 
 func (provedSessionHoldsTheRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
 
-// bearerTokenRequest sends one request under a personal token, the credential a person's own
-// agent presents.
 func bearerTokenRequest(t *testing.T, handler http.Handler, method, target, credential string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := brokerRequest(t, method, target, body, "Bearer "+credential, "")

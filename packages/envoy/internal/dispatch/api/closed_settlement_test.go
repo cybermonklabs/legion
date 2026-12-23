@@ -23,34 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A closed issue's document settles like any other, and its settlement changes no ask of the
-// issue: the asks stand as the close left them, and an ask block with no row is saved resolved
-// with none until the issue reopens, when it becomes an open ask credited to its author. The
-// close and the reopen go through PATCH /api/v1/issues/{key}, as a person's do, and the close
-// stays in the past, where the PATCH stamped closed_at (closeArtifactIssue). No room sync runs
-// here, so the issue's rooms never hear of the close, and a browser connected before it goes on
-// writing into its room: the store admits each update the room takes after the close as made
-// inside the close margin, a window past any run that each document service of these tests sets
-// (closedSettlementHandlerOn). Each document service of these tests runs its timers on a fake
-// clock (newClosedSettlementHandler), so a settlement runs only where the test runs it.
-
-// closedSettlementSpec is the spec of TestASettlementAfterACloseChangesNoAsk: a decision the
-// close withdraws, and a decision a person answers before the close.
 const closedSettlementSpec = "Context\n\n" +
 	":::ask{#withdrawn-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
 	":::ask{#answered-decision urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 
-// newClosedSettlementHandler is the API over a document service whose timers run on settles, the
-// fake clock it answers (docs.Deps.Clock), at production's settle delay (docs.DefaultSettle), and
-// whose identity admits a browser peer's socket (connectBrowserPeer). Nothing moves settles but
-// the test, so a settlement a write arms runs only where the test runs it: at once (settleNow),
-// once the test has moved settles past it (awaitSettledOn), or on the test's own goroutine
-// (SettleIssueDocuments, which a close through PATCH runs too). The same clock runs the service's
-// other waits. No room sync runs here, so a room query asks no other process and arms no wait
-// for its answers (room_query.go). SettleIssueDocuments pauses on settles before each retry
-// (issueSettleRetryPause), so a retry on the test's goroutine would wait for a move that never
-// comes; it settles a document no settlement or edit of these tests touches while it runs, on its
-// first attempt, and takes no pause.
 func newClosedSettlementHandler(t *testing.T) (http.Handler, *store.Store, *docs.Service, *clocktest.Fake) {
 	t.Helper()
 	settles := clocktest.New(time.Now())
@@ -58,23 +34,11 @@ func newClosedSettlementHandler(t *testing.T) (http.Handler, *store.Store, *docs
 	return handler, database, documentService, settles
 }
 
-// closedSettlementHandlerSettlingAfter is the API over a document service on the real clock whose
-// settle delay is settle, whose identity admits a browser peer's socket (connectBrowserPeer).
 func closedSettlementHandlerSettlingAfter(t *testing.T, settle time.Duration) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	return closedSettlementHandlerOn(t, docs.Deps{Settle: settle})
 }
 
-// closedSettlementHandlerOn is the API over a document service built from deps on the test's own
-// database, with the header identity (headerIdentity) and a close margin of pastTheRun
-// (docs.Deps.CloseMargin). The close margin is a window the test sets, past any run: the store's
-// append gate admits a browser's update its room took no later than the margin after the issue's
-// close (observedBeforeClose), so an update a room takes after the close, however long a loaded
-// machine takes, is admitted as made inside the margin, while the close stays in the past, where
-// the PATCH stamped closed_at (closeArtifactIssue). The test's cleanup shuts the service down
-// through the shared wait (docstest.Shutdown), on a context that ends where that wait gives up
-// (testwait.Context): Shutdown's drain budget (docs.ShutdownDrainBudget) runs on the service's
-// clock, which on a fake nothing moves at the cleanup, so that give-up is its one bound there.
 func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
@@ -87,8 +51,6 @@ func closedSettlementHandlerOn(t *testing.T, deps docs.Deps) (http.Handler, *sto
 	return handler, database, documentService
 }
 
-// awaitOwingNothingOn waits until document owes no settlement, as awaitSettled reads it, moving
-// clocks through every settlement armed within reach meanwhile (awaitSettledOn).
 func awaitOwingNothingOn(t *testing.T, database *store.Store, document string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	awaitSettledOn(t, fmt.Sprintf("document %s to owe no settlement (whether it owes one)", document), func() (bool, bool) {
@@ -97,27 +59,12 @@ func awaitOwingNothingOn(t *testing.T, database *store.Store, document string, c
 	}, clocks...)
 }
 
-// settleNow runs the settlement document owes at once, in place of the one a write armed on
-// settles (docs.Service.SettleNow, whose arm with no delay a fake clock fires as it is armed), and
-// waits until document owes none, moving settles through any settlement within reach that one
-// leaves armed (awaitOwingNothingOn): a settlement that stops short, or whose own write leaves
-// its document owed, arms the next.
 func settleNow(t *testing.T, documents *docs.Service, database *store.Store, document string, settles *clocktest.Fake) {
 	t.Helper()
 	documents.SettleNow(document)
 	awaitOwingNothingOn(t, database, document, settles)
 }
 
-// closeIssueThroughPatch closes issue through PATCH /api/v1/issues/{key} as alice
-// (closeArtifactIssue), which withdraws its open asks and sweeps its documents' ask blocks before
-// it answers, and then moves the close pastTheRun ahead in the database: the issue reads closed,
-// and the store's close margin, which admits a browser's update its room took no later than the
-// margin after closed_at (observedBeforeClose), admits every browser update the issue's rooms take
-// for the whole run, whatever margin the store keeps. So a test that calls it does not check the
-// close margin: a planted defect that drops the margin from the append gate still passes such a
-// test. The tests of the closed_settlement files close in the past instead (closeArtifactIssue),
-// where the PATCH stamped closed_at, inside the margin their document service sets
-// (closedSettlementHandlerOn).
 func closeIssueThroughPatch(t *testing.T, handler http.Handler, database *store.Store, issue string) {
 	t.Helper()
 	closeArtifactIssue(t, handler, issue)
@@ -126,7 +73,6 @@ func closeIssueThroughPatch(t *testing.T, handler http.Handler, database *store.
 	}
 }
 
-// issueAskEventCount counts issue's ask.* events.
 func issueAskEventCount(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
@@ -138,7 +84,6 @@ func issueAskEventCount(t *testing.T, database *store.Store, issue string) int {
 	return count
 }
 
-// issueAskCount counts issue's ask rows.
 func issueAskCount(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
@@ -148,8 +93,6 @@ func issueAskCount(t *testing.T, database *store.Store, issue string) int {
 	return count
 }
 
-// recordedAskAuthor is the author doc_ask_block_authors records for document's ask block
-// blockID, and whether it records one.
 func recordedAskAuthor(t *testing.T, database *store.Store, document, blockID string) (model.Actor, bool) {
 	t.Helper()
 	var raw []byte
@@ -169,12 +112,6 @@ func recordedAskAuthor(t *testing.T, database *store.Store, document, blockID st
 	return actor, true
 }
 
-// documentOwesSettlement is whether document has a pending-settlement row. A read that starts
-// before the shared wait gives up (testwait.GiveUpAt, on the waits' clock, testwait.Now) ends
-// there, so a read the database holds up does not outlast a wait that polls it. A read that starts
-// once that moment has passed has no deadline: a wait asks once more then, and its own give-up
-// report, not this read's error, is what the test prints. It takes no cleanup, since a poll calls
-// it many times.
 func documentOwesSettlement(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -192,9 +129,6 @@ func documentOwesSettlement(t *testing.T, database *store.Store, document string
 	return owed
 }
 
-// awaitSettledVersionHolding waits until document owes no settlement and its latest version holds
-// part, moving clocks through every settlement armed within reach meanwhile (awaitSettledOn), and
-// answers that version's markdown. Its failure prints the latest version it read.
 func awaitSettledVersionHolding(t *testing.T, handler http.Handler, database *store.Store, document, part string, clocks ...*clocktest.Fake) string {
 	t.Helper()
 	return awaitSettledOn(t, fmt.Sprintf("document %s to settle a version holding %q (its latest version)", document, part), func() (string, bool) {
@@ -240,8 +174,6 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	askEvents := issueAskEventCount(t, database, issue.Key)
 	asks := issueAskCount(t, database, issue.Key)
 
-	// The close's ask-state write left the spec owed, and its settlement may store updates of its
-	// own: it is done before the count the browser's edit is waited for against.
 	settleNow(t, documentService, database, spec, settles)
 	stored := storedUpdateCount(t, database, spec)
 	peer.appendParagraph(t, ":::ask{#late-decision urgency=\"low\" multiple=\"false\"}\nWritten after the close's sweep?\n:::\n")
@@ -265,11 +197,6 @@ func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 		t.Fatalf("the issue has %d asks after the settlement, want the %d the close left", got, asks)
 	}
 	requireWithdrawn(t, handler, issue.Key, withdrawn, alice)
-	// An ask's state is held on its node, not in the document: the
-	// newest version holds none of the seven attributes, and the asks member of the text an agent
-	// reads holds the withdrawn decision resolved and the answered one answered from their rows,
-	// and the block with no row resolved from the issue's close, since it opens no ask while the
-	// issue is closed (docs.TextWithAsks).
 	requireNoAnswerAttributes(t, "the newest version", version)
 	text := awaitTextShows(t, handler, spec, "the decisions as the close left them", contains(
 		`#withdrawn-decision state="resolved"`,

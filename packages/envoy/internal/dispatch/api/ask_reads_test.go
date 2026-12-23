@@ -274,8 +274,6 @@ func TestListOpenAsksForSession(t *testing.T) {
 				ask.Owner.Issue != nil && ask.Owner.Issue.Key == issue.Key && ask.Owner.Issue.Title == "Open-ask owner" &&
 				ask.Owner.Document == nil && ask.HumanReplied && ask.WaitingOn == "human" &&
 				ask.LastReply != nil && ask.LastReply.Author.Kind == "session" && ask.LastReply.Author.ID == ownerSession &&
-				// The SPA's item route: the bare issue page reads no `?ask=`, so `/issues/KEY?ask=ID`
-				// would land an agent following it on the issue and not the ask.
 				ask.Ref == "/issues/"+issue.Key+"/asks/"+issueAsk.ID
 		case documentAsk.ID:
 			gotDocument = ask.Question == "Document question" && ask.Owner.Issue == nil &&
@@ -297,8 +295,6 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// The close withdrew the issue's open asks, so they leave the list; the answered and the
-	// retracted ask keep their own records.
 	closed := listOpenAsks(t, handler, ownerSession, "")
 	if closed.Count != 2 || len(closed.Asks) != 2 || closed.Asks[0].ID != priorityAsk.ID || closed.Asks[1].ID != documentAsk.ID {
 		t.Fatalf("closed issue open asks = %#v, want priority and document asks", closed)
@@ -317,7 +313,6 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("reopen issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// The reopen restored them.
 	reopened := listOpenAsks(t, handler, ownerSession, "")
 	restored := false
 	for _, ask := range reopened.Asks {
@@ -377,8 +372,6 @@ func TestListOpenAsksForProject(t *testing.T) {
 	if listed.Count != 2 || len(listed.Asks) != 2 {
 		t.Fatalf("project open asks = %#v, want the issue ask and the document ask", listed)
 	}
-	// Oldest first: the issue ask was opened before the document ask, and neither issue carries
-	// a priority, so creation order decides.
 	if listed.Asks[0].ID != issueAsk.ID || listed.Asks[1].ID != documentAsk.ID {
 		t.Fatalf("project open ask order = %#v, want the issue ask then the document ask", listed.Asks)
 	}
@@ -393,8 +386,6 @@ func TestListOpenAsksForProject(t *testing.T) {
 		t.Fatalf("document-owned row = %#v, want the TEST runbook document", listed.Asks[1])
 	}
 
-	// Closing the issue withdraws its ask, so it leaves project scope exactly as it leaves session
-	// scope; the unlinked document's ask stays.
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
 		"status": "done",
 	}, "alice"); response.Code != http.StatusOK {

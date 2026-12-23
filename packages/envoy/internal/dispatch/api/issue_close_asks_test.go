@@ -27,26 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Closing an issue withdraws every open ask it holds, whoever closes it: each is recorded resolved
-// as withdrawn by the close, naming the closer, and stops reading open in the documents' text too,
-// which renders each ask's state from the store. Reopening the issue
-// opens exactly those asks again.
-
-// closeDecision is the ask block the closing tests' spec holds, and a copy of it a second
-// document of the issue holds.
 const closeDecision = "Context\n\n:::ask{#close-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// closeAsksFixture is an issue holding one open ask of every kind - a plain ask waiting on a
-// person, a plain ask waiting on its agent, an ask block in the spec with a copy of it in a
-// second document, an approval request on the spec - beside an answered and a retracted ask.
 type closeAsksFixture struct {
-	handler   http.Handler
-	database  *store.Store
-	documents *docs.Service
-	issue     string
-	spec      string
-	copy      string
-	// open are the open asks: the person's, the agent's, the ask block's, the approval's.
+	handler                                    http.Handler
+	database                                   *store.Store
+	documents                                  *docs.Service
+	issue                                      string
+	spec                                       string
+	copy                                       string
 	personAsk, agentAsk, blockAsk, approvalAsk string
 	answeredAsk, retractedAsk                  string
 }
@@ -55,16 +44,11 @@ func (f closeAsksFixture) open() []string {
 	return []string{f.personAsk, f.agentAsk, f.blockAsk, f.approvalAsk}
 }
 
-// newCloseAsksFixture is newCloseAsksFixtureSettlingAfter with a settle delay of 20 ms: the
-// settlement a write arms runs while the test does.
 func newCloseAsksFixture(t *testing.T) closeAsksFixture {
 	t.Helper()
 	return newCloseAsksFixtureSettlingAfter(t, 20*time.Millisecond)
 }
 
-// newCloseAsksFixtureSettlingAfter is closeAsksFixture over a document service whose settle delay
-// is settle. Wherever the fixture needs a settlement it runs it itself (SettleIssueDocuments), so
-// it is built the same whatever the delay, and it leaves no document owing one.
 func newCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) closeAsksFixture {
 	t.Helper()
 	var documents *docs.Service
@@ -129,8 +113,6 @@ func newCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) closeA
 	return f
 }
 
-// closer is one of the writers that close issues, as their requests reach PATCH
-// /api/v1/issues/{key}.
 type closer struct {
 	name  string
 	actor model.Actor
@@ -146,7 +128,6 @@ var closers = []closer{
 		},
 	},
 	sessionCloser("an agent session", "session-0123456789abcdef"),
-	// The Legion daemon's request (packages/daemon/internal/dispatch/client.go SetStatusAt).
 	sessionCloser("the Legion daemon", "legion-daemon:TEST"),
 }
 
@@ -256,7 +237,6 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 				}
 			}
 
-			// The settlement the close's write left owed, on the closed issue.
 			asks := append(f.open(), f.answeredAsk, f.retractedAsk)
 			rows := askRowTexts(t, f.database, asks...)
 			askEvents := issueAskEventCount(t, f.database, f.issue)
@@ -340,9 +320,6 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 			if inbox := inboxAskIDs(t, f.handler); !containsAll(inbox, f.open()) {
 				t.Fatalf("inbox after the reopen = %v, want every restored ask %v", inbox, f.open())
 			}
-			// The settlement the reopen's write left owed saves one more version of each document:
-			// the reopen takes the decision's state off again, as a version keeps no state of an
-			// open ask, and the copy keeps its source.
 			if err := f.documents.SettleIssueDocuments(ctx, f.issue); err != nil {
 				t.Fatalf("settle the reopened issue's documents: %v", err)
 			}
@@ -361,11 +338,8 @@ func TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem(t *testing.T
 	}
 }
 
-// closeDecisionState finds the state the close-decision block's opener holds in a stored version.
 var closeDecisionState = regexp.MustCompile(`#close-decision[^}\n]* state="([a-z]+)"`)
 
-// failingSettlement is a document service whose settlement of an issue's documents before its
-// close fails, leaving the blocks written since the last settlement without an ask.
 type failingSettlement struct {
 	docs.API
 }
@@ -504,8 +478,6 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuil
 		}](t, uploaded).Artifact.ID
 	}
 	roomy := upload("roomy.md", "Notes\n\n"+block)
-	// All but full: the prose leaves the document room for the block's attributes and not for an
-	// answer at the ask bound.
 	crowded := upload("crowded.md", strings.Repeat("word ", (pmdoc.MaxDocumentBytes-answerRoomHeadroom)/len("word "))+"\n\n"+block)
 	settle("the copies")
 	awaitSettled(t, database, roomy, crowded)
@@ -546,8 +518,6 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuil
 	}
 }
 
-// pastedCloseDecision is the spec's ask block as a browser's paste copies it, with the id
-// and the state the block it copies carries.
 const pastedCloseDecision = ":::ask{#close-decision urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
 // An ask block a browser pasted a moment before the close repeats the id of the block it
@@ -647,7 +617,6 @@ func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.
 	}
 }
 
-// documentBlockAsks is every ask, in any state, indexed for a block of document.
 func documentBlockAsks(t *testing.T, handler http.Handler, issue, document string) []model.Ask {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/asks?state=all", nil, "alice")
@@ -663,8 +632,6 @@ func documentBlockAsks(t *testing.T, handler http.Handler, issue, document strin
 	return asks
 }
 
-// pastedBlockAsk is the one ask of document indexed for a block other than close-decision: the
-// pasted copy of the spec's ask block, under the id a settlement stamped it.
 func pastedBlockAsk(t *testing.T, handler http.Handler, issue, document string) model.Ask {
 	t.Helper()
 	var found []model.Ask
@@ -679,9 +646,6 @@ func pastedBlockAsk(t *testing.T, handler http.Handler, issue, document string) 
 	return found[0]
 }
 
-// otherProcessHandler mounts the API stack of a second envoy-dispatch process on database, as
-// secondProcessHandler does, with a document service whose settle delay is an hour: nothing the
-// second process writes is settled there while a test runs.
 func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
@@ -760,9 +724,6 @@ func TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind(
 	)
 }
 
-// peerInsertDocs runs insert once, right after the close's transaction has written the issue's
-// documents and before it commits: the window a browser connected to a document's room can still
-// write in.
 type peerInsertDocs struct {
 	docs.API
 	insert func()
@@ -865,7 +826,6 @@ func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 	}
 }
 
-// requireWithdrawn fails t unless ask reads as withdrawn by the close of issue, made by closedBy.
 func requireWithdrawn(t *testing.T, handler http.Handler, issue, ask string, closedBy model.Actor) {
 	t.Helper()
 	got := readBlockAsk(t, handler, ask)
@@ -894,7 +854,6 @@ func createSessionAsk(t *testing.T, handler http.Handler, issue, question string
 	return decodeBody[model.Ask](t, created).ID
 }
 
-// findBlockAsk is the id of the ask indexed for blockID on document, "" when none is.
 func findBlockAsk(t *testing.T, handler http.Handler, issue, document, blockID string) string {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/asks?state=all", nil, "alice")
@@ -970,9 +929,6 @@ func inboxAskIDs(t *testing.T, handler http.Handler) []string {
 	return ids
 }
 
-// requireLiveText fails t unless document's live text as an agent reads it (agentText: its
-// markdown, which holds no ask's state, and one line per entry of its asks member, which holds
-// each ask block's state and answer, read from the store) holds every one of parts.
 func requireLiveText(t *testing.T, handler http.Handler, document string, parts ...string) {
 	t.Helper()
 	if live := agentText(t, handler, document); !contains(parts...)(live) {
@@ -980,12 +936,6 @@ func requireLiveText(t *testing.T, handler http.Handler, document string, parts 
 	}
 }
 
-// liveTree is document's live tree as documents renders it, with each block's attributes as the
-// writes to the tree left them: the attributes the release before's pages read an ask's state
-// from, which settlement and the close's sweep keep in step with the asks rows only while another
-// build serves (docs' rollWindowAskAttributes). The text an agent reads takes them off and answers
-// the state in its asks member instead (requireLiveText), so it cannot tell whether a write put it
-// on the block.
 func liveTree(t *testing.T, documents *docs.Service, document string) string {
 	t.Helper()
 	markdown, _, err := documents.TextWithToken(context.Background(), document)
@@ -995,7 +945,6 @@ func liveTree(t *testing.T, documents *docs.Service, document string) string {
 	return markdown
 }
 
-// requireLiveTree fails t unless document's live tree (liveTree) holds every one of parts.
 func requireLiveTree(t *testing.T, documents *docs.Service, document string, parts ...string) {
 	t.Helper()
 	if live := liveTree(t, documents, document); !contains(parts...)(live) {
@@ -1003,9 +952,6 @@ func requireLiveTree(t *testing.T, documents *docs.Service, document string, par
 	}
 }
 
-// awaitSettled waits until none of documents owes a settlement. Its one bound is the test binary's
-// deadline (testwait.UntilPolling): a settlement a loaded machine starts late still ends the wait,
-// and one that never runs fails it by name, with the count still owed.
 func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
 	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
@@ -1019,7 +965,6 @@ func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	})
 }
 
-// askRowTexts is each ask's whole row as the database stores it.
 func askRowTexts(t *testing.T, database *store.Store, asks ...string) []string {
 	t.Helper()
 	rows := make([]string, 0, len(asks))
@@ -1033,7 +978,6 @@ func askRowTexts(t *testing.T, database *store.Store, asks ...string) []string {
 	return rows
 }
 
-// versionHashes is every stored version of documents, each with its markdown's hash.
 func versionHashes(t *testing.T, database *store.Store, documents ...string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -1072,7 +1016,6 @@ func reviewCount(t *testing.T, database *store.Store, documents ...string) int {
 	return count
 }
 
-// decisionEventCount counts issue's events that record an answer or a review.
 func decisionEventCount(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
@@ -1123,8 +1066,6 @@ func scanEventActor(t *testing.T, database *store.Store, query string, args ...a
 	return actor
 }
 
-// countedAskStateWrites is the document service with its sweep writes counted: every call of
-// WriteIssueAskStates, which is the one write a close's sweep makes (sweepIssueAskBlocksTx).
 type countedAskStateWrites struct {
 	docs.API
 	writes atomic.Int32

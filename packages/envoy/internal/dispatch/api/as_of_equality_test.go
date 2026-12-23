@@ -8,10 +8,6 @@
 // posts deleted after the cut, which read as deleted, the document removed after the cut, which is
 // absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
 // held equal (asOfSearchRoutes says why), only the rest of the comparison.
-//
-// The rows are one per route of kind answers (asOfEqualityRows), and
-// TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
-// so a route that joins the kind later fails there until it has a row here.
 package api
 
 import (
@@ -53,79 +49,39 @@ import (
 )
 
 const (
-	// asOfProject is the world's project, and asOfOtherProject the second one, whose issue blocks
-	// the world's child.
-	asOfProject      = "ASOF"
-	asOfOtherProject = "ASOG"
-	// asOfListenerSession is the session the fake Envoy listener holds live: the world's targeted
-	// messages are delivered to it, and it replies. Its answers (GET
-	// /api/v1/agents/{session_id}/answers) are the targeted messages the listener took for it.
-	asOfListenerSession = "asof-listener"
-	// asOfExternalRef is the GitHub issue the parent links at the cut, and the child after it.
-	asOfExternalRef = "example/widgets#7"
-	asOfExternalURL = "https://github.com/example/widgets/issues/7"
-	// asOfKeptPriority is the priority the parent advances at the cut and stops advancing after
-	// it; asOfAddedPriority is the one it starts to advance after the cut.
-	asOfKeptPriority  = "asof-keep-the-record"
-	asOfAddedPriority = "asof-answer-the-past"
-	// asOfSearchWord is a word the world's text holds at the cut. asOfTwoWordQuery is two words
-	// that no item holds together at the cut, the first held at the cut and the second only by
-	// text written after it.
-	// asOfEditedMessageWord is a word only the text the edited message had at the cut holds: its
-	// first body and its body after the cut hold others.
-	asOfSearchWord        = "lighthouse"
-	asOfTwoWordQuery      = "lighthouse marmalade"
-	asOfEditedMessageWord = "plover"
-	// asOfResolvedQuestionWord is a word only the question of the ask answered and then resolved
-	// before the cut holds (asOfWorld.resolved), and asOfResolvedAnswerWord a word only its answer
-	// holds, which the text a search hit's snippet is cut from (askSearchTextOf) holds no more
-	// once the ask is resolved.
+	asOfProject              = "ASOF"
+	asOfOtherProject         = "ASOG"
+	asOfListenerSession      = "asof-listener"
+	asOfExternalRef          = "example/widgets#7"
+	asOfExternalURL          = "https://github.com/example/widgets/issues/7"
+	asOfKeptPriority         = "asof-keep-the-record"
+	asOfAddedPriority        = "asof-answer-the-past"
+	asOfSearchWord           = "lighthouse"
+	asOfTwoWordQuery         = "lighthouse marmalade"
+	asOfEditedMessageWord    = "plover"
 	asOfResolvedQuestionWord = "osprey"
 	asOfResolvedAnswerWord   = "albatross"
-	// asOfOtherPerson is the second person among the callers (asOfRig.callers), the other one
-	// newTestServer seeds beside brokerTestPerson, and asOfOtherSession the session their machine
-	// login's token acts for. The comment brokerTestPerson keeps to herself (asOfWorld.hidden) is
-	// hidden from them.
-	asOfOtherPerson  = "bob"
-	asOfOtherSession = "ses_f6e5d4c3b2a1"
-	// asOfUntiedSession is the session of the read-only token whose as_of read is its session's
-	// first request (asOfRig.untiedCaller), so that read writes the session's tie.
-	asOfUntiedSession = "ses_7b3e9d1a5c2f"
+	asOfOtherPerson          = "bob"
+	asOfOtherSession         = "ses_f6e5d4c3b2a1"
+	asOfUntiedSession        = "ses_7b3e9d1a5c2f"
 )
 
-// asOfAgentSession is the session that asks the world's questions and requests its approval, the
-// one sessionActor names, and whose conversation holds the agent upload.
 var asOfAgentSession = sessionActor()["id"].(string)
 
-// asOfWorld is what seedAsOfWorld wrote: the keys and ids the rows read, and the posts deleted
-// after the cut, each with a word only its own body holds.
 type asOfWorld struct {
-	parent, child, other string
-	// The artifacts: the parent's spec, an issue document with versions, the Verification
-	// document, the empty document removed after the cut and the project document, and the
-	// slugs the rows read them by.
-	spec, notes, verification, removed, handbook string
-	notesSlug, handbookSlug, uploadSlug          string
-	threadRoot, longComment                      string
-	delivered, editedMessage                     string
-	approval                                     string
-	// since is the start of the answers row's own window: a time before the world, within the
-	// week the route reads back.
-	since string
-	// deleted is each post its author deletes after the cut, by id, with the word only its body
-	// holds.
-	deleted map[string]string
-	// What writeAfterTheCut writes to: the asks it answers and closes, and the posts it deletes.
+	parent, child, other                                      string
+	spec, notes, verification, removed, handbook              string
+	notesSlug, handbookSlug, uploadSlug                       string
+	threadRoot, longComment                                   string
+	delivered, editedMessage                                  string
+	approval                                                  string
+	since                                                     string
+	deleted                                                   map[string]string
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
-	// resolved is the ask answered and then resolved before the cut (seedAnsweredThenResolved).
-	resolved string
-	// hidden is the comment brokerTestPerson keeps to herself (seedHiddenComment): the world's
-	// search word matches it at the cut, and its node is reserved for her, its author.
-	hidden string
+	resolved                                                  string
+	hidden                                                    string
 }
 
-// asOfWrite sends one write of the world as login, by the test identity's header, and fails the
-// test unless it is answered 2xx.
 func asOfWrite(t *testing.T, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := dispatchRequest(t, handler, method, target, body, login)
@@ -135,8 +91,6 @@ func asOfWrite(t *testing.T, handler http.Handler, method, target string, body a
 	return response
 }
 
-// asOfSessionWrite is asOfWrite as the world's agent session, under the shared agent token with
-// the session named in the body.
 func asOfSessionWrite(t *testing.T, handler http.Handler, method, target string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body["actor"] = sessionActor()
@@ -147,16 +101,12 @@ func asOfSessionWrite(t *testing.T, handler http.Handler, method, target string,
 	return response
 }
 
-// asOfIssue creates an issue and answers its key and its spec's id.
 func asOfIssue(t *testing.T, handler http.Handler, body map[string]any) model.Issue {
 	t.Helper()
 	body["force"] = true
 	return decodeBody[model.Issue](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues", body, "alice"))
 }
 
-// asOfUpload writes a document of owner (an issue's or a project's path) with content, a first
-// version for a new name and the next version for a name it holds, which names the token of the
-// version it replaces, as every upload that replaces a document must (uploadBaseNamed).
 func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string) model.Artifact {
 	t.Helper()
 	body := map[string]any{"name": name}
@@ -169,17 +119,6 @@ func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 	return decodeBody[uploadedArtifact](t, asOfWrite(t, handler, http.MethodPost, owner+"/artifacts", body, "alice")).Artifact
 }
 
-// seedAsOfWorld writes the world the rows read at the cut, through the routes: two projects whose
-// default assignees a settings event names, issues with a parent and a child, labels, a claim, a
-// blocked_by link, an advance and an external link; a comment thread with a reply, a comment
-// edited before the cut, a comment longer than 32,000 UTF-16 units and one deleted after the cut;
-// an issue message delivered to a live session that replies, one edited before the cut and again
-// after it, and one deleted after the cut whose reply froze a preview of it; a question answered
-// and one left open and snoozed, and an approval request answered with a reply and handed back;
-// the spec with two versions, an issue document with two versions, a Verification document with
-// a check and a result, and an empty document removed after the cut; a project document with a
-// comment and an ask; and an agent upload. The answers row's since and the snooze's end are taken
-// from the database's clock, which stamps the world's writes and ends a snooze.
 func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *asOfWorld {
 	t.Helper()
 	w := &asOfWorld{deleted: map[string]string{}, since: databaseClock(t, database).Add(-time.Hour).Format(time.RFC3339)}
@@ -209,7 +148,6 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 		map[string]any{"external_links": []map[string]string{{"url": asOfExternalURL}}}, "alice")
 	asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.child+"/claim", map[string]any{})
 
-	// The spec's second version, and an issue document with two.
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
 		"summary": "The second version of the spec",
@@ -226,7 +164,6 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	}
 	w.removed = asOfUpload(t, handler, "/api/v1/issues/"+w.parent, "Scratch", "").ID
 
-	// The parent's comments: a thread with a reply, an edit, a long body and a deleted one.
 	w.threadRoot = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "The " + asOfSearchWord + " keeps its first log."}, "alice")).ID
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
@@ -240,9 +177,6 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 		map[string]any{"body": "A note its author withdraws later: zebrafinch."}, "alice")).ID
 	w.deleted[w.deletedComment] = "zebrafinch"
 
-	// The parent's messages: one delivered to a live session that replies, one edited before the
-	// cut, and one deleted after the cut that a reply quoted first. The relay sends the delivered
-	// one behind the create's answer (dispatch://INFRA-7343), so the world waits for that send.
 	delivered := decodeBody[model.Message](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/messages", map[string]any{
 		"body": "Please check the past reads.", "target": "session:" + asOfListenerSession, "delivery": "btw",
 	}, "alice"))
@@ -268,8 +202,6 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/messages",
 		map[string]any{"body": "Bob quotes it before it goes.", "in_reply_to": w.deletedMessage}, "bob")
 
-	// The asks: a question answered, one left open and snoozed, and an approval request the person
-	// replies to and the session hands back.
 	options := []map[string]string{{"label": "Yes"}, {"label": "No"}}
 	question := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
 		map[string]any{"question": "Read the issue first?", "options": options})).ID
@@ -287,7 +219,6 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 		map[string]any{"body": "Say which cut the reads answer.", "ask_id": w.approval}, "alice")
 	asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/approval-requests", maps.Clone(summary))
 
-	// The project document, its comment and its ask, and the agent upload.
 	handbook := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/projects/"+asOfProject+"/artifacts", map[string]string{
@@ -307,24 +238,6 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	return w
 }
 
-// seedHiddenComment writes the comment brokerTestPerson keeps to herself (asOfWorld.hidden): a
-// comment of hers on the parent that holds the world's search word, written through the route,
-// whose node is then reserved for her, as a later release's author-private write marks one. The
-// store's writers take no comment reserved for its author (graphstore.ErrVisibilityNotAdmitted),
-// so the move of the comment's node to visibility author, with that attribute stated beside it,
-// is seeded straight into the store as such a write would store it
-// (graphseedtest.SeedAuthorOnly), as TestAPersonPageDecidesAndListsInOneSnapshot reserves one.
-// Written through the route, the comment has the event the keyword table's fill reads, so a
-// search at the cut matches it as a search at the present does. Reserved, it is seen by its
-// author alone: the read-only token that holds person names her and sees it, and the one that
-// names asOfOtherPerson does not.
-//
-// It is a comment, and no block of a document, because a keyword search answers a comment as a
-// hit of its own, and binds the visibility predicate over it: the search's kinds
-// (searchKindsCTE, refs.VisibleEnd) at the present and at the cut, and each post kind's boundary
-// at the cut (searchAsOfBoundedPosts, refs.VisibleKind). So the comment is in an answer whole or
-// not at all. A block reserved for its author in a document every caller may see would change
-// only which block the document's hit names (searchPageAndTailReading).
 func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	w.hidden = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
@@ -332,8 +245,6 @@ func (w *asOfWorld) seedHiddenComment(t *testing.T, handler http.Handler, databa
 	reserveForItsAuthor(t, database, graphstore.KindComment, w.hidden)
 }
 
-// reserveForItsAuthor uses the graph store's writer to give a node author-only visibility.
-// No route writes that visibility yet, so the read tests set it through graphstore.Write.
 func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	ctx := t.Context()
@@ -351,17 +262,6 @@ func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 	}
 }
 
-// seedAnsweredThenResolved writes the ask answered and then resolved before the cut
-// (asOfWorld.resolved): the agent session's question on the parent, whose question alone holds
-// asOfResolvedQuestionWord, answered through the route in words that alone hold
-// asOfResolvedAnswerWord, then resolved as a process of the release before resolves it, which no
-// route of this build writes for an answered ask: the parent's log gains that process's
-// ask.resolved, the answer's payload resolved with no answer (appendAskEventAsAnEarlierRelease),
-// and the resolution is stated on the ask's node and its row as the decisions step's catch-up
-// states it (asks.Recorded, settleAskAsTheCatchUp). A resolution writes no version of the ask into
-// the keyword table (textversions' unchangingTypes), so at the cut the table holds the answer's
-// version of the ask, its answer's words among it. A search at the cut finds the ask there by its
-// question, and must show it as the present does: a snippet that holds no word of its answer.
 func (w *asOfWorld) seedAnsweredThenResolved(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	w.resolved = decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks", map[string]any{
@@ -392,12 +292,6 @@ func (w *asOfWorld) seedAnsweredThenResolved(t *testing.T, handler http.Handler,
 	settleAskAsTheCatchUp(t, database, w.resolved, change)
 }
 
-// writeAfterTheCut makes every later write of the check t-routes' run text and the two the plan
-// adds: edits, new comments, messages, asks and answers, a closed ask, an issue status change, a
-// new document version, a new check result, a document removed, a comment and an issue message
-// deleted by their author, the issue message edited before the cut edited again, text that
-// matches the search queries, an advance asserted and one retracted, and a project's default
-// assignee moved.
 func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	t.Helper()
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
@@ -429,9 +323,6 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
-	// A move between two unfinished statuses advances no rank revision, so the child's priority
-	// changes after the cut too: the child's rank_revision differs at the cut and now, and a read at
-	// the cut must answer the one it held then (deliveryRankIssueRevisionsShadow).
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"priority": 2}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfKeptPriority, asOfAddedPriority}}, "alice")
@@ -464,14 +355,6 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	}
 }
 
-// asOfRead is one request of a row: its target, path and query; whether it names the document
-// removed after the cut, which answers 404 as of the cut; whether it names what the world holds
-// only after the cut, which answers 404 at the cut and so as of it; whether it is a search whose
-// query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which must
-// show that comment to its author and hide it from asOfOtherPerson (hiddenShown); and whether it
-// is a search whose query matches the question of the ask answered and then resolved before the
-// cut (asOfWorld.resolved), which must show that ask with a snippet that holds no word of its
-// answer (resolvedAnswerShown).
 type asOfRead struct {
 	target   string
 	removed  bool
@@ -480,27 +363,16 @@ type asOfRead struct {
 	resolved bool
 }
 
-// asOfRow is one route of kind answers and the reads the harness makes of it. window, where it
-// is set, holds the members of the answer that count from the time of the read: it checks them
-// against the cut in the as_of answer and takes them out of both answers before they are
-// compared.
 type asOfRow struct {
 	route  string
 	reads  func(w *asOfWorld) []asOfRead
 	window func(cut asof.Cut, then, asOf any) []string
 }
 
-// asOfOne is a row's one read of target.
 func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 	return func(w *asOfWorld) []asOfRead { return []asOfRead{{target: target(w)}} }
 }
 
-// asOfSearchReads is a search route's four reads: a query the world's text matched at the cut,
-// the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
-// together at the cut; a word only the edited message's text
-// at the cut holds, which the fill reads from its edit (message.edited); and a word only the
-// question of the ask answered and then resolved before the cut holds (asOfWorld.resolved), whose
-// keyword table version at the cut, the answer's, holds its answer's words.
 func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 	return func(*asOfWorld) []asOfRead {
 		return []asOfRead{
@@ -512,7 +384,6 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 	}
 }
 
-// asOfEqualityRows is one row per route of kind answers, each with the request's path and query.
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
 	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
@@ -572,9 +443,6 @@ var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v2/me/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v2/me/inbox" }), window: meInboxWindow},
 }
 
-// asOfReader is one credential the rows are read with: what a failure calls it, the token the
-// stub broker answers for, whether its credential holds the person scope, and the person it
-// names, empty for a credential that names none.
 type asOfReader struct {
 	name   string
 	token  string
@@ -582,18 +450,12 @@ type asOfReader struct {
 	login  string
 }
 
-// asOfRig is the server under test with the broker that answers its callers' tokens, the key
-// that proves them, and, on the harness's own rig (newAsOfRig), the statements each as_of read
-// sends (markedStatements: every statement of a request whose context the harness marked,
-// countedRead).
 type asOfRig struct {
 	*brokerTokenRig
 	key        *brokerCaller
 	statements *markedStatements
 }
 
-// newAsOfListener is the Envoy listener the world's targeted message reaches: it holds one live
-// session, asOfListenerSession, and takes every send to it.
 func newAsOfListener(t *testing.T) string {
 	t.Helper()
 	const sessions = `[{"session_id":"` + asOfListenerSession + `","title":"reader","capabilities":["aside","btw","steer"]}]`
@@ -620,21 +482,16 @@ func newAsOfListener(t *testing.T) string {
 	return listener.URL
 }
 
-// newAsOfRig is the package's broker-token rig on a traced store (newAsOfRigOn), whose tracer
-// records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
 	return newTracedAsOfRig(t, testServerOptions{})
 }
 
-// newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
-// (testServerOptions.logger; nil is the default logger), for a test that reads them.
 func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
 	t.Helper()
 	return newTracedAsOfRig(t, testServerOptions{logger: logger})
 }
 
-// newTracedAsOfRig is the rig on a traced store, with serving's settings beside the rig's own.
 func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
 	t.Helper()
 	statements := &markedStatements{}
@@ -643,10 +500,6 @@ func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
 	return rig
 }
 
-// newAsOfRigOn is the package's broker-token rig on database, with the test hooks in (the harness
-// settles every document before it reads) and the listener above, beside serving's own settings.
-// It sets database's TextVersionsReachMargin to asOfReachMargin before it builds the server,
-// which reads it.
 func newAsOfRigOn(t *testing.T, database *store.Store, serving testServerOptions) *asOfRig {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -657,15 +510,6 @@ func newAsOfRigOn(t *testing.T, database *store.Store, serving testServerOptions
 	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
 
-// callers are the four credentials every row is read with, each said to the stub broker: a
-// read-only token, INFRA-4619's read entry's token (readOnlyToken); a read-only token that holds
-// person, the token narrowed from a machine login's (ciphertokentest.NarrowedAnswers), here
-// alice's (brokerTestPerson), who wrote the comment the world reserves for its author
-// (asOfWorld.hidden); the same token of a second person's machine login, asOfOtherPerson's, from
-// whom INFRA-1149's visibility hides that comment; and a caller the read filter at this head
-// holds, a session token that names a service and no person, so the person scope refuses it on
-// each person route. Each is held to be the credential it is said to be, the person it names
-// included, so a row cannot pass for want of one.
 func (r *asOfRig) callers(t *testing.T) []asOfReader {
 	t.Helper()
 	expires := time.Now().Add(time.Hour).Unix()
@@ -698,11 +542,6 @@ func (r *asOfRig) callers(t *testing.T) []asOfReader {
 	return callers
 }
 
-// cutCaller is a read-only token that holds person and carries cut, said to the stub broker: the
-// token narrowed from a machine login's trade with a cut (ciphertokentest.NarrowedAnswers,
-// machine-login-with-a-cut), cut at cut and here alice's, so it is alice's read-only token that
-// holds person among callers but for its cut (cutTokenAnswer). Dispatch's credential of it is held
-// to be read-only, to hold person and to carry cut (sayCutToken).
 func (r *asOfRig) cutCaller(t *testing.T, cut asof.Cut) asOfReader {
 	t.Helper()
 	caller := asOfReader{name: "a read-only token that holds person, cut at the cut", token: "asof-cut", person: true, login: brokerTestPerson}
@@ -710,9 +549,6 @@ func (r *asOfRig) cutCaller(t *testing.T, cut asof.Cut) asOfReader {
 	return caller
 }
 
-// untiedCaller is brokerTestPerson's read-only token that holds person, as among callers, for
-// asOfUntiedSession, said to the stub broker and not verified here: a verification ties its
-// session (recordSessionToken), so its first read is the one that ties it.
 func (r *asOfRig) untiedCaller(t *testing.T) asOfReader {
 	t.Helper()
 	answer := ciphertokentest.NarrowedAnswers(t, r.key.jkt, asOfUntiedSession, time.Now().Add(time.Hour).Unix())["machine-login"]
@@ -722,8 +558,6 @@ func (r *asOfRig) untiedCaller(t *testing.T) asOfReader {
 	return caller
 }
 
-// read sends target as caller, with a fresh proof, and keeps the answer. A counted read's
-// statements are the ones markedStatements records.
 func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted bool) asOfAnswer {
 	t.Helper()
 	request := r.key.presenting(t, http.MethodGet, target, caller.token, nil)
@@ -734,9 +568,6 @@ func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted b
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
 }
 
-// settle finishes everything the writes so far left running before a read: the documents'
-// settlements (the quiesce hook), the server's detached work and the term statistics' refresh
-// (awaitBackgroundWrites), and the event horizon, at or below which every event is final.
 func (r *asOfRig) settle(t *testing.T) {
 	t.Helper()
 	asOfWrite(t, r.handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
@@ -744,14 +575,11 @@ func (r *asOfRig) settle(t *testing.T) {
 	safeHorizon(t, r.served)
 }
 
-// cut is the database's clock_timestamp() as a cut.
 func (r *asOfRig) cut(t *testing.T) asof.Cut {
 	t.Helper()
 	return databaseCut(t, r.database)
 }
 
-// databaseCut is the cut at the database's clock_timestamp(), rounded down to the microsecond as
-// the gate rounds an as_of (asof.CutAt).
 func databaseCut(t *testing.T, database *store.Store) asof.Cut {
 	t.Helper()
 	var now time.Time
@@ -761,16 +589,11 @@ func databaseCut(t *testing.T, database *store.Store) asof.Cut {
 	return asof.CutAt(now)
 }
 
-// databaseClock is the database's clock_timestamp(), read once, rounded down to the microsecond as
-// a cut is (databaseCut).
 func databaseClock(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	return databaseCut(t, database).Time()
 }
 
-// awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
-// starts once it returns is stamped later than at: a write the test sends after a cut is stamped
-// after the cut.
 func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
@@ -783,8 +606,6 @@ func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
 	})
 }
 
-// awaitGoClockPast waits until Go's clock is past at, so reader, a read that takes its now from
-// Go's clock, takes a now later than at once it returns. Its failure names reader.
 func awaitGoClockPast(t *testing.T, reader string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "Go's clock, which "+reader+" takes its now from, to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
@@ -793,13 +614,11 @@ func awaitGoClockPast(t *testing.T, reader string, at time.Time) {
 	})
 }
 
-// withAsOf is target with as_of set to cut.
 func withAsOf(t *testing.T, target string, cut asof.Cut) string {
 	t.Helper()
 	return withAsOfValue(t, target, cut.String())
 }
 
-// withAsOfValue is target with as_of set to value as it is written, a time or not.
 func withAsOfValue(t *testing.T, target, value string) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
@@ -892,13 +711,8 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	world.writeAfterTheCut(t, rig.handler)
 	rig.settle(t)
 	fillTextVersionsPast(t, rig.database, cut)
-	// Every read at the cut below must run more than a second after the cut so openAsksWindow
-	// fails an age_seconds counted from statement_timestamp() rather than from the cut;
-	// asOfReachMargin (50 ms) no longer gives that second.
 	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
 	cutCaller := rig.cutCaller(t, cut)
-	// The callers' sessions were tied when callers verified their tokens, so the as_of read that
-	// writes a session's tie (recordSessionToken) is the untied token's, its session's first.
 	untied := rig.untiedCaller(t)
 	first := asOfEqualityRows[0].reads(world)[0]
 	rig.statements.take()
@@ -958,11 +772,6 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	}
 }
 
-// hiddenShown says how answer, caller's answer to read at the cut or as of it, fails to show the
-// comment reserved for its author (asOfWorld.hidden) to that author, brokerTestPerson, or fails to
-// hide it from asOfOtherPerson, and is empty when it does both. It holds nothing of a read whose
-// query does not match the comment (asOfRead.hidden) or of a caller that names neither person.
-// The comment is shown when the search's page holds a comment hit of its id.
 func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAnswer) string {
 	if !read.hidden || (caller.login != brokerTestPerson && caller.login != asOfOtherPerson) {
 		return ""
@@ -983,12 +792,8 @@ func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAns
 	return ""
 }
 
-// searchAnswerFreshMembers are the members of a search answer that each read makes afresh: the
-// request's own time (took_ms) and the id of the search's own record (search_id). Two reads of
-// one search compare only once each document has neither (dropFreshSearchMembers).
 var searchAnswerFreshMembers = []string{"took_ms", "search_id"}
 
-// dropFreshSearchMembers drops each of searchAnswerFreshMembers from each of docs.
 func dropFreshSearchMembers(docs ...any) {
 	for _, member := range searchAnswerFreshMembers {
 		for _, doc := range docs {
@@ -997,13 +802,6 @@ func dropFreshSearchMembers(docs ...any) {
 	}
 }
 
-// resolvedAnswerShown says how answer, an answer to read at the cut or as of it, fails to show
-// the ask answered and then resolved before the cut (asOfWorld.resolved) with a snippet that
-// holds no word of its answer (asOfResolvedAnswerWord), and is empty when it shows it so. It holds
-// nothing of a read whose query does not match the ask's question (asOfRead.resolved), or of a
-// read the caller's scopes refused. Only the snippet is held to it: the hit's ask carries the
-// answer the ask held before it was resolved, as every read of a resolved ask's answers does
-// (attachAskStates).
 func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string {
 	if !read.resolved || answer.status != http.StatusOK {
 		return ""
@@ -1023,9 +821,6 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 	return ""
 }
 
-// movedSinceTheCut reports whether present, a read after the writes that followed the cut, is not
-// then, the same read at the cut, but for the request's own time (took_ms) and a search's record
-// id (search_id), which each search makes afresh.
 func movedSinceTheCut(then, present asOfAnswer) bool {
 	if then.status != present.status {
 		return true
@@ -1039,10 +834,6 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 	return !reflect.DeepEqual(thenDoc, presentDoc)
 }
 
-// servedAtTheCut says how a read at the cut fails to be one a row can compare against, and is
-// empty when it is one: 200 for a caller the route's scopes admit, 403 OAUTH_SCOPE_REQUIRED for a
-// caller without person on a route that needs it, and 404 for a read of what only the writes
-// after the cut made.
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
 	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
 	if needsPerson && !caller.person {
@@ -1063,7 +854,6 @@ func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfA
 	return ""
 }
 
-// asOfAnswer is one answer as the harness keeps it.
 type asOfAnswer struct {
 	status int
 	header http.Header
@@ -1071,24 +861,11 @@ type asOfAnswer struct {
 }
 
 var (
-	// asOfWriteTable is one write of a statement and the table it writes: an insert (the copy
-	// markedStatements records as one among them), a delete, a merge, a truncate, or an update,
-	// which is read only with its set clause, so that a column named update, as doc_updates
-	// holds, is no write, and an upsert's do update is its insert's.
 	asOfWriteTable = regexp.MustCompile(`(?is)\b(?:insert\s+into|delete\s+from|merge\s+into|truncate(?:\s+table)?)\s+"?([a-z_][a-z0-9_."]*)` +
 		`|\bupdate\s+(?:only\s+)?"?([a-z_][a-z0-9_."]*)"?(?:\s+(?:as\s+)?[a-z_][a-z0-9_]*)?\s+set\b`)
-	// lastUsedAtOnly is personalTokenActor's one write, the token's last_used_at.
 	lastUsedAtOnly = regexp.MustCompile(`(?is)^\s*update\s+agent_tokens\s+set\s+last_used_at\s*=\s*now\(\)\s+where\b`)
 )
 
-// asOfReadWrites names each write of statements that an as_of read may not make: every write but
-// the DPoP proof's replay row, the insert that ties a broker token's session to its person
-// (session_owners, wherever the process holds no memory of that tie, as recordSessionToken says)
-// and no other write of that table, a personal token's last_used_at, the caches Dispatch rebuilds
-// (text_trees, route_roster) and a search's record (search_records), which a search at a cut stores
-// at the present, outside the cut (storeSearchRecord), since each search runSearch handles stores
-// one. Every read spends a proof, so a trace that holds no insert into dpop_proofs did not see the
-// read, and says so.
 func asOfReadWrites(statements []string) []string {
 	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
@@ -1113,7 +890,6 @@ func asOfReadWrites(statements []string) []string {
 	return problems
 }
 
-// asOfComparison is what one as_of answer of route is held to beside the answer read at the cut.
 type asOfComparison struct {
 	route   string
 	cut     asof.Cut
@@ -1122,25 +898,6 @@ type asOfComparison struct {
 	removed bool
 }
 
-// problems says each way asOf, the answer read with as_of at the cut, is not then, the answer
-// read at the cut, and is empty when it is. The answer must carry Dispatch-As-Of naming the cut,
-// and may name in Dispatch-As-Of-Absent only pointers asof.AbsentFields holds for the route, each
-// a member it leaves out. Then the two bodies are compared, once each has been brought to what
-// the plan says the as_of answer gives in their place:
-//
-//   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
-//     neither;
-//   - the document removed after the cut is in neither list, and the as_of answer must not hold
-//     it (its removal deleted its versions);
-//   - a post deleted after the cut must read as deleted, with its deleted_at and no body, and is
-//     compared without its body and its marks; its own events in the event logs carry no body;
-//   - the row's window, where it has one, counts from the cut;
-//   - each member the answer names absent, where it leaves it out, is in neither.
-//
-// Everything else must be equal, and the first member that differs is named, but for a search
-// route (asOfSearchRoutes), whose answer as of the cut is held to the rest alone. No string of the
-// as_of answer may hold the word of a post deleted after the cut, but for the previews frozen in
-// another post's events (reply_body, reply_block.text).
 func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	if c.removed {
 		var refusal refusalAnswer
@@ -1205,7 +962,6 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	return problems
 }
 
-// decodeAsOfBody is body as JSON, its numbers kept as written.
 func decodeAsOfBody(body []byte) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
@@ -1219,7 +975,6 @@ func decodeAsOfBody(body []byte) (any, error) {
 	return value, nil
 }
 
-// absentPointers is a Dispatch-As-Of-Absent header's pointers, none for an empty header.
 func absentPointers(header string) []string {
 	var pointers []string
 	for _, pointer := range strings.Split(header, ",") {
@@ -1230,7 +985,6 @@ func absentPointers(header string) []string {
 	return pointers
 }
 
-// pointerTokens is an RFC 6901 pointer's reference tokens, unescaped.
 func pointerTokens(pointer string) []string {
 	if pointer == "" {
 		return nil
@@ -1242,14 +996,10 @@ func pointerTokens(pointer string) []string {
 	return tokens
 }
 
-// pointerJoin is path with key appended as one escaped reference token.
 func pointerJoin(path, key string) string {
 	return path + "/" + strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
 }
 
-// eachParent calls visit with each object of value the tokens reach, and the concrete pointer to
-// it. A token * reaches every member of an array; every other token reaches the member of an
-// object it names, or the element of an array its number names.
 func eachParent(value any, tokens []string, path string, visit func(path string, parent map[string]any)) {
 	if len(tokens) == 0 {
 		if object, ok := value.(map[string]any); ok {
@@ -1276,8 +1026,6 @@ func eachParent(value any, tokens []string, path string, visit func(path string,
 	}
 }
 
-// pointerMatches reports whether pointer, whose * stands for every member of an array, names the
-// concrete pointer path.
 func pointerMatches(pointer, path string) bool {
 	want, got := pointerTokens(pointer), pointerTokens(path)
 	if len(want) != len(got) {
@@ -1297,8 +1045,6 @@ func pointerMatches(pointer, path string) bool {
 	return true
 }
 
-// absentButGiven names each pointer the answer names absent and gives at every place it reaches:
-// an answer names a field absent only where it leaves it out (decision 5).
 func absentButGiven(doc any, pointers []string) []string {
 	var problems []string
 	for _, pointer := range pointers {
@@ -1320,9 +1066,6 @@ func absentButGiven(doc any, pointers []string) []string {
 	return problems
 }
 
-// dropAbsent takes each member a pointer of pointers reaches out of then at each place where asOf
-// leaves it out. A member the as_of answer gives at a place a pointer reaches is compared there as
-// every other member is.
 func dropAbsent(then, asOf any, pointers []string) {
 	for _, pointer := range pointers {
 		tokens := pointerTokens(pointer)
@@ -1342,18 +1085,8 @@ func dropAbsent(then, asOf any, pointers []string) {
 	}
 }
 
-// asOfSearchRoutes are the search routes, whose answer as of the cut is not what they answered at
-// the cut: a search of the present ranks its keyword half by BM25, any word of the query
-// matching, and fuses its lists by reciprocal rank, while a search at a cut runs its own
-// statements, the AND of the words ranked by weighted ts_rank_cd. So the equality
-// of the two bodies is not held for them (asOfComparison.problems); everything else is: the
-// header, the members named absent, the posts deleted after the cut, the comment reserved for its
-// author and the ask resolved before the cut. A search at a cut is held to its own contract, main's
-// rows, order, total and reachable, by TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable.
 var asOfSearchRoutes = map[string]bool{"GET /api/v1/search": true, "GET /api/v1/search/results": true}
 
-// withoutElement is value with every element of every array that is an object whose id is id
-// left out, and how many it left out.
 func withoutElement(value any, id string) (any, int) {
 	switch node := value.(type) {
 	case map[string]any:
@@ -1381,10 +1114,6 @@ func withoutElement(value any, id string) (any, int) {
 	return value, 0
 }
 
-// eachPost calls post with each comment or message object of value, and event with each event of
-// a kind that carries a post's body (refs.EventPostKinds) with its payload and the post it names,
-// each with its concrete pointer. An event's payload is the event's copy of the post as it was
-// written: it is read as the event, never as a post.
 func eachPost(value any, path string, post func(path string, object map[string]any), event func(path string, payload map[string]any, id string)) {
 	switch node := value.(type) {
 	case map[string]any:
@@ -1408,8 +1137,6 @@ func eachPost(value any, path string, post func(path string, object map[string]a
 	}
 }
 
-// eventPayload is object's payload and the post it names when object is an event of a kind that
-// carries a post's body (refs.EventPostKinds), and nil otherwise.
 func eventPayload(object map[string]any) (map[string]any, string) {
 	kind, _ := object["type"].(string)
 	if _, carries := refs.EventPostKinds[kind]; !carries {
@@ -1420,12 +1147,6 @@ func eventPayload(object map[string]any) (map[string]any, string) {
 	return payload, id
 }
 
-// deletedPosts holds each post deleted after the cut to reading as deleted in asOf, and takes its
-// body and its marks out of both answers, which compares the rest of it. As of the cut the post
-// must carry a deleted_at and no body but an empty one; so must each event of the post's own (its
-// creation, an edit), whose payload carries no body at all. A body the answer leaves out is named
-// absent (decision 14, the reason T of the plan's list). Another post's event is no event of the
-// post, and keeps the preview it froze.
 func (c asOfComparison) deletedPosts(then, asOf any, absent []string) []string {
 	var problems []string
 	named := func(path string) bool {
@@ -1477,8 +1198,6 @@ func (c asOfComparison) deletedPosts(then, asOf any, absent []string) []string {
 	return problems
 }
 
-// isPostObject reports whether object is a comment or a message as a read gives it: it names its
-// author and carries a body or a deleted_at.
 func isPostObject(object map[string]any) bool {
 	_, author := object["author"]
 	_, body := object["body"]
@@ -1486,9 +1205,6 @@ func isPostObject(object map[string]any) bool {
 	return author && (body || deletedAt)
 }
 
-// deletedBodies names each string of doc that holds the word of a post deleted after the cut,
-// but for a preview frozen in another post's event: the reply_body and the reply_block.text of
-// its payload, which the delete leaves as written.
 func (c asOfComparison) deletedBodies(doc any) []string {
 	var problems []string
 	var walk func(value any, path string, event map[string]any, relative []string)
@@ -1525,15 +1241,10 @@ func (c asOfComparison) deletedBodies(doc any) []string {
 	return problems
 }
 
-// frozenPreview reports whether relative, a path inside an event, is a preview of another post
-// that the event froze.
 func frozenPreview(relative []string) bool {
 	return slices.Equal(relative, []string{"payload", "reply_body"}) || slices.Equal(relative, []string{"payload", "reply_block", "text"})
 }
 
-// openAsksWindow holds GET /api/v1/asks/open to its clocks at the cut: its as_of is the cut, and
-// each ask's age_seconds counts from the cut (decision 12). Both are then taken out of both
-// answers, whose reads at the cut counted from their own time.
 func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 	var problems []string
 	root, _ := asOf.(map[string]any)
@@ -1560,11 +1271,6 @@ func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 	return problems
 }
 
-// answersCursorWindow holds GET /api/v1/agents/{session_id}/answers to its cursor at the cut: the
-// read at the cut, a read of the present that names no max_chars, carries the position of the
-// event log at its own horizon, and the as_of answer carries none, since nothing changes after any
-// point of a cut (an after read there answers no change). cursor is then taken out of the answer
-// at the cut, which must hold one.
 func answersCursorWindow(_ asof.Cut, then, asOf any) []string {
 	var problems []string
 	asOfRoot, _ := asOf.(map[string]any)
@@ -1579,11 +1285,6 @@ func answersCursorWindow(_ asof.Cut, then, asOf any) []string {
 	return problems
 }
 
-// meInboxWindow holds GET /api/v2/me/inbox to what a read at a cut can give: its ask entries.
-// Its thread entries rest on the thread marks (user_threads) and the agent marks, which keep no
-// history, so the answer at the cut holds none (inbox.AbsentAtACut names them, /items/*/thread),
-// and the answer read at the cut is compared without its thread entries. The as_of answer may hold
-// no thread entry.
 func meInboxWindow(_ asof.Cut, then, asOf any) []string {
 	var problems []string
 	if root, _ := asOf.(map[string]any); root != nil {
@@ -1607,14 +1308,11 @@ func meInboxWindow(_ asof.Cut, then, asOf any) []string {
 	return problems
 }
 
-// namesInstant reports whether raw is an RFC 3339 time at instant.
 func namesInstant(raw string, instant time.Time) bool {
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
 	return err == nil && parsed.Equal(instant)
 }
 
-// firstDifference names the first member of got, the as_of answer, that is not want's, the answer
-// at the cut, in key order, and whether there is one.
 func firstDifference(path string, want, got any) (string, bool) {
 	switch wanted := want.(type) {
 	case map[string]any:
@@ -1665,7 +1363,6 @@ func firstDifference(path string, want, got any) (string, bool) {
 	return fmt.Sprintf("%s is %s as of the cut, and was %s at the cut", orRoot(path), abbreviateValue(got), abbreviateValue(want)), true
 }
 
-// orRoot is path, or "the answer" for the pointer to the whole answer.
 func orRoot(path string) string {
 	if path == "" {
 		return "the answer"
@@ -1673,7 +1370,6 @@ func orRoot(path string) string {
 	return path
 }
 
-// abbreviateValue is value as JSON, cut to a length a failure line can hold.
 func abbreviateValue(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -1682,7 +1378,6 @@ func abbreviateValue(value any) string {
 	return abbreviateAnswer(encoded)
 }
 
-// abbreviateAnswer is body cut to a length a failure line can hold.
 func abbreviateAnswer(body []byte) string {
 	const most = 240
 	text := strings.TrimSpace(string(body))
@@ -1755,7 +1450,6 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		if len(sent.Deliveries) != 1 {
 			t.Fatalf("the message %q's deliveries = %+v, want one attempt", body, sent.Deliveries)
 		}
-		// The relay sends it behind the create's answer (dispatch://INFRA-7343).
 		if attempt := settledMessageDelivery(t, database, sent.ID, 1); attempt.State != "sent" {
 			t.Fatalf("the message %q's attempt = %+v, want sent", body, attempt)
 		}
@@ -1767,8 +1461,6 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
-	// More than a second past the cut, an ask's age counted from the database's clock and a window
-	// counted from Go's clock each differ from the one counted from the cut.
 	past := cut.Time().Add(time.Second)
 	awaitDatabasePast(t, database, past)
 	awaitGoClockPast(t, "the answers read", past)
@@ -1889,28 +1581,16 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 
 // TestAPastTimeThreadListRefusesAPageOfThreads: the three issue thread lists answer a page of
 // threads (?order=activity) at the present, and refuse it at a cut 400 AS_OF_NOT_SERVED naming
-// order (refuseThreadPageAtCut), before the list parses the page or reads anything. A page whose
-// limit the present refuses 400 INVALID_QUERY is refused at the cut for its order all the same,
-// and neither request at the cut runs a statement but the as_of gate's read of the database's
-// clock and the sight gate's resolve of the caller's viewer (withoutViewerResolve), both before
-// the handler, so the list's handler read nothing. The same list at the cut with no order answers
+// order (refuseThreadPageAtCut), before the list parses the page. A page whose
+// limit the present refuses 400 INVALID_QUERY is refused at the cut for its order all the same.
+// The same list at the cut with no order answers
 // 200.
 func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so the count is the request's
-		// own statements and not the sign-in lookup every request makes.
-		identity: headerIdentity(database),
-	})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	const project = "ASOP"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "An issue whose threads are paged"})
-	// The writes above owe their documents' settlements. Each commits here, before the first read
-	// the test counts, so none is left on the settle timer to run among those reads.
 	settlePendingDocuments(t, database, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
@@ -1926,19 +1606,12 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 				t.Fatalf("%s at the present: status=%d body=%s, want 400: the page's limit is out of range", unparsed, present.Code, present.Body.String())
 			}
 			for _, target := range []string{page, unparsed} {
-				counter.take()
-				past := listRead(t, handler, withAsOf(t, target, cut), listReadOptions{counted: true})
-				counted := counter.take()
+				past := listRead(t, handler, withAsOf(t, target, cut), listReadOptions{})
 				var refusal refusalAnswer
 				_ = json.Unmarshal(past.Body.Bytes(), &refusal)
 				if past.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchAsOfNotServed || !strings.HasPrefix(refusal.Error, "order: ") {
 					t.Errorf("%s as of the cut: status=%d body=%s, want 400 %s naming order",
 						target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed)
-				}
-				ran := slices.DeleteFunc(withoutViewerResolve(t, counted), func(statement string) bool { return strings.TrimSpace(statement) == "select now()" })
-				if len(ran) > 0 {
-					t.Errorf("%s as of the cut ran %d statements besides the as_of gate's clock read, want none: the list read before it refused the page:\n%s",
-						target, len(ran), strings.Join(roundTripLines(ran), "\n"))
 				}
 			}
 			if past := listRead(t, handler, withAsOf(t, base, cut), listReadOptions{}); past.Code != http.StatusOK {

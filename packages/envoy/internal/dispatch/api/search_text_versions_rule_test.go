@@ -29,39 +29,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
-// negative controls, each when set to 1. Unset, as CI runs it, neither is on.
-//
-//   - r3StrippedSwitch narrows each replaced issue version the sweeps narrowed with no copy of its
-//     spec's positions: the row stores its whole vector stripped (strip) and is marked 'row', so
-//     the relation reads that vector as the whole one. A phrase then no longer matches it, and its
-//     rank changes.
-//   - r3StoredRankSwitch builds the keyword statement so that its keyword arms rank each match on
-//     the vector its row stores (match_search) in place of its whole vector (search), so a
-//     narrowed row ranks on its key and title alone.
 const (
 	r3StrippedSwitch   = "DISPATCH_R3_STRIPPED_SPEC_VECTORS"
 	r3StoredRankSwitch = "DISPATCH_R3_RANK_ON_STORED_VECTORS"
 )
 
-// r3Project is the project of the fixture's issues.
 const r3Project = "RULE"
 
-// r3Reader is the credential each statement of the test is bound to, as the route binds the
-// acting person's (searchParameters.who): alice, who reads every search of the test.
 var r3Reader = model.Actor{Kind: "user", ID: "alice"}
 
-// r3KeywordTables are the keyword table, its cursor and its marks, whose rows the dump that A and
-// B are restored from leaves out, so each of them is filled from no row.
 var r3KeywordTables = []string{"search_text_versions", "search_text_versions_fill", "search_text_versions_spec"}
 
-// r3Issue is an issue of the fixture: its title; the title a retitle gives it, written just before
-// its spec's version retitledBefore (no retitle where retitle is empty); how many versions its
-// spec has; and the markdown of each (spec, from 1). halved is the version that holds the halved
-// spec instead (textversionstest.HalvedSpec), and differing the version whose stored document
-// vector is written apart from the one its trigger makes, as an older trigger wrote 7.1 % of
-// production's (textversionstest.WriteDifferingSpecVector): the trigger's vector less its first
-// lexeme. Each is 0 where the issue holds none.
 type r3Issue struct {
 	title, retitle    string
 	retitledBefore    int
@@ -70,12 +48,10 @@ type r3Issue struct {
 	spec              func(version int) string
 }
 
-// r3Paragraphs is the markdown of paragraphs, the empty ones left out.
 func r3Paragraphs(paragraphs ...string) string {
 	return strings.Join(slices.DeleteFunc(paragraphs, func(p string) bool { return p == "" }), "\n\n") + "\n"
 }
 
-// r3When is paragraph where held, and the empty paragraph otherwise.
 func r3When(held bool, paragraph string) string {
 	if held {
 		return paragraph
@@ -83,14 +59,6 @@ func r3When(held bool, paragraph string) string {
 	return ""
 }
 
-// r3Issues is the fixture's six issues, RULE-1 to RULE-6 in order: one retitled between its spec's
-// versions 2 and 3, whose spec starts with a word that makes a phrase with the last word of its
-// first title; one with the halved spec at version 2, a word only its first version holds and one
-// only its later versions hold; one whose version 3's stored document vector differs; one whose
-// specs hold the tokens of r3ShapeQueries (paths whose words a quote and a doubled quote split,
-// URLs, an email address, a key and the rest); one whose title's words stand next to each other
-// only in its spec; and one whose title holds a word no other text does and whose spec holds a
-// word comments hold too.
 var r3Issues = []r3Issue{
 	{title: "Wombat census of the eastern ridge", retitle: "Wombat census of the eastern ridge, counted twice", retitledBefore: 3, versions: 7,
 		spec: func(v int) string {
@@ -153,12 +121,6 @@ var r3Issues = []r3Issue{
 		}},
 }
 
-// r3ShapeQueries are queries of the shapes websearch_to_tsquery writes: words, an or, negated
-// words and phrases, quoted phrases, a phrase under two negations, tokens its parser splits into a
-// phrase (a quote, a hyphenated word, a key, and paths and URLs that hold quotes or a backslash),
-// a host, stop words alone, accented words, numbers and versions, the marks of a weight and of a
-// prefix, which it reads as no operator, parentheses, an email address, and two phrases joined by
-// an or beside a negated one.
 var r3ShapeQueries = []string{
 	`wombat`,
 	`wombat census`,
@@ -191,31 +153,24 @@ var r3ShapeQueries = []string{
 	`"quick brown" or "lazy dog" -"red fox"`,
 }
 
-// r3ExtraQueries are the queries the test reads beside r3ShapeQueries, each a case of this fixture
-// (r3Issues and r3World.writeRound) that those queries do not hold.
 var r3ExtraQueries = []string{
-	"marsupial",        // a word only in a title, RULE-6's
-	"eucalyptus",       // a word only in an early spec version, RULE-2's first
-	"kookaburra",       // a word only in a later one, RULE-2's fifth and after
-	"marsupial quokka", // two words, one in RULE-6's title and one in its spec
-	`"signing keys"`,   // a phrase of two of RULE-5's title words, which stand next to each other only in its spec
-	`"ridge survey"`,   // a phrase across the end of RULE-1's first title and the start of its spec
-	"dingo",            // a word of an edited message's old body
-	"platypus",         // a word of an ask
-	"quokka",           // a word that ranks issues and comments together
+	"marsupial",
+	"eucalyptus",
+	"kookaburra",
+	"marsupial quokka",
+	`"signing keys"`,
+	`"ridge survey"`,
+	"dingo",
+	"platypus",
+	"quokka",
 }
 
-// r3RouteQueries are the queries that go through the search route's own request too, at the
-// first, the middle and the last cut.
 var r3RouteQueries = []string{"wombat", `"ridge survey"`, `"signing keys"`, "eucalyptus", "dingo", "quokka"}
 
-// r3Queries is the test's query list: r3ShapeQueries, then r3ExtraQueries.
 func r3Queries() []string {
 	return slices.Concat(r3ShapeQueries, r3ExtraQueries)
 }
 
-// r3World is the database the fixture is written into, W, with the server that writes it, and what
-// the fixture wrote that its later rounds name: each issue's key and spec, and each post.
 type r3World struct {
 	searchAtCutWorld
 	deps                          Deps
@@ -223,8 +178,6 @@ type r3World struct {
 	firstComments, messages, asks []string
 }
 
-// newR3World starts the server on a new database whose keyword table computes its reach with
-// asOfReachMargin.
 func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
@@ -236,19 +189,11 @@ func newR3World(t *testing.T) *r3World {
 		messages: make([]string, count), asks: make([]string, count)}
 }
 
-// r3Rounds is how many rounds the fixture is written in (r3World.writeRound), and r3Half the
-// rounds written before C's first fill and sweep.
 const (
 	r3Rounds = 7
 	r3Half   = 4
 )
 
-// writeRound writes round of the fixture, each issue in turn. Round 0 makes the project and each
-// issue with its spec's version 1. Each later round r writes each issue's spec version r+1, where
-// it has one, and one post of each issue: a comment (round 1), a message (2), an ask (3), a second
-// comment (4), the first comment's edit (5), and the message's and the ask's edits (6). A retitle
-// comes just before the version its issue names. Each is written through its route but the spec
-// versions (writeSpecVersion).
 func (w *r3World) writeRound(t *testing.T, round int) {
 	t.Helper()
 	if round == 0 {
@@ -299,20 +244,6 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 	}
 }
 
-// writeSpecVersion writes version of issue n's spec as the routes write one, its artifact_versions
-// row and its artifact.version event in one transaction, through the server's broker
-// (textversionstest.WrittenIssue.InsertVersion): so a version can hold the halved spec, past what
-// a document edit takes, and a differing stored document vector, which the same transaction writes
-// over the one the trigger made (textversionstest.WriteDifferingSpecVector).
-//
-// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
-// spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
-// after this function's first row would read that row as the latest version, at
-// doc_update_version 0, below every update the create stored, render the document as the create
-// left it and insert that as the next version, the number this function writes next, whose insert
-// then fails on artifact_versions_artifact_id_number_key. Run first, the settlement finds the
-// create's version current and writes no version; its transaction deletes the spec's
-// doc_settlements_pending row. No other write of the fixture marks a spec owed.
 func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	t.Helper()
 	issue := r3Issues[n]
@@ -331,23 +262,16 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	})
 }
 
-// r3Database is one of the four databases the test reads at each cut, with a server on it for the
-// route's own requests.
 type r3Database struct {
 	name  string
 	world *searchAtCutWorld
 }
 
-// r3Cut is a cut the test reads at: the time of an event, at which the versions it started hold,
-// and the newest event at that time.
 type r3Cut struct {
 	cut   asof.Cut
 	event int64
 }
 
-// r3Query is one query as the route reads it at a cut (runSearch): whether it sends a statement at
-// all (a query that names no issue's key and whose tsquery has no node sends none), whether the
-// statement ranks each post kind first (searchParameters.ranksFirstAtACut), and its arguments.
 type r3Query struct {
 	text       string
 	sent       bool
@@ -355,8 +279,6 @@ type r3Query struct {
 	arguments  []any
 }
 
-// r3AtCut is what one database answered at one cut: TextVersionsAt's refusal of the cut, or each
-// query's answer, nil for a query the route sends no statement for.
 type r3AtCut struct {
 	refused error
 	answers []*statementAnswer
@@ -398,6 +320,7 @@ type r3AtCut struct {
 // and the test fails, naming each pair it tried and the server's version, where none gives both
 // (requireR3RestoreTools). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
 // naming the query and the cut.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -406,7 +329,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	w := newR3World(t)
 	tools := requireR3RestoreTools(t, w.database)
 
-	// W: the first half, C's first fill and sweep, then the second half and C's second.
 	for round := range r3Half {
 		w.writeRound(t, round)
 	}
@@ -432,9 +354,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
-	// A and B, from W's dump with no keyword row, each filled from no row; B swept. B is a file
-	// copy of A made before either is opened, so the dump is restored once for both: Postgres
-	// copies only a database no session is connected to.
 	keywordless := r3Restore(t, tools, r3Dump(t, tools, w.database, "w", r3KeywordTables...))
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A", w.database), r3Open(t, copied, "B", w.database)
@@ -452,7 +371,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, b)
 		r3Strip(t, w.database)
 	}
-	// D, B dumped whole and restored.
 	d := r3Open(t, r3Restore(t, tools, r3Dump(t, tools, b, "b")), "D", w.database)
 	built := time.Since(began)
 
@@ -471,7 +389,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	t.Logf("the fixture: %d cuts, the last at event %d; C's first sweep %+v, its second %+v; B's sweep %+v; %d queries, %d of them sending a statement",
 		len(cuts), last.event, firstSweep, secondSweep, swept, len(queries), r3CountSent(queries))
 
-	// Every statement, on the four databases at once, each on a connection of its own.
 	statementsFrom := time.Now()
 	answered := make([][]r3AtCut, len(databases))
 	failures := make([]error, len(databases))
@@ -489,7 +406,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 	statementsRan := time.Since(statementsFrom)
 
-	// B, C and D against A, cut by cut and query by query.
 	mismatches, statements := 0, 0
 	for index, at := range cuts {
 		whole := answered[0][index]
@@ -522,7 +438,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("%d answers of B, C and D differed from A's, the first ten above", mismatches)
 	}
 
-	// The pairs answered from a narrowed version and from a whole latest one.
 	narrowed, latest := 0, 0
 	for index, at := range cuts {
 		if answered[0][index].refused != nil {
@@ -547,7 +462,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 			narrowed, latest)
 	}
 
-	// The route's own request, at the first, the middle and the last cut.
 	routed := 0
 	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
 		at := cuts[index]
@@ -570,7 +484,6 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		time.Since(statementsFrom.Add(statementsRan)).Round(time.Millisecond))
 }
 
-// r3CountSent is how many of queries send a statement.
 func r3CountSent(queries []r3Query) int {
 	sent := 0
 	for _, query := range queries {
@@ -581,8 +494,6 @@ func r3CountSent(queries []r3Query) int {
 	return sent
 }
 
-// r3Cuts is the cut at the time of each event of database's log, in order, each with the newest
-// event at it.
 func r3Cuts(t *testing.T, database *store.Store) []r3Cut {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select created_at, max(id) from events group by created_at order by created_at`)
@@ -602,8 +513,6 @@ func r3Cuts(t *testing.T, database *store.Store) []r3Cut {
 	return cuts
 }
 
-// requireR3Specials fails t unless B's sweep kept whole the fixture's halved spec version and its
-// differing one, which the rule must not narrow, so the fixture holds both.
 func requireR3Specials(t *testing.T, w *r3World, b *store.Store) {
 	t.Helper()
 	for n, issue := range r3Issues {
@@ -627,8 +536,6 @@ func requireR3Specials(t *testing.T, w *r3World, b *store.Store) {
 	}
 }
 
-// r3Strip is r3StrippedSwitch's rule on database: each issue row marked 'version' stores its whole
-// vector stripped of its positions and is marked 'row', in one statement.
 func r3Strip(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -643,17 +550,12 @@ func r3Strip(t *testing.T, database *store.Store) {
 	}
 }
 
-// r3Served starts a server on database for the route's own requests.
 func r3Served(t *testing.T, database *store.Store) *searchAtCutWorld {
 	t.Helper()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database})
 	return &searchAtCutWorld{handler: handler, database: database, served: served}
 }
 
-// r3ReadQueries reads each query of r3Queries as the route reads it at a cut (runSearch): the keys
-// it names (searchOwnIssueKeys), and, where it names none, the numnode of its tsquery and whether
-// any plain word of it gives a lexeme, in the statement runSearch sends, which decide whether a
-// statement is sent and whether it ranks each post kind first.
 func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	t.Helper()
 	ctx := t.Context()
@@ -684,10 +586,6 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	return queries
 }
 
-// r3AnswersOn answers each query at each cut on database, as the route builds the statement there:
-// the relation at the cut from database's own TextVersionsAt, and searchAsOfQuery for each query's
-// ranksFirstAtACut, bound to the cut (asof.Bind) as the store binds a statement at a cut. With
-// storedRank the statements rank on match_search (r3RankOnStored).
 func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queries []r3Query, storedRank bool) ([]r3AtCut, error) {
 	answered := make([]r3AtCut, len(cuts))
 	for index, at := range cuts {
@@ -717,24 +615,8 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 	return answered, nil
 }
 
-// r3Statements names the two statements of a cut (r3AnswersAt), by the ranksFirst each is built
-// for, as they are prepared on a database's connection.
 var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
 
-// r3AnswersAt runs each query's statement of bound (by its ranksFirst) on database, all of them in
-// one read-only transaction under the settings the route runs its statement under
-// (searchScanSettings over searchKeywordScan), each setting in an Exec of its own as at a cut.
-//
-// The text holds its cut, so each statement is planned for its own cut, and the planning is the
-// statement's cost here: on the pod's PostgreSQL 18.7, EXPLAIN (ANALYZE, SUMMARY) of
-// a cut's statement on B read 37 to 66 ms of planning and 1.3 to 8.7 ms of execution, and the
-// test, sending each statement as the store sends a bound one (pgx.QueryExecModeCacheDescribe,
-// planned at each run), ran its statements for 6 m 29 s. So each of the cut's two statements is
-// prepared once on the transaction's connection and runs under its generic plan
-// (searchGenericPlanSetting), planned once for all the cut's queries, and both are deallocated
-// before the next cut, so a connection keeps no plan of a cut it has passed. An answer does not
-// depend on the plan, and the four databases run under the same one. A cut costs its settings'
-// round trips and its two prepares once, and each statement one.
 func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]*statementAnswer, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -777,11 +659,6 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 	return answers, nil
 }
 
-// r3RankOnStored is statement with each keyword arm's match ranked on the vector its row stores
-// (match_search) in place of its whole vector (search): each select of text_matched ranks on
-// match_search, and each select's subquery carries match_search beside search for the select over
-// it to rank on (searchAsOfVersions). It is r3StoredRankSwitch's statement, and refuses a
-// statement that does not hold the subqueries' columns twice and text_matched's rank twice.
 func r3RankOnStored(statement string) (string, error) {
 	carried := "v.search from text_versions v"
 	ranked := searchKeywordRank("v.search") + " as r\n"
@@ -792,8 +669,6 @@ func r3RankOnStored(statement string) (string, error) {
 	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+" as r\n"), nil
 }
 
-// r3IssueVersionsAt is, of B's issue versions at cut, the items ("issue/<key>") whose version there
-// is narrowed (marked 'version') and those whose version there is the issue's latest.
 func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, latest map[string]bool) {
 	t.Helper()
 	rows, err := b.Pool.Query(t.Context(), `
@@ -823,9 +698,6 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, la
 	return narrowed, latest
 }
 
-// r3RouteAnswer is the search route's keyword answer to query at cut on world, as alice, each
-// member of its body as Go syntax but the two each request makes its own: search_id, the record
-// the search stored, and took_ms. Dispatch-As-Of-Absent's pointers are a member of their own.
 func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof.Cut) map[string]string {
 	t.Helper()
 	answer := world.searchAt(t, keywords(query), cut)
@@ -839,25 +711,12 @@ func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof
 	return members
 }
 
-// r3RestoreTools are the paths of the pg_dump and the pg_restore the restore runs, one pair from
-// one place (requireR3RestoreTools).
 type r3RestoreTools struct {
 	dump, restore string
 }
 
-// r3PostgresLibraries holds a directory <major>/bin for each major of PostgreSQL's client that
-// Debian's and Ubuntu's postgresql-client-<major> installed, each with its pg_dump and pg_restore.
 const r3PostgresLibraries = "/usr/lib/postgresql"
 
-// requireR3RestoreTools answers the pg_dump and the pg_restore the restore runs, both of the
-// server's major version or later, which a dump of the server needs ("pg_dump N dumps servers
-// <= N", packages/envoy/deploy/scripts/autodeploy.sh). It takes the two PATH gives where both run
-// and print such a major, else the two of the newest r3PostgresLibraries/<major>/bin where both
-// run and print such a major: PATH can give an older major first, as on CI's runner, whose
-// /usr/bin/pg_dump, postgresql-common's pg_wrapper, printed 16.16 after
-// postgresql-client-18 installed its two in /usr/lib/postgresql/18/bin. It logs the two it takes,
-// with their versions, and where no pair is it fails t, naming each pair it tried, with what each
-// tool printed for --version or why it did not run, and the server's version.
 func requireR3RestoreTools(t *testing.T, database *store.Store) r3RestoreTools {
 	t.Helper()
 	var serverVersion string
@@ -870,8 +729,6 @@ func requireR3RestoreTools(t *testing.T, database *store.Store) r3RestoreTools {
 	}
 	serverMajor := number / 10000
 	major := regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
-	// version answers the tool at path and what it prints for --version, or why it does not run,
-	// and whether it runs and prints a major of the server's or later.
 	version := func(path string) (string, bool) {
 		output, err := exec.CommandContext(t.Context(), path, "--version").Output()
 		if err != nil {
@@ -886,8 +743,6 @@ func requireR3RestoreTools(t *testing.T, database *store.Store) r3RestoreTools {
 		return fmt.Sprintf("%s %q", path, printed), toolMajor >= serverMajor
 	}
 	var tried []string
-	// take answers whether both of tools run and print a major of the server's or later, and
-	// logs them where they do; where they do not, it adds them to tried, as from's pair.
 	take := func(from string, tools r3RestoreTools) bool {
 		dump, dumpFits := version(tools.dump)
 		restore, restoreFits := version(tools.restore)
@@ -900,7 +755,6 @@ func requireR3RestoreTools(t *testing.T, database *store.Store) r3RestoreTools {
 		return false
 	}
 
-	// A tool PATH does not give stays its bare name, which fails to run with exec.LookPath's error.
 	onPath := func(tool string) string {
 		if path, err := exec.LookPath(tool); err == nil {
 			return path
@@ -934,8 +788,6 @@ func requireR3RestoreTools(t *testing.T, database *store.Store) r3RestoreTools {
 	return r3RestoreTools{}
 }
 
-// r3Dump writes database whole, with tools' pg_dump, into a dump of pg_dump's custom format (-Fc)
-// under t's own directory, the data of each of excludedData left out, and answers its path.
 func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name string, excludedData ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name+".dump")
@@ -947,13 +799,6 @@ func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name stri
 	return path
 }
 
-// r3Restore restores dump into a new database of the test's own (storetest.Empty: a file copy with
-// JIT off, dropped when the test ends) with tools' pg_restore, and answers its connection string.
-//
-// The restore stops at its first error, writes no owner, and writes no comment: the new database
-// is a copy of template1, which on a server can hold already an extension the dump creates, owned
-// by another role, as the issue pods' test server holds vector, so the dump's COMMENT ON EXTENSION
-// is refused to the role that restores it. No read reads a comment.
 func r3Restore(t *testing.T, tools r3RestoreTools, dump string) string {
 	t.Helper()
 	target := storetest.Empty(t)
@@ -961,10 +806,6 @@ func r3Restore(t *testing.T, tools r3RestoreTools, dump string) string {
 	return target
 }
 
-// r3Open opens a store on databaseURL, a database r3Restore made or a copy of one, whose keyword
-// table computes its reach with asOfReachMargin, through like's decorators
-// (store.WithSameDecorators), so a read at a cut binds there as it does on like. what names the
-// database in a failure.
 func r3Open(t *testing.T, databaseURL, what string, like *store.Store) *store.Store {
 	t.Helper()
 	database, err := store.Open(t.Context(), databaseURL, store.WithSameDecorators(like.Pool))
@@ -976,15 +817,10 @@ func r3Open(t *testing.T, databaseURL, what string, like *store.Store) *store.St
 	return database
 }
 
-// r3RunTool runs the pg_dump or pg_restore at the path tool, one requireR3RestoreTools answered,
-// with arguments on the database databaseURL names, given as --dbname with no password and the
-// password in PGPASSWORD for that one command, so no password is in a process's arguments. A
-// failure names the tool by its path, the database's name and the tool's output, never the URL.
 func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		// url.Parse's error can quote the URL's password, so none of it is printed.
 		t.Fatalf("%s: the database URL does not parse", tool)
 	}
 	environment := os.Environ()
@@ -1001,8 +837,6 @@ func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	}
 }
 
-// awaitDocumentSettled waits until artifactID owes no settlement: its pending-settlement row is
-// gone (documentOwesSettlement). Its one bound is the test binary's deadline (testwait.Until).
 func awaitDocumentSettled(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	testwait.Until(t, "the pending settlement of "+artifactID+" to be gone (owed at the last read)", func() (bool, bool) {

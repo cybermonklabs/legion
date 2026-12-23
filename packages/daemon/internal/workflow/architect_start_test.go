@@ -14,23 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The lead of a tree nobody has architected, shared by every pinning of that shape.
 const freshLead = "LEGION-208 is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then"
 
-// The lead of a tree that ran at an earlier generation, shared the same way.
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
 	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, then"
 
-// The closing sentence of each shape: what starts the tree's next work, and whether more is coming
-// to the architect, as each holds of the root its shape is written for. A carried root's depends on
-// the phase it stands in, so it has one for a phase a worker works, one for accepting, which is the
-// architect's own, one for held, which no worker works, one for merging once its pull request
-// has merged, which the merge itself ended, and one for merging once its pull request has merged
-// into another issue's branch, which ended the merger's work and is no merge of the root. The
-// closing of a root whose design gate is open is not here: it is held to its place and its form
-// alone (openGateClosing), not to its words.
 const (
 	freshClosing         = " Nothing else starts this tree, and no message is coming."
 	carriedClosing       = " The daemon starts that phase's own worker itself."
@@ -46,15 +36,9 @@ const (
 	gateOpenInstructions = "Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands."
 )
 
-// closings is every closing sentence above, which no task of the second rule carries.
 var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing, carriedMergedClosing,
 	carriedStackedClosing, gateStandingClosing, readmittedClosing}
 
-// openGateClosing is the closing of the task of a root whose design gate is open: what the task
-// holds after its instructions (gateOpenInstructions), which says what holds the root's first
-// phase back and what the architect does about it in this turn. It holds the closing to its place
-// and its form alone, not to its words: words after a space, on one line, ending in a full stop.
-// It fails t where the task holds no such instructions or stops at them.
 func openGateClosing(t *testing.T, task string) string {
 	t.Helper()
 	_, closing, found := strings.Cut(task, gateOpenInstructions)
@@ -65,18 +49,12 @@ func openGateClosing(t *testing.T, task string) string {
 	return closing
 }
 
-// shapeClosings is the closing of every shape: closings, and the closing of a root whose design
-// gate is open, read from the task that shape writes (openGateClosing), since no constant here
-// holds it.
 func shapeClosings(t *testing.T) []string {
 	t.Helper()
 	open := ArchitectStartTask(ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}})
 	return append(slices.Clone(closings), openGateClosing(t, open))
 }
 
-// assertArchitectTask fails t unless task is want. Where gateOpen, the task is of a root whose
-// design gate is open and want is its text up to and with its instructions, which the task must
-// start with and follow with its closing alone (openGateClosing).
 func assertArchitectTask(t *testing.T, task, want string, gateOpen bool) {
 	t.Helper()
 	if !gateOpen {
@@ -85,56 +63,41 @@ func assertArchitectTask(t *testing.T, task, want string, gateOpen bool) {
 		}
 		return
 	}
-	// Catches: an open gate's task whose lead, gate rows or instructions change, or that stops at
-	// its instructions with no closing after them.
 	if !strings.HasPrefix(task, want) {
 		t.Fatalf("the architect's start task =\n%q\nwant\n%q and then its closing", task, want)
 	}
 	openGateClosing(t, task)
 }
 
-// specGated is a deployment that gates the spec step alone.
 var specGated = []record.DesignStep{record.DesignStepSpec}
 
-// rootAt is the root every case of this file stands on, standing in p, as a read of a run with no
-// plan rows gives it standing there: with the one running step of the task default at p
-// (record.RunningOf), the step of p's own role, and none at admitted or held, where no step runs.
 func rootAt(p phase.Phase) record.Issue {
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 2, Phase: p}
 	root.Running = record.RunningOf(record.PhaseCopy{Phase: p}, false, nil)
 	return root
 }
 
-// admittedRoot is that root at the phase every tree the workflow opens stands in.
 func admittedRoot() record.Issue { return rootAt(phase.Admitted) }
 
-// firstGenerationRoot is that root at admitted in its tree's first run, which no earlier
-// generation stands behind.
 func firstGenerationRoot() record.Issue {
 	root := admittedRoot()
 	root.Generation = 1
 	return root
 }
 
-// registeredSpec is the gate rows of a root that registered its spec at version 1, which no
-// person has answered.
 func registeredSpec() map[record.DesignStep]record.DesignGate {
 	return map[record.DesignStep]record.DesignGate{
 		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1}}
 }
 
-// approvedSpec is the gate rows of a root whose spec a person approved at version 1, the one step
-// the deployment gates (specGated), so its design gate is open.
 func approvedSpec() map[record.DesignStep]record.DesignGate {
 	return map[record.DesignStep]record.DesignGate{
 		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1)}}
 }
 
-// decidedOnTheTree is what a person decided on the tree while nobody in it could hear them.
 const decidedOnTheTree = "While nobody in LEGION-208's tree could hear it, a person decided on the tree: " +
 	"dispatch://LEGION-208/spec (design-approved by user:alice). Read each before you continue."
 
-// childDecision is a decision kept on LEGION-209, a child of the tree, which a narrowing keeps.
 func childDecision() record.KeptDecisions {
 	return record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-209/ask/ask-1",
 		At: time.Unix(0, 0).UTC(), Issue: "LEGION-209", Decision: record.DecisionAskAnswered, Actor: "user:alice"}}}
@@ -347,7 +310,6 @@ func TestTheArchitectTaskSaysEachStepTheTreeIsGatedOnByWhatOpenedIt(t *testing.T
 	}
 }
 
-// shapeLabels is the label of each shape of a root architect's start task, one per shape.
 var shapeLabels = []string{ArchitectFreshTreeLabel, ArchitectCarriedPhaseLabel, ArchitectGateRowsLabel, ArchitectGateOpenLabel,
 	ArchitectReadmittedLabel}
 
@@ -396,8 +358,6 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 			closing: gateStandingClosing,
 		},
 		{
-			// closing is empty: the closing of a root whose design gate is open is held to its place
-			// alone (openGateClosing).
 			name:  "a root whose design gate is open",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}},
 			label: ArchitectGateOpenLabel,
@@ -423,8 +383,6 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 				t.Fatalf("the task %q asks for a decomposition = %v, want %v", task, asks, tc.decomposes)
 			}
 			if tc.closing == "" {
-				// Catches: an open gate's task that stops at its instructions, or that ends on another
-				// shape's closing, which says what is false of a root whose gate is open.
 				openGateClosing(t, task)
 				for _, other := range closings {
 					if strings.HasSuffix(task, other) {
@@ -473,8 +431,6 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 		name  string
 		start ArchitectStart
 		label string
-		// also is each label the task carries beside label, and never what the task must not
-		// say, where the case names them.
 		also  []string
 		never []string
 	}{
@@ -714,8 +670,6 @@ func TestTheArchitectStartReadsWhetherAMemberOfTheTreeRuns(t *testing.T) {
 			}
 			parent := member.Tree
 			member.Parent = &parent
-			// The member stands where the case names, as the workflow's moves leave it (seedAt):
-			// the reader reads where it stands, so each control stands where its own case says.
 			seedAt(t, pool, member, member.Phase)
 			var start ArchitectStart
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -778,8 +732,6 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
 			}
 			seedPR(t, pool, pr)
-			// The root as every caller reads it from the store, with its running step: the merger's,
-			// at the merge of its run's one task.
 			stored := storedIssue(t, pool, root.Key)
 			var start ArchitectStart
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -932,8 +884,6 @@ func TestTheArchitectTaskNamesAKeptDecisionFirstInEveryShape(t *testing.T) {
 	}
 }
 
-// restingOnTheRoot is the text that names a root resting on LEGION-208's approval, as
-// restingRootsTask writes it.
 const restingOnTheRoot = "These roots rest on the approval of LEGION-208 and are still in the workflow: LEGION-300 (its spec step, in implementing). " +
 	"The daemon refuses the sign-off and the close of LEGION-208, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
 	"Each root's own architect, or a person, moves it."
@@ -980,15 +930,11 @@ func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 			if got, want := ArchitectStartTask(decided), then(decidedOnTheTree+"\n\n"+restingOnTheRoot); got != want {
 				t.Fatalf("the architect's start task with a decision =\n%q\nwant\n%q", got, want)
 			}
-			// The held task of an entry narrowed of every decision still names the resting root, in
-			// the shape the record gives the root now.
 			if got, want := NarrowRootTask(tc.start, heldEntry, ""), then(restingOnTheRoot); got != want {
 				t.Fatalf("the held task of an entry narrowed of every decision =\n%q\nwant\n%q", got, want)
 			}
 		})
 	}
-	// A held task of no entry is narrowed into the decisions and the resting roots alone, whatever
-	// shape the record gives the root, so it is the resting roots alone where no decision is left.
 	held := ArchitectStart{Root: admittedRoot(), Resting: restingOnTheRoot}
 	if got := NarrowRootTask(held, 0, ""); got != restingOnTheRoot {
 		t.Fatalf("the held task of no entry narrowed of every decision = %q, want the resting roots alone %q", got, restingOnTheRoot)
@@ -1065,8 +1011,6 @@ func TestNarrowingARootsArchitectTaskKeepsItsShape(t *testing.T) {
 	}
 }
 
-// heldEntry is the phase entry a held task of these cases is of: the entry the start that queued
-// it carried, which a start the derivation wrote carries wherever it hands the architect work.
 const heldEntry int64 = 3
 
 // A root that moved on while its task waited is served no first task, so the narrowing of a held

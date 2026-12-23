@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The texts that turn an approval into words never say that a person approved the root's own
-// document for a step an ancestor's approval opened (dispatch://INFRA-3320, R2): the messages a
-// gate's opening sends the roles of the tree (tellGateMoved), the resume task of a root waiting on
-// a person (resumeTask), and the start task of a re-admission (KeptDecisionsTask).
-
-// basisOpening is the part of an opening of LEGION-208's gate that names its spec step, at
-// version 4 of artifact-208, standing open on the person's approval that stands for version 3 of
-// LEGION-100's primary document.
 const basisOpening = " The spec step stands open on an ancestor's approval: a person's approval of the primary document of LEGION-100 (dispatch://LEGION-100/spec) stands for its version 3. " +
 	"No person approved version 4 of its spec document (artifact-208)."
 
@@ -63,13 +55,9 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 			seedTold(t, pool, gatedRoot, record.AudienceHolder, tc.took)
 			seedTold(t, pool, gatedRoot, record.AudienceArchitect, tc.took)
 			if len(tc.steps) == 1 {
-				// The spec step stands at a version with its reviewer, and the registration on the
-				// ancestor's approval opens it.
 				seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4})
 				applyMirrored(t, pool, engine, "register-on-basis", onBasis(approvedBasis(), 6))
 			} else {
-				// The spec step stands open on the ancestor's approval, and the criteria step at a
-				// version with its reviewer, whose approval opens the gate.
 				basis := *approvedBasis()
 				basis.RegisteredAt = basisEngineNow
 				seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, basis))
@@ -99,11 +87,9 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 		name  string
 		basis *record.GateBasis
 		act   intake.Fact
-		// read is the read of Dispatch the pending-basis seed act queues makes, nil for an act
-		// that queues none.
-		read *intake.PendingBasisRead
-		want []string
-		not  []string
+		read  *intake.PendingBasisRead
+		want  []string
+		not   []string
 	}{
 		{
 			name:  "a registration on an approved basis",

@@ -9,27 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// embeddingProjectKeyFillLease names the lease the one pass of the embeddings project_key fill
-// runs under. Two server processes in a roll must never both fill: the pass is one to two hours
-// of labelling on a deployment of a million vectors, each label about 253 bytes of heap and
-// 4.9 KiB of growth in the vector index (store.EmbeddingProjectKeyBatch holds the measurements),
-// and the second process would walk the same keyset behind the first's commits, reading every
-// row the first had already labelled for no row of its own.
-//
-// Lower case and hyphenated, saying what the pass does rather than which release wanted it, as
-// every other lease name is (they are listed in duty.LeasePoolSize's comment).
 const embeddingProjectKeyFillLease = "embeddings-project-key-fill"
 
-// embeddingProjectKeyFillRetry is how long a process waits before trying for the lease again
-// after a try that neither finished the labelling nor ran at all. Five minutes: the pass itself
-// is one to two hours, so five minutes is lost in the noise of it, and it is the whole of what a
-// holder that dies mid-pass costs - the other process picks the pass up within five minutes of
-// that session ending, rather than when something next boots. A process that keeps skipping pays
-// one try for the lease and one read of a one-row table every five minutes for as long as the
-// labelling lasts, which is a dozen round trips an hour.
-//
-// The wait runs on the caller's clock (runEmbeddingProjectKeyFillOn), so a test moves a fake to
-// the next try rather than waiting five minutes or shortening the interval.
 const embeddingProjectKeyFillRetry = 5 * time.Minute
 
 // RunEmbeddingProjectKeyFill makes store.FillEmbeddingProjectKeys' pass under
@@ -50,8 +31,6 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases)
 }
 
-// runEmbeddingProjectKeyFillOn is RunEmbeddingProjectKeyFill with its wait between tries on c, so
-// a test moves a fake to the next try.
 func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
 	runLeasedFill(ctx, c, leases, embeddingProjectKeyFillLease, fillLoop{
 		fill:           database.FillEmbeddingProjectKeys,

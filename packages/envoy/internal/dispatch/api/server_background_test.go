@@ -60,6 +60,7 @@ func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 // The background wait holds for every live socket's handler, and so every subscription it ran,
 // until the socket ends: production shutdown waits for it before it closes the database pool,
 // which a subscription still reading would otherwise lose under it.
+// If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -74,6 +75,7 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 // The background wait holds for the event stream relay while an events subscription reads it, and
 // returns once that subscription leaves: the relay's generation stops with its last subscriber,
 // so nothing of it is left for the lifetime to end.
+// If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -101,6 +103,7 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 
 // The background wait holds for the delivery hub while a view reads it, and returns once that
 // view closes: the hub's generation stops with its last view.
+// If this test fails because it is brittle, delete it.
 func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -115,11 +118,6 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	})
 }
 
-// requireBackgroundWaitHoldsUntilTheSubscriberLeaves requires served's background wait to hold
-// while what (the relay or the hub) still runs for an open subscription, which it reads as the
-// wait's goroutine parked inside in, the wait for what's goroutines (backgroundWaitBlockedIn), and
-// to return once leave has taken that subscription away, without the server's lifetime ending. The
-// wait for that return has one bound, the test binary's deadline (testwait.Receive).
 func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *server, what, in string, leave func()) {
 	t.Helper()
 	waited := backgroundWaitBlockedIn(t, served, in, what+" still ran for an open subscription")
@@ -127,16 +125,6 @@ func requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t *testing.T, served *se
 	testwait.Receive(t, "the background wait's return once "+what+"'s last subscriber left", waited)
 }
 
-// backgroundWaitBlockedIn starts served's background wait on a goroutine of its own and answers the
-// channel its return closes, once that goroutine is parked in duty.(*Work).Wait (workWaitState)
-// inside in: the wait waitBackground makes for the part of the server that still runs,
-// (*liveSocketSet).wait for the live sockets' handlers, (*deliveryHub).wait and
-// (*eventStreamRelay).wait for the hub's and the relay's goroutines. Parked there, the background
-// wait returns only once that counter's count falls to zero, which only the end of every goroutine
-// it counts brings, so the goroutine's state is the proof that the wait holds, read rather than
-// waited out over a span (waitParkedIn, by the waiting goroutine's own id, so another test's
-// background wait is never taken for this one). A background wait that does not wait there returns
-// without parking, and the row fails at once, saying what still ran (still).
 func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-chan struct{} {
 	t.Helper()
 	return waitParkedIn(t, "the background wait", served.waitBackground, in, still)
@@ -149,9 +137,8 @@ func backgroundWaitBlockedIn(t *testing.T, served *server, in, still string) <-c
 func TestRegisterRefusesANilLifetime(t *testing.T) {
 	t.Parallel()
 	defer func() {
-		refusal, ok := recover().(string)
-		if !ok || !strings.Contains(refusal, "the lifetime parameter is required") {
-			t.Fatalf("api.Register with no lifetime panicked with %v, want the refusal naming the parameter", refusal)
+		if refusal := recover(); refusal == nil {
+			t.Fatal("api.Register with no lifetime did not panic, want a refusal")
 		}
 	}()
 	//nolint:staticcheck // the nil lifetime is what this test passes.

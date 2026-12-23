@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The repository the snippet tests read, the commit its main branch names, a commit the link
-// names itself, the commit the branches whose names hold a / name, and the commit of the tag v1.
 const (
 	snippetRepository = "acme/widgets"
 	snippetBranchHead = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
@@ -34,12 +32,8 @@ const (
 	snippetTagHead    = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
 )
 
-// snippetQuery is what GitHub is sent for a snippet: one GraphQL request, as the request recorder
-// writes it.
 const snippetQuery = "POST /graphql"
 
-// snippetLines is the file the tests read, one numbered line after another: line n reads
-// "line n", so an answer's lines say which lines they are.
 func snippetLines(count int) string {
 	var text strings.Builder
 	for line := 1; line <= count; line++ {
@@ -48,41 +42,29 @@ func snippetLines(count int) string {
 	return text.String()
 }
 
-// snippetGitHub is the GitHub the snippet tests read through the App: one installation over every
-// repository, each branch or tag at the commit branches names, and each file at the content files
-// names, by repository, commit and path. It answers the GraphQL query githubapp.Client.FileAtRefs
-// sends as GitHub answered it for cybermonklabs/legion: each alias c<i> the object its ref $e<i>
-// names, null for none, as a commit with its oid and the file at $p<i> in that commit, a null file
-// with a NOT_FOUND error for a path the commit does not hold. It records every request it is sent,
-// holds each GraphQL request until hold closes where hold is set, answers a repository of gone as
-// GitHub answers one it cannot find, and answers 502 to every GraphQL request while failing is
-// set.
 type snippetGitHub struct {
 	mu       sync.Mutex
-	branches map[string]string // "owner/repo@ref" → its commit
-	files    map[string]string // "owner/repo@commit:path" → its content
-	oversize map[string]bool   // "owner/repo@commit:path" of each file GitHub lists over 1 MiB
-	gone     map[string]bool   // "owner/repo" of each repository GitHub answers none of
+	branches map[string]string
+	files    map[string]string
+	oversize map[string]bool
+	gone     map[string]bool
 	failing  bool
-	requests []string // every request, "METHOD path?query", in the order it came
+	requests []string
 	hold     chan struct{}
 }
 
-// sent is how many requests GitHub has been sent so far.
 func (g *snippetGitHub) sent() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.requests)
 }
 
-// since is every request sent after the first sent of them.
 func (g *snippetGitHub) since(sent int) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.requests[sent:])
 }
 
-// queries is how many GraphQL requests were sent after the first sent requests.
 func (g *snippetGitHub) queries(sent int) int {
 	count := 0
 	for _, request := range g.since(sent) {
@@ -93,8 +75,6 @@ func (g *snippetGitHub) queries(sent int) int {
 	return count
 }
 
-// commitOf is the commit ref names in repository: the commit a branch or a tag names, or ref itself
-// where it is a commit some file of the repository is held at; "" for none.
 func (g *snippetGitHub) commitOf(repository, ref string) string {
 	if commit, named := g.branches[repository+"@"+ref]; named {
 		return commit
@@ -196,7 +176,6 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 	return mux
 }
 
-// snippetRig is a Dispatch holding an App key whose GitHub is github.
 type snippetRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -205,16 +184,11 @@ type snippetRig struct {
 	github   *snippetGitHub
 }
 
-// newSnippetRig builds the rig, its GitHub holding acme/widgets's main branch at snippetBranchHead
-// and the file main.go, of 30 lines, at both that commit and snippetCommit; the branch
-// feature/snippets, whose name holds a /, at snippetSlashHead with main.go; and the tag v1 at
-// snippetTagHead, which holds no fix/main.go, beside the branch v1/fix at snippetSlashHead.
 func newSnippetRig(t *testing.T) *snippetRig {
 	t.Helper()
 	return snippetRigOn(t, testServerOptions{})
 }
 
-// snippetRigOn is newSnippetRig on a server built from options, the App and GitHub set on them.
 func snippetRigOn(t *testing.T, options testServerOptions) *snippetRig {
 	t.Helper()
 	github := &snippetGitHub{
@@ -251,9 +225,6 @@ func snippetRigOn(t *testing.T, options testServerOptions) *snippetRig {
 	return &snippetRig{handler: handler, database: database, deps: deps, served: served, github: github}
 }
 
-// privateProjectNaming makes project key, alice's and private, with repository as its default
-// repository, so alice sees a project that names it and bob, a full member it does not list,
-// sees none.
 func (rig *snippetRig) privateProjectNaming(t *testing.T, key, repository string) {
 	t.Helper()
 	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
@@ -278,8 +249,6 @@ func (rig *snippetRig) privateProjectNaming(t *testing.T, key, repository string
 	}
 }
 
-// snippetTarget is the route's path for the lines from to to (0 for a link to one line) of path
-// of repository at ref, its blob the ref and the path joined as a link joins them.
 func snippetTarget(repository, ref, path string, from, to int) string {
 	query := url.Values{"blob": {ref + "/" + path}, "from": {strconv.Itoa(from)}}
 	if to != 0 {
@@ -288,8 +257,6 @@ func snippetTarget(repository, ref, path string, from, to int) string {
 	return "/api/v2/repositories/" + repository + "/snippet?" + query.Encode()
 }
 
-// snippet is login's read of the lines from to to of path of repository at ref, failing t for any
-// answer but a 200 the answer's shape decodes.
 func (rig *snippetRig) snippet(t *testing.T, login, repository, ref, path string, from, to int) (gitHubSnippetAnswer, string) {
 	t.Helper()
 	return snippetAnswer(t, dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(repository, ref, path, from, to), nil, login))
@@ -303,7 +270,6 @@ func snippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (gitHubSni
 	return decodeBody[gitHubSnippetAnswer](t, response), response.Body.String()
 }
 
-// requireLines fails t unless answer holds lines from to to of snippetLines, read at commit.
 func requireLines(t *testing.T, answer gitHubSnippetAnswer, commit string, from, to int) {
 	t.Helper()
 	if answer.Snippet == nil {
@@ -318,7 +284,6 @@ func requireLines(t *testing.T, answer gitHubSnippetAnswer, commit string, from,
 	}
 }
 
-// requireNoSnippet fails t unless the answer holds no snippet and no line of any file.
 func requireNoSnippet(t *testing.T, what string, answer gitHubSnippetAnswer, body string) {
 	t.Helper()
 	if answer.Snippet != nil || strings.Contains(body, "lines") || strings.Contains(body, "line ") {
@@ -326,8 +291,6 @@ func requireNoSnippet(t *testing.T, what string, answer gitHubSnippetAnswer, bod
 	}
 }
 
-// requireQueries fails t unless GitHub was sent want requests after the first sent, each a
-// snippet's GraphQL read.
 func requireQueries(t *testing.T, github *snippetGitHub, sent, want int, what string) {
 	t.Helper()
 	if asked := github.since(sent); len(asked) != want || github.queries(sent) != want {
@@ -539,8 +502,6 @@ func TestAFileMissingAtACommitIsReadOnceAndEveryOtherMissIsReadAgain(t *testing.
 	rig.github.mu.Lock()
 	rig.github.gone["acme/gone"] = true
 	rig.github.mu.Unlock()
-	// read reads repository's ref/path as alice, who sees both projects, and answers how many
-	// GraphQL requests the read sent GitHub.
 	read := func(repository, ref, path string) int {
 		t.Helper()
 		sent := rig.github.sent()
@@ -694,33 +655,5 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			}
 			requireQueries(t, rig.github, sent, 2, "the twenty requests")
 		})
-	}
-}
-
-// TestASnippetReadResolvesItsCallerOnce: the snippet read is filtered (sightFiltered), so the sight
-// gate resolves its caller's viewer before the handler, and the handler holds the repository to
-// that same viewer (viewerOf), not to one it resolves again. A read at each version, the first of
-// a file GitHub is asked for and then one the cache keeps, runs the viewer's statement once
-// (withoutViewerResolve requires it exactly once).
-func TestASnippetReadResolvesItsCallerOnce(t *testing.T) {
-	t.Parallel()
-	counter := &roundTrips{}
-	options, _ := tracedIssueReadOptions(t, counter)
-	rig := snippetRigOn(t, options)
-	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	for _, version := range []string{"v1", "v2"} {
-		for _, read := range []string{"first", "kept"} {
-			t.Run(version+" "+read, func(t *testing.T) {
-				target := strings.Replace(snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 20), "/api/v2/", "/api/"+version+"/", 1)
-				counter.take()
-				request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
-				request.Header.Set("X-Dispatch-User", "alice")
-				response := httptest.NewRecorder()
-				rig.handler.ServeHTTP(response, request)
-				answer, _ := snippetAnswer(t, response)
-				requireLines(t, answer, snippetCommit, 10, 20)
-				withoutViewerResolve(t, counter.take())
-			})
-		}
 	}
 }

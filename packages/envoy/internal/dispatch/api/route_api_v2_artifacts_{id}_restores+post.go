@@ -18,9 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  s.restoreArtifact,
 		Resource: "restores", Kind: kindCollection,
-		Body: requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		// The success shape is an earlier build's restore contract, kept; this Dispatch answers the 409 beside it,
-		// which the document declares (routeShape.Also).
+		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Artifact{}, Also: []routeAnswer{{Status: http.StatusConflict}}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),

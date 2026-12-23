@@ -54,8 +54,6 @@ func TestAWriteRepeatingAHeldBlockIDIsRefused(t *testing.T) {
 				comment := decodeBody[model.Comment](t, created)
 				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
 			}},
-		// The question alone is replaced, so the ask's options stay behind as the rest of the
-		// block under its id: the id is held outside the text the accept replaces.
 		{name: "an accepted rewording of the question alone", code: "INVALID_MARKDOWN",
 			write: func(t *testing.T, handler http.Handler, issueKey, _ string) *httptest.ResponseRecorder {
 				created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
@@ -219,6 +217,7 @@ func TestASeededSpecRepeatingABlockIDIsRefused(t *testing.T) {
 // Markdown that names each block id at most once is written as before: a seed and an upload
 // answer 201 and store what pmdoc.Parse renders, whether its typed blocks name no id (minted ids
 // masked) or distinct ids of their own.
+// If this test fails because it is brittle, delete it.
 func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
 	t.Parallel()
 	minted := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)

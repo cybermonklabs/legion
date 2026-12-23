@@ -24,9 +24,6 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	for _, arm := range []string{"forms-drain", "block-index-drain"} {
 		t.Run(arm, func(t *testing.T) {
 			t.Parallel()
-			// No outbox beside the server: the test holds the publication event's xmin to the
-			// transaction of the rows it wrote, and an outbox that records the event published
-			// rewrites that row in a transaction of its own (dispatch://INFRA-7343).
 			handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held(), documentClock: clocktest.Held()})
 			service := deps.Docs.(*docs.Service)
 			createReferenceAPIProject(t, handler, "CORE")
@@ -132,8 +129,6 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						}
 						beforeCreated = &at
 					}
-					// The cursor is an answer's publication position, never max(events.id). This last
-					// upload supplies an observable mention above every preceding fixture event.
 					marker := uploadDocument(t, handler, owner, fmt.Sprintf("cursor-%d.md", number), "Read "+holder.Key+".\n").Artifact
 					read := wholeSinceRead(t, "reader acquires its cursor", handler, func(bounded http.Handler) model.GraphReferences {
 						return graphEdges(t, bounded, url.Values{"from": {"dispatch://" + holder.Key + "/artifact/" + marker.Slug}, "kind": {"mentions"}, "since": {strconv.FormatInt(cursor, 10)}})
@@ -183,8 +178,6 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					var actor model.Actor
 					var eventTransaction string
 					if want == 0 {
-						// The pass leaves no row of the document without a source_seq, so it has no
-						// mention to publish and appends no event.
 						if published := eventsNamed(t, database, `select id, type from events where type = 'references.published' and payload->>'artifact_id' = $1 order by id`, document.ID); len(published) != 0 {
 							t.Fatalf("late pass of the %s case appended %s, want no references.published event: it leaves no row of the document without a source_seq", kind, strings.Join(published, ", "))
 						}
@@ -322,9 +315,6 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent(t *testing.T) {
 					var document string
 					version := 1
 					if kind == "every mention published" {
-						// The first version is indexed by its own write, which publishes its
-						// mention at the write's event. The second keeps that mention and is
-						// past the block bound, so its blocks are left to the late pass.
 						target := createExcerptTargetIssue(t, handler, "CORE", "Target "+kind)
 						notes := "# Notes\n\nTrack " + target.Key + " closely.\n"
 						document = uploadDocument(t, handler, owner, name, notes).Artifact.ID
@@ -402,9 +392,6 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent(t *testing.T) {
 	}
 }
 
-// referencePositions is the source_seq of every reference row of the document, its own refs rows
-// and its block_refs rows, by a name of each row: "refs <to_kind>:<to_id>", or
-// "block_refs <block_id> <kind> <to_kind>:<to_id>". nil is a row with no source_seq.
 func referencePositions(t *testing.T, database *store.Store, artifactID string) map[string]*int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -433,7 +420,6 @@ func referencePositions(t *testing.T, database *store.Store, artifactID string) 
 	return positions
 }
 
-// positionText is a source_seq as a failure message names it: its id, or null.
 func positionText(seq *int64) string {
 	if seq == nil {
 		return "null"
@@ -441,8 +427,6 @@ func positionText(seq *int64) string {
 	return strconv.FormatInt(*seq, 10)
 }
 
-// eventsNamed is each event query selects as its id and type, oldest first, named as a failure
-// message names an event: "event <id> (<type>)".
 func eventsNamed(t *testing.T, database *store.Store, query string, args ...any) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), query, args...)

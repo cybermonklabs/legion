@@ -43,7 +43,6 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			var calls listenerCalls
 			calls.on(clock)
 			listener, state := countedMentionListener(t, &calls)
-			// Never released: every lookup of s1 waits until its caller gives up.
 			_ = state.holdLookups("/v1/registry/s1")
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 			issue := createInteractionIssue(t, handler, "TEST", "A silent listener", "before")
@@ -80,10 +79,6 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 	}
 }
 
-// countedMentionListener is newMentionListener with every call it serves counted on calls, for a
-// test whose server runs on the fake clock calls is on (stepListenerWaits). A lookup of a path
-// holdLookups holds counts as one the stand-in holds (listenerCalls.holding): nothing releases it
-// in such a test, so only a bound on that clock ends it.
 func countedMentionListener(t *testing.T, calls *listenerCalls) (*httptest.Server, *mentionListener) {
 	t.Helper()
 	inner, state := newMentionListener(t)
@@ -103,9 +98,6 @@ func countedMentionListener(t *testing.T, calls *listenerCalls) (*httptest.Serve
 	return listener, state
 }
 
-// startOutbox runs the outbox beside the test, publishing through acceptingPublisher with its
-// timers on timers (outbox.Deps.Clock; nil is the real clock), and answers stop, which ends it and
-// waits for it to return (testwait.Receive).
 func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -123,10 +115,6 @@ func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	}
 }
 
-// publishedToSession runs the outbox until every event of issueKey is published, a wait whose one
-// bound is the test binary's deadline (testwait.Until), then reports whether any event about
-// commentID (its comment.created, a comment.delivery, any other) was published to the session's own
-// topic.
 func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID string) bool {
 	t.Helper()
 	stop := startOutbox(t, deps, nil)
