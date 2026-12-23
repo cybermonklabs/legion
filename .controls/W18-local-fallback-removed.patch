@@ -1,0 +1,17 @@
+--- a/packages/dispatch/web/src/features/doc/typed-block-drawing.ts
++++ b/packages/dispatch/web/src/features/doc/typed-block-drawing.ts
+@@ -268,13 +268,7 @@
+   return {
+     ...recorded,
+     blockId: String(node.attrs.blockId),
+-    malformedReason:
+-      invalid ??
+-      (question === ""
+-        ? "The question is empty"
+-        : blankOption === undefined
+-          ? undefined
+-          : `Option ${blankOption} has no label`),
++    malformedReason: invalid,
+     multiple: node.attrs.multiple === true,
+     options,
+     question,
