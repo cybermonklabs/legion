@@ -84,9 +84,9 @@ In a jj workspace, it uses the name and email from jj for the merge commit.
 It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
-The five Bazel test targets for the carry command, carry logic, move checks, transforms and TypeScript bridge use tools from their runfiles.
-Bazel fills a download cache from the bridge's own lockfile before the tests run.
-In the sandbox, the bridge installs from a private copy of that cache, including when a test removes TypeScript and checks that the bridge installs it again.
+The carry command, carry, check, transform and TypeScript bridge Bazel tests use tools from their runfiles.
+Bazel prepares Bun's download cache from the bridge's lockfile before the tests run.
+In the sandbox the bridge runs `bun install` against a private copy of that cache, including when the reinstall test removes TypeScript and checks that the bridge installs it again.
 
 ## The map
 

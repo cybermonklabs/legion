@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/provider"
 )
 
-var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in release-envoy-infra.yaml's build job
+var version = "0.0.0-dev"
 
 func main() {
 	if err := errors.Join(run(), natschart.Close()); err != nil {

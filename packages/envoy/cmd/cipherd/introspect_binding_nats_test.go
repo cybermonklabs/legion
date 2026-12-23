@@ -1,10 +1,5 @@
 //go:build unix
 
-// introspect_binding_nats_test.go drives BROKER_EXCHANGE_INTROSPECTORS through the NATS auth service
-// of the REAL compiled broker, on a real Postgres and a real hub that sends every connection to the
-// broker's auth callout: a session whose token its row binds to listed accounts alone is refused at
-// the hub, one whose row's binding names the auth service (nats) is admitted, and one whose row is
-// bound to nothing is admitted, as before the setting.
 package main
 
 import (
@@ -64,7 +59,6 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			broker := startBroker(t, brokerOptions{Env: env})
 			broker.Await(t, "token exchange")
 			broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
-			// The boot says what it binds, the auth service spelled nats as the setting writes it.
 			if row.readers == "" {
 				broker.AwaitRecord(t, "introspection bindings", map[string]any{"entries": 0})
 			} else {

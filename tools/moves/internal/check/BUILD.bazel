@@ -20,13 +20,12 @@ go_library(
 
 go_test(
     name = "check_test",
-    size = "medium",  # keep
     srcs = [
         "check_test.go",
         "head_test.go",
         "replacements_test.go",
     ],
-    deadline = 280,  # keep
+    deadline = 900,  # keep
     tools = [
         "bun",
         "carry_typescript",

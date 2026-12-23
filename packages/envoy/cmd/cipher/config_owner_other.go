@@ -1,6 +1,5 @@
 //go:build !unix
 
-// packages/envoy/cmd/cipher/config_owner_other.go
 package main
 
 import "os"

@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
-// What the runs against a real vault share, under -tags onepasswordlive: the store's own live
-// tests (onepassword/live_test.go) and cmd/cipher's e2e forms on the test vault.
-
 // VaultTitle resolves a vault ID to its title with the SDK, signed in with token: it lists the
 // vaults the token can see, a read-only call that touches no item, and answers the title of the
 // one whose ID is id, or an error where the token sees none. GuardLiveVault takes it as resolve.

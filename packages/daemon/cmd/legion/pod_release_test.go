@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -24,13 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// podReleaseIssue is the issue whose pod the pod release commands' test daemon keeps.
 const podReleaseIssue = "LEGION-208"
 
-// newPodReleaseCommandDaemon is a daemon of project LEGION as `legion issue confirm-pod-release`
-// and `legion issue pod-release-records` reach it: the real api.NewServer over a database of the
-// test's own (Options.PodReleases), on a loopback port, with the operator token pauseOperatorToken,
-// and a runtime that names pod-a as podReleaseIssue's pod (Options.IssuePods).
 func newPodReleaseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	t.Helper()
 	st := testpg.CloneStore(t, "legion_cmd_pod_release")
@@ -46,9 +41,6 @@ func newPodReleaseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 		tokenFile: writeFile(t, "operator-token", pauseOperatorToken+"\n")}
 }
 
-// declineUnreadablePod records, as the daemon's close of a left pod records it, that no path of
-// podReleaseIssue's pod pod could read its workspace at at: the decline, its observation and the two
-// notices of kind workspace-no-reader.
 func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Time) {
 	t.Helper()
 	words := "The daemon keeps the pod " + pod + " of " + podReleaseIssue + ". No path of the pod can read its workspace."
@@ -158,8 +150,6 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 		t.Fatalf("pod-release-records printed\n%s\nwant\n%s", out, want)
 	}
 
-	// A later read of the same pod that finds no reader again is the observation's newest read:
-	// the records print it with its evidence, and the observation keeps its first moment.
 	declineUnreadablePod(t, d.store, "pod-a", observed.Add(2*time.Hour))
 	again := podReleaseIssue + ": pods that no path could read: 1; confirmations: 1\n" +
 		strings.Replace(observationLines, "  architect's notice", "  read again at 2026-12-07T06:00:00Z, and no path could read it\n"+

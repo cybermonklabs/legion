@@ -79,12 +79,9 @@ import (
 )
 
 const (
-	// modelPackage declares model.Event, whose Type field is an event's type.
-	modelPackage = report.ModulePath + "/internal/dispatch/model"
-	// contractsPackage declares DispatchEventTypes, the list the types are held to.
+	modelPackage     = report.ModulePath + "/internal/dispatch/model"
 	contractsPackage = report.ModulePath + "/internal/contracts"
-	// rootPackage is the Dispatch server, whose pass judges the rule over the packages it reaches.
-	rootPackage = report.ModulePath + "/cmd/dispatch"
+	rootPackage      = report.ModulePath + "/cmd/dispatch"
 )
 
 // Analyzer reports, in the pass of cmd/dispatch, each type a package the server reaches gives an
@@ -92,8 +89,6 @@ const (
 // that the rule cannot follow, and each entry of Writers it no longer finds.
 var Analyzer = newAnalyzer(Writers)
 
-// newAnalyzer is the rule over writers, the census of the writers it must find: the module's own
-// (Writers), or a test's.
 func newAnalyzer(writers []Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "eventtypes",
@@ -113,17 +108,11 @@ type Writer struct {
 // Writers are the writers the rule is about, one of each shape it follows on the tree: if a
 // refactor hid a shape from the rule, the rule would pass by seeing nothing of it.
 var Writers = []Writer{
-	// A string literal in a struct literal.
 	{"access_group.changed", "internal/dispatch/access/store.go", "internal/dispatch/access/store.go"},
-	// A constant of another package.
 	{"github_repository.invalidated", "internal/dispatch/delivery/github_authority.go", "internal/dispatch/delivery/github_authority.go"},
-	// A local variable, through a parameter of a method (owner.event).
 	{"issue.closed", "internal/dispatch/api/owner.go", "internal/dispatch/api/issue_patch.go"},
-	// A struct field, through two parameters (claimEvent, then owner.event).
 	{"issue.claimed", "internal/dispatch/api/owner.go", "internal/dispatch/api/issue_claim.go"},
-	// A struct field set in an assignment of several values.
 	{"comment.delivery", "internal/dispatch/outbox/role_expiry_notices.go", "internal/dispatch/outbox/role_expiry_notices.go"},
-	// A constant of another package, through a parameter of a function of the same package.
 	{"document.retired", "internal/dispatch/docs/ask_blocks.go", "internal/dispatch/docs/retire.go"},
 }
 
@@ -161,9 +150,6 @@ func run(pass *analysis.Pass, writers []Writer) error {
 			reportSite(pass, fault.At, cannot, fault.What, fault.Into)
 		}
 	}
-	// An exported field or variable its own package stores no value in is a fault unless another
-	// package the server reaches stores one: a value only a row's Scan or a decoder writes there is
-	// no store the rule sees.
 	for _, pkg := range found.Packages {
 		for _, unstored := range pkg.Unstored {
 			if !slices.Contains(stores, unstored.Key) {
@@ -183,8 +169,6 @@ func run(pass *analysis.Pass, writers []Writer) error {
 	return nil
 }
 
-// finds is whether a write of packages is writer's: its type, set in its Into file from a string
-// of its From file.
 func finds(packages []Package, writer Writer) bool {
 	for _, pkg := range packages {
 		for _, write := range pkg.Writes {
@@ -196,9 +180,6 @@ func finds(packages []Package, writer Writer) bool {
 	return false
 }
 
-// reportSite reports at site: at its own position where the site is in a file of the pass's
-// package, which analysistest matches to the file's // want rows, at the site's file and line
-// through report.At elsewhere, and at the package clause where neither can place it.
 func reportSite(pass *analysis.Pass, site report.Site, format string, args ...any) {
 	for _, file := range pass.Files {
 		own, ok := report.SiteOf(pass, file.Package)

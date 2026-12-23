@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// verdictDayAt returns the fixture day's time, hh:mm UTC.
 func verdictDayAt(clock string) time.Time {
 	t, err := time.Parse(time.RFC3339, "2026-12-07T"+clock+":00Z")
 	if err != nil {
@@ -19,7 +18,6 @@ func verdictDayAt(clock string) time.Time {
 	return t
 }
 
-// requiring is the state of an active ruleset on main that requires checks.
 func requiring(checks ...string) *rulesetState {
 	rule := branchRule{Type: "required_status_checks"}
 	for _, check := range checks {

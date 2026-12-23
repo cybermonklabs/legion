@@ -45,7 +45,7 @@ go_test(
         "typescript_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 280,  # keep
+    deadline = 300,  # keep
     embed = [":transform"],
     tools = [
         "bun",
@@ -66,7 +66,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_specifiers_all",

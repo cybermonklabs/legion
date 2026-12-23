@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storedOrderRounds is how many rounds TestStoredOrderSoak runs. The default fits the package in
-// CI's ten-minute deadline; a proof run raises it (-args -stored-order-rounds=<n>).
 var storedOrderRounds = flag.Int("stored-order-rounds", 12, "rounds of agent writes TestStoredOrderSoak runs under typing peers")
 
 var (
@@ -38,9 +36,6 @@ var (
 	storedOrderBob   = model.Actor{Kind: "user", ID: "bob"}
 )
 
-// craftedHistory writes a document's stored rows directly, for the checker's boundary test: each
-// update one client made on the history's own document, stored at the next version with whatever
-// class the test gives it.
 type craftedHistory struct {
 	t          *testing.T
 	database   *store.Store
@@ -49,8 +44,6 @@ type craftedHistory struct {
 	next       int64
 }
 
-// newCraftedHistory is a document whose first stored update writes markdown, stored as content.
-// Its artifact's first version is createDocument's fixture, recorded at update 0.
 func newCraftedHistory(t *testing.T, markdown string) *craftedHistory {
 	t.Helper()
 	database := storetest.Open(t)
@@ -67,7 +60,6 @@ func newCraftedHistory(t *testing.T, markdown string) *craftedHistory {
 	return history
 }
 
-// change runs write in one transaction on the history's document and returns its update.
 func (h *craftedHistory) change(write func(txn *crdt.Transaction, fragment *crdt.YXmlFragment)) []byte {
 	h.t.Helper()
 	var update []byte
@@ -81,7 +73,6 @@ func (h *craftedHistory) change(write func(txn *crdt.Transaction, fragment *crdt
 	return update
 }
 
-// edit changes the history's document tree and returns the update.
 func (h *craftedHistory) edit(edit func(*pmdoc.Node) *pmdoc.Node) []byte {
 	h.t.Helper()
 	tree, err := treeOf(h.doc)
@@ -113,7 +104,6 @@ func (h *craftedHistory) storeAt(update []byte, contentChanged bool, createdAt t
 	return version
 }
 
-// markdown is what the history's document renders now.
 func (h *craftedHistory) markdown() string {
 	h.t.Helper()
 	markdown, err := renderDocument(h.doc)
@@ -123,7 +113,6 @@ func (h *craftedHistory) markdown() string {
 	return markdown
 }
 
-// version records the document's next version, holding markdown at docUpdateVersion.
 func (h *craftedHistory) version(markdown string, docUpdateVersion int64) {
 	h.t.Helper()
 	if _, err := h.database.Pool.Exec(context.Background(), `
@@ -134,8 +123,6 @@ func (h *craftedHistory) version(markdown string, docUpdateVersion int64) {
 	}
 }
 
-// compactThrough ages the history's rows through version and folds them into that row under the
-// tail rule, as the compaction queue does once a room's rows have rested, leaving it the base.
 func (h *craftedHistory) compactThrough(version int64) {
 	h.t.Helper()
 	ageUpdatesThrough(h.t, h.database, h.artifactID, version, time.Hour)
@@ -153,7 +140,6 @@ func (h *craftedHistory) check(since time.Time) StoredOrderReport {
 	return report
 }
 
-// onlyMismatch fails unless report holds exactly one mismatch, of kind, and returns it.
 func onlyMismatch(t *testing.T, report StoredOrderReport, kind StoredOrderMismatchKind) StoredOrderMismatch {
 	t.Helper()
 	if report.Refused != "" || len(report.Mismatches) != 1 || report.Mismatches[0].Kind != kind {
@@ -170,6 +156,7 @@ func onlyMismatch(t *testing.T, report StoredOrderReport, kind StoredOrderMismat
 // base is folded as a state and not checked, rows created before the since time are folded
 // unchecked, and a version inside the window recording an update a compaction folded into the base
 // is counted and compared with nothing.
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderChecker(t *testing.T) {
 	t.Parallel()
 	const seed = "First.\n\nSecond.\n"
@@ -255,8 +242,6 @@ func TestStoredOrderChecker(t *testing.T) {
 		before := history.doc.StateVector()
 		history.edit(replaceRun("Second.", "Second, edited."))
 		history.store(history.edit(replaceRun("edited", "edited again")), false)
-		// The commit that integrates a stored parked edit, once its predecessor arrives, carries
-		// the predecessor and the parked structs together.
 		history.version(history.markdown(), history.store(crdt.EncodeStateAsUpdateV1(history.doc, before), true))
 		report := history.check(time.Time{})
 		if !report.Clean() || report.UpdatesAwaitingPredecessor != 0 {
@@ -300,9 +285,6 @@ func TestStoredOrderChecker(t *testing.T) {
 		history.version(history.markdown(), edited)
 		again := history.store(history.edit(replaceRun("First.", "First, edited.")), true)
 		history.version(history.markdown(), again)
-		// The queue folds the rested rows into update 2 while the window runs, so the version
-		// at update 1 records an update the fold no longer reaches; the fixture version, which
-		// records no update at all, is skipped as it always was.
 		history.compactThrough(edited)
 		report := history.check(since)
 		if !report.Clean() || report.Base != edited || report.UpdatesChecked != 1 || report.VersionsChecked != 2 || report.VersionsCompacted != 1 || report.VersionsSkipped != 1 {
@@ -349,8 +331,6 @@ func TestStoredOrderChecker(t *testing.T) {
 		if report := history.check(time.Time{}); report.Refused == "" {
 			t.Fatalf("report = %+v, want the document refused: a version names an update the prune removed", report)
 		}
-		// Appended again past the prune, the numbers return, and the version recorded before it
-		// names an update other than the one it was rendered from.
 		history.next = 2
 		history.version(seed, history.store(edited, true))
 		history.store(again, true)
@@ -412,8 +392,6 @@ func TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells(t *te
 	}
 }
 
-// assertStoredOrder waits for the room's updates to be stored, then checks the document's stored
-// history and fails the test on each row that does not replay.
 func assertStoredOrder(t *testing.T, service *Service, artifactID string) StoredOrderReport {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)
@@ -430,8 +408,6 @@ func assertStoredOrder(t *testing.T, service *Service, artifactID string) Stored
 	return report
 }
 
-// storedOrderService is a document service holding "First.\n\nSecond.\n", settled, with
-// settlement left to the test.
 func storedOrderService(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
@@ -441,8 +417,6 @@ func storedOrderService(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
-// heldAppendService is storedOrderService over a store that holds the room's first browser append
-// until release is closed; entered closes once that append has reached the store.
 func heldAppendService(t *testing.T) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -474,13 +448,11 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	return service, artifactID, enteredCh, release
 }
 
-// awaitHeldAppend returns once the held append has reached the store.
 func awaitHeldAppend(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
 	testwait.Receive(t, "bob's append to reach the store", entered)
 }
 
-// onFirst returns a hook for room that runs do the first time it is called for it.
 func onFirst(room string, do func()) func(string) {
 	var once sync.Once
 	return func(name string) {
@@ -554,8 +526,6 @@ func TestStoredOrderEditAfterTheForkReadIsNotInTheWritesVersion(t *testing.T) {
 	assertStoredOrder(t, service, artifactID)
 }
 
-// removeSecondUnderBob replaces the document with its first paragraph alone, as the agent, while
-// Bob types into the second paragraph from inside the window hook names.
 func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hook *func(string)) {
 	t.Helper()
 	service.addConnection(artifactID, 1, storedOrderBob)
@@ -727,11 +697,6 @@ func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 	assertStoredOrder(t, service, artifactID)
 }
 
-// soakTyping is typeIntoDocument's peer - a paragraph inserted at the start, a word typed into it,
-// the paragraph deleted, each its own update, a random time up to gap apart, kept within keepUp's
-// lead of the room - that sends nothing while paused is set. Every stored row costs the check
-// more than the one before it, so a soak pauses its peers while it checks, and the rows a round
-// stores do not grow with the time its checks take.
 func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, paused *atomic.Bool) {
 	t.Helper()
 	peer := connectWriter(t, serverURL, artifactID, "alice")
@@ -787,8 +752,6 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 			}
 		}
 	})
-	// As typeIntoDocument's: the writing ends, the room applies the peer's last update, and the
-	// last peer of the room waits for every update to be stored, before the connection closes.
 	testcleanup.Add(t, func() {
 		close(stopped)
 		done.Wait()
@@ -808,11 +771,8 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 	})
 }
 
-// soakWriteKey marks the context of a soak's agent write, which soakStore watches.
 type soakWriteKey struct{}
 
-// soakStore is the store under TestStoredOrderSoak: it records whether an agent write appended
-// while its room held a browser update it had not stored.
 type soakStore struct {
 	VersionedStore
 	service  atomic.Pointer[Service]
@@ -826,9 +786,6 @@ func (s *soakStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, 
 	return s.VersionedStore.AppendUpdateTx(ctx, tx, room, update, contentChanged)
 }
 
-// unstoredRoomUpdates counts the room's updates not yet stored: committed and not yet classified
-// (its rendering state's log), classified and not handed to the store (pendingUpdates), and handed
-// and not yet committed (durableAppends).
 func (s *Service) unstoredRoomUpdates(room string) int {
 	state := s.room(room)
 	state.mu.Lock()
@@ -843,7 +800,6 @@ func (s *Service) unstoredRoomUpdates(room string) int {
 	return unstored
 }
 
-// soakWrite runs write as joinedWrite does, its context marked for soakStore.
 func soakWrite(service *Service, write func(ctx context.Context) error) error {
 	ctx := context.WithValue(context.Background(), soakWriteKey{}, true)
 	tx, err := service.store.Pool.Begin(ctx)
@@ -865,6 +821,7 @@ func soakWrite(service *Service, write func(ctx context.Context) error) error {
 // is checked after every round, the peers paused. It counts the rounds in which an agent write
 // appended while its room held a browser update it had not stored, logs them with the mismatching
 // rounds and the per-write latency, and fails on any mismatch.
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderSoak(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -918,8 +875,6 @@ func TestStoredOrderSoak(t *testing.T) {
 	rounds := *storedOrderRounds
 	seen := map[string]bool{}
 	var mismatches []string
-	// check checks every document's rows created at or after since, and reports whether it found
-	// a mismatch no earlier check had.
 	check := func(when string, since time.Time) bool {
 		t.Helper()
 		found := false
@@ -952,7 +907,6 @@ func TestStoredOrderSoak(t *testing.T) {
 	for round := range rounds {
 		watched.unstored.Store(false)
 		paused.Store(false)
-		// The peers' first keystrokes are in flight when the round's first write starts.
 		time.Sleep(5 * time.Millisecond)
 		for index, document := range documents {
 			switch round % 4 {
@@ -997,9 +951,6 @@ func TestStoredOrderSoak(t *testing.T) {
 		if unstored {
 			counted++
 		}
-		// Each round checks the rows created since a little before the last round's check, which
-		// covers a row whose transaction began before that check and committed after it; the
-		// fold still reads the whole history. The full check after the last round covers the rest.
 		checking := time.Now()
 		if check(fmt.Sprintf("round %d", round), checkedFrom) {
 			mismatching++

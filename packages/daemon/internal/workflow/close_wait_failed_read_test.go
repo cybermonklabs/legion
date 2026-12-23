@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readTermsAnswer is a counted read with each term only a read gives: an unpassed check, an open
-// Dispatch child outside the workflow, and a check reworded since its approval.
 func readTermsAnswer() record.CheckReadAnswer {
 	answer := answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, noResult("c-after", waitRootMerge))
 	answer.Approval = &record.CheckApproval{Version: 1,
@@ -24,9 +22,6 @@ func readTermsAnswer() record.CheckReadAnswer {
 	return answer
 }
 
-// failRead applies a failed read begun a minute and 500 ns after the clock stood, beyond the
-// store's microsecond precision. Its fact can be judged again under a new fact id without changing
-// when the read began.
 func (r *waitRig) failRead() intake.CloseChecksRead {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute + 500*time.Nanosecond)
@@ -36,8 +31,6 @@ func (r *waitRig) failRead() intake.CloseChecksRead {
 	return fact
 }
 
-// keptReadTerms holds the shown terms, their states and their since to the counted read, with
-// no Unread term in their place.
 func keptReadTerms(t *testing.T, got, want record.StoredWait) {
 	t.Helper()
 	if got.Unread != nil || !reflect.DeepEqual(got.Checks, want.Checks) ||
@@ -47,8 +40,6 @@ func keptReadTerms(t *testing.T, got, want record.StoredWait) {
 	}
 }
 
-// One failed read after a counted read writes no version of close-wait.md. The same answer read
-// after it restores the full stored wait, including each since.
 func TestOneFailedCloseReadWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -77,8 +68,6 @@ func TestOneFailedCloseReadWritesNoVersion(t *testing.T) {
 	}
 }
 
-// A refused older failed read changes no stored wait and captures nothing. The next real failure
-// still keeps all counted read terms without publishing a version.
 func TestAnOlderFailedCloseReadKeepsTheStoredWait(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -112,9 +101,6 @@ func TestAnOlderFailedCloseReadKeepsTheStoredWait(t *testing.T) {
 	keptReadTerms(t, rig.stored(waitRoot), counted)
 }
 
-// A counted read whose one read term is its Unread, its check's basis naming no merge commit of
-// the newest merge, keeps that Unread with its since through one failed read, which writes no
-// version of close-wait.md. The same answer read after it restores the full stored wait.
 func TestAFailedReadAfterAnUnreadOnlyCountedReadWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -145,8 +131,6 @@ func TestAFailedReadAfterAnUnreadOnlyCountedReadWritesNoVersion(t *testing.T) {
 	}
 }
 
-// A changed production check or issue beneath is shown at once during a suppressed failed read,
-// beside the kept read terms rather than an Unread term.
 func TestOtherCloseFactsChangeDuringOneFailedRead(t *testing.T) {
 	t.Parallel()
 	t.Run("the production check", func(t *testing.T) {
@@ -206,8 +190,6 @@ func TestOtherCloseFactsChangeDuringOneFailedRead(t *testing.T) {
 	})
 }
 
-// An unknown check keeps its since through a failed read. The outbox retries that failure, and
-// the next counted read queues its read again on the backoff measured from the kept since.
 func TestAnUnknownChecksReadAgainKeepsSinceAcrossAFailedRead(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{dispatch.PassStandsReasonNotPlaced, dispatch.PassStandsReasonReadFailed} {
@@ -238,8 +220,6 @@ func TestAnUnknownChecksReadAgainKeepsSinceAcrossAFailedRead(t *testing.T) {
 	}
 }
 
-// Judging the same failed read again writes nothing. A later failure shows the ordinary Unread
-// document, and recovery restores each read term with the since it had before either failure.
 func TestASecondFailedCloseReadShowsUnreadAndRecoveryKeepsSince(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -295,9 +275,6 @@ func TestASecondFailedCloseReadShowsUnreadAndRecoveryKeepsSince(t *testing.T) {
 	keptReadTerms(t, rig.stored(waitRoot), counted)
 }
 
-// After a counted read whose check's basis names no merge commit of the newest merge, a second
-// failed read shows the failed read's Unread, and the same answer read after it restores the
-// counted read's Unread with the since it had before either failure.
 func TestALastingFailureKeepsTheSinceOfACountedReadsUnread(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

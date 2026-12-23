@@ -251,20 +251,24 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 	t.Parallel()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement "+strangerRepo)
-	w, client, installs, _ := preparationRig(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, _ := preparationRig(t, installs, quickInstallReads, refresher.install)
 	const tree, root, parent, child = "LEGION-963", "LEGION-964", "LEGION-965", "LEGION-966"
 	liveRoot(t, w, client, tree)
 	client.show(issue(parent, strangerRepo, "backlog", false, tree, 1), issue(child, strangerRepo, "todo", false, parent, 1))
 	before := len(treeNotices(t, w, tree))
-	listings := client.listingCount()
 	deliver(t, w, client, issue(root, strangerRepo, "todo", true, "", 1))
 	// release_children leaves a child to a repository's recovery only while the daemon holds it
 	// unread, as it does from the root's failed preparation on.
 	if !w.awaitRecovery(strangerRepo, tree, child, parent) {
 		t.Fatalf("the wait for %s on %s was refused while the daemon holds it unread", child, strangerRepo)
 	}
-	// A recovery lists once, at its start, so the second listing says the first recovery is over.
-	testwait.Eventually(t, "a recovery GitHub fails again is over", func() bool { return client.listingCount() >= listings+2 })
+	refresher.settle(t)
+	listings := client.listingCount()
+	refresher.tick(t)
+	if client.listingCount() == listings {
+		t.Fatalf("the refresher's run of the recovery listed nothing while GitHub fails for %s, want a recovery GitHub fails again", strangerRepo)
+	}
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 0 {
 		t.Fatalf("notices to %s's architect while GitHub does not answer for %s = %q, want none: nothing was recovered", tree, strangerRepo, got)
 	}
@@ -273,9 +277,11 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 	}
 
 	installs.setFailing(nil, "implement "+strangerRepo)
-	testwait.Eventually(t, root+" admitted, and nothing left unread or to recover", func() bool {
-		return recordedIssue(t, w, root) != nil && len(w.unreadReasons()) == 0 && len(w.recoveringReasons()) == 0
-	})
+	refresher.tick(t)
+	if got := recordedIssue(t, w, root); got == nil || len(w.unreadReasons()) != 0 || len(w.recoveringReasons()) != 0 {
+		t.Fatalf("%s = %+v with unread %q and to recover %q after the recovery's run once GitHub answers, want it admitted and nothing left",
+			root, got, w.unreadReasons(), w.recoveringReasons())
+	}
 	if got := recordedIssue(t, w, child); got != nil {
 		t.Fatalf("%s recorded as %+v under backlog %s", child, got, parent)
 	}
@@ -286,7 +292,7 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsReleaseWaits(t *tes
 		t.Fatalf("notices to %s's architect once GitHub answered for %s = %q, want one naming %s and %s: the wait was kept for the recovery that answered",
 			tree, strangerRepo, notices, child, parent)
 	}
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after the recovery = %d, want the one only", len(got))
 	}
@@ -302,21 +308,26 @@ func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement "+strangerRepo)
-	w, client, installs, _ := preparationRig(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, _ := preparationRig(t, installs, quickInstallReads, refresher.install)
 	const key = "LEGION-967"
 	deliver(t, w, client, issue(key, strangerRepo, "todo", true, "", 1))
 	if waiting := w.unreadReasons(); len(waiting) != 1 || !strings.HasPrefix(waiting[0], strangerRepo+": ") {
 		t.Fatalf("the daemon waits on %q, want %s alone", waiting, strangerRepo)
 	}
+	refresher.settle(t)
 
 	// A person takes the issue back before GitHub answers, so nothing on the repository is left
 	// for a preparation to read GitHub for.
 	deliver(t, w, client, issue(key, strangerRepo, "backlog", true, "", 2))
-	if !within(10*time.Second, func() bool { return len(w.unreadReasons()) == 0 }) {
-		t.Fatalf("the daemon still waits on %q with no todo issue left on %s, want the repository let go", w.unreadReasons(), strangerRepo)
+	if waited := refresher.tick(t); waited > 10*time.Second {
+		t.Fatalf("the refresher's next run came %s after the issue left todo, want it within 10 s", waited)
+	}
+	if waiting := w.unreadReasons(); len(waiting) != 0 {
+		t.Fatalf("the daemon still waits on %q after the refresher's next run with no todo issue left on %s, want the repository let go", waiting, strangerRepo)
 	}
 	listings, reads := client.listingCount(), installs.reads("implement "+strangerRepo)
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := client.listingCount(); got != listings {
 		t.Fatalf("Dispatch listed %d times more once %s was let go, want none", got-listings, strangerRepo)
 	}
@@ -347,7 +358,8 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	t.Parallel()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement "+strangerRepo)
-	w, client, installs, _ := preparationRig(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, _ := preparationRig(t, installs, quickInstallReads, refresher.install)
 	const tree, root, parent, stalled, recorded = "LEGION-973", "LEGION-974", "LEGION-975", "LEGION-976", "LEGION-977"
 	liveRoot(t, w, client, tree)
 	// Two children a release_children left while GitHub did not answer, which it does only while
@@ -366,14 +378,17 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	if got := recordedIssue(t, w, recorded); got == nil || got.Tree != tree {
 		t.Fatalf("%s = %+v, want it recorded in %s's tree on acme/widgets", recorded, got, tree)
 	}
+	refresher.settle(t)
 	before := len(treeNotices(t, w, tree))
 
 	// The root leaves todo before GitHub answers, so no preparation will read GitHub for the
-	// repository again and the daemon lets it go. The notice is what the pass does last — the
-	// marker and the waits are already gone by the time it commits — so it is what to wait on.
+	// repository again and the daemon lets it go.
 	deliver(t, w, client, issue(root, strangerRepo, "backlog", true, "", 2))
-	if !within(10*time.Second, func() bool { return len(treeNotices(t, w, tree)) > before }) {
-		t.Fatalf("%s's architect was told nothing once %s was let go (unread: %q), want the children nothing will record named",
+	if waited := refresher.tick(t); waited > 10*time.Second {
+		t.Fatalf("the refresher's next run came %s after the root left todo, want it within 10 s", waited)
+	}
+	if len(treeNotices(t, w, tree)) == before {
+		t.Fatalf("%s's architect was told nothing after the refresher's next run once %s's root left todo (unread: %q), want the children nothing will record named",
 			tree, strangerRepo, w.unreadReasons())
 	}
 	notices := treeNotices(t, w, tree)[before:]
@@ -389,7 +404,7 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	if left != 0 || unread != 0 {
 		t.Fatalf("%d release waits are left on %s and %d repositories are left unread, want both gone with the telling", left, strangerRepo, unread)
 	}
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after %s was let go = %d, want the one only", strangerRepo, len(got))
 	}

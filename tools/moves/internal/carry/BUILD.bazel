@@ -35,11 +35,11 @@ go_test(
         "split_test.go",
         "typescript_test.go",
     ],
-    # The split recovery tests run the command Bazel built, from their runfiles
-    # (testrepo.LegionCarry).
     data = ["//tools/moves/cmd/legion-carry"],  # keep
-    deadline = 280,  # keep
+    deadline = 300,  # keep
     env = {"LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},  # keep
+    # Use separate processes for cases that set different Git and Jujutsu environments.
+    shards = 6,  # keep
     tools = [
         "bun",
         "carry_typescript",

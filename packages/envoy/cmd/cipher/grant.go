@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/grant.go
-//
-// "agent-secrets grant list|revoke": the operator's grants, listed and ended under this machine's
-// login (the broker's operator routes, signed by the helper's sign-launcher op), as Dispatch's Live
-// grants page lists and ends them. grant list prints each live grant whose recorded approver is the
-// operator or a group that lists the operator, and each live grant of a session that acts for the
-// operator now. grant revoke ends a grant by its id, as Revoke on that page does, whether or not
-// the list shows it. Inside a session, grant revoke is the session's own revoke instead
-// (cmdGrantRevoke). groupForms (main.go) dispatches them.
 package main
 
 import (
@@ -64,9 +55,6 @@ func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 		return 1
 	}
-	// The source line goes to stderr, so the table on stdout stays one row per grant for a
-	// script. Every SECRETS cell names secrets of this one store, never another CLI's of the
-	// same name.
 	fmt.Fprintf(stderr, "Every row is a grant from %s.\n", c.source(ctx))
 	return 0
 }

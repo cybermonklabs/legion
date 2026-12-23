@@ -1,9 +1,5 @@
 package docs
 
-// A document's compaction schedule: which documents are due a compaction (the due rule,
-// checkCompaction), and the queue whose one worker compacts them, off every request goroutine
-// (compactionQueue).
-
 import (
 	"container/heap"
 	"context"
@@ -16,56 +12,22 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// compactMinRows is how many rows older than compactTail a document has after its first row before
-// a compaction folds them however young they are otherwise: a document being edited folds once its
-// rows have left the tail in this many, not at each few.
 const compactMinRows = 16
 
-// compactMaxTailAge is the oldest a row after a document's first may grow before its document is
-// due a compaction, however few rows it has: a document edited a little and left folds within this
-// of its edit.
 const compactMaxTailAge = 15 * time.Minute
 
-// compactionTiming is how long the compaction queue waits between the steps of a room, on the
-// service's clock (Deps.Clock). Tests shorten it; production runs defaultCompactionTiming.
 type compactionTiming struct {
-	// firstCheck is how long a noted room waits for its first check. Nothing a note's own rows add
-	// is due before they have left the tail, and a room that was due already waits at most this.
 	firstCheck time.Duration
-	// backoff is the wait before the first retry of a compaction that did not finish (dropped,
-	// busy or failed), doubling at each retry up to backoffCap (retryBackoff). It is also the
-	// shortest wait for a re-check, so rows the database's clock puts at the boundary cannot spin
-	// the worker.
 	backoff    time.Duration
 	backoffCap time.Duration
 }
 
-// defaultCompactionTiming is production's: a noted room is first checked once its rows can have
-// left compactTail, and a compaction that did not finish is retried a second later, doubling to a
-// minute, so a room that keeps failing costs one check and fold on the compaction pool a minute.
 var defaultCompactionTiming = compactionTiming{firstCheck: compactTail, backoff: time.Second, backoffCap: time.Minute}
 
-// retryBackoff is the queue's schedule of retries of a room's compaction under t, read by the
-// wait the room's last retry used (Next), zero for the first: backoff doubling up to backoffCap.
 func (t compactionTiming) retryBackoff() retry.Backoff {
 	return retry.Backoff{Base: t.backoff, Cap: t.backoffCap}
 }
 
-// noteStoredUpdates tells the document's compaction queue that the room's rows through head are
-// stored. Every committed append and every load of a document notes its room here, and these are
-// all of them: a room's batch and an append of updates a caller hands the store, each on its own
-// transaction (PgVersioned.appendRoomTx, for AppendRoomFlush and AppendUpdatesWithCredit), a
-// joined transaction's live writes and flushes once it commits (Ledger.commit, through
-// noteAppended), a settlement's and the block-id backfill's flushes and repairs once their
-// transaction commits (commitSettlement), and a load once its read has ended
-// (PgVersioned.loadStored). It queues the room for a check unless the queue already holds it, and
-// has a room whose step is in flight queued again once that step ends (compactionQueue.note); it
-// takes the queue's lock only for that, and never waits for a check or a compaction: every caller
-// is a write or a read some request or room is waiting on.
-//
-// A room whose head is version 1 holds one row at most and has nothing to fold. The check reads the
-// room's rows itself, since one commit or read sees only part of them, so the head says nothing
-// more to the queue.
 func (s *Service) noteStoredUpdates(room string, head int64) {
 	if head <= 1 {
 		return
@@ -86,24 +48,13 @@ func (s *Service) SchedulesCompaction() bool {
 	return !q.shut
 }
 
-// compactionCheck is what a check of a room read of its rows after the first, on the database's
-// clock (checkCompaction).
 type compactionCheck struct {
-	later int64
-	// due says the room is due a compaction: at least compactMinRows of those rows are older than
-	// compactTail, or one is older than compactMaxTailAge.
-	due bool
-	// aged says one of them is older than compactTail, so a compaction would fold something.
-	aged bool
-	// untilDue is how long until the room is due, while it has rows after its first and is not.
+	later    int64
+	due      bool
+	aged     bool
 	untilDue time.Duration
 }
 
-// checkCompaction reads, in one statement on the compaction pool, whether the room is due a
-// compaction and, if not, when it will be: the earlier of its oldest row after the first leaving
-// compactMaxTailAge and its compactMinRows-th oldest leaving compactTail. Both read created_at
-// against the database's now(), the clock the compaction's fold point is chosen by (compactRule),
-// and it reads the rows at or below the head that compaction folds under (headVersion).
 func (s *Service) checkCompaction(ctx context.Context, room string) (compactionCheck, error) {
 	pool, err := s.store.Pool.Compaction()
 	if err != nil {
@@ -168,10 +119,6 @@ type compactionAttempt struct {
 	deleted int
 }
 
-// tryCompaction checks the room (checkCompaction) and, when the check says so, compacts it once
-// under the tail rule without waiting for its lock (compactRoom), logging a failure of either. A
-// try compacts a room that is due; a retry, after a compaction that did not finish, compacts while
-// the room still has a row older than compactTail after its first.
 func (s *Service) tryCompaction(ctx context.Context, room string, retrying bool) compactionAttempt {
 	check, err := s.checkCompaction(ctx, room)
 	if err != nil {
@@ -196,14 +143,6 @@ func (s *Service) tryCompaction(ctx context.Context, room string, retrying bool)
 	}
 }
 
-// compactionStep is one step of the compaction queue's worker for a room: one try at its compaction
-// (tryCompaction), a retry when the step before it did not finish. A compaction that compacted is
-// checked again; one another writer dropped, one that found the room's lock held, and a failure are
-// retried; one that found nothing to fold or rows that do not fold ends, the negative cache holding
-// the latter (compactRoom). A room the try did not compact - not due, or for a retry no row after
-// its first older than compactTail - ends when it has no row after its first and is checked again
-// once it will be due otherwise, so a retry that comes too soon still comes back to rows that will
-// come due.
 func (s *Service) compactionStep(ctx context.Context, room string, retrying bool) compactionNext {
 	attempt := s.tryCompaction(ctx, room, retrying)
 	switch attempt.try {
@@ -225,59 +164,38 @@ const (
 	warnCompactionCompact = "dispatch: compact a document"
 )
 
-// warnCompaction logs a step's failure, unless it failed because the queue is stopping.
 func (s *Service) warnCompaction(ctx context.Context, message, room string, err error) {
 	if ctx.Err() == nil {
 		s.log().Warn(message, "room", room, "error", err)
 	}
 }
 
-// compactionQueue is a Service's queue of the rooms it compacts, and its one worker (run), started
-// with the Service (New). It holds a room once whatever notes it, ordered by when it is next
-// checked, so it is bounded by the distinct rooms noted; the worker checks and compacts one room at
-// a time, on the compaction pool. Shutdown stops it (shutDown, awaitStopped) and Quiesce pauses it
-// (pause); a room either drops is left to a later note.
 type compactionQueue struct {
-	step   func(ctx context.Context, room string, retrying bool) compactionNext
-	cancel context.CancelFunc
-	// clock is what the queue's times and its worker's timer run on: the service's (Deps.Clock).
-	clock clock.Clock
-	// wake tells the worker the queue changed: a room was queued, or the queue stopped or resumed.
-	wake chan struct{}
-	// done is closed when the worker has returned.
-	done chan struct{}
-	// afterStep runs on the worker after each step with what the step decided and the backoff it
-	// ran under, zero for a check. Nil outside tests; tests use it to see the steps a room takes.
+	step      func(ctx context.Context, room string, retrying bool) compactionNext
+	cancel    context.CancelFunc
+	clock     clock.Clock
+	wake      chan struct{}
+	done      chan struct{}
 	afterStep func(room string, retry time.Duration, next compactionNext)
 
-	mu     sync.Mutex
-	timing compactionTiming
-	// rooms is every room the queue holds, the one in flight included; due orders those waiting.
-	rooms map[string]*compactionEntry
-	due   compactionHeap
-	// current is the room in flight, and idle is closed once its step has ended.
+	mu      sync.Mutex
+	timing  compactionTiming
+	rooms   map[string]*compactionEntry
+	due     compactionHeap
 	current *compactionEntry
 	idle    chan struct{}
-	// shut is set once Shutdown has begun, and by New for a service built with
-	// Deps.NoCompactionQueue: no note is taken and no step starts after it. paused is set while
-	// Quiesce runs, and holds off both until Quiesce returns.
-	shut   bool
-	paused bool
+	shut    bool
+	paused  bool
 }
 
 type compactionEntry struct {
-	room  string
-	at    time.Time
-	retry time.Duration
-	// renoted says a note of the room came while its step was in flight: the step may have read the
-	// room before the noted rows were stored, so its end queues the room again (settle).
+	room    string
+	at      time.Time
+	retry   time.Duration
 	renoted bool
-	// index is the entry's place in the queue's heap (compactionHeap), -1 while it is not there.
-	index int
+	index   int
 }
 
-// startCompactionQueue creates a compaction queue on c whose worker runs step, and starts the
-// worker.
 func startCompactionQueue(c clock.Clock, step func(ctx context.Context, room string, retrying bool) compactionNext) *compactionQueue {
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	q := &compactionQueue{
@@ -293,12 +211,6 @@ func startCompactionQueue(c clock.Clock, step func(ctx context.Context, room str
 	return q
 }
 
-// note queues room for its first check, firstCheck from now, unless the queue takes no notes. A
-// note of the room in flight marks it (renoted), so its step's end queues it again however the step
-// ended. A note of a room waiting in the queue brings its check forward to firstCheck from now when
-// it was later: the rows the note announces come of age then, and a room checked quiet minutes ago
-// may be waiting out its oldest row's compactMaxTailAge while a burst of appends stacks rows the
-// compactMinRows rule would fold first.
 func (q *compactionQueue) note(room string) {
 	q.mu.Lock()
 	if q.shut || q.paused {
@@ -307,9 +219,6 @@ func (q *compactionQueue) note(room string) {
 	}
 	at := q.clock.Now().Add(q.timing.firstCheck)
 	if held := q.rooms[room]; held != nil {
-		// A held room is either in flight or in the heap: take pops it and makes it current under
-		// one lock, settle pushes it back or deletes it, and dropQueuedLocked deletes every room
-		// but the current one before it empties the heap.
 		moved := false
 		switch {
 		case held == q.current:
@@ -339,12 +248,8 @@ func (q *compactionQueue) signal() {
 	}
 }
 
-// run is the worker: it waits for the earliest room's time, runs its step, and queues the room
-// again or drops it as the step decided, until the queue is shut.
 func (q *compactionQueue) run(ctx context.Context) {
 	defer close(q.done)
-	// The worker's one timer, made at its first wait and re-armed after; it is stopped after every
-	// wait, so nothing of it stays armed once the worker returns.
 	var timer clock.Timer
 	for {
 		entry, wait, ok := q.take()
@@ -396,10 +301,6 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 	return entry, 0, true
 }
 
-// settle ends the step of entry, the room in flight: it queues the room again as next says, unless
-// the queue has shut or paused since, which drops it. A room noted while its step ran (renoted) is
-// not dropped, whatever the step decided: it is queued for a check no later than firstCheck from
-// now, the wait a first note gives it, or sooner as the step decided.
 func (q *compactionQueue) settle(entry *compactionEntry, next compactionNext) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -435,8 +336,6 @@ func (q *compactionQueue) settle(entry *compactionEntry, next compactionNext) {
 	heap.Push(&q.due, entry)
 }
 
-// dropQueuedLocked drops every room the queue holds but the one in flight, whose step drops it as
-// it ends. Its caller holds q.mu.
 func (q *compactionQueue) dropQueuedLocked() {
 	for room, entry := range q.rooms {
 		if entry != q.current {
@@ -454,9 +353,6 @@ func (q *compactionQueue) shutDown() {
 	q.signal()
 }
 
-// awaitStopped waits for the worker to return after shutDown, letting a step in flight finish
-// within ctx and cancelling it once ctx ends. It always waits for the worker, so nothing of the
-// queue uses the store's pools once it returns.
 func (q *compactionQueue) awaitStopped(ctx context.Context) {
 	select {
 	case <-q.done:

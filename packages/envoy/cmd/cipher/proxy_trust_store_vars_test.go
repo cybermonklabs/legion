@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_store_vars_test.go
-//
-// The decision to write no trust bundle rests on the machine's system trust store. x509.SystemCertPool
-// reads that store through SSL_CERT_FILE and SSL_CERT_DIR where the command's environment sets
-// them, but git's HTTPS transport (Debian's libcurl built on GnuTLS) and wget (GnuTLS) read
-// neither variable: they read the system bundle alone, and GIT_SSL_CAINFO and the wgetrc that
-// WGETRC names. So a command whose own SSL_CERT_FILE or SSL_CERT_DIR names the proxy's root, on a
-// machine whose system store lacks it, still needs the bundle. Without it, git and wget refuse the
-// proxy's certificate where, with the bundle, GIT_SSL_CAINFO and WGETRC carried the root to them.
 package main
 
 import (

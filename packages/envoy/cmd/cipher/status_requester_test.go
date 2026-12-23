@@ -10,7 +10,6 @@ import (
 // omit the fields and print none of these lines (as covered by the status rows in main_test.go).
 func TestStatusSaysWhoseRequestItIs(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (forgedBroker and the
-	// session variables below, t.Setenv).
 	for _, c := range []struct{ name, session, state, want string }{
 		{"this session's", "session-a", "pending", "session: session-a (this session)\n"},
 		{"a different process id, pending", "session-b", "pending", "session: session-a (differs from this process's session id)\n"},

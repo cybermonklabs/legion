@@ -956,6 +956,29 @@ class Routes(unittest.TestCase):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
+    def test_only_main_dispatch_and_staging_use_x64_for_target_selection(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or case.draft:
+                continue
+            with self.subTest(case=case.name):
+                main_dispatch = case.event == "workflow_dispatch" and case.ref == "refs/heads/main"
+                expected = "ubuntu-24.04" if main_dispatch or case.bot else "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["targets"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+
+    def test_verdict_and_release_gate_use_x64_without_moving_other_ci_verdicts(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or started(document, case, False)["ci-ok"] == "skipped":
+                continue
+            with self.subTest(case=case.name):
+                expected = "ubuntu-24.04" if case.name == "bypass check's dispatch of main" else "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["ci-ok"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+        release_gate = load((CI_PATH.parent / "release-tree-tested.yaml").read_text())
+        self.assertEqual(release_gate["jobs"]["check"]["runs-on"], "ubuntu-24.04")
+
     BROWSER_ROWS = ("./.github/actions/setup-bun", "Account for every browser target's rows")
 
     def browser_rows_faults(self, document):
@@ -2889,13 +2912,14 @@ class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
 
 
 RECOVERY = REPO / "packages/envoy/internal/dispatch/mergebot/staging_recovery.go"
+ONE_JOB_CI = RECOVERY.parent / "runner/testdata/native/50944622511/ci.yaml"
 
 
-def setup_steps(text):
-    """staging_recovery.go's stagingSetupSteps: the steps whose failure alone runs a staging again."""
-    block = re.search(r"^var stagingSetupSteps = \[\.\.\.\]string\{\n(.*?)^\}", text, re.S | re.M)
+def setup_steps(text, inventory):
+    """Read one of staging_recovery.go's setup step inventories."""
+    block = re.search(rf"^var {inventory} = \[\.\.\.\]string\{{\n(.*?)^\}}", text, re.S | re.M)
     if block is None:
-        raise AssertionError("staging_recovery.go holds no stagingSetupSteps list")
+        raise AssertionError(f"staging_recovery.go holds no {inventory} list")
     return re.findall(r'^\t"([^"\\]*)",$', block.group(1), re.M)
 
 
@@ -2948,16 +2972,11 @@ def started_steps(document, case):
 
 
 class StagingSetupSteps(unittest.TestCase):
-    """recoveryOf runs a staging again when its jobs failed only in setup steps (staging_recovery.go's
-    stagingSetupSteps), and a job that failed in any other step is the group's own failure. Every
-    step the merge bot's staging push runs, the runner's own included, is placed in exactly one of
-    the two: in stagingSetupSteps when it prepares the runner, its tools, caches, images or service,
-    reads what the run already selected, or uploads evidence earlier steps wrote, so its failure
-    comes from outside the members' change; else in WORK. A `Post <step>` is placed where its step
-    is. A step added to ci.yaml fails here until it is placed, and a list entry that names no step
-    the push runs fails too."""
+    """Each step a staging push runs must be setup or work, but not both. The split workflow and
+    the captured one-job workflow have separate inventories. Each includes the runner's own
+    steps and places a Post step with its action. Stale entries and new, unplaced steps fail."""
 
-    WORK = {
+    SPLIT_WORK = {
         # targets: the route, the base and the selection.
         "Refuse a run no route admits", "Find the commit this run's change is measured against",
         "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
@@ -2972,40 +2991,68 @@ class StagingSetupSteps(unittest.TestCase):
         "Account for every browser target's rows", "Judge the failed test legs against the group's change",
         "Judge every job of this run",
     }
-    BOT = ("merge bot staging push",)
+    ONE_JOB_WORK = {"Find the comparison base", "Build and test", "Collect failed test reports"}
+    PUSH = next(case for case in CASES if case.name == "merge bot staging push")
     maxDiff = None
 
-    def placement(self, document, setup):
-        ran = set()
-        for name in self.BOT:
-            ran |= started_steps(document, next(case for case in CASES if case.name == name))
+    def placement(self, ran, setup, work):
         # A Post step is the cleanup half of its step, placed with it (StagingSetupStep).
         ran = {name.removeprefix("Post ") for name in ran}
         setup = set(setup)
-        return {"unplaced": sorted(ran - setup - self.WORK), "in both": sorted(setup & self.WORK),
-                "setup the push never runs": sorted(setup - ran), "work the push never runs": sorted(self.WORK - ran)}
+        return {"unplaced": sorted(ran - setup - work), "in both": sorted(setup & work),
+                "setup the push never runs": sorted(setup - ran), "work the push never runs": sorted(work - ran)}
 
-    def test_every_step_of_the_push_is_setup_or_work(self):
-        setup = setup_steps(RECOVERY.read_text())
-        # An instrument that read nothing proves nothing: the list parsed, and the walk reached
-        # the test legs and GitHub's service start.
-        self.assertGreater(len(setup), 20, setup)
-        self.assertEqual(len(setup), len(set(setup)), "stagingSetupSteps repeats an entry")
-        ran = started_steps(load(CI_TEXT), next(case for case in CASES if case.name == self.BOT[0]))
-        self.assertTrue({"Validate this leg's selection", "Run this leg's ordinary bazel test", "Initialize containers",
-                         "Complete job", "Post Run actions/checkout"} <= ran, ran)
-        self.assertEqual(self.placement(load(CI_TEXT), setup),
+    def assert_placement(self, ran, setup, work):
+        self.assertEqual(len(setup), len(set(setup)), "setup inventory repeats an entry")
+        self.assertEqual(self.placement(ran, setup, work),
                          {"unplaced": [], "in both": [], "setup the push never runs": [], "work the push never runs": []})
 
+    def test_every_step_of_the_split_push_is_setup_or_work(self):
+        setup = setup_steps(RECOVERY.read_text(), "stagingSetupSteps")
+        # The list parsed, and the walk reached the test legs and GitHub's service start.
+        self.assertGreater(len(setup), 20, setup)
+        ran = started_steps(load(CI_TEXT), self.PUSH)
+        self.assertTrue({"Validate this leg's selection", "Run this leg's ordinary bazel test", "Initialize containers",
+                         "Complete job", "Post Run actions/checkout"} <= ran, ran)
+        self.assert_placement(ran, setup, self.SPLIT_WORK)
+
+    def test_every_step_of_the_one_job_push_is_setup_or_work(self):
+        setup = setup_steps(RECOVERY.read_text(), "oneJobStagingSetupSteps")
+        document = load(ONE_JOB_CI.read_text())
+        ran = started_steps(document, self.PUSH)
+        self.assertTrue({"Build and test", "Complete job", "Run ./.github/actions/setup-bazel",
+                         "Run actions/upload-artifact", "Post Run actions/checkout"} <= ran, ran)
+        pr_step = "Select affected targets with bazel-diff"
+        pr = next(case for case in CASES if case.name == "pull request")
+        self.assertIn(pr_step, started_steps(document, pr))
+        self.assertNotIn(pr_step, ran)
+        self.assert_placement(ran, setup, self.ONE_JOB_WORK)
+
     def test_a_new_step_a_dead_entry_and_a_doubly_placed_step_are_named(self):
-        setup = setup_steps(RECOVERY.read_text())
+        setup = setup_steps(RECOVERY.read_text(), "stagingSetupSteps")
         planted = mutate(("      - &validate\n",
                           "      - name: Install the planted tool\n        run: \"true\"\n"
                           "      - name: Use the planted action\n        uses: acme/planted@v1\n      - &validate\n"))
-        self.assertEqual(self.placement(planted, setup)["unplaced"], ["Install the planted tool", "Use the planted action"])
-        faults = self.placement(load(CI_TEXT), [*setup, "Install Playwright Chromium", "Judge this leg"])
-        self.assertEqual(faults["setup the push never runs"], ["Install Playwright Chromium"])
+        self.assertEqual(self.placement(started_steps(planted, self.PUSH), setup, self.SPLIT_WORK)["unplaced"],
+                         ["Install the planted tool", "Use the planted action"])
+        ran = started_steps(load(CI_TEXT), self.PUSH)
+        faults = self.placement(ran, [*setup, "Install Playwright Chromium", "Run ./.github/actions/setup-bazel",
+                                      "Run actions/upload-artifact", "Judge this leg"], self.SPLIT_WORK)
+        self.assertEqual(faults["setup the push never runs"],
+                         ["Install Playwright Chromium", "Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"])
         self.assertEqual(faults["in both"], ["Judge this leg"])
+
+    def test_the_one_job_inventory_rejects_steps_the_push_does_not_run(self):
+        setup = setup_steps(RECOVERY.read_text(), "oneJobStagingSetupSteps")
+        document = load(ONE_JOB_CI.read_text())
+        ran = started_steps(document, self.PUSH)
+        faults = self.placement(ran, [*setup, "Select affected targets with bazel-diff", "Set up Bazel",
+                                      "Build and test"], self.ONE_JOB_WORK)
+        self.assertEqual(faults["setup the push never runs"], ["Select affected targets with bazel-diff", "Set up Bazel"])
+        self.assertEqual(faults["in both"], ["Build and test"])
+        document["jobs"]["ci"]["steps"].append({"name": "Install the planted tool", "run": "true"})
+        self.assertEqual(self.placement(started_steps(document, self.PUSH), setup, self.ONE_JOB_WORK)["unplaced"],
+                         ["Install the planted tool"])
 
 
 def gate_verdicts(gate=GATE):

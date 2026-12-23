@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/secret_create.go
-//
-// The stretch of `secret create` between the store making a secret and that secret holding its
-// value, or being gone. On GCP the secret is made, empty, before its value is read
-// (secretstore.Create's Begin), and from then until Store succeeds or Discard has run, neither a failure
-// nor a signal may leave the empty secret behind, and nothing may delete a secret that may hold
-// the value. Each store call of the stretch has a deadline, the writer options' CallDeadline
-// (secretstore.DefaultCallDeadline, 60 s, as main leaves it), and a second signal ends the form at
-// once rather than waiting on the call the first one's cleanup waits on.
 package main
 
 import (
@@ -63,7 +54,6 @@ func watchCreateSignals() (stop func()) {
 		}
 	}
 	if len(watched) == 0 {
-		// signal.Notify naming no signal relays every signal.
 		return func() {}
 	}
 	signals := make(chan os.Signal, len(watched))
@@ -203,9 +193,6 @@ type pendingCreate struct {
 func runCreate(p *pendingCreate, readValue func(deadline time.Time) (string, error)) int {
 	end := p.watch()
 	defer end()
-	// The broker holds a secret waiting for its value for valueReadWindow from its making, so the
-	// window counts from before the store is asked to make it: the create gives up, and discards
-	// it, no later than the broker stops waiting.
 	asked := promptClock.Now()
 	if err := p.begin(); err != nil {
 		end()
