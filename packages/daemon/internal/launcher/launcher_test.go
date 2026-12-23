@@ -503,6 +503,19 @@ func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
 	}
 }
 
+func TestRoleLaunchScrubsInheritedReviewRound(t *testing.T) {
+	t.Setenv("LEGION_REVIEW_ROUND_ID", "forged-by-container-env")
+	g := newRig(t)
+	const expansion = "${LEGION_REVIEW_ROUND_ID-unset}"
+	if got := g.told(1, expansion, nil, ""); got != "unset" {
+		t.Errorf("the role without a supplied review round read %q, want the variable unset", got)
+	}
+	const round = "f2475550-bfd9-4c92-a8e6-de899967c20a"
+	if got := g.told(2, expansion, []string{"LEGION_REVIEW_ROUND_ID=" + round}, ""); got != round {
+		t.Errorf("the role with a supplied review round read %q, want %q", got, round)
+	}
+}
+
 func (g *rig) toldRecreated(generation uint64, env []string, resume string) string {
 	g.t.Helper()
 	return g.told(generation, "$"+WorkspaceRecreatedVariable, env, resume)

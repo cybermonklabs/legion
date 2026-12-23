@@ -1,14 +1,31 @@
 package sandbox
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func exchangeKeyed() rigOption {
@@ -78,5 +95,84 @@ func TestTheLaunchSessionRecordFollowsTheKeyAndTheProcess(t *testing.T) {
 				t.Errorf("after the process was %s the runtime still records %+v for %s, want no entry", name, named, workerToken)
 			}
 		})
+	}
+}
+
+func TestSandboxReviewerLaunchUsesAuthenticatedReviewRound(t *testing.T) {
+	t.Parallel()
+	const token = "runtime-fixture-credential"
+	const requestID = "e115361e-9b32-48bd-a1d2-15ffe72d7132"
+	const runtimeHandle = "rh_0149118c-5d06-43bb-8027-50f529d29856"
+	const reviewRound = "f2475550-bfd9-4c92-a8e6-de899967c20a"
+	spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	spec.Session = runtime.SessionStart{Issue: spec.Issue, Role: "reviewer", Mode: "a2", RunEpoch: 1, ModeEpoch: 1, RequestID: requestID, RuntimeHandle: runtimeHandle}
+	var superseded atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/runtime-handles/"+runtimeHandle ||
+			r.Header.Get("Authorization") != "DPoP "+token || r.Header.Get("DPoP") == "" {
+			http.Error(w, "unexpected runtime handle read", http.StatusForbidden)
+			return
+		}
+		state := "open"
+		if superseded.Load() {
+			state = "stale"
+		}
+		fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":%q,"request_id":%q,"role":"reviewer","state":%q,"run_epoch":1,"mode_epoch":1,"review_round":{"round_id":%q,"pull_requests":[{"repo":"sjawhar/legion-smoke","number":41,"head":"1111111111111111111111111111111111111111"}]}}`,
+			runtimeHandle, testTree, requestID, state, reviewRound)
+	}))
+	t.Cleanup(server.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := json.Marshal(map[string]string{"access_token": token, "dpop_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "credential")
+	if err := os.WriteFile(path, credential, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.SessionWork = handle.NewSessionWork(server.URL, path, composer)
+	}))
+	checkStart := func(start shimwire.LauncherStart) {
+		t.Helper()
+		var got []string
+		for _, pair := range start.Env {
+			if value, ok := strings.CutPrefix(pair, "LEGION_REVIEW_ROUND_ID="); ok {
+				got = append(got, value)
+			}
+		}
+		if !slices.Equal(got, []string{reviewRound}) {
+			t.Errorf("generation %d start set LEGION_REVIEW_ROUND_ID to %q, want [%q]", start.Generation, got, reviewRound)
+		}
+	}
+	first := g.spawn(spec)
+	checkStart(lastStart(t, g, spec.Claim))
+	next := g.resumeNext(first, &spec)
+	start := lastStart(t, g, spec.Claim)
+	if next.Sandbox.PodUID != first.Sandbox.PodUID || start.Generation != 2 || start.ResumeFile != resumeSession {
+		t.Fatalf("want a generation 2 resume in the same pod: pod=%s initial=%s generation=%d file=%q",
+			next.Sandbox.PodUID, first.Sandbox.PodUID, start.Generation, start.ResumeFile)
+	}
+	checkStart(start)
+	superseded.Store(true)
+	commands := len(g.sent(spec.Claim))
+	spec = nextGeneration(spec, 3)
+	spec.ResumeSessionFile = resumeSession
+	if _, err := g.r.Resume(g.ctx, &next, spec); !errors.Is(err, runtime.ErrStaleHandle) {
+		t.Errorf("resume of a superseded round = %v, want stale_handle", err)
+	}
+	if len(startsSent(g, spec.Claim, commands)) != 0 {
+		t.Error("a superseded round sent a start command to the launcher")
 	}
 }
