@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
@@ -41,4 +44,46 @@ func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T)
 	if code, out := rig.run(full...); code == 2 {
 		t.Errorf("11 minutes after the activation the run exited 2:\n%s", out)
 	}
+}
+
+func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.suspend(2, "cutover-prepare")
+	rig.activate(3, "cutover-tested")
+	activation := rig.moveLaneControl(3, time.Hour)
+	full := []string{"--steady-hour", "acme=5400"}
+	serve := func(generation int, want int) {
+		t.Helper()
+		var out bytes.Buffer
+		code := runCILane(t.Context(), []string{"serve", "--generation", strconv.Itoa(generation)}, envGetter(rig.env), nil, &out, &out, nil)
+		if code != want || (code != 0 && !strings.Contains(out.String(), "backfill") && !strings.Contains(out.String(), "activation")) {
+			t.Errorf("ci-lane serve generation %d exited %d, want %d with a reason for refusal:\n%s", generation, code, want, out.String())
+		}
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if code, out := rig.run(args...); code != 0 {
+			t.Fatalf("ci-backfill %v exited %d: %s", args, code, out)
+		}
+	}
+	run(full...)
+	serve(3, 2)
+
+	rig.github.installation("acme", 7, 15000)
+	head := backfillSHA(1)
+	rig.openPR(1, head)
+	rig.storeRunAt(head, 101, 11, "build", activation.Add(10*time.Minute))
+	if !rig.whole(head) {
+		t.Fatal("fixture must contain one whole open head, not empty backfill scope")
+	}
+	run("--steady-hour", "acme=5400", "--statuses-only")
+	serve(3, 2)
+	run(full...)
+	serve(3, 0)
+
+	rig.suspend(4, "cutover-suspended")
+	rig.activate(5, "cutover-new-generation")
+	serve(3, 2)
+	serve(5, 2)
 }
