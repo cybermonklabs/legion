@@ -191,9 +191,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 
 	// A decline is read off the ask's node, as every read of an answer reads it (R3): an ask its
 	// node holds declined is named though its row reads it open, and an ask its row reads declined
-	// is not named while its node holds it open. The two differ only while a process of the
-	// release before has written the row and the decisions step's catch-up has not yet stated that
-	// write on the node; here the row alone is written each way.
+	// is not named while its node holds it open. The two differ only where a process of the
+	// release before wrote the row alone; here the row alone is written each way.
 	t.Run("the decline its node holds, not its row", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		createAdviceProject(t, handler, "NODE")

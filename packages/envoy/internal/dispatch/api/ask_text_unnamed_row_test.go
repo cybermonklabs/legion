@@ -21,7 +21,7 @@ import (
 
 // An ask whose row names no node holds its answer on its row alone: a block ask on a document
 // whose key is past the store's bound (graphstore.MaxAddressBytes) is created with no node marker
-// (graphstore.AskRowNode), the boot step's backfill leaves such a row unmarked, and the answer
+// (graphstore.AskRowNode), the asks backfill leaves such a row unmarked, and the answer
 // route writes its answer to the row alone (asks.Settle). The text routes and their successors at
 // /api/v2 read such an ask's answer off its row, as every ask read does (asks.NodeAnswer.ApplyTo):
 // the ask and a copy of it on another document of its issue each read answered, with the answer's

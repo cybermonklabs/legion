@@ -40,11 +40,6 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"createAskBlock":     itemRowCallersTransaction,
 		"reconcileAskBlocks": itemRowCallersTransaction,
 	},
-	"internal/dispatch/docs/decision_restore.go": {
-		"moveRows": "runs in the decisions step's restore of one issue, a background pass no " +
-			"request makes; its lock-step driver holds the restore behind the issue's owner lock " +
-			"(docs' TestTheDecisionsStepsWritersTakeTheStoreLockOrder)",
-	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "a boot pass of graphcensus.Backfill, no request's; its lock-step test " +
 			"holds it behind both owners' locks (graphcensus' " +

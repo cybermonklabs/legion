@@ -72,14 +72,11 @@ var AskOpeningWriterCensus = map[string]string{
 // leave the ask open, for the one writer (Queue in AskOpeningWriterCensus) to write, by the
 // change's constructor and the function, mapped to its file within packages/envoy: an issue's
 // reopen writes a withdrawn ask open again (asks.Reopened, in docs.WriteRestoredAsks, which only
-// prepareRestoration and openRestoredRequests call), settlement restores a retracted ask to the state it held before
-// (asks.Restored, in restoreRetractedAsk), and the decisions step's catch-up states on an ask's
-// node the state that a process of the release before recorded in the ask's event
-// (asks.Recorded, in applyCaughtUpEvent).
+// prepareRestoration and openRestoredRequests call), and settlement restores a retracted ask to the
+// state it held before (asks.Restored, in restoreRetractedAsk).
 var AskOpeningChangeCensus = map[string]string{
 	"asks.Reopened: WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
 	"asks.Restored: restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
-	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step_catch_up.go",
 }
 
 // ApprovalCallers is each call the gate's census rests on, by the functions that make it, one

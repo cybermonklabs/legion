@@ -66,11 +66,11 @@ The completion barrier requires all of these facts:
   The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 
-- `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.
+- `/healthz` answers 200.
 
 - `legion_facts_quiet` is true and `legion_facts_owed` names no debt.
 
-  - Each Warm tick reads `/healthz` once for its nullable commit and decisions counter.
+  - Each Warm tick reads `/healthz` once for its status and its nullable commit.
     It resolves the server's identity once from the unique live `processes.Live` row matching that health commit.
     Missing or ambiguous identity, or an unavailable registry start, is an error.
     That row's immutable instance ID, commit and `StartedAt` identify the server; the database's clock need not match the process clock.

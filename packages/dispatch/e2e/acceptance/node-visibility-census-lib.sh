@@ -203,7 +203,7 @@ readonly -a populated_kinds=("${decision_kinds[@]}" "${edge_kinds[@]}")
 
 # wait_settled SECTION WHAT: waits, 120 s at most, until no document owes a settlement
 # (doc_settlements_pending) or its block index (a document_block_versions row with a null version),
-# so the census that follows reads every write before it, as decision-nodes.sh waits.
+# so the census that follows reads every write before it.
 readonly owed_sql="select (select count(*) from doc_settlements_pending)
   + (select count(*) from document_block_versions where version is null)"
 wait_settled() {

@@ -632,7 +632,7 @@ pass H2 "$key is routed to the role $role, and this head's events outbox wrote t
 
 # The eight kinds of cybermonklabs/legion#4173 (decision_kinds): no write above gives any of them a
 # row, and the census refuses none of them for holding none, so each would be read over no row.
-# Through this head, as decision-nodes.sh writes its own half: the agent bearer creates a second
+# Through this head: the agent bearer creates a second
 # issue of the project and writes an ask block into its spec, whose row settlement opens and places
 # in that spec (ask_parent, ask_anchor); alice answers it (ask_answer), and the session
 # $follower_session follows it (followed_by). The bearer then writes into the same spec a decision

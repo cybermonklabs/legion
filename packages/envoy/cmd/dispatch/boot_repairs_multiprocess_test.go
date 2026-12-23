@@ -31,11 +31,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
-			// The seeded asks have no nodes, so the decisions step's tick would lock REL-2's owner
-			// and then wait on the ask row the test holds. A repair waiting on that owner lock is
-			// blocked by the tick, not by the test, and can time out and hand its lease over before
-			// the test finds it.
-			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			db := openReleaseDB(t, dsn)
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {

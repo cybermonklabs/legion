@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
+func TestServingSchemaChecksDoNotRequireCoveringIndexMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -29,13 +29,14 @@ func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
 	}
 	var output strings.Builder
 	url := database.Pool.Config().ConnString()
-	opened, ok := openUnmigrated(ctx, "dry-run control", url, &output)
-	if !ok {
-		t.Fatalf("optional covering indexes blocked the dry run: %s", output.String())
+	check, err := store.CheckRequiredVersions(ctx, url)
+	if err != nil {
+		t.Fatal(err)
 	}
-	opened.Pool.Close()
-	output.Reset()
-	opened, ok = openMigratedWithoutBlockSchema(ctx, "maintenance control", url, &output)
+	if len(check.Pending) != 0 {
+		t.Fatalf("optional covering indexes counted as required: %v", check.Pending)
+	}
+	opened, ok := openMigratedWithoutBlockSchema(ctx, "maintenance control", url, &output)
 	if !ok {
 		t.Fatalf("optional indexes blocked the maintenance command: %s", output.String())
 	}
@@ -51,14 +52,12 @@ func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261222072730`); err != nil {
 		t.Fatal(err)
 	}
-	output.Reset()
-	opened, ok = openUnmigrated(ctx, "dry-run control", url, &output)
-	if ok {
-		opened.Pool.Close()
-		t.Fatal("the dry run accepted a missing required migration")
+	check, err = store.CheckRequiredVersions(ctx, url)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "20261222072730") {
-		t.Fatalf("the dry run did not name the missing required migration: %s", output.String())
+	if len(check.Pending) != 1 || !strings.HasPrefix(check.Pending[0], "20261222072730") {
+		t.Fatalf("required migrations pending = %v, want only 20261222072730", check.Pending)
 	}
 }
 

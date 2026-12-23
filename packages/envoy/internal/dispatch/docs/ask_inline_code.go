@@ -8,7 +8,7 @@ import (
 // lineWriter is how an ask write makes inline nodes of a question's paragraph or an option's
 // line: inlineWithCode for the text a caller sends (AskBlockEdit), where a code span is inline
 // code (INFRA-4345 R4), and inlineWithHardBreaks for an ask row's plain reading written back
-// into a block (writeDecidedWording, issueRestore.restoredAskBlock), where every backtick is the
+// into a block (writeDecidedWording), where every backtick is the
 // row's own text: the row reads a code span as its code alone, so a backtick it holds was text in
 // the block it was read from.
 type lineWriter func(string) []*pmdoc.Node

@@ -48,9 +48,8 @@ import (
 // heartbeat drops its row from the live window, and a fleet of base processes alone lists one
 // commit then, though the base's pages read every block's attributes. And a later release deployed
 // over this one lists two commits while both read answers from the server, so comparing commits
-// would open a roll window that serves no page. The decisions step compares commits with its own
-// (DecisionStep.anotherBuildLive), since any other build, whatever schema it reads, can write a
-// row without its node; this guard is the ask attributes' alone. A database no process registers
+// would open a roll window that serves no page. This guard is the ask attributes' alone. A
+// database no process registers
 // in, as a docs test's is, lists none and holds no other build either.
 //
 // Where q is the transaction a ledger queues the writes of (queueFor), the live processes are the
@@ -234,9 +233,7 @@ func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 // is one build holds - the answer's words and selection, and an open state, which a
 // version keeps of no ask (keptAskState) - and reports whether it held any. It is that write, for
 // a block that has an ask (askBlocksWithAnAsk), of a writer that reads no ask's state: a version
-// written without settling (storableVersionTree) and the decisions step's restore (writePresent,
-// and movedBlockOf for a block a row of the spec names; a copy movedBlockOf moves takes its
-// source's kept form from the source's node instead). The rest stays as the live tree holds it,
+// written without settling (storableVersionTree). The rest stays as the live tree holds it,
 // which every write of an ask's state keeps in step with it (keptAskState).
 //
 // kept for one release: stored-ask-state
@@ -255,14 +252,11 @@ func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 // a write takes it off the block. An ask whose row names no node is absent from nodes, which
 // askNodeAnswers fills only for a row that names its node and for an ask whose change the
 // transaction plans (plannedAskNodeAnswer), and it is kept as its row holds it, its answer's only
-// record, the rule asks.NodeAnswer.ApplyTo follows: an ask a process of the release before wrote,
-// until the boot step's backfill marks it, and an ask on a document whose address is past the
-// store's bound, whose row no write marks (graphstore.AskFacts). The decisions step's catch-up
-// catches up only a row this build marked, so such a row owes it nothing, and the rule is the
-// kept state's alone. onItsNode is what the carry reads a version's ask blocks against
-// (asksAgreeWithTheirNodes), which so reads an ask whose row names no node as its row holds it
-// too, and what settlement and an issue's ask-state writes keep once the fleet is one build
-// wherever the node the row names is not behind the row (keptFromItsNode).
+// record, the rule asks.NodeAnswer.ApplyTo follows: an ask on a document whose address is past the
+// store's bound, whose row no write marks (graphstore.AskFacts). onItsNode is what the carry reads
+// a version's ask blocks against (asksAgreeWithTheirNodes), which so reads an ask whose row names
+// no node as its row holds it too, and what settlement and an issue's ask-state writes keep once
+// the fleet is one build (shownAsks).
 //
 // kept for one release: stored-ask-state
 func onItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
@@ -280,47 +274,9 @@ func onItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
 	return ask
 }
 
-// keptFromItsNode is ask, a row of the asks table, as a write on a fleet of one build keeps it on
-// the ask's blocks (keptAskState): as onItsNode reads it, but as the row holds it where the node
-// the row names is behind the row. The one writer of an answer state writes the row and the node
-// in one transaction (asks.Settle), so the two differ only where a process of the release before
-// wrote the row alone, before the decisions step's catch-up states it on the node at its next
-// tick: an answer, a change of an answer, a resolution or a reopen that release wrote into the row
-// of an ask whose node holds another state or answer, or none, as the node of an ask this build
-// opened holds none. There the row is the newer of the two, and a node that holds no answer state,
-// another state than the row's, or for an answered ask another answer (answeredOtherwise), that no
-// change the transaction plans puts there (askNodeAnswer.planned), is behind it. That release's
-// last process can leave the fleet before the tick, and a version written in between keeps the
-// state, the answerer and the time that release recorded, which its CLI and pages read off the
-// version (R5), where the node's would take them off for good, since the catch-up writes no
-// version. Once the node is caught up it holds the row's state and answer, and the node decides
-// (R3), so this comparison serves nothing once the catch-up's last pass has run clean. An ask whose
-// row names no node is not compared here: onItsNode keeps it as its row holds it.
-//
-// kept for one release: stored-ask-state
-// kept for one release: catch-up
-func keptFromItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
-	if held, stated := nodes[ask.ID]; stated && !held.planned && (held.State != ask.State || answeredOtherwise(ask, held.NodeAnswer)) {
-		return ask
-	}
-	return onItsNode(ask, nodes)
-}
-
-// answeredOtherwise reports whether node, the node of ask, a row of the asks table that holds it
-// answered, holds another answer than the row: the node does not hold the row's answer as given
-// (asks.NodeAnswer.Gave), the same person's at the same time. The release before lets a person
-// change an answer while the ask stays answered, with a new time, and writes the change into the
-// row alone, so such a node is behind the row as one in another state is (keptFromItsNode).
-//
-// kept for one release: stored-ask-state
-// kept for one release: catch-up
-func answeredOtherwise(ask model.Ask, node asks.NodeAnswer) bool {
-	return ask.State == asks.StateAnswered && ask.Answer != nil && !node.Gave(*ask.Answer)
-}
-
 // shownAsks is how a write shows on its block each ask read holds, for the fleet as it stands
 // (twoBuilds): while another build serves, as its row holds it; once the fleet is one build, as
-// keptFromItsNode reads it off the nodes of read's asks (askNodeAnswers), which it reads then and
+// onItsNode reads it off the nodes of read's asks (askNodeAnswers), which it reads then and
 // only then. Settlement and an issue's ask-state writes read their blocks' asks through it
 // (reconcileAskBlocks, readIssueAskStateWrites).
 //
@@ -334,7 +290,7 @@ func shownAsks(ctx context.Context, tx pgx.Tx, twoBuilds bool, read blockAsks) (
 	if err != nil {
 		return nil, err
 	}
-	return func(ask model.Ask) model.Ask { return keptFromItsNode(ask, nodes) }, nil
+	return func(ask model.Ask) model.Ask { return onItsNode(ask, nodes) }, nil
 }
 
 // fleetAskAttributes is the write of the attributes of an ask block for the fleet as it stands
@@ -513,9 +469,8 @@ func withoutIndexes[T any](items []T, dropped map[int]bool) []T {
 // withoutStoredAskAttributes takes the seven attributes a version can store
 // (pmdoc.ServerAttributesInMarkdown) off node, an ask block, and reports whether it held any: the write once
 // the fleet is one build to a block whose ask no write knows - one settlement cannot read and no
-// row indexes, one the decisions step moves that no row names and is no copy (movedBlockOf), or
-// one a version or the decisions step's restore writes that has no ask row and is no copy
-// (storableVersionTree, writePresent, withoutAsklessAskAttributes) - whose state is no ask's, a
+// row indexes, or one a version writes that has no ask row and is no copy (storableVersionTree) -
+// whose state is no ask's, a
 // forged state or answerer among them where a browser put them on it.
 func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 	changed := false

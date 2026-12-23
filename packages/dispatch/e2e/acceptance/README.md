@@ -997,8 +997,7 @@ It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
 `listall_check`, `listall_spans`, `listall_line` and `held_whole_read_line`.
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
-`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
-`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
+`answer-attribute-removal.sh` sources `lib-baseline.sh` beside it, and `lens-schema.sh`,
 `ci-reconcile-reads.sh`, `node-visibility-census.sh`, `parent-pull-requests.sh`,
 `parent-pull-requests-roll.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
 which sources `lib-baseline.sh`, which sources `lib.sh`.

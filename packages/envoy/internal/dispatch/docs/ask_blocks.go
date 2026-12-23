@@ -349,8 +349,6 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 // (graphstore.TupleRemovedBy). It answers the step that states them under cause, nil where there
 // is none to state, which the caller queues beside the readability the same settlement states
 // (asks.PlanInvalidReasons), in who's name at at.
-//
-// kept for one release: decisions-step
 func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, tx pgx.Tx, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
 	var tuples []graphstore.Tuple
 	if len(r.readable) > 0 {
@@ -859,9 +857,9 @@ func (s *Service) reconcileAskBlocks(
 		}
 	}
 	// Once the fleet is one build, the attributes a version keeps are written from each ask's node,
-	// each one its node holds no value of taken off, or from its row where the node is behind it,
-	// before the decisions step's catch-up (keptAskState, shownAsks); an ask whose state this
-	// settlement writes - one it restores - is written as it states it.
+	// each one its node holds no value of taken off (keptAskState, shownAsks); an ask whose state
+	// this settlement writes - one it restores - is
+	// written as it states it.
 	// kept for one release: stored-ask-state
 	shown, err := shownAsks(ctx, tx, twoBuilds, read)
 	if err != nil {

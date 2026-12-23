@@ -181,13 +181,12 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		}
 	}
 
-	// A process of the release before answered own, and the decisions step's catch-up has not yet
-	// stated that answer on own's node, which still holds it open: a write on a fleet of one build
-	// then keeps the row's state (keptAskState, keptFromItsNode), and a version written from the
-	// node (onItsNode), which keeps no state of an open ask, shows the ask as its node holds it, so
-	// a block showing what the node holds agrees, as one showing the row's does. A block showing a
-	// state neither holds disagrees, and so does `state="open"`, which no write of this build stores
-	// and the release before wrote only beside its own row's open state.
+	// own's row reads it answered and its node open, a state no writer of this build leaves:
+	// asks.Settle writes the row and the node in one transaction. askAgreesWithItsNode still takes
+	// both readings of such an ask, so a block showing what the node holds, as a version written
+	// from the node (onItsNode) shows it, agrees, and so does one showing the row's answer. A block
+	// showing a state neither holds disagrees, and so does `state="open"`, which no write of this
+	// build stores and the release before wrote only beside its own row's open state.
 	behind := rows["own"]
 	behind.State, behind.Answer = asks.StateOpen, nil
 	for name, test := range map[string]struct {
@@ -214,16 +213,10 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		copiedSource{ask: rows["own"], document: source}, rows["own"]) {
 		t.Error("a copy showing its provenance and no state, its source answered on its node and its row: agrees with its source, want it to disagree")
 	}
-	// A process of the release before reopened own, and the catch-up has not yet stated that on
-	// own's node, which still holds the answer: a settlement on a fleet of one build then writes a
-	// copy of own from the row (keptFromItsNode), its provenance and no state, which agrees with
-	// the source as the row holds it, as the copy of an open ask does.
+	// own's row reads it open and its node answered: a copy showing resolved, a state neither
+	// holds, disagrees with its source.
 	reopened := rows["own"]
 	reopened.State, reopened.Answer = asks.StateOpen, nil
-	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
-		copiedSource{ask: reopened, document: source}, rows["own"]) {
-		t.Error("a copy showing its provenance and no state, its source reopened on its row and answered on its node: disagrees with its source, want it to agree")
-	}
 	if copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: reopened, document: source}, rows["own"]) {
 		t.Error("a copy showing resolved, its source reopened on its row and answered on its node: agrees with its source, want it to disagree")

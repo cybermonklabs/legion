@@ -285,7 +285,6 @@ func (state *startupState) serve() {
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
-	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
 	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
 	// private key, is a read it does not run.
@@ -303,8 +302,6 @@ func (state *startupState) serve() {
 		release = &state.release
 	}
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
-		// kept for one release: decisions-step
-		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	if !boot.MigrateStep {
 		// Every route's request is timed into the request series as its line is written; the probes
@@ -377,11 +374,6 @@ func (state *startupState) serve() {
 		state.startMeaningVectorIndexBuild()
 		// The announcer's pass can make the delivery rank cutover's DDL too (startAnnouncer).
 		state.startAnnouncer()
-		// kept for one release: decisions-step
-		if !boot.HoldDecisionsStep {
-			// Timer that stays.
-			go decisionStep.Run(ctx, decisionsStepInterval(boot))
-		}
 	}
 	// Both modes have bound the listener now. In step-on, the gate also admits requests.
 	var repairWorkers sync.WaitGroup

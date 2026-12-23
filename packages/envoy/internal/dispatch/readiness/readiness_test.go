@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,7 +21,6 @@ const (
 	middleMissing = "migration 0136_dashboard_assets"
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
-	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
 )
 
@@ -44,10 +42,6 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
 		{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
 		{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
-		{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
-		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
-		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
-		{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
 		{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
 		{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
 		{name: "parent status repair not required", change: noRepair, configure: func(build *readiness.Build) { build.ParentStatusRepair = false }},
@@ -87,12 +81,12 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := make([]string, 0, len(versions)+8)
+	want := make([]string, 0, len(versions)+7)
 	for _, migration := range versions {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
 	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill",
-		"pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
+		"pass parent-status-repair", "pass project-owners", "assets")
 	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRepair: true}, want...)
 }
 
@@ -108,20 +102,6 @@ func TestReadinessReadsAMiddleMigrationNotTheHighest(t *testing.T) {
 	database, build := readyBuild(t)
 	exec(t, database, `delete from schema_migrations where version = $1`, middleVersion)
 	requireMissing(t, database, build, middleMissing)
-}
-
-func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
-	t.Parallel()
-	database, build := readyBuild(t)
-	exec(t, database, unmarkedAsk)
-	owed, err := graphcensus.AsksOwed(t.Context(), database)
-	if err != nil || !owed {
-		t.Fatalf("the older writer must leave graph backfill work: owed=%t, err=%v", owed, err)
-	}
-	requireMissing(t, database, build)
-
-	exec(t, database, noDecisions)
-	requireMissing(t, database, build, "pass decisions-phase-1")
 }
 
 // readyBuild starts with all the records and links the checker needs.
@@ -146,19 +126,13 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return database, build
 }
-
-const unmarkedAsk = `
-	insert into issues (key, project_key, number, title, created_by, rank)
-		values ('CORE-1', 'CORE', 1, 'An issue', '{"kind":"session","id":"older"}', 'U');
-	insert into asks (issue_key, author, question)
-		values ('CORE-1', '{"kind":"session","id":"older"}', 'An ask from an older build?')`
 
 func requireMissing(t *testing.T, database *store.Store, build readiness.Build, want ...string) {
 	t.Helper()

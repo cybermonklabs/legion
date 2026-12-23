@@ -437,8 +437,8 @@ func declinePageAsk(t *testing.T, h http.Handler, id string) {
 }
 
 // setAskActivity moves the time of the ask's current answer or resolution, as column names, to
-// at. The page reads the answer off the ask's node (R3), so the move is written as the decisions
-// step's catch-up states a write (settleAskAsTheCatchUp): the ask's whole answer state as its row
+// at. The page reads the answer off the ask's node (R3), so the move is written through the one
+// writer of an ask's answer state (settleAskAsRecorded): the ask's whole answer state as its row
 // holds it, with that one time moved, on its node and its row both.
 func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Time) {
 	t.Helper()
@@ -473,7 +473,7 @@ func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Ti
 	}
 	change := asks.Recorded(state, answer, resolution)
 	change.Who, change.At, change.Event = who, at, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, db, id, change)
+	settleAskAsRecorded(t, db, id, change)
 }
 
 func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {

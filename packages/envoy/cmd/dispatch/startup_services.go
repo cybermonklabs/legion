@@ -79,12 +79,6 @@ func (startup *startupState) prepareServices() {
 		startup.exitBoot()
 	}
 	publishRoomFigures(documentService)
-	// The decisions step's third phase writes the issues' documents through this service: the
-	// restore of the answered asks that left their specs and the conversion of the decisions
-	// documents, on the step's tick, which startStoreLoops starts, or serve once the gate opens in
-	// step-on mode.
-	// kept for one release: decisions-step
-	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
 	startup.people = people
 	startup.signingKey = signingKey

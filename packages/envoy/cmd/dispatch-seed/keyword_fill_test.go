@@ -16,9 +16,8 @@ import (
 
 // assertKeywordFillCaughtUp holds the keyword fill the seed ran (settleKeywordFill) to the rows and
 // the cursor a server's own fill leaves, and the seed's settle step (settleOwedWork) to refusing a
-// fill left behind. The database is run's own, which the seed's own run of the step settled, as
-// assertSettleRefusesAnUnmarkedAsk's is: the seed fails where the step refuses. So of the data set
-// the seed left, the check reads only what the step's refusal below rests on, the fill's cursor
+// fill left behind. The seed fails if its settle step refuses. Of the data set the seed left,
+// this check reads only what the step's refusal rests on: the fill's cursor
 // (search_text_versions_fill) at the newest seeded event. It then reads every row of the keyword
 // table (search_text_versions) whole, empties the table and the cursor as the migrations leave
 // them, runs the fill once to its horizon with no rest between its batches

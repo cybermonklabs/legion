@@ -26,12 +26,6 @@ type Retirement struct {
 	SupersededApproval *model.SupersededApproval
 }
 
-// documentRetirement is the record the decisions pass restores if it leaves work.
-type documentRetirement struct {
-	first, latest                   time.Time
-	updatesThrough, versionsThrough int64
-}
-
 // ErrDocumentRetired refuses another retirement, a live write, a version or a rebuild while the
 // retirement row stands. The write reads that row under the document owner's lock
 // (retiredWriteRefusal).
@@ -122,12 +116,11 @@ var retirementEvents = events.NewBroker()
 // QueueNodes, then graphstore.Caused). A document already retired is refused with
 // ErrDocumentRetired, and a reason that is blank with errRetirementReason.
 func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string) (Retirement, error) {
-	return retireDocument(ctx, tx, artifactID, actor, reason, nil)
+	return retireDocument(ctx, tx, artifactID, actor, reason)
 }
 
-// retireDocument keeps the first retirement time when the decisions pass cleared a prior row
-// in this transaction. The latest retirement always takes this transaction's time.
-func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string, prior *documentRetirement) (Retirement, error) {
+// retireDocument is RetireDocument, the site the register of the store's writers names.
+func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor model.Actor, reason string) (Retirement, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return Retirement{}, errRetirementReason
@@ -163,12 +156,8 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	var first *time.Time
-	if prior != nil {
-		first = &prior.first
-	}
 	var versionsThrough int64
-	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID, first).Scan(&versionsThrough); err != nil {
+	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID).Scan(&versionsThrough); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
 	}
 	// The retirement is written at once, so the owner lockArtifactOwner kept above reads the
@@ -235,42 +224,15 @@ func retirementUpdateHead(artifact string) string {
 	)`
 }
 
-// The decisions pass uses joinAtOnce, so its writes and room flushes have already run. The
-// version mark (versions_through) is the document's newest version number, read after this
+// The version mark (versions_through) is the document's newest version number, read after this
 // transaction's own versions; the transaction holds the owner's lock to its commit, so every
 // version written after the retirement numbers above it (refs.RetiredOwedAgain). The insert
 // answers the mark, which the document.retired event records too.
 var insertArtifactRetirement = `
 	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through)
-	values ($1, coalesce($2::timestamptz, now()), now(), ` + retirementUpdateHead("$1") + `,
+	values ($1, now(), now(), ` + retirementUpdateHead("$1") + `,
 		coalesce((select max(number) from artifact_versions where artifact_id = $1), 0))
 	returning versions_through`
-
-// retirementColumns are the columns of an artifact_retirements row a documentRetirement holds, in
-// the order its fields name them.
-const retirementColumns = `retired_at, last_retired_at, updates_through, versions_through`
-
-// fields are where a read of retirementColumns scans them.
-func (r *documentRetirement) fields() []any {
-	return []any{&r.first, &r.latest, &r.updatesThrough, &r.versionsThrough}
-}
-
-// clearRetirement deletes the retirement row of artifactID in tx, which the decisions pass does
-// under the owner's lock so it can write the document, and answers the row as it stood.
-func clearRetirement(ctx context.Context, tx pgx.Tx, artifactID string) (documentRetirement, error) {
-	var cleared documentRetirement
-	err := tx.QueryRow(ctx, `delete from artifact_retirements where artifact_id = $1 returning `+retirementColumns, artifactID).
-		Scan(cleared.fields()...)
-	return cleared, err
-}
-
-// putBack inserts r, a row clearRetirement answered, as the retirement row of artifactID in tx,
-// unchanged: the decisions pass puts it back where it leaves work.
-func (r *documentRetirement) putBack(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	_, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id, `+retirementColumns+`) values ($1, $2, $3, $4, $5)`,
-		artifactID, r.first, r.latest, r.updatesThrough, r.versionsThrough)
-	return err
-}
 
 // documentRetired is whether the document whose id is room is retired (artifact_retirements),
 // read from q.
@@ -365,4 +327,17 @@ func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model
 		return nil, nil
 	}
 	return approval, nil
+}
+
+// newestApproval is the document's newest review where it is an approval, of whatever version, or
+// nil.
+func newestApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model.SupersededApproval, error) {
+	review, err := NewestReview(ctx, tx, artifactID)
+	if err != nil || review == nil || review.State != "approved" {
+		return nil, err
+	}
+	return &model.SupersededApproval{
+		ReviewID: review.ID, ApprovedVersion: review.Version, CarriesVersion: review.CarriesVersion,
+		ApprovedBy: review.Actor, Kind: review.Kind,
+	}, nil
 }

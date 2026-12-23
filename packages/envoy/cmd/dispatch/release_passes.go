@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
@@ -31,10 +30,8 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 }
 
 type releasePassEnv struct {
-	Database          *store.Store
-	Build             string
-	HoldDecisionsStep bool
-	DecisionStep      *docs.DecisionStep
+	Database *store.Store
+	Build    string
 	// ParentStatusDeps is the API dependencies the parent status repair writes through, with the
 	// rule (api.NewParentStatusRule) it repairs for; the zero value lists no project.
 	ParentStatusDeps     api.Deps
@@ -49,7 +46,6 @@ const (
 	sessionTitlesReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
-	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -135,27 +131,6 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled issue_sessions", "rows", filled)
 			}
 			return err
-		},
-	},
-	// The decisions step's first phase (docs.DecisionStep.Boot): every asks and ask_followers row
-	// the release before wrote is stated on its ask's node and marked, in committed batches. A
-	// reading's check of its ask takes the answer from the node, which reads an ask the backfill
-	// has not stated as open, so a failure fails the release. The pass then records its end for
-	// this release build (release_pass_receipts), which readiness reads rather than
-	// graphcensus.AsksOwed: a process of an older build keeps writing rows AsksOwed counts, and a
-	// row written after the receipt is the work of the serving process's decisionStep.Run tick.
-	// The receipt marks completion. Under the test hold (DISPATCH_TEST_HOLD_DECISIONS_STEP)
-	// nothing runs or is recorded, and readiness does not check for the receipt.
-	decisionsReleasePass: {
-		Name: readiness.PassDecisionsPhase1,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			if env.HoldDecisionsStep {
-				return nil
-			}
-			if err := env.DecisionStep.Boot(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
 		},
 	},
 	// The parent status repair (api.RunParentStatusRepairAtBoot), with projects in

@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -192,15 +191,12 @@ func (startup *startupState) openDatabase() {
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
 		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
-	// kept for one release: decisions-step
-	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	releaseEnv := releasePassEnv{
-		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
-		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
+		Database: database, Build: release.ReleaseBuild, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
 	}
 	if !boot.MigrateStep {
-		// Fill the four reader tables and finish decisions phase 1 before serving. Each pass
-		// commits its batches separately, so a process killed here leaves progress for the next.
+		// Fill the four reader tables before serving. Each pass commits its batches separately,
+		// so a process killed here leaves progress for the next.
 		// Boot fill.
 		for _, pass := range [...]struct {
 			index   int
@@ -210,7 +206,6 @@ func (startup *startupState) openDatabase() {
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
-			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
@@ -252,7 +247,6 @@ func (startup *startupState) openDatabase() {
 	startup.releaseEnv = releaseEnv
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
-	startup.decisionStep = decisionStep
 }
 
 // textTreePartitionBootWindow is how long a step-off boot, or envoy-dispatch migrate before a

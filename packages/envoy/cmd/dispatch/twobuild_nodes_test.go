@@ -57,20 +57,14 @@ import (
 //
 // The tick runs under the block-index lease, which both builds' processes compete for each period,
 // and a period the previous build serves is one this build's tick waits out: while both serve, the
-// tick cures the third order's row only in a period this build happens to win. The decisions step
-// takes no block-index lease: it ticks every block-index interval under a lock of its own, and
-// while a process of another build serves, each tick reads whether a row stands unmarked and runs
-// phase 1 where one does, so it can cure that row before the previous build stops. The tick and
-// the decisions step start together at boot and each waits its interval after its own pass, so
-// either can reach the row first, and the other then finds no row left to write. So the test
-// reads its cure once the previous build has stopped, as the end of a roll stops it: the decisions
-// step may have cured it by then, and this build's next tick serves the period, finds the fleet
-// alone after another build or joins its build's cursor, and runs the object pass. The first order
-// runs first, since the backfill it runs would cure that row too, and every census read before the
-// end reads only the lines that name its own row. The cure is read three ways: the row's node is
-// live, the census names no row at all, and this build's two passes together wrote at least the
-// row's node (the tick's object_nodes= and the decisions step's rows= of kind=artifact), with no
-// backfill run after that row was made.
+// tick cures the third order's row only in a period this build happens to win. So the test reads
+// its cure once the previous build has stopped, as the end of a roll stops it: this build's next
+// tick serves the period, finds the fleet alone after another build or joins its build's cursor,
+// and runs the object pass. The first order runs first, since the backfill it runs would cure that
+// row too, and every census read before the end reads only the lines that name its own row. The
+// cure is read three ways: the row's node is live, the census names no row at all, and this
+// build's tick wrote at least the row's node (its object_nodes=), with no backfill run after that
+// row was made.
 //
 // Beside a build that writes document nodes, no order leaves this build anything to cure: the
 // previous build's removal states the node gone and its create states it live under the row's own
@@ -81,8 +75,8 @@ import (
 //
 // The removal's row fails where this build's removal leaves the row standing, writes a delete
 // mark, or leaves the node live. Each order beside a build that writes no node has its control.
-// The third order's is both of this build's passes taken out - the tick's object pass out of docs'
-// ReconcileBlockIndex and backfillObjectNodes out of graphcensus's BackfillAsks - after which the
+// The third order's is this build's cure taken out - the tick's object pass out of docs'
+// ReconcileBlockIndex - after which the
 // census names the row gone for as long as the test waits. The first's is this file run in a tree
 // from before document nodes, where that tree's removal states nothing gone and the census prints
 // no orphaned field, so it fails at its first census. The second's is the gone step taken out of
@@ -212,29 +206,21 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 			awaitThisBuildsCure(t, builds, ref)
 		}
 		objectNodes := regexp.MustCompile(`\bobject_nodes=([0-9]+)\b`)
-		documentRows := regexp.MustCompile(`\bkind=artifact\b.*\brows=([0-9]+)\b`)
-		var ticks, steps []string
+		var ticks []string
 		written := 0
 		for _, line := range strings.Split(current.Output.String(), "\n") {
-			var field []string
-			switch {
-			case strings.Contains(line, `msg="dispatch: block index"`):
-				ticks = append(ticks, line)
-				field = objectNodes.FindStringSubmatch(line)
-			case strings.Contains(line, `msg="dispatch: decisions step stated rows written before this release on the store"`):
-				if field = documentRows.FindStringSubmatch(line); field != nil {
-					steps = append(steps, line)
-				}
+			if !strings.Contains(line, `msg="dispatch: block index"`) {
+				continue
 			}
-			if field != nil {
+			ticks = append(ticks, line)
+			if field := objectNodes.FindStringSubmatch(line); field != nil {
 				count, _ := strconv.Atoi(field[1])
 				written += count
 			}
 		}
 		t.Logf("this build's block-index ticks: %q", ticks)
-		t.Logf("this build's decisions step's document rows: %q", steps)
 		if written < len(forTheTick) {
-			t.Errorf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+			t.Errorf("this build's block-index ticks (object_nodes=) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
 				written, len(forTheTick))
 		}
 	})
@@ -264,16 +250,14 @@ const (
 // then gone, and no row, and one of the deleted mark leaves the node live both times and the row
 // marked deleted. Any other answer is none of the three, and fails the test. It runs while the
 // previous build's process is the only one live, before this build starts, so no pass of this
-// build (its block-index tick, its decisions step's phase 1) can have written or stated the
-// probe's node.
+// build (its block-index tick) can have written or stated the probe's node.
 //
 // The probe's issue stays, since no route removes an issue, and so does the probe's row beside a
 // build of the deleted mark, marked deleted with its node live. Beside a build that writes
 // document nodes, the issue and its spec hold their nodes from their create, as the row's own
 // issue does. Beside one that writes none, they hold none, and this tree's backfill-graph-store
-// writes them before this build starts: otherwise this build's boot, whose decisions step runs
-// phase 1 before it serves, would write the spec's node and log it on the step's kind=artifact
-// line, whose rows= the last subtest counts as a pass's cure of the rows the orders left.
+// writes them before this build starts, so this build's passes find none of the probe's nodes left
+// to write.
 // Whichever build it is, the census names nothing of the probe.
 func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 	t.Helper()
@@ -340,10 +324,9 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 
 // awaitThisBuildsCure waits, for at most three block-index intervals and a margin, until the store
 // holds the live node of the row at ref and the census names no project row or node at all. The
-// test calls it once the previous build has stopped. No backfill is run: this build's own passes,
-// the block-index tick's object pass and the decisions step's phase 1, are the cure, and the
-// decisions step's can land before the stop. It fails naming what the census still names once the
-// wait is over.
+// test calls it once the previous build has stopped. No backfill is run: this build's block-index
+// tick's object pass is the cure. It fails naming what the census still names once the wait is
+// over.
 func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
 	deadline := time.Now().Add(3*docs.BlockIndexReconcileInterval + 30*time.Second)
@@ -356,7 +339,7 @@ func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 				return
 			}
 			if expired {
-				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
+				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: the block-index tick's object pass did not cure it",
 					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
 			}
 		}
