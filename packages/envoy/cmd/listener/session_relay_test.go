@@ -2064,7 +2064,7 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 	if _, err := watch.ChanSubscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer, requests); err != nil {
 		t.Fatalf("watch the pull requests of %s: %v", consumer, err)
 	}
-	if err := watch.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch of %s's pull requests: %v", consumer, err)
 	}
 	entered := make(chan struct{})
@@ -2881,7 +2881,7 @@ func keepTheDurableReading(t *testing.T, rig *relayRig, topic string) string {
 // paths rather than racing them.
 func awaitFanoutFinished(t *testing.T, rig *relayRig, durable string, seq uint64) {
 	t.Helper()
-	ctx := testwait.Context(t)
+	ctx := testnats.Context(t)
 	testwait.Until(t, fmt.Sprintf("the durable %s to have acked through %d with no pending acks", durable, seq), func() (string, bool) {
 		info, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 		if err != nil {

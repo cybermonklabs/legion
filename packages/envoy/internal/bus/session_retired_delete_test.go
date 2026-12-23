@@ -136,7 +136,7 @@ func TestACleanUpDeletesARetiredConsumerOnlyAfterAReadThatFindsNoPullRequestWait
 			mu.Lock()
 			made, sent := reads, deletes
 			mu.Unlock()
-			info, err := owner.JS().ConsumerInfo(Stream, predecessor, nats.Context(ctx))
+			info, err := owner.JS().ConsumerInfo(Stream, predecessor, nats.Context(testnats.Context(t)))
 			t.Logf("CleanRetired deleted %d (%v); %d reads of the predecessor, %d deletes of it sent; its read now: %v", deleted, cleanErr, made, sent, err)
 
 			if !row.waiting {
@@ -266,7 +266,7 @@ func TestALaunchAtTheConsumerCapDeletesARetiredConsumerOnlyAfterAReadThatFindsNo
 			mu.Lock()
 			made, sent := reads, deletes
 			mu.Unlock()
-			held, err := owner.JS().ConsumerInfo(Stream, predecessor, nats.Context(ctx))
+			held, err := owner.JS().ConsumerInfo(Stream, predecessor, nats.Context(testnats.Context(t)))
 			t.Logf("the launch at the cap answered %v; %d reads of the retired predecessor, %d deletes of it sent; its read now: %v", launchErr, made, sent, err)
 			if !row.waiting {
 				if sent != 1 || !errors.Is(err, nats.ErrConsumerNotFound) {

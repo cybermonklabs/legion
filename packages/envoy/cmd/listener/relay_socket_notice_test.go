@@ -164,7 +164,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 			t.Fatalf("watch the receipts: %v", err)
 		}
 		t.Cleanup(func() { _ = answers.Unsubscribe() })
-		if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the watch: %v", err)
 		}
 		for range 2 {

@@ -402,7 +402,7 @@ func TestAKeptLaneLookupLostWithItsConnectionIsSentAgain(t *testing.T) {
 func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	relay, client, direct := laneLookupClient(t)
-	if err := direct.JS().DeleteStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
+	if err := direct.JS().DeleteStream(bus.Stream, natsgo.Context(testnats.Context(t))); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(testwait.Context(t))

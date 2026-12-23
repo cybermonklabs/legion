@@ -81,7 +81,7 @@ func TestARoleLaneForwardTheDropLostIsReportedDeliveryFailedAndForwardedAgainAtT
 				t.Fatalf("subscribe the exception probe: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
-			if err := harness.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the exception probe: %v", err)
 			}
 

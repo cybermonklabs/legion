@@ -53,7 +53,7 @@ func sendOldRequest(t *testing.T, url, consumer string, expires time.Duration) *
 	if err := conn.PublishRequest(consumerAPI("MSG.NEXT", consumer), old.inbox, request); err != nil {
 		t.Fatalf("send the old pull request: %v", err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the old pull request: %v", err)
 	}
 	return old
@@ -133,7 +133,7 @@ func TestAFenceWhosePauseAppliesLateHoldsOffTheOldRequestAndItsResetGivesBackWha
 	if _, err := observer.ChanSubscribe(consumerAPI("INFO", name), infos); err != nil {
 		t.Fatal(err)
 	}
-	if err := observer.FlushWithContext(ctx); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -240,7 +240,7 @@ func TestAFenceCallThatReadsAgainPausesNothingOnceTheRequestItFirstSawHasEnded(t
 	if err := old.sub.Unsubscribe(); err != nil {
 		t.Fatal(err)
 	}
-	if err := old.conn.FlushWithContext(ctx); err != nil {
+	if err := old.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	var paused atomic.Bool
@@ -394,7 +394,7 @@ func TestCleanRetiredDeletesNoRetiredConsumerAPullRequestWaitsOn(t *testing.T) {
 	if err := old.sub.Unsubscribe(); err != nil {
 		t.Fatal(err)
 	}
-	if err := old.conn.FlushWithContext(ctx); err != nil {
+	if err := old.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	if deleted, err := consumers.CleanRetired(ctx, session); err != nil || deleted != 1 {
@@ -555,13 +555,13 @@ func TestAHandOverWhoseRecordNamesAnotherSessionsConsumerSendsItNothing(t *testi
 			t.Fatal(err)
 		}
 	}
-	if err := observer.FlushWithContext(ctx); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 
 	fence, fenceErr := consumers.Fence(ctx, tampered, nil, false, unbounded)
 	reset, resetErr := consumers.ResetHandedOver(ctx, fence)
-	if err := observer.FlushWithContext(ctx); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	if len(sent) != 0 || reset {

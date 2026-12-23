@@ -107,7 +107,7 @@ func TestARelaySocketsNoticeReadTheDropLostHoldsTheNoticeUntilTheRelaySendsItAga
 				back := rig.socket.client.Connected()
 				return back, back
 			})
-			if err := rig.socket.client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+			if err := rig.socket.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the socket replica's connection once it was back: %v", err)
 			}
 			expireReceiptWait(t, rig.relayClock)

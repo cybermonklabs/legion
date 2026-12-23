@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1332,7 +1333,7 @@ func subscribeRoleExceptions(t *testing.T, conn *natsgo.Conn, role string) *nats
 	if err != nil {
 		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 	return exceptions

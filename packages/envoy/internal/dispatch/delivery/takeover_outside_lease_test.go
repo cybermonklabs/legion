@@ -127,7 +127,7 @@ func TestATakeOverThatSkipsLeavesNoFreshSubscription(t *testing.T) {
 	ctx := testwait.Context(t)
 	observer := testnats.Connect(t, testnats.URL(t))
 	minted := mintedSubjects(r.d)
-	takes.watch(t, ctx, r, observer, minted)
+	takes.watch(t, r, observer, minted)
 	var lines lockedBuffer
 	held := duty.Exclusive(ctx, slog.New(slog.NewJSONHandler(&lines, nil)), r.other, consumerLease(r.d.name), time.Time{}, 0, func(context.Context) {
 		r.d.attempt(ctx)
@@ -139,7 +139,7 @@ func TestATakeOverThatSkipsLeavesNoFreshSubscription(t *testing.T) {
 		t.Fatalf("control: the durable after the attempt answered %v, want it still missing: the take-over ran rather than skipped", err)
 	}
 	takes.requireSubscribedBeforeTheTake(t)
-	r.requireNoFreshSubscription(t, ctx, observer, minted())
+	r.requireNoFreshSubscription(t, observer, minted())
 }
 
 // A take-over subscribes to the fresh deliver subject it binds before it takes its consumer lease
@@ -157,7 +157,7 @@ func TestATakeOverSubscribesItsFreshDeliverSubjectBeforeItTakesItsLease(t *testi
 	ctx := testwait.Context(t)
 	observer := testnats.Connect(t, testnats.URL(t))
 	minted := mintedSubjects(r.d)
-	takes.watch(t, ctx, r, observer, minted)
+	takes.watch(t, r, observer, minted)
 	r.d.attempt(ctx)
 	subscribed := takes.requireSubscribedBeforeTheTake(t)
 	if r.d.subject == "" || !slices.Contains(subscribed, r.d.subject) {
@@ -197,8 +197,9 @@ func (l *leaseTakes) leases(t *testing.T, pool *store.Pool) DurableLeases {
 // watch makes l note each take of r's consumer lease from now on, reading minted's subjects on
 // observer's server. A take runs on its attempt's goroutine, which is the test's in every row that
 // watches, so a note may fail t there.
-func (l *leaseTakes) watch(t *testing.T, ctx context.Context, r *leaseLossRig, observer *natsgo.Conn, minted func() []string) {
+func (l *leaseTakes) watch(t *testing.T, r *leaseLossRig, observer *natsgo.Conn, minted func() []string) {
 	lease := consumerLease(r.d.name)
+	flushes := testnats.Context(t)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.note = func(data pgx.TraceQueryStartData) {
@@ -206,7 +207,7 @@ func (l *leaseTakes) watch(t *testing.T, ctx context.Context, r *leaseLossRig, o
 			return
 		}
 		view := leaseTakeView{minted: minted()}
-		if err := r.conn.FlushWithContext(ctx); err != nil {
+		if err := r.conn.FlushWithContext(flushes); err != nil {
 			t.Fatalf("flush the intake's connection as its take of the consumer lease starts: %v", err)
 		}
 		for _, subject := range view.minted {
@@ -274,7 +275,7 @@ func TestATakeOverThatFindsTheDurableBoundElsewhereLeavesNoFreshSubscription(t *
 				_, err = observer.SubscribeSync(elsewhere.DeliverSubject)
 			}
 			if err == nil {
-				err = observer.FlushWithContext(ctx)
+				err = observer.FlushWithContext(testnats.Context(t))
 			}
 			bound <- err
 		})
@@ -290,7 +291,7 @@ func TestATakeOverThatFindsTheDurableBoundElsewhereLeavesNoFreshSubscription(t *
 	if err != nil || !info.PushBound || info.Config.DeliverSubject != elsewhere.DeliverSubject {
 		t.Fatalf("the durable after the take-over found it bound elsewhere = %+v (%v), want it bound at %s as the other process left it", info, err, elsewhere.DeliverSubject)
 	}
-	r.requireNoFreshSubscription(t, ctx, observer, minted())
+	r.requireNoFreshSubscription(t, observer, minted())
 }
 
 // mintedSubjects wraps d's config so that each deliver subject it mints is noted, and answers the
@@ -316,7 +317,7 @@ func mintedSubjects(d *heldDurable) func() []string {
 // requireNoFreshSubscription fails the test unless the intake delivers nothing and the server, once
 // the intake's connection has made a round trip, lists no subscription on any of minted, the deliver
 // subjects the intake minted, of which the attempt must have minted one.
-func (r *leaseLossRig) requireNoFreshSubscription(t *testing.T, ctx context.Context, observer *natsgo.Conn, minted []string) {
+func (r *leaseLossRig) requireNoFreshSubscription(t *testing.T, observer *natsgo.Conn, minted []string) {
 	t.Helper()
 	if len(minted) == 0 {
 		t.Fatal("control: the attempt minted no deliver subject, so it subscribed to none before the lease")
@@ -324,7 +325,7 @@ func (r *leaseLossRig) requireNoFreshSubscription(t *testing.T, ctx context.Cont
 	if r.d.subject != "" {
 		t.Fatalf("the intake delivers at %s after a take-over that bound nothing", r.d.subject)
 	}
-	if err := r.conn.FlushWithContext(ctx); err != nil {
+	if err := r.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the intake's connection after the attempt: %v", err)
 	}
 	for _, subject := range minted {

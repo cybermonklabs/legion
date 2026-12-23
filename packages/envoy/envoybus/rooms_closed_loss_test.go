@@ -22,10 +22,11 @@ import (
 //
 // The requester is the package's Rooms over a client the test holds, so the test can close that
 // client's connection, which ConnectRooms keeps from its caller; the responder is the package's
-// Rooms on a client of its own, straight to the server. The request's bound is the shared wait's
-// (testwait.Context), not a span of the row's own: the row waits for steps the machine can delay
+// Rooms on a client of its own, straight to the server. The request's bound is the test's give-up
+// (testnats.Context), not a span of the row's own: the row waits for steps the machine can delay
 // while the request is out, and a request whose bound ended first would answer that end, not the
-// loss.
+// loss. Under -timeout 0 that context shows Rooms.Request a deadline, which it requires
+// (ErrNoDeadline), that bounds nothing the row reaches.
 //
 // The negative control is a Rooms.Request whose wait does not end at its connection's close: it
 // waits on for a reply or a replacement, neither of which the frozen proxy lets through, answers
@@ -51,7 +52,7 @@ func TestARoomRequestWhoseConnectionIsClosedAnswersErrLostWithConnection(t *test
 	t.Cleanup(func() { _ = sub.Close() })
 	flushRoomsConnection(t, responderClient.Connection())
 
-	ctx := testwait.Context(t)
+	ctx := testnats.Context(t)
 	type answer struct {
 		replies Replies
 		err     error
@@ -130,7 +131,7 @@ func roomsOver(t *testing.T, client *bus.Client, keys [][]byte) *Rooms {
 
 func flushRoomsConnection(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the connection: %v", err)
 	}
 }

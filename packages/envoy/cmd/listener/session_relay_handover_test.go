@@ -342,7 +342,7 @@ func TestTwoRelaysOfOneSessionDeleteNoConsumerUnderEachOtherAcrossAnInPlaceRecon
 	}); err != nil {
 		t.Fatalf("subscribe to the consumer's delete requests: %v", err)
 	}
-	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := direct.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription to the consumer's delete requests: %v", err)
 	}
 	sentDeletes := func() []time.Time {

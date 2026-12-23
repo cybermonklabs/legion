@@ -352,7 +352,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("watch the relay subject of %s: %v", session, err)
 		}
-		if err := watch.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the watch of %s: %v", session, err)
 		}
 		return watch, relayed
@@ -486,7 +486,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if err := watch.PublishMsg(&natsgo.Msg{Subject: honest.Subject, Reply: honest.Reply, Header: honest.Header, Data: altered}); err != nil {
 						t.Fatalf("publish the altered replacement: %v", err)
 					}
-					if err := watch.FlushWithContext(testwait.Context(t)); err != nil {
+					if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatalf("flush the altered replacement: %v", err)
 					}
 					frame := client.next(listenerWaitBound(t))

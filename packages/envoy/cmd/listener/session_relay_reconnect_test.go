@@ -127,7 +127,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	if _, err := direct.ChanSubscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer, requests); err != nil {
 		t.Fatalf("watch the pull requests of %s: %v", consumer, err)
 	}
-	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := direct.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch of %s's pull requests: %v", consumer, err)
 	}
 	entered := make(chan struct{})

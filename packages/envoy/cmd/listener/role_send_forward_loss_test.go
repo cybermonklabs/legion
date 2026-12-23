@@ -113,7 +113,7 @@ func TestARoleSendWhoseForwardLostItsAcknowledgementWithItsConnectionForwardsAga
 	if got := forwards.Load(); got != 2 {
 		t.Fatalf("the role send made %d forwards; want the lost one and the one sent again", got)
 	}
-	info, err := harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(testwait.Context(t)))
+	info, err := harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("read the stream's copies on %s: %v", subject, err)
 	}

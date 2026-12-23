@@ -42,7 +42,7 @@ func notificationStreamOn(t *testing.T, uri string) *Client {
 // repairBucketStream is the repair bucket's stream as the server holds it, read through owner.
 func repairBucketStream(t *testing.T, owner *Client) *nats.StreamInfo {
 	t.Helper()
-	info, err := owner.JS().StreamInfo("KV_"+ConsumerRepairsBucket, nats.Context(testwait.Context(t)))
+	info, err := owner.JS().StreamInfo("KV_"+ConsumerRepairsBucket, nats.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("read the repair bucket's stream: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestTheRepairBucketIsCreatedOnlyWithAnHourOneValueAKeyAndTheStreamsCopies(t
 		if err := store.createBucket(testwait.Context(t)); err != nil {
 			t.Fatalf("create the repair bucket: %v", err)
 		}
-		notifications, err := owner.JS().StreamInfo(Stream, nats.Context(testwait.Context(t)))
+		notifications, err := owner.JS().StreamInfo(Stream, nats.Context(testnats.Context(t)))
 		if err != nil {
 			t.Fatalf("read the notification stream: %v", err)
 		}
@@ -279,7 +279,7 @@ func TestARepairBucketThatDiffersOrWhoseCreateIsRefusedCannotBeWritten(t *testin
 		if err := store.createBucket(testwait.Context(t)); !errors.Is(err, ErrRepairBucketUnwritable) || !errors.Is(err, ErrPublishDenied) {
 			t.Fatalf("a create of the repair bucket the grant refuses = %v, want ErrRepairBucketUnwritable beside ErrPublishDenied", err)
 		}
-		if _, err := owner.JS().StreamInfo("KV_"+ConsumerRepairsBucket, nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
+		if _, err := owner.JS().StreamInfo("KV_"+ConsumerRepairsBucket, nats.Context(testnats.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
 			t.Fatalf("the repair bucket's stream after the refused create = %v, want none", err)
 		}
 	})

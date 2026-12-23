@@ -172,7 +172,7 @@ func TestARunnerBindLostWithItsConnectionBindsAgainOnceTheConnectionIsBack(t *te
 				if _, err := admin.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 					Durable: durable, FilterSubjects: []string{contracts.MergeBotRunSubject("infra", ">")},
 					AckPolicy: natsgo.AckExplicitPolicy, AckWait: 2 * time.Second, MaxAckPending: 1, MaxDeliver: -1,
-				}, natsgo.Context(testwait.Context(t))); err != nil {
+				}, natsgo.Context(testnats.Context(t))); err != nil {
 					t.Fatalf("control: the admin's durable with an acknowledgement wait of its own: %v", err)
 				}
 			}
@@ -247,7 +247,7 @@ func TestARunnerBindLostWithItsConnectionBindsAgainOnceTheConnectionIsBack(t *te
 
 func durableInfo(t *testing.T, admin *runnerConsumerRig) *natsgo.ConsumerInfo {
 	t.Helper()
-	info, err := admin.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable, natsgo.Context(testwait.Context(t)))
+	info, err := admin.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable, natsgo.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("read the runner durable straight on the server: %v", err)
 	}

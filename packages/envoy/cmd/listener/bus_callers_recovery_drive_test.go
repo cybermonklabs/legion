@@ -295,8 +295,8 @@ func requireRelayRestartMadeAgain(t *testing.T, prefix func(consumer string) str
 //     once the connection is back: it holds the session's consumer, so the relay that listing starts
 //     keeps that consumer with no call of its own (bus.SessionConsumers.KeepListed) and pulls it,
 //     rather than restarting it at the ack floor (RestartAtFloor), and the consumer keeps its
-//     creation time. This row drops the connection and lets it reconnect (testnats.ReplyHold.Drop),
-//     as the list's own budget, sessionConsumerCallTimeout, bounds its wait for the reconnect.
+//     creation time. The relays' clock holds the list's budget so a slow reconnect cannot end the
+//     list before the reconnect itself.
 func TestAConsumerCallLostWithItsConnectionIsMadeAgainByItsCaller(t *testing.T) {
 	t.Parallel()
 	t.Run("the call answers the loss at the drop (bus.SessionConsumers.Info)", func(t *testing.T) {
@@ -390,6 +390,7 @@ func TestAConsumerCallLostWithItsConnectionIsMadeAgainByItsCaller(t *testing.T) 
 		if err != nil {
 			t.Fatalf("start the session relays: %v", err)
 		}
+		relays.clock = newRelayBounds()
 		t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 		const sessionID = "ses_relay_lost_list"
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))

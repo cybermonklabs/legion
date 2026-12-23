@@ -546,7 +546,7 @@ func TestARefusedKeptCopysExceptionWaitsForTheConnectionOffTheGuard(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 	logged := newPausedLine(t, harness.logs, keptRoleRefusalLines.modeUnadvertised)

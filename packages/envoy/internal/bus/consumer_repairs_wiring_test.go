@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,7 +31,7 @@ func TestARestartPastTheEndWhoseDeleteWentUnansweredCreatesNothingWhileItsWaitSt
 	}
 	createAsAnEarlierBuild(t, consumers, session, subjects, pastTheEnd)
 	ctx := testwait.Context(t)
-	pastEnd, err := owner.JS().ConsumerInfo(Stream, fixedName(t, session), nats.Context(ctx))
+	pastEnd, err := owner.JS().ConsumerInfo(Stream, fixedName(t, session), nats.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("read the consumer past the end: %v", err)
 	}
@@ -49,7 +50,7 @@ func TestARestartPastTheEndWhoseDeleteWentUnansweredCreatesNothingWhileItsWaitSt
 		return err
 	})
 	requireCause(t, err, ErrRepairWaitNotRun, "the restart that finds the consumer missing while the delete's wait stands")
-	if _, err := owner.JS().ConsumerInfo(Stream, fixedName(t, session), nats.Context(ctx)); !errors.Is(err, nats.ErrConsumerNotFound) {
+	if _, err := owner.JS().ConsumerInfo(Stream, fixedName(t, session), nats.Context(testnats.Context(t))); !errors.Is(err, nats.ErrConsumerNotFound) {
 		t.Fatalf("the session's consumer after the second restart = %v, want none: a restart creates nothing while a reserved delete may still land", err)
 	}
 
@@ -87,14 +88,15 @@ func TestAPullWhoseConsumerIsDeletedEndsNamingTheDeletedConsumer(t *testing.T) {
 	}
 	name := fixedName(t, session)
 	pull := pullSession(t, consumers, session)
+	inspection := testnats.Context(t)
 	testwait.Until(t, "the pull's request to wait at the server", func() (int, bool) {
-		info, err := owner.JS().ConsumerInfo(Stream, name, nats.Context(ctx))
+		info, err := owner.JS().ConsumerInfo(Stream, name, nats.Context(inspection))
 		if err != nil {
 			return -1, false
 		}
 		return info.NumWaiting, info.NumWaiting > 0
 	})
-	if err := owner.JS().DeleteConsumer(Stream, name, nats.Context(ctx)); err != nil {
+	if err := owner.JS().DeleteConsumer(Stream, name, nats.Context(inspection)); err != nil {
 		t.Fatalf("delete the consumer under the pull: %v", err)
 	}
 	_, err := pull.Next(ctx)
