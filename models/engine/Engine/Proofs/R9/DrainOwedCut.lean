@@ -363,6 +363,18 @@ private theorem abortGrantStep (merge : OpaqueMerge.State) :
     (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
     (Or.inr (Or.inr (noLiveFencedDuties merge)))
 
+def readyDrainCut (merge : OpaqueMerge.State) : RuleRunner.State := completeGrant (firstDrainCut merge)
+
+theorem bootToReadyDrainCut (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (readyDrainCut merge) ∧
+    (∃ next, RuleRunner.Step Original (readyDrainCut merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) next) ∧
+    (∃ next, RuleRunner.Step Original (readyDrainCut merge) .dispatch (.drain (.abortSwitch 0 1)) next) :=
+  ⟨(bootToFirstDrainCut merge).next (completeBeforeConclusion merge),
+    ⟨_, finishGrantStep merge⟩, ⟨_, abortGrantStep merge⟩⟩
+
+#print axioms readyDrainCut
+#print axioms bootToReadyDrainCut
+
 /-- From the same admitted drain, the original Dispatch handlers preserve
 the slot on both finish and abort. Finish selects A1 at the fence epoch;
 abort selects A2 at the next epoch before any new start is authored. -/
