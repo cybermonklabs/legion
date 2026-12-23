@@ -14,7 +14,7 @@ private def duty : DispatchDuty := .commit 4 decision
 private def stamp : OpaqueModeDrain.Effect := ⟨4, .workDecision, .a2, 0⟩
 
 private def authorEvent : TimedFleet.Event := .base (.engine (.engine (.workDecided 4)))
-private def enqueueEvent : TimedFleet.Event := .base (.work (.enqueue 5 duty))
+def enqueueEvent : TimedFleet.Event := .base (.work (.enqueue 5 duty))
 private def answerEvent : TimedFleet.Event := .base (.work (.answer 5))
 
 private def withWorld (s : RuleRunner.State) (w : World) : TimedFleet.State :=

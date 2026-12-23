@@ -2,6 +2,7 @@ import Engine.Proofs.R12b.RetryHistory
 import Engine.Proofs.R12b.RootShutdown
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12b.SettledCoverage
+import Engine.Proofs.R12b.RetryCut
 
 namespace Engine.V7.Proofs.R12b.RetryTrace
 
@@ -297,9 +298,339 @@ private def retryTailPolicy (merge : OpaqueMerge.State) (faulty : Bool) :
       (fun _ => strandedCursorOffersExcluded (c := { id := 5, timedOut := true, retained := some .committed }) rfl rfl rfl)
 
 #print axioms retryTailPolicy
+private def modelRules (faulty : Bool) : Rules :=
+  if faulty then { request := .dropsTimedOutRetry } else Original
+
+private def fullPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (modelRules faulty) 31 :=
+  match faulty with
+  | false => recoveredRetryHistory merge
+  | true => strandedRetryHistory merge
+
+private def entries (n : Nat) : Option Input :=
+  if n < 17 then prefixEntries n else
+    match n with
+    | 20 => some (.agent RootShutdown.submit)
+    | 22 => some (.stopFeed RootShutdown.receipt)
+    | 26 => some (.senderAccepted grantRef)
+    | 29 => some (.senderAccepted stopRef)
+    | _ => none
+
+private def input : InputTrace := sampleScript entries (fun _ => true) {}
+
+@[simp] private theorem inputAt (n : Nat) : input.at n = entries n := by simp [input]
+
+private def traceOwner : Nat → Part
+  | 0 | 1 | 3 | 9 | 11 | 14 | 15 | 21 | 25 | 28 => .dispatch
+  | 8 | 10 | 12 | 20 | 29 | 30 => .agent
+  | _ => .daemon
+
+private def ownerAt (faulty : Bool) (n : Nat) : Part :=
+  if n = 18 ∧ faulty = false then .dispatch else traceOwner n
+
+private def traceEvent (faulty : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet (.base (.engine (.engine (.create 0))))
+  | 1 => .eligibility RuleRunner.grantLaunchVerdict
+  | 2 => .fleet (.base (.admission (.reserve 3)))
+  | 3 => .fleet (.base (.admission (.reply 3)))
+  | 4 => .fleet (.start ⟨0, 0⟩ 3)
+  | 5 => .fleet (.send 3)
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet (.base (.engine (.engine (.authorAsk 2 3))))
+  | 9 => .fleet (.base (.engine (.engine (.commitAsk 2))))
+  | 10 => .fleet (.base (.engine (.engine (.declarePersonWait 0 2 3))))
+  | 11 => .duties (.answer 2 4)
+  | 12 => .fleet (.base (.engine (.engine (.workDecided 4))))
+  | 13 => .fleet enqueueEvent
+  | 14 => .fleet (.base (.work (.answer 5)))
+  | 15 => .request (.publish 5)
+  | 16 => .request (.lose 5)
+  | 17 => if faulty then .fleet (.base (.engine (.engine .reboot))) else .request (.retry 5)
+  | 18 => if faulty then .fleet (.base (.engine (.engine .reboot))) else .request (.publish 5)
+  | 19 => if faulty then .fleet (.base (.engine (.engine .reboot))) else .request (.receive 5)
+  | 20 => .fleet RootShutdown.submit
+  | 21 => .fleet RootShutdown.answer
+  | 22 => .ingress (.stopFeed RootShutdown.receipt)
+  | 23 => .applyStop RootShutdown.receipt
+  | 24 => .fleet RootShutdown.release
+  | 25 => .sender (.offer grantRef)
+  | 26 => .sender (.arrive grantRef)
+  | 27 => .sender (.receive grantRef)
+  | 28 => .sender (.offer stopRef)
+  | 29 => .sender (.arrive stopRef)
+  | 30 => .sender (.receive stopRef)
+  | _ => .fleet .tick
+
+private def traceSignal : Nat → Option SenderAction
+  | 25 => some (.offer grantRef)
+  | 26 => some (.arrive grantRef)
+  | 27 => some (.receive grantRef)
+  | 28 => some (.offer stopRef)
+  | 29 => some (.arrive stopRef)
+  | 30 => some (.receive stopRef)
+  | _ => none
+
+local macro "retry_cases " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later)
+
+private theorem fullLabels {merge faulty} (tail : Runner (modelRules faulty)) (uniform initial mailAt)
+    (ticks : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
+    let r := (fullPrefix merge faulty).join tail uniform initial mailAt
+    ∀ n, r.owner n = ownerAt faulty n ∧ r.event n = traceEvent faulty n ∧ r.senderEvent n = traceSignal n := by
+  intro r n
+  let p := fullPrefix merge faulty
+  by_cases before : n < 31
+  · obtain ⟨owns, edge, sends⟩ := (p.joinBefore tail uniform initial mailAt).2 n before
+    rw [owns, edge, sends]
+    cases faulty <;> retry_cases n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 31 ≤ n by omega)
+    change (p.join tail uniform initial mailAt).owner (31 + k) = _ ∧
+      (p.join tail uniform initial mailAt).event (31 + k) = _ ∧
+      (p.join tail uniform initial mailAt).senderEvent (31 + k) = _
+    rw [p.joinOwnerAtTail tail uniform initial mailAt k, p.joinEventAtTail tail uniform initial mailAt k,
+      p.joinSenderEventAtTail tail uniform initial mailAt k, Nat.add_comm 31 k]
+    exact ticks k
+
+attribute [local simp] entries prefixEntries traceEvent traceOwner ownerAt traceSignal
+attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand timedEvent RuleRunner.Event.capturedFleet
+attribute [local simp] RuleRunner.EligibilityVerdict.event NativeDuties.Event.timedEvent
+attribute [local simp] RootShutdown.submit RootShutdown.answer RootShutdown.release
+attribute [local simp] enqueueEvent
+
+private theorem nativeFits {faulty} (r : Runner (modelRules faulty))
+    (atEvent : ∀ n, r.event n = traceEvent faulty n) : NativeInputsFit r input := by
+  constructor
+  · intro n entry; rw [atEvent]; cases faulty <;> retry_cases n <;> simp
+  · intro n entry native; rw [atEvent]; cases faulty <;> retry_cases n <;> simp <;>
+      (intro same; cases same <;> cases native)
+
+private theorem runtimeFits {faulty} (r : Runner (modelRules faulty)) (atEvent : ∀ n, r.event n = traceEvent faulty n) :
+    (∀ n id, input.at n = some (.ready id) ↔ r.event n = .ingress (.ready id)) ∧
+    (∀ n stop, input.at n = some (.stopFeed stop) ↔ r.event n = .ingress (.stopFeed stop)) ∧
+    (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n id; rw [atEvent]; cases faulty <;> retry_cases n <;> simp
+  · intro n stop; rw [atEvent]; cases faulty <;> retry_cases n <;> simp
+  · intro n id seen
+    simp only [Seen, atEvent] at seen
+    cases faulty <;> retry_cases n <;> simp at seen
+    all_goals (cases seen; exact ⟨6, by decide, rfl⟩)
+
+private theorem actorFits {faulty} (r : Runner (modelRules faulty))
+    (labels : ∀ n, r.owner n = ownerAt faulty n ∧ r.event n = traceEvent faulty n ∧ r.senderEvent n = traceSignal n) :
+    (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e → input.at n = some (.agent e)) ∧
+    (∀ n e, r.owner n = .controller → timedEvent (r.event n) = some e → input.at n = some (.controller e)) ∧
+    (∀ n e, r.owner n = .dispatch → Seen r n e → DispatchCommand e → input.at n = some (.dispatch e)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n e; rw [(labels n).2.2, (labels n).1, (labels n).2.1]; cases faulty <;> retry_cases n <;> simp
+  · intro n e; rw [(labels n).1, (labels n).2.1]; cases faulty <;> retry_cases n <;> simp
+  · intro n e; simp only [Seen, (labels n).1, (labels n).2.1]
+    cases faulty <;> retry_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
+
+private theorem sendBeforeReady {merge faulty} (tail : Runner (modelRules faulty)) (uniform initial mailAt) :
+    StartSent ((fullPrefix merge faulty).join tail uniform initial mailAt) 5 3 RootShutdown.key := by
+  let p := fullPrefix merge faulty
+  let r := p.join tail uniform initial mailAt
+  refine ⟨?_, ?_, ?_⟩
+  · change timedEvent (r.event 5) = _
+    rw [(p.joinBefore tail uniform initial mailAt).2 5 (by decide) |>.2.1]
+    cases faulty <;> rfl
+  · change (timed (r.state 6)).sent 3 = _
+    rw [(p.joinBefore tail uniform initial mailAt).1 6 (by decide) |>.1]
+    cases faulty <;> rfl
+  · change (world (r.state 6)).daemon.runtimeOutbox 3 = _
+    rw [(p.joinBefore tail uniform initial mailAt).1 6 (by decide) |>.1]
+    cases faulty <;> rfl
+
+private theorem stopBeforeFeed {merge faulty} (tail : Runner (modelRules faulty)) (uniform initial mailAt) :
+    NewStop ((fullPrefix merge faulty).join tail uniform initial mailAt) 21 RootShutdown.receipt := by
+  let p := fullPrefix merge faulty
+  let r := p.join tail uniform initial mailAt
+  change r.owner 21 = _ ∧ _
+  rw [(p.joinBefore tail uniform initial mailAt).2 21 (by decide) |>.1]
+  refine ⟨(by cases faulty <;> rfl), RootShutdown.working, RootShutdown.parked,
+    ?_, ?_, rfl, (by intro h; cases h), rfl, rfl⟩
+  · rw [(p.joinBefore tail uniform initial mailAt).1 21 (by decide) |>.1]
+    cases faulty <;> rfl
+  · rw [(p.joinBefore tail uniform initial mailAt).1 22 (by decide) |>.1]
+    cases faulty
+    · exact RootShutdown.stoppedRow (recovered merge)
+    · exact RootShutdown.stoppedRow (stranded merge)
+
+set_option maxHeartbeats 800000 in
+private theorem inputsFit {merge faulty} (tail : Runner (modelRules faulty)) (uniform initial mailAt)
+    (ticks : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
+    CausalInputs ((fullPrefix merge faulty).join tail uniform initial mailAt) input := by
+  let p := fullPrefix merge faulty
+  let r := p.join tail uniform initial mailAt
+  have labels := fullLabels tail uniform initial mailAt ticks
+  have atEvent (n : Nat) := (labels n).2.1
+  have atSender (n : Nat) := (labels n).2.2
+  obtain ⟨ready, stop, connected⟩ := runtimeFits r atEvent
+  obtain ⟨agent, controller, dispatch⟩ := actorFits r labels
+  refine ⟨⟨nativeFits r atEvent, ready, stop, connected, ?_, ?_, ?_, ?_, ?_, agent, ?_, ?_, ?_, controller, dispatch,
+    sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
+  · intro n ask seen
+    simp only [Seen, atEvent] at seen
+    cases faulty <;> retry_cases n <;> simp at seen
+    all_goals (cases seen; rw [(p.joinBefore tail uniform initial mailAt).1 11 (by decide) |>.1]; exact ⟨_, rfl, rfl⟩)
+  · intro n episode; simp only [Seen, atEvent]; cases faulty <;> retry_cases n <;> simp
+  · intro n episode; rw [atEvent]; cases faulty <;> retry_cases n <;> simp
+  · intro n id; rw [atEvent]; cases faulty <;> retry_cases n <;> simp
+  · intro n; rw [atEvent]; cases faulty <;> retry_cases n <;> simp
+  · intro n req; rw [atSender]; retry_cases n <;> simp
+  · intro n req; rw [atSender]; retry_cases n <;> simp
+  · intro n req; rw [atSender]; retry_cases n <;> simp
+  · rw [(p.joinBefore tail uniform initial mailAt).1 0 (by decide) |>.1]
+    cases faulty <;> rfl
+  · intro n id seen
+    rw [atEvent] at seen
+    have arrival : n = 6 ∧ id = 3 := by
+      cases faulty <;> retry_cases n <;> simp at seen
+      all_goals exact ⟨rfl, seen.symm⟩
+    obtain ⟨rfl, rfl⟩ := arrival
+    exact ⟨5, by decide, RootShutdown.key, sendBeforeReady tail uniform initial mailAt⟩
+  · intro n stop seen
+    rw [atEvent] at seen
+    have arrival : n = 22 ∧ stop = RootShutdown.receipt := by
+      cases faulty <;> retry_cases n <;> simp at seen
+      all_goals exact ⟨rfl, seen.symm⟩
+    obtain ⟨rfl, rfl⟩ := arrival
+    exact ⟨21, by decide, stopBeforeFeed tail uniform initial mailAt⟩
+  · intro n req seen
+    have arrival : (n = 26 ∧ req = grantRef) ∨ (n = 29 ∧ req = stopRef) := by
+      retry_cases n <;> simp at seen
+      · exact .inl ⟨rfl, seen.symm⟩
+      · exact .inr ⟨rfl, seen.symm⟩
+    rcases arrival with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · refine ⟨26, Nat.le_refl 26, ?_⟩
+      rw [(p.joinBefore tail uniform initial mailAt).1 26 (by decide) |>.1]
+      cases faulty <;> intro h <;> cases h
+    · refine ⟨29, Nat.le_refl 29, ?_⟩
+      rw [(p.joinBefore tail uniform initial mailAt).1 29 (by decide) |>.1]
+      cases faulty <;> intro h <;> cases h
+
+private theorem joinedBoot {merge faulty} (tail : Runner (modelRules faulty)) (uniform initial mailAt) :
+    Boots ((fullPrefix merge faulty).join tail uniform initial mailAt) := by
+  have boot := ((fullPrefix merge faulty).joinBefore tail uniform initial mailAt).1 0 (by decide)
+  unfold Boots
+  rw [boot.1, boot.2]
+  cases faulty <;> refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩ <;>
+    (intro cursor absent; cases absent)
+
+private theorem noReleaseCarry (merge : OpaqueMerge.State) (faulty : Bool) :
+    (fullPrefix merge faulty).ReleaseCarry := by
+  intro n earlier episode active _
+  cases faulty <;> retry_cases n <;> first | cases active | omega
+
+private theorem onlyMissingRetry : SingleFault { request := .dropsTimedOutRetry } := by
+  unfold SingleFault
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inl ⟨by decide, ?_⟩
+  intro q member
+  simp at member
+  exact member
+
+/-- The same fitted loss input is followed by recovery or by a permanently
+off-wire cursor. Neither arm receives a retained-reply replay. -/
+theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) :
+    r12_15_lostAnswerNoRetry { request := .dropsTimedOutRetry } := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  obtain ⟨a, b, _, _, start, aRuns, bRuns, aFair, bFair⟩ :=
+    Policy.pairedFairRun (retryTailPolicy merge false) (retryTailPolicy merge true) rfl 0
+  have aStarts : a.state 0 = (fullPrefix merge false).state 31 := by
+    have cut := (aRuns.2 0).1
+    rw [start] at cut
+    exact cut
+  have bStarts : b.state 0 = (fullPrefix merge true).state 31 := by
+    have cut := (bRuns.2 0).1
+    rw [start] at cut
+    exact cut
+  have aMail : a.sender 0 = (fullPrefix merge false).sender 31 := (aRuns.2 0).2.1
+  have bMail : b.sender 0 = (fullPrefix merge true).sender 31 := (bRuns.2 0).2.1
+  have aTicks (n : Nat) : a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none :=
+    ⟨(aRuns.2 n).2.2.1, (aRuns.2 n).2.2.2.1, (aRuns.2 n).2.2.2.2.1⟩
+  have bTicks (n : Nat) : b.owner n = .daemon ∧ b.event n = .fleet .tick ∧ b.senderEvent n = none :=
+    ⟨(bRuns.2 n).2.2.1, (bRuns.2 n).2.2.2.1, (bRuns.2 n).2.2.2.2.1⟩
+  let good := (fullPrefix merge false).join a aRuns.1 aStarts aMail
+  let bad := (fullPrefix merge true).join b bRuns.1 bStarts bMail
+  have aBoot := joinedBoot a aRuns.1 aStarts aMail
+  have bBoot := joinedBoot b bRuns.1 bStarts bMail
+  have aFit := inputsFit a aRuns.1 aStarts aMail aTicks
+  have bFit := inputsFit b bRuns.1 bStarts bMail bTicks
+  have aTemporal := (fullPrefix merge false).temporalJoin a aRuns.1 aStarts aMail (noReleaseCarry merge false) aFair
+  have bTemporal := (fullPrefix merge true).temporalJoin b bRuns.1 bStarts bMail (noReleaseCarry merge true) bFair
+  have aPrefix := (fullPrefix merge false).joinBefore a aRuns.1 aStarts aMail
+  have bPrefix := (fullPrefix merge true).joinBefore b bRuns.1 bStarts bMail
+  let cursor : RequestTransport.Cursor := { id := 5, timedOut := true, retained := some .committed }
+  have badCursor : (bad.state 17).request = some cursor := by
+    rw [(bPrefix.1 17 (by decide)).1]; rfl
+  obtain ⟨duty, requested⟩ : ∃ duty, (fleet (bad.state 17)).workRequests 5 = some duty := by
+    rw [(bPrefix.1 17 (by decide)).1]; exact ⟨_, rfl⟩
+  have noReplay (n : Nat) (later : 17 ≤ n) (id : Nat) (reply : WorkReply) :
+      input.at n ≠ some (.workReplyReplay id reply) := by
+    retry_cases n <;> first | omega | (intro absent; cases absent)
+  have fails := fittedLossWithoutReplayRefutesRequests bad input bFit.1 17 cursor duty badCursor rfl rfl rfl
+    requested (by change 0 ≤ 17; decide) noReplay
+  have sameScript : MatchedArrivals input input 17 true :=
+    sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
+  have causes : CausalArrivals good bad input input :=
+    ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl,
+      fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+  refine ⟨onlyMissingRetry, original, good, bad, input, input, 17, 5, aBoot, bBoot, aFit, bFit, rfl,
+    sameScript, causes, ?_, ?_, aTemporal, bTemporal, ?_, ?_, ?_, fails.1,
+    original good input aBoot aFit aTemporal, fails.2⟩
+  · intro n before
+    have aAt := aPrefix.1 n (by omega)
+    have bAt := bPrefix.1 n (by omega)
+    have same := (retryComparisonPrefixWitness merge).1 n before
+    have states : (fullPrefix merge false).state n = (fullPrefix merge true).state n := by
+      have early : n < 20 := by omega
+      simpa only [fullPrefix, recoveredRetryHistory, strandedRetryHistory, appendShutdown, splice, ite_eq_left early] using same
+    have mailboxes : (fullPrefix merge false).sender n = (fullPrefix merge true).sender n := by
+      have early : n < 20 := by omega
+      simp only [fullPrefix, recoveredRetryHistory, strandedRetryHistory, appendShutdown, splice, ite_eq_left early]
+      rfl
+    exact ⟨aAt.1.trans (states.trans bAt.1.symm), aAt.2.trans (mailboxes.trans bAt.2.symm)⟩
+  · intro n early
+    have aAt := aPrefix.2 n (by omega)
+    have bAt := bPrefix.2 n (by omega)
+    retry_cases n <;> first
+      | exact ⟨aAt.1.trans bAt.1.symm, aAt.2.1.trans bAt.2.1.symm, aAt.2.2.trans bAt.2.2.symm⟩
+      | omega
+  · change LostReplyAt good 17 5
+    refine ⟨⟨cursor, ?_, rfl, rfl, rfl⟩, 16, (by decide), (aPrefix.2 16 (by decide)).2.1, ?_⟩
+    · rw [(aPrefix.1 17 (by decide)).1]; rfl
+    · rw [(aPrefix.1 16 (by decide)).1]; intro h; cases h
+  · change LostReplyAt bad 17 5
+    refine ⟨⟨cursor, badCursor, rfl, rfl, rfl⟩, 16, (by decide), (bPrefix.2 16 (by decide)).2.1, ?_⟩
+    rw [(bPrefix.1 16 (by decide)).1]; intro h; cases h
+  · change RecoveredReply good 17 5
+    refine ⟨17, Nat.le_refl 17, (aPrefix.2 17 (by decide)).2.1, 19, (by decide),
+      { id := 5, receipt := some .committed }, .committed, ?_, rfl, rfl, ?_⟩
+    · rw [(aPrefix.1 20 (by decide)).1]; rfl
+    · rw [(aPrefix.1 19 (by decide)).1]; rfl
+
+#print axioms missingRetryOfRequests
+
+#print axioms inputsFit
+
+#print axioms fullLabels
+#print axioms nativeFits
+#print axioms runtimeFits
+#print axioms actorFits
+
 
 #print axioms recoveredShutdown
 #print axioms lostShutdown
 #print axioms retryShutdownPreservesReceipts
+
+end
 
 end Engine.V7.Proofs.R12b.RetryTrace
