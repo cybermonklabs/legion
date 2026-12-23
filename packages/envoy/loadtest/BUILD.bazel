@@ -437,6 +437,7 @@ go_test(
         "neighbour_params_test.go",
         "neighbour_profile_test.go",
         "neighbour_seed_test.go",
+        "neighbour_series_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
         "opendocs_lines_test.go",

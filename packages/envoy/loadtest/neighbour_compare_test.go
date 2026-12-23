@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,4 +113,103 @@ func TestNeighbourDatabaseTargetsSumToTheirGroups(t *testing.T) {
 	if writing == 0 {
 		t.Fatal("the profile holds no database that writes")
 	}
+}
+
+// TestTheNeighbourComparisonNamesEachTupleOnlyMinuteBesideItsSyntheticStatements: the comparison
+// sets each operation's synthetic statements beside production's, and names each minute whose
+// tuples had no statement, and only those.
+func TestTheNeighbourComparisonNamesEachTupleOnlyMinuteBesideItsSyntheticStatements(t *testing.T) {
+	payload, err := json.Marshal(map[string]any{
+		"hour": storedTestHour, "multiple": 10,
+		"databases": []any{map[string]any{
+			"name": "legion_ossv",
+			"writes": []any{map[string]any{
+				"operation":             "DELETE",
+				"production_statements": neighbourMinutes{7: 20, 8: 5},
+				"production_tuples":     neighbourMinutes{0: 80, 7: 50, 59: 14700},
+				"synthetic_statements":  [60]int64{0: 2, 59: 3},
+				"sent":                  [60]int64{0: 2, 7: 19, 59: 3},
+				"tuples_written":        [60]int64{0: 80, 7: 48, 59: 14700},
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run neighbourFile
+	if err := json.Unmarshal(payload, &run); err != nil {
+		t.Fatal(err)
+	}
+	section := neighbourPostSection(t, renderNeighbourComparison(run, neighbourCPUFile{}), "legion_ossv")
+	rows := neighbourPostMinuteRows(section)
+	for _, want := range []struct {
+		minute, production, synthetic, sent, tuples, written string
+	}{
+		{"0", "0", "2", "2", "80", "80"},
+		{"7", "20", "0", "19", "50", "48"},
+		{"8", "5", "0", "0", "0", "0"},
+		{"59", "0", "3", "3", "14700", "14700"},
+	} {
+		found := false
+		for _, row := range rows {
+			if row["Minute"] != want.minute || row["DELETE statements ×10"] == "" {
+				continue
+			}
+			found = true
+			for name, value := range map[string]string{
+				"DELETE statements ×10": want.production, "DELETE synthetic statements": want.synthetic,
+				"DELETE sent": want.sent, "DELETE tuples ×10": want.tuples, "DELETE tuples written": want.written,
+			} {
+				if row[name] != value {
+					t.Errorf("minute %s reports %s = %q, want %q", want.minute, name, row[name], value)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("the comparison has no write counts for minute %s:\n%s", want.minute, section)
+		}
+	}
+	explained := map[string]bool{}
+	for _, row := range rows {
+		if row["Reason"] != "tuples with no statement of that operation; cause not measured" {
+			continue
+		}
+		explained[row["Minute"]] = true
+		production, synthetic, tuples := row["Production statements ×10"], row["Synthetic statements"], row["Tuples ×10"]
+		if row["Operation"] != "DELETE" || production != "0" ||
+			(row["Minute"] == "0" && (synthetic != "2" || tuples != "80")) ||
+			(row["Minute"] == "59" && (synthetic != "3" || tuples != "14700")) {
+			t.Errorf("tuple-only minute explanation has wrong counts: %v", row)
+		}
+	}
+	if len(explained) != 2 || !explained["0"] || !explained["59"] {
+		t.Errorf("the comparison explains tuple-only minutes %v, want only 0 and 59:\n%s", explained, section)
+	}
+}
+
+func neighbourPostMinuteRows(section string) []map[string]string {
+	var headers []string
+	var rows []map[string]string
+	for _, line := range strings.Split(section, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		for i := range cells {
+			cells[i] = strings.TrimSpace(cells[i])
+		}
+		if cells[0] == "Minute" {
+			headers = cells
+			continue
+		}
+		if len(cells) != len(headers) {
+			continue
+		}
+		row := map[string]string{}
+		for i, name := range headers {
+			row[name] = cells[i]
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }

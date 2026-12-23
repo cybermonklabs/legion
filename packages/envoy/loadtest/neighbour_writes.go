@@ -31,7 +31,11 @@ var neighbourWriteOperations = []struct{ op, column string }{
 const neighbourWritesRule = "each database's INSERT, UPDATE and DELETE statements and tuples in each minute are its own " +
 	"statements_executed_count and tuples_processed_count of that operation in the replayed hour, at the multiple; " +
 	"-table-writes, two reads of pg_stat_user_tables, sets only how each operation divides across its tables " +
-	"(n_tup_ins, n_tup_upd or n_tup_del between the reads), never a total"
+	"(n_tup_ins, n_tup_upd or n_tup_del between the reads), never a total; where an operation's tuples have no statements " +
+	"in a minute, tuples decide: the integer tuple target is divided by largest remainder across those shares, " +
+	"with one additional synthetic statement per table receiving tuples and the zero measured statement count preserved"
+
+const neighbourTupleOnlyReason = "tuples with no statement of that operation; cause not measured"
 
 // neighbourTableWritesHeader is the header of a -table-writes file, the controller's two reads of
 // each database's pg_stat_user_tables an hour apart: one row a table, the two reads' times, its
@@ -159,9 +163,9 @@ func readNeighbourTableWrites(path string) (map[string]*neighbourTableWrites, er
 }
 
 // neighbourWritesOf is a database's writes: for each operation its series show, its statements
-// and tuples in each minute at the multiple, divided across its tables by their shares in tw, and
-// each gap named: tuples in minutes with no statement to write them, an operation no table of tw
-// counts, and no tw at all. It is nil for a database whose series show no write.
+// and tuples in each minute at the multiple, divided across its tables by their shares in tw, the
+// synthetic statements its tuple-only minutes take, and each gap named: an operation no table of
+// tw counts, and no tw at all. It is nil for a database whose series show no write.
 func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *neighbourTableWrites) (*neighbourWrites, []string) {
 	var gaps []string
 	out := &neighbourWrites{}
@@ -174,15 +178,6 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 			continue
 		}
 		op := neighbourWriteOp{Operation: w.op, Statements: statements.scaled(multiple), Tuples: tuples.scaled(multiple)}
-		var alone float64
-		for m := range statements {
-			if statements[m] == 0 {
-				alone += tuples[m]
-			}
-		}
-		if alone > 0 {
-			gaps = append(gaps, fmt.Sprintf("%s: %g tuples at the multiple fall in minutes with no %s statement, so none writes them", w.op, alone*multiple, w.op))
-		}
 		if tw != nil {
 			counts := tw.byOp[w.op]
 			var total int64
@@ -197,6 +192,14 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 					w.op, tw.file, w.column, op.Statements.sum()))
 			}
 		}
+		for i, tuples := range neighbourTupleOnlyTuples(op) {
+			for m, n := range tuples {
+				if n > 0 {
+					op.Tables[i].SyntheticStatements[m] = 1
+					op.SyntheticStatements[m]++
+				}
+			}
+		}
 		out.Operations = append(out.Operations, op)
 	}
 	if len(out.Operations) == 0 {
@@ -206,6 +209,61 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 		gaps = append(gaps, "-table-writes holds no read of it: nothing divides its writes across its tables, so none runs")
 	}
 	return out, gaps
+}
+
+// neighbourTupleOnlyTuples is each table's tuples in each minute in which op's tuples have no
+// measured statement: the minute's rounded tuples divided by the tables' shares, the rest going to
+// the largest remainders so the minute's total holds. It is nil where no minute needs it or no
+// table holds a share.
+func neighbourTupleOnlyTuples(op neighbourWriteOp) []neighbourMinutes {
+	needed := false
+	for m, tuples := range op.Tuples {
+		if op.Statements[m] == 0 && tuples > 0 {
+			needed = true
+			break
+		}
+	}
+	if !needed {
+		return nil
+	}
+	order := make([]int, 0, len(op.Tables))
+	for i, table := range op.Tables {
+		if table.Share > 0 {
+			order = append(order, i)
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]neighbourMinutes, len(op.Tables))
+	remainders := make([]float64, len(op.Tables))
+	for m, tuples := range op.Tuples {
+		if op.Statements[m] != 0 || tuples <= 0 {
+			continue
+		}
+		target := int64(math.Round(tuples))
+		var allocated int64
+		for _, i := range order {
+			share := float64(target) * op.Tables[i].Share
+			n := int64(math.Floor(share))
+			out[i][m] = float64(n)
+			allocated += n
+			remainders[i] = share - float64(n)
+		}
+		slices.SortFunc(order, func(a, b int) int {
+			if remainders[a] > remainders[b] {
+				return -1
+			}
+			if remainders[a] < remainders[b] {
+				return 1
+			}
+			return a - b
+		})
+		for i := int64(0); i < target-allocated; i++ {
+			out[order[i]][m]++
+		}
+	}
+	return out
 }
 
 // readNeighbourWritesWork reads -writes-work, the neighbour-cpu.json of a run of the writes alone
@@ -244,8 +302,8 @@ func readNeighbourWritesWork(path string, hour time.Time, multiple float64) (map
 }
 
 // checkNeighbourWrites names, through add, each way a database's stored writes differ from the
-// recomputed: an operation either lacks, its statements or tuples in any minute (through minutes),
-// and a table's share of it.
+// recomputed: an operation either lacks, its statements, tuples or synthetic statements in any
+// minute (through minutes), and a table's share of it or its synthetic statements.
 func checkNeighbourWrites(db string, got, want *neighbourWrites, minutes func(what string, got, want neighbourMinutes), add func(string)) {
 	ops := func(w *neighbourWrites) map[string]neighbourWriteOp {
 		out := map[string]neighbourWriteOp{}
@@ -269,18 +327,21 @@ func checkNeighbourWrites(db string, got, want *neighbourWrites, minutes func(wh
 		}
 		minutes(fmt.Sprintf("%s's %s statements", db, w.op), g.Statements, r.Statements)
 		minutes(fmt.Sprintf("%s's %s tuples", db, w.op), g.Tuples, r.Tuples)
-		shares := map[string]float64{}
+		minutes(fmt.Sprintf("%s's %s synthetic statements", db, w.op), g.SyntheticStatements, r.SyntheticStatements)
+		tables := map[string]neighbourTableShare{}
 		for _, t := range g.Tables {
-			shares[t.Table] = t.Share
+			tables[t.Table] = t
 		}
 		for _, t := range r.Tables {
-			if got, ok := shares[t.Table]; !ok || math.Abs(got-t.Share) > 1e-9 {
-				add(fmt.Sprintf("%s's %s share of %s is %g, recomputed %g", db, t.Table, w.op, got, t.Share))
+			got, ok := tables[t.Table]
+			if !ok || math.Abs(got.Share-t.Share) > 1e-9 {
+				add(fmt.Sprintf("%s's %s share of %s is %g, recomputed %g", db, t.Table, w.op, got.Share, t.Share))
 			}
-			delete(shares, t.Table)
+			minutes(fmt.Sprintf("%s's %s %s synthetic statements", db, w.op, t.Table), got.SyntheticStatements, t.SyntheticStatements)
+			delete(tables, t.Table)
 		}
-		for _, table := range slices.Sorted(maps.Keys(shares)) {
-			add(fmt.Sprintf("%s's %s share of %s is %g, recomputed none", db, table, w.op, shares[table]))
+		for _, table := range slices.Sorted(maps.Keys(tables)) {
+			add(fmt.Sprintf("%s's %s share of %s is %g, recomputed none", db, table, w.op, tables[table].Share))
 		}
 	}
 }
@@ -299,12 +360,14 @@ func neighbourWriteBase(start time.Time) int64 { return 1_000_000_000 + start.Un
 
 // neighbourWrite makes a write's arguments. perCall is its operation's tuples a statement in each
 // minute and hourPerCall the hour's, for a call outside the measured hour; carry is the part of a
-// tuple one call leaves the next. An insert numbers its rows from next and takes each foreign
-// key's row from parents; an update or a delete reads its rows from a key drawn from key, the
-// leading column of its table's primary key.
+// tuple one call leaves the next, except in a tupleOnly minute, whose one call asks for its table's
+// whole allocation. An insert numbers its rows from next and takes each foreign key's row from
+// parents; an update or a delete reads its rows from a key drawn from key, the leading column of
+// its table's primary key.
 type neighbourWrite struct {
 	op          string
 	perCall     neighbourMinutes
+	tupleOnly   [60]bool
 	hourPerCall float64
 	carry       float64
 	next        int64
@@ -326,8 +389,11 @@ func (w *neighbourWrite) args(r *mrand.Rand, measured bool, m int) ([]any, int64
 	if measured {
 		per = w.perCall[m]
 	}
-	n := int64(math.Floor(w.carry + per))
-	w.carry += per - float64(n)
+	n := int64(per)
+	if !measured || !w.tupleOnly[m] {
+		n = int64(math.Floor(w.carry + per))
+		w.carry += per - float64(n)
+	}
 	if w.op != "INSERT" {
 		return []any{neighbourDraw{}.row(r, w.key)[0], n}, n
 	}
@@ -390,11 +456,27 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 	var out []*neighbourDrivenStatement
 	var notRun []neighbourNotRun
 	for _, op := range db.Writes.Operations {
-		var perCall neighbourMinutes
-		for m := range perCall {
-			perCall[m] = ratio(op.Tuples[m], op.Statements[m])
-		}
-		for _, share := range op.Tables {
+		tupleOnly := neighbourTupleOnlyTuples(op)
+		for i, share := range op.Tables {
+			calls, tuples := op.Statements.scaled(share.Share), op.Tuples.scaled(share.Share)
+			var perCall neighbourMinutes
+			var synthetic [60]int64
+			var extra int64
+			for m := range perCall {
+				if op.Statements[m] == 0 && op.Tuples[m] > 0 {
+					tuples[m] = 0
+					if tupleOnly != nil {
+						tuples[m] = tupleOnly[i][m]
+					}
+					perCall[m] = tuples[m]
+					if tuples[m] > 0 {
+						synthetic[m] = 1
+						extra++
+					}
+				} else {
+					perCall[m] = ratio(op.Tuples[m], op.Statements[m])
+				}
+			}
 			hash := op.Operation + " " + share.Table
 			miss := func(text, why string) {
 				notRun = append(notRun, neighbourNotRun{Hash: hash, Text: text, Error: truncText(why, 300), Share: share.Share})
@@ -404,7 +486,14 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 				miss("", "the schema holds no such table")
 				continue
 			}
-			w := &neighbourWrite{op: op.Operation, perCall: perCall, hourPerCall: ratio(op.Tuples.sum(), op.Statements.sum())}
+			hourPerCall := ratio(op.Tuples.sum(), op.Statements.sum())
+			if tupleOnly != nil {
+				hourPerCall = ratio(tuples.sum(), calls.sum()+float64(extra))
+			}
+			w := &neighbourWrite{op: op.Operation, perCall: perCall, hourPerCall: hourPerCall}
+			for m := range w.tupleOnly {
+				w.tupleOnly[m] = op.Statements[m] == 0 && op.Tuples[m] > 0
+			}
 			var text, why string
 			if op.Operation == "INSERT" {
 				w.next = base
@@ -423,11 +512,10 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 				miss(text, err.Error())
 				continue
 			}
-			calls, tuples := op.Statements.scaled(share.Share), op.Tuples.scaled(share.Share)
 			ds := &neighbourDrivenStatement{s: neighbourStatement{Hash: hash, Text: text, Origin: neighbourOriginWrites, Calls: calls, Share: share.Share},
 				write: w, calls: calls}
 			ds.run = neighbourStatementRun{Hash: hash, Text: text, Origin: neighbourOriginWrites, Share: share.Share, ProductionCalls: calls,
-				ProductionTuples: &tuples, Tuples: &[60]int64{}, TuplesWritten: &[60]int64{}}
+				SyntheticStatements: synthetic, ProductionTuples: &tuples, Tuples: &[60]int64{}, TuplesWritten: &[60]int64{}}
 			out = append(out, ds)
 		}
 	}

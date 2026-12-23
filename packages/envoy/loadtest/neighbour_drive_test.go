@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"os"
@@ -193,6 +194,172 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 	}
 	if inserted == 0 || otherHalf != 0 {
 		t.Errorf("of the %d deliveries the drive inserted, %d refer to a claim of the half its deletes take, want none", inserted, otherHalf)
+	}
+}
+
+// TestTheNeighbourDriveWritesTupleOnlyMinutesWithOneStatementPerAllocatedTable: an operation's
+// tuples in a minute with no measured statement are written whole, one statement on each table
+// their shares give tuples, a table of no share none, and a single tuple goes to one table in its
+// own minute; production's statement count stays zero.
+func TestTheNeighbourDriveWritesTupleOnlyMinutesWithOneStatementPerAllocatedTable(t *testing.T) {
+	name := neighbourTestNames(t)
+	profile := neighbourTestProfile(name)
+	tables := []neighbourTableShare{{Table: "write_major", Share: 0.75}, {Table: "write_minor", Share: 0.25}, {Table: "write_idle", Share: 0}}
+	profile.Databases[3].Writes = &neighbourWrites{Operations: []neighbourWriteOp{
+		{Operation: "INSERT", Tuples: neighbourMinutes{0: 8, 1: 1}, Tables: tables},
+		{Operation: "UPDATE", Tuples: neighbourMinutes{7: 8, 8: 1}, Tables: tables},
+		{Operation: "DELETE", Tuples: neighbourMinutes{58: 1, 59: 8}, Tables: tables},
+	}}
+	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
+	dsn, err := neighbourDSN(admin, neighbourTestDatabase(name("ledger")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `create table write_major (id bigint primary key, value bigint not null) with (autovacuum_enabled = false);
+		create table write_minor (like write_major including all) with (autovacuum_enabled = false);
+		create table write_idle (like write_major including all) with (autovacuum_enabled = false);
+		insert into write_major select g, 0 from generate_series(1, 4000) g;
+		insert into write_minor select g, 0 from generate_series(1, 4000) g;
+		insert into write_idle select g, 0 from generate_series(1, 4000) g;
+		create table changed_rows (relation text not null, operation text not null);
+		create function record_changed_row() returns trigger language plpgsql as $$
+		begin
+			insert into changed_rows values (TG_TABLE_NAME, TG_OP);
+			return null;
+		end $$;
+		create trigger record_change after insert or update or delete on write_major for each row execute function record_changed_row();
+		create trigger record_change after insert or update or delete on write_minor for each row execute function record_changed_row();
+		create trigger record_change after insert or update or delete on write_idle for each row execute function record_changed_row();`); err != nil {
+		t.Fatal(err)
+	}
+	f, err := driveNeighbours(ctx, neighbourDriveOptions{dsn: admin, profile: profile, profileSHA256: "sha",
+		only: []string{name("ledger")}, writesOnly: true, duration: 64 * neighbourTestMinute, minute: neighbourTestMinute,
+		conns: 4, inFlight: neighbourTestNoDrop, seed: 7, logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatalf("drive: %v", err)
+	}
+	d := drivenDatabase(t, f, name("ledger"))
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		Writes []struct {
+			Operation           string    `json:"operation"`
+			SyntheticStatements [60]int64 `json:"synthetic_statements"`
+		} `json:"writes"`
+		Statements []struct {
+			Hash                string    `json:"hash"`
+			SyntheticStatements [60]int64 `json:"synthetic_statements"`
+		} `json:"statements"`
+	}
+	if err := json.Unmarshal(b, &record); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.WritesNotRun) != 0 {
+		t.Errorf("tuple-only writes could not run: %+v", d.WritesNotRun)
+	}
+	for _, target := range []struct {
+		op                  string
+		minute, smallMinute int
+	}{{"INSERT", 0, 1}, {"UPDATE", 7, 8}, {"DELETE", 59, 58}} {
+		found := false
+		for _, w := range d.Writes {
+			if w.Operation != target.op {
+				continue
+			}
+			found = true
+			for m := range 60 {
+				wantCalls, wantTuples := int64(0), int64(0)
+				if m == target.minute {
+					wantCalls, wantTuples = 2, 8
+				}
+				if m == target.smallMinute {
+					wantCalls, wantTuples = 1, 1
+				}
+				if w.ProductionStatements[m] != 0 || w.Sent[m] != wantCalls || w.TuplesWritten[m] != wantTuples {
+					t.Errorf("%s minute %d: production %g statements, sent %d, wrote %d tuples; want 0, %d, %d",
+						target.op, m, w.ProductionStatements[m], w.Sent[m], w.TuplesWritten[m], wantCalls, wantTuples)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("the drive reports no %s operation", target.op)
+		}
+		for _, w := range record.Writes {
+			if w.Operation == target.op && (w.SyntheticStatements[target.minute] != 2 || w.SyntheticStatements[target.smallMinute] != 1) {
+				t.Errorf("%s plans %d synthetic statements in minute %d and %d in minute %d, want 2 and 1",
+					target.op, w.SyntheticStatements[target.minute], target.minute, w.SyntheticStatements[target.smallMinute], target.smallMinute)
+			}
+		}
+		for _, table := range []struct {
+			name   string
+			tuples int64
+		}{{"write_major", 6}, {"write_minor", 2}, {"write_idle", 0}} {
+			hash := target.op + " " + table.name
+			var changed int64
+			if err := conn.QueryRow(ctx, "select count(*) from changed_rows where relation = $1 and operation = $2", table.name, target.op).Scan(&changed); err != nil {
+				t.Fatal(err)
+			}
+			wantChanged := table.tuples
+			if table.name == "write_major" {
+				wantChanged++
+			}
+			if changed != wantChanged {
+				t.Errorf("%s changed %d real rows, want %d", hash, changed, wantChanged)
+			}
+			found = false
+			for _, s := range d.Statements {
+				if s.Hash != hash {
+					continue
+				}
+				found = true
+				for m := range 60 {
+					wantCalls, wantTuples := int64(0), int64(0)
+					if m == target.minute {
+						wantTuples = table.tuples
+						if wantTuples > 0 {
+							wantCalls = 1
+						}
+					}
+					if m == target.smallMinute && table.name == "write_major" {
+						wantCalls, wantTuples = 1, 1
+					}
+					if s.ProductionCalls[m] != 0 || s.Scheduled[m] != wantCalls || s.Sent[m] != wantCalls || s.Errors[m] != 0 ||
+						s.Tuples == nil || s.TuplesWritten == nil || s.Tuples[m] != wantTuples || s.TuplesWritten[m] != wantTuples {
+						t.Errorf("%s minute %d: measured %g, scheduled %d, sent %d, errors %d (%s), asked %v, wrote %v; want measured 0, calls %d and tuples %d",
+							hash, m, s.ProductionCalls[m], s.Scheduled[m], s.Sent[m], s.Errors[m], s.FirstError, s.Tuples, s.TuplesWritten, wantCalls, wantTuples)
+					}
+				}
+			}
+			if table.tuples > 0 && !found {
+				t.Errorf("%s has tuples but no driven statement", hash)
+			}
+			for _, s := range record.Statements {
+				if s.Hash == hash {
+					want := int64(0)
+					if table.tuples > 0 {
+						want = 1
+					}
+					if s.SyntheticStatements[target.minute] != want {
+						t.Errorf("%s minute %d plans %d synthetic statements, want %d", hash, target.minute, s.SyntheticStatements[target.minute], want)
+					}
+					wantSmall := int64(0)
+					if table.name == "write_major" {
+						wantSmall = 1
+					}
+					if s.SyntheticStatements[target.smallMinute] != wantSmall {
+						t.Errorf("%s minute %d plans %d synthetic statements, want %d", hash, target.smallMinute, s.SyntheticStatements[target.smallMinute], wantSmall)
+					}
+				}
+			}
+		}
 	}
 }
 

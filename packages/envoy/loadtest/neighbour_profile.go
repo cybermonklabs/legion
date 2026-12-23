@@ -170,6 +170,9 @@ the replayed hour -hour of production's instance, and writes the profile of the 
 other databases than -dispatch-database and the system databases (postgres, template0, template1,
 cloudsqladmin), each at -multiple of its own figures in each minute of the hour, minute by minute,
 never the hour's mean. A database's work is its Query Insights execution - I/O - lock time.
+Stored and live series assign each increment to the minute holding its interval's midpoint.
+Query Insights' 60-second increments ending at :38 are assigned at :08 to the minute holding
+38 of their 60 seconds; the increment still includes 22 seconds of the preceding minute.
 For each group (broker, the broker's database; daemons, every other):
   - its CPU target in each minute: its databases' share of the instance's work (Query Insights'
     aggregate series) times the instance's CPU seconds a second (cpu/usage_time), times
@@ -215,8 +218,9 @@ execution time and blocks_read_count each hold every minute, or the profile is r
 With -check, nothing is written: the profile -check names is recomputed from -series for -hour at
 -multiple with the same -table-writes, each factor from the W10 the profile posts, and refused,
 naming each difference, where its hour, its multiple, a group's target, a database's share of its
-work its own statements hold, its source, target, factor or writes (each operation's statements
-and tuples, each table's share), or a statement's calls differ in any minute; with -tier, the
+work its own statements hold, its source, target, factor or writes (each operation's measured
+statements, synthetic statements and tuples, each table's share and synthetic statements),
+or a statement's calls differ in any minute; with -tier, the
 neighbour-cpu.json that posts the neighbours' instance tier is refused where its tier is not the
 one the profile's target and the CPU measured at each of its tier runs give.
 The profile's log names the tier its targets give (`+neighbourTierRule+`).
@@ -361,15 +365,16 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	return nil
 }
 
-// neighbourWritesNote is a log's note of a database's writes: each operation's statements and
-// tuples over the hour at the multiple, and the tables they divide across.
+// neighbourWritesNote is a log's note of a database's writes: each operation's statements,
+// synthetic statements and tuples over the hour at the multiple, and the tables they divide across.
 func neighbourWritesNote(w *neighbourWrites) string {
 	if w == nil {
 		return ""
 	}
 	var parts []string
 	for _, op := range w.Operations {
-		parts = append(parts, fmt.Sprintf("%s %.0f statements, %.0f tuples over %d tables", op.Operation, op.Statements.sum(), op.Tuples.sum(), len(op.Tables)))
+		parts = append(parts, fmt.Sprintf("%s %.0f measured statements, %.0f additional synthetic statements, %.0f tuples over %d tables",
+			op.Operation, op.Statements.sum(), op.SyntheticStatements.sum(), op.Tuples.sum(), len(op.Tables)))
 	}
 	return "; writes " + strings.Join(parts, ", ")
 }

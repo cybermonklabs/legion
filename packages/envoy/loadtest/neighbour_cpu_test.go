@@ -396,12 +396,31 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 		{"the mix's source and why", section, "its own statements hold 0.737 of its work"},
 		{"its own statements' cover of its work", section, "73.7%"},
 		{"claims' size beside its measured size", section, "| claims | table | 2097152 | 3145728 |"},
-		{"minute 7's factor, CPU, blocks and inserts beside their targets", section, "| 7 | 2.250 | 4.000 | 3.500 | 0.0 | 0.0 | 0.0 | 50.0 | 120 | 118 | 240 | 236 |"},
 		{"s1's calls and mean time in minute 7 beside production's", section, "| 7 | 900 | 880 | 8.000 | 10.000 |"},
 	} {
 		if !strings.Contains(c.in, c.want) {
 			t.Errorf("the comparison lacks %s, %q:\n%s", c.what, c.want, c.in)
 		}
+	}
+	found := false
+	for _, row := range neighbourPostMinuteRows(section) {
+		if row["Minute"] != "7" || row["Factor"] == "" {
+			continue
+		}
+		found = true
+		for column, want := range map[string]string{
+			"Factor": "2.250", "CPU": "4.000", "CPU target": "3.500",
+			"Disk": "0.0", "Disk target": "0.0", "Buffer cache": "0.0", "Buffer cache target": "50.0",
+			"INSERT statements ×10": "120", "INSERT synthetic statements": "0",
+			"INSERT sent": "118", "INSERT tuples ×10": "240", "INSERT tuples written": "236",
+		} {
+			if row[column] != want {
+				t.Errorf("minute 7 reports %s = %q, want %q", column, row[column], want)
+			}
+		}
+	}
+	if !found {
+		t.Error("the comparison has no database target row for minute 7")
 	}
 	err = neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL,
 		"-out", filepath.Join(t.TempDir(), "neighbour-cpu.txt")}, cloudsqlTestTokens)

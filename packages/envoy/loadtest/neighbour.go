@@ -247,7 +247,15 @@ func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighb
 	}
 	if db.Writes != nil {
 		for _, op := range db.Writes.Operations {
-			d.Writes = append(d.Writes, neighbourWriteRun{Operation: op.Operation, ProductionStatements: op.Statements, ProductionTuples: op.Tuples})
+			w := neighbourWriteRun{Operation: op.Operation, ProductionStatements: op.Statements, ProductionTuples: op.Tuples}
+			for _, tuples := range neighbourTupleOnlyTuples(op) {
+				for m, n := range tuples {
+					if n > 0 {
+						w.SyntheticStatements[m]++
+					}
+				}
+			}
+			d.Writes = append(d.Writes, w)
 		}
 	}
 	return d
@@ -449,20 +457,24 @@ type neighbourWrites struct {
 	Operations []neighbourWriteOp `json:"operations"`
 }
 
-// neighbourWriteOp is one operation's writes: INSERT, UPDATE or DELETE.
+// neighbourWriteOp is one operation's writes: INSERT, UPDATE or DELETE. SyntheticStatements are the
+// statements its tuple-only minutes add, one for each table that takes tuples there.
 type neighbourWriteOp struct {
-	Operation  string                `json:"operation"`
-	Statements neighbourMinutes      `json:"statements"`
-	Tuples     neighbourMinutes      `json:"tuples"`
-	Tables     []neighbourTableShare `json:"tables,omitempty"`
+	Operation           string                `json:"operation"`
+	Statements          neighbourMinutes      `json:"statements"`
+	Tuples              neighbourMinutes      `json:"tuples"`
+	SyntheticStatements neighbourMinutes      `json:"synthetic_statements"`
+	Tables              []neighbourTableShare `json:"tables,omitempty"`
 }
 
 // neighbourTableShare is one table's part of an operation: its count of the operation's tuples
-// between the two reads (n_tup_ins, n_tup_upd or n_tup_del) and that count's share of every table's.
+// between the two reads (n_tup_ins, n_tup_upd or n_tup_del), that count's share of every table's,
+// and the statement it takes in each tuple-only minute in which it takes tuples.
 type neighbourTableShare struct {
-	Table  string  `json:"table"`
-	Tuples int64   `json:"tuples"`
-	Share  float64 `json:"share"`
+	Table               string           `json:"table"`
+	Tuples              int64            `json:"tuples"`
+	Share               float64          `json:"share"`
+	SyntheticStatements neighbourMinutes `json:"synthetic_statements"`
 }
 
 // neighbourRelation is one relation's measured size: a table's pg_table_size (its heap, TOAST and

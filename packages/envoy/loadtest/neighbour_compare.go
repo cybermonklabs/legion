@@ -226,12 +226,14 @@ type neighbourDatabaseRun struct {
 }
 
 // neighbourWriteRun is one write operation of a database in each minute: production's statements
-// and tuples at the multiple, every table's together, beside the statements the run sent that
-// returned without an error and the tuples the server answered they wrote.
+// and tuples at the multiple, every table's together, the synthetic statements its tuple-only
+// minutes add, the statements the run sent that returned without an error and the tuples the
+// server answered they wrote.
 type neighbourWriteRun struct {
 	Operation            string           `json:"operation"`
 	ProductionStatements neighbourMinutes `json:"production_statements"`
 	ProductionTuples     neighbourMinutes `json:"production_tuples"`
+	SyntheticStatements  [60]int64        `json:"synthetic_statements"`
 	Sent                 [60]int64        `json:"sent"`
 	TuplesWritten        [60]int64        `json:"tuples_written"`
 }
@@ -266,24 +268,25 @@ type neighbourRelationRun struct {
 // holds its tuples too: the schedule's at the multiple, those its returned calls asked for, and
 // those the server answered it wrote.
 type neighbourStatementRun struct {
-	Hash             string            `json:"hash"`
-	Text             string            `json:"text"`
-	Origin           string            `json:"origin"`
-	Share            float64           `json:"share"`
-	Params           []neighbourParam  `json:"params"`
-	ProductionCalls  neighbourMinutes  `json:"production_calls"`
-	ProductionMeanMs neighbourMinutes  `json:"production_mean_ms"`
-	Scheduled        [60]int64         `json:"scheduled"`
-	Sent             [60]int64         `json:"sent"`
-	Errors           [60]int64         `json:"errors"`
-	Dropped          [60]int64         `json:"dropped"`
-	RunMeanMs        neighbourMinutes  `json:"run_mean_ms"`
-	ServerCalls      *neighbourMinutes `json:"server_calls,omitempty"`
-	ServerMeanMs     *neighbourMinutes `json:"server_mean_ms,omitempty"`
-	ProductionTuples *neighbourMinutes `json:"production_tuples,omitempty"`
-	Tuples           *[60]int64        `json:"tuples,omitempty"`
-	TuplesWritten    *[60]int64        `json:"tuples_written,omitempty"`
-	FirstError       string            `json:"first_error,omitempty"`
+	Hash                string            `json:"hash"`
+	Text                string            `json:"text"`
+	Origin              string            `json:"origin"`
+	Share               float64           `json:"share"`
+	Params              []neighbourParam  `json:"params"`
+	ProductionCalls     neighbourMinutes  `json:"production_calls"`
+	ProductionMeanMs    neighbourMinutes  `json:"production_mean_ms"`
+	Scheduled           [60]int64         `json:"scheduled"`
+	SyntheticStatements [60]int64         `json:"synthetic_statements"`
+	Sent                [60]int64         `json:"sent"`
+	Errors              [60]int64         `json:"errors"`
+	Dropped             [60]int64         `json:"dropped"`
+	RunMeanMs           neighbourMinutes  `json:"run_mean_ms"`
+	ServerCalls         *neighbourMinutes `json:"server_calls,omitempty"`
+	ServerMeanMs        *neighbourMinutes `json:"server_mean_ms,omitempty"`
+	ProductionTuples    *neighbourMinutes `json:"production_tuples,omitempty"`
+	Tuples              *[60]int64        `json:"tuples,omitempty"`
+	TuplesWritten       *[60]int64        `json:"tuples_written,omitempty"`
+	FirstError          string            `json:"first_error,omitempty"`
 }
 
 // neighbourNotRun is a statement that does not run on its database's schema, with Postgres's

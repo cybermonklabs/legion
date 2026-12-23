@@ -20,6 +20,9 @@ func renderNeighbourComparison(run neighbourFile, f neighbourCPUFile) string {
 	md.line("Profile %s: the replayed hour from %s at %g times production's figures, measured from %s to %s on an instance of %d vCPUs. "+
 		"A database's CPU is its share of the instance's work times the instance's CPU, its share from %s.",
 		run.ProfileSHA256, run.Hour.Format(time.RFC3339), run.Multiple, run.WindowStart.Format(time.RFC3339), run.WindowEnd.Format(time.RFC3339), f.VCPUs, f.ShareSource)
+	md.line("Stored and live series assign each increment to the minute holding its interval's midpoint. " +
+		"Query Insights' 60-second increments ending at :38 are assigned at :08 to the minute holding 38 of their 60 seconds; " +
+		"the increment still includes 22 seconds of the preceding minute.")
 	renderNeighbourCalibration(&md, f)
 
 	md.line("\n## Work by source\n")
@@ -80,7 +83,8 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 
 // renderNeighbourDatabase is one database beside production's figures: its mix's source and the
 // share of its work its own statements cover, its sizes, its minutes (factor, CPU and blocks
-// beside their targets, each write operation beside production's) and its statements' minutes.
+// beside their targets, each write operation beside production's), each tuple-only minute, and
+// its statements' minutes.
 func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabaseRun, reading neighbourCPUDatabase) {
 	x := fmt.Sprintf("×%g", run.Multiple)
 	md.line("\n## %s (%s)\n", d.Name, d.Group)
@@ -107,10 +111,11 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 	}
 
 	md.line("\n### Each minute\n")
-	md.line("CPU in CPU seconds a second and blocks a second, each beside its target; each write operation's statements and tuples, every table's together, beside production's %s.\n", x)
+	md.line("CPU in CPU seconds a second and blocks a second, each beside its target; each write operation's statements and tuples, every table's together, beside production's %s. "+
+		"Synthetic statements are additional calls planned only where that operation has tuples and no measured statements.\n", x)
 	header := []string{"Minute", "Factor", "CPU", "CPU target", "Disk", "Disk target", "Buffer cache", "Buffer cache target"}
 	for _, w := range d.Writes {
-		header = append(header, w.Operation+" statements "+x, w.Operation+" sent", w.Operation+" tuples "+x, w.Operation+" tuples written")
+		header = append(header, w.Operation+" statements "+x, w.Operation+" synthetic statements", w.Operation+" sent", w.Operation+" tuples "+x, w.Operation+" tuples written")
 	}
 	md.header(header...)
 	for m := range 60 {
@@ -121,9 +126,26 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 		cells := []string{fmt.Sprint(m), factor, fmt.Sprintf("%.3f", reading.CPU[m]), fmt.Sprintf("%.3f", d.CPUTarget[m]),
 			fmt.Sprintf("%.1f", reading.Disk[m]), fmt.Sprintf("%.1f", d.DiskTarget[m]), fmt.Sprintf("%.1f", reading.BufferCache[m]), fmt.Sprintf("%.1f", d.BufferCacheTarget[m])}
 		for _, w := range d.Writes {
-			cells = append(cells, fmt.Sprintf("%.0f", w.ProductionStatements[m]), fmt.Sprint(w.Sent[m]), fmt.Sprintf("%.0f", w.ProductionTuples[m]), fmt.Sprint(w.TuplesWritten[m]))
+			cells = append(cells, fmt.Sprintf("%.0f", w.ProductionStatements[m]), fmt.Sprint(w.SyntheticStatements[m]),
+				fmt.Sprint(w.Sent[m]), fmt.Sprintf("%.0f", w.ProductionTuples[m]), fmt.Sprint(w.TuplesWritten[m]))
 		}
 		md.row(cells...)
+	}
+
+	tupleOnly := false
+	for _, w := range d.Writes {
+		for m, tuples := range w.ProductionTuples {
+			if w.ProductionStatements[m] != 0 || tuples <= 0 {
+				continue
+			}
+			if !tupleOnly {
+				md.line("\n### Tuples without measured statements\n")
+				md.header("Minute", "Operation", "Production statements "+x, "Synthetic statements", "Tuples "+x, "Reason")
+				tupleOnly = true
+			}
+			md.row(fmt.Sprint(m), w.Operation, fmt.Sprintf("%.0f", w.ProductionStatements[m]),
+				fmt.Sprint(w.SyntheticStatements[m]), fmt.Sprintf("%.0f", tuples), neighbourTupleOnlyReason)
+		}
 	}
 
 	statements := slices.DeleteFunc(slices.Clone(d.Statements), func(s neighbourStatementRun) bool { return s.Origin == neighbourOriginWrites })

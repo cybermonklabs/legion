@@ -167,45 +167,42 @@ func minuteOf(hourStart, from, to time.Time) (int, bool) {
 	return m, m < 60
 }
 
-// endMinute is the minute of the hour from hourStart a stored point belongs to: its end time
-// truncated to the minute, for every series alike, so that the instance's CPU, whose points end on
-// the minute, pairs with the Query Insights points that end 38 s past it.
-func endMinute(hourStart, end time.Time) (int, bool) {
-	key := end.Truncate(time.Minute)
-	if key.Before(hourStart) {
-		return 0, false
-	}
-	m := int(key.Sub(hourStart) / time.Minute)
-	return m, m < 60
-}
-
 // minutes is the series' value in each minute of the hour from hourStart, and which minutes it
-// holds a value for, each point in the minute endMinute gives it: a GAUGE's value, a DELTA's
-// count, and a CUMULATIVE's increase from the point before it, which after a reset (a new start,
-// or a fall) is the count since the new start.
+// holds a value for, each value in the minute that holds its interval's midpoint (minuteOf): a
+// GAUGE's value, at its end where it has no start; a DELTA's count; and a CUMULATIVE's increase
+// over the interval from the sample before it, which after a reset (a new start, or a fall) is the
+// count since the new start, over the new start's interval where it has one.
 func (s storedSeries) minutes(hourStart time.Time) (neighbourMinutes, [60]bool) {
 	var out neighbourMinutes
 	var have [60]bool
-	add := func(end time.Time, v float64) {
-		if m, ok := endMinute(hourStart, end); ok {
+	add := func(from, to time.Time, v float64) {
+		if m, ok := minuteOf(hourStart, from, to); ok {
 			out[m] += v
 			have[m] = true
 		}
 	}
 	for i, p := range s.points {
 		switch s.kind {
-		case "GAUGE", "DELTA":
-			add(p.end, p.value)
+		case "GAUGE":
+			from := p.start
+			if from.IsZero() {
+				from = p.end
+			}
+			add(from, p.end, p.value)
+		case "DELTA":
+			add(p.start, p.end, p.value)
 		case "CUMULATIVE":
 			if i == 0 {
 				continue
 			}
 			prev := s.points[i-1]
-			if p.start.Equal(prev.start) && p.value >= prev.value {
-				add(p.end, p.value-prev.value)
-			} else {
-				add(p.end, p.value)
+			from, value := prev.end, p.value
+			if !p.start.Equal(prev.start) {
+				from = p.start
+			} else if p.value >= prev.value {
+				value -= prev.value
 			}
+			add(from, p.end, value)
 		}
 	}
 	return out, have

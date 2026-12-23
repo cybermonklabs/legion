@@ -58,8 +58,6 @@ func newStoredTestFixture(t *testing.T) *storedTestFixture {
 	return &storedTestFixture{dir: dir, files: map[string][]map[string]any{}}
 }
 
-// add writes one series of kind into file, its value of index i in the minute its points' end
-// times give: a DELTA's and a GAUGE's point ending on minute i, a CUMULATIVE's 38 s past it.
 func (f *storedTestFixture) add(file, kind string, labels, resource map[string]string, values storedTestMinutes) {
 	var points []map[string]any
 	var cum float64
@@ -73,7 +71,7 @@ func (f *storedTestFixture) add(file, kind string, labels, resource map[string]s
 		minute := storedTestStart.Add(time.Duration(i) * time.Minute)
 		switch kind {
 		case "DELTA":
-			pts = append(pts, pt{minute.Add(-time.Minute + time.Millisecond), minute, v})
+			pts = append(pts, pt{minute.Add(time.Millisecond), minute.Add(time.Minute), v})
 		case "GAUGE":
 			pts = append(pts, pt{minute, minute, v})
 		case "CUMULATIVE", "DISTRIBUTION":
@@ -495,8 +493,30 @@ func TestTheNeighbourWritesAreTheSeriesTotalsDividedByEachTablesShare(t *testing
 				c.db, c.op, op.Statements[3], op.Tuples[3], shares(op), c.statements, c.tuples, c.shares)
 		}
 	}
-	if op := profileWriteOp(t, infra, "INSERT"); op.Statements[9] != 0 || op.Tuples[9] != 20 || !slices.ContainsFunc(infra.Gaps, func(g string) bool { return strings.Contains(g, "20 tuples") }) {
-		t.Errorf("minute 9's inserts are %g statements of %g tuples with gaps %v, want 20 tuples with no statement named", op.Statements[9], op.Tuples[9], infra.Gaps)
+	if op := profileWriteOp(t, infra, "INSERT"); op.Statements[9] != 0 || op.Tuples[9] != 20 {
+		t.Errorf("minute 9's measured inserts are %g statements of %g tuples, want 0 and 20", op.Statements[9], op.Tuples[9])
+	}
+	data, err := json.Marshal(profileWriteOp(t, infra, "INSERT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tupleOnly struct {
+		SyntheticStatements neighbourMinutes `json:"synthetic_statements"`
+		Tables              []struct {
+			Table               string           `json:"table"`
+			SyntheticStatements neighbourMinutes `json:"synthetic_statements"`
+		} `json:"tables"`
+	}
+	if err := json.Unmarshal(data, &tupleOnly); err != nil {
+		t.Fatal(err)
+	}
+	if tupleOnly.SyntheticStatements[9] != 2 {
+		t.Errorf("minute 9 plans %g synthetic INSERT statements, want one per table receiving its 20 tuples", tupleOnly.SyntheticStatements[9])
+	}
+	for _, table := range tupleOnly.Tables {
+		if table.SyntheticStatements[9] != 1 {
+			t.Errorf("minute 9 plans %g synthetic INSERT statements for %s, want one", table.SyntheticStatements[9], table.Table)
+		}
 	}
 	ledger := profileDatabase(t, p, "ledger")
 	if op := profileWriteOp(t, ledger, "INSERT"); !nearRel(op.Statements[0], 100) || len(op.Tables) != 0 ||
@@ -671,6 +691,12 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 		{"legion_bet_v2 left on its own statement", func(p *neighbourProfile) { database(p, "legion_bet_v2").Source = neighbourSourceOwn }, "legion_bet_v2's source"},
 		{"another share of its work in its own statements", func(p *neighbourProfile) { database(p, "legion_bet_v2").OwnMixWorkShare = 0.2 }, "legion_bet_v2's own statements hold"},
 		{"inserts at one times", func(p *neighbourProfile) { database(p, "legion_infra").Writes.Operations[0].Statements[3] = 30 }, "legion_infra's INSERT statements"},
+		{"a tuple-only minute with no synthetic statement", func(p *neighbourProfile) {
+			database(p, "legion_infra").Writes.Operations[0].SyntheticStatements[9] = 0
+		}, "synthetic statements"},
+		{"a receiving table with no tuple-only synthetic statement", func(p *neighbourProfile) {
+			database(p, "legion_infra").Writes.Operations[0].Tables[0].SyntheticStatements[9] = 0
+		}, "synthetic statements"},
 		{"tables shared evenly", func(p *neighbourProfile) {
 			for i := range database(p, "legion_infra").Writes.Operations[0].Tables {
 				database(p, "legion_infra").Writes.Operations[0].Tables[i].Share = 0.5

@@ -71,9 +71,14 @@ the type Postgres's description of the prepared statement gives it; a limit take
 offset 0. A fitted database's reads are made from its largest table with a key of one column: a
 range read from a key of its tuples a read.
 Each database's writes run, for each operation and each table of its share, that share of the
-operation's statements in each minute, each touching the operation's tuples a statement in that
-minute (carried from statement to statement, so a minute writes its tuples whole): an insert of
-new rows made as the seed's fill makes them (keys past every row there, each foreign key a row
+operation's statements in each minute, each table rounding its own schedule independently.
+Each call asks for the operation's tuples a statement in that minute, carrying fractional tuples
+between calls. If an operation has tuples but no measured statement in a minute, tuples decide:
+its rounded tuple target divides across the table shares by largest remainder, with one
+additional synthetic statement per table receiving tuples. Each such statement asks for its
+table's entire allocation in that minute, without carrying tuples to another minute; the measured
+statement count stays zero. An insert makes
+new rows as the seed's fill makes them (keys past every row there, each foreign key a row
 its table holds, every check met); an update of existing rows' first column that is no key to
 itself, and a delete of existing rows no foreign key that refuses a delete refers to, each
 reading its rows from a key drawn from the table, along its primary key. An insert's foreign key
@@ -100,7 +105,8 @@ statement's calls and mean time in each minute at the multiple beside the run's,
 too (the schedule's, those its calls asked for and those the server wrote); and each write
 operation's statements and tuples in each minute at the multiple, every table's together, beside
 the statements sent and the tuples the server wrote (writes: operation, production_statements,
-production_tuples, sent, tuples_written).`)
+production_tuples, synthetic_statements, sent, tuples_written). Synthetic statements are the
+additional tuple-only calls, at table and operation levels, not measured production statements.`)
 	dsnFile := fs.String("dsn-file", "", "file holding the run instance's login as a Postgres DSN (required)")
 	profilePath := fs.String("profile", "", "the profile loadgen neighbour-profile wrote, the calibrated one in a run (required)")
 	duration := fs.Duration("duration", 0, "how long the schedule runs, the warm-up at its longest, the measured hour and any time after (required)")
@@ -440,6 +446,8 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 			for m := range hour {
 				hour[m] = int(math.Floor(carry + s.calls[m]))
 				carry += s.calls[m] - float64(hour[m])
+				hour[m] += int(s.run.SyntheticStatements[m])
+				mean += float64(s.run.SyntheticStatements[m]) / 60
 				s.run.Scheduled[m] = int64(hour[m])
 			}
 			spread := func(slot time.Time, i, n int) time.Time {
