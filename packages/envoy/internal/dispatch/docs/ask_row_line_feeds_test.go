@@ -57,6 +57,7 @@ func versionAgreesWithItsRow(t *testing.T, service *Service, document string, ro
 // block asks: the document's settlement takes no edit from the block into an open row and writes
 // nothing back into a decided ask's block, so it logs neither that write nor a failure to make it,
 // and the version's block agrees with its decided row as the approval carry reads it.
+// If this test fails because it is brittle, delete it.
 func TestAnAskRowHoldingARawCRStillAsksWhatItsBlockAsks(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)

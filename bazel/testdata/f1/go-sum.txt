@@ -91,7 +91,6 @@
 # expect: //packages/daemon/internal/dispatch:dispatch_approval_scan_test
 # expect: //packages/daemon/internal/dispatch:dispatch_approval_scan_test_inner
 # expect: //packages/daemon/internal/fault:fault_test
-# expect: //packages/daemon/internal/fixtureenv:fixtureenv_test
 # expect: //packages/daemon/internal/fixtureenv:fixtureenv_test_inner
 # expect: //packages/daemon/internal/platform/pg:pg_source_walk_test
 # expect: //packages/daemon/internal/platform/pg:pg_source_walk_test_inner
@@ -102,11 +101,9 @@
 # expect: //packages/daemon/internal/store/storetext:storetext_source_walk_test_inner
 # expect: //packages/daemon/internal/testtmp:testtmp_test
 # expect: //packages/daemon/internal/testtmp:testtmp_test_inner
-# expect: //packages/daemon/internal/textcheck:textcheck_go_list_test
 # expect: //packages/daemon/internal/textcheck:textcheck_go_list_test_inner
 # expect: //packages/daemon/internal/textcheck:textcheck_repository_walk_test
 # expect: //packages/daemon/internal/textcheck:textcheck_repository_walk_test_inner
-# expect: //packages/daemon/internal/textcheck:textcheck_test
 # expect: //packages/daemon/internal/textcheck:textcheck_test_inner
 # expect: //packages/dispatch:census_structure
 # expect: //packages/dispatch:e2e_chromium_alone
@@ -1052,7 +1049,6 @@
 //packages/daemon/internal/dispatch:dispatch_test
 //packages/daemon/internal/dispatch:dispatch_test_service
 //packages/daemon/internal/fault:fault_test
-//packages/daemon/internal/fixtureenv:fixtureenv_test
 //packages/daemon/internal/fixtureenv:fixtureenv_test_inner
 //packages/daemon/internal/ghtool:ghtool_test
 //packages/daemon/internal/ghtool:ghtool_test_service
@@ -1094,11 +1090,9 @@
 //packages/daemon/internal/testpg:testpg_test_service
 //packages/daemon/internal/testtmp:testtmp_test
 //packages/daemon/internal/testtmp:testtmp_test_inner
-//packages/daemon/internal/textcheck:textcheck_go_list_test
 //packages/daemon/internal/textcheck:textcheck_go_list_test_inner
 //packages/daemon/internal/textcheck:textcheck_repository_walk_test
 //packages/daemon/internal/textcheck:textcheck_repository_walk_test_inner
-//packages/daemon/internal/textcheck:textcheck_test
 //packages/daemon/internal/textcheck:textcheck_test_inner
 //packages/daemon/internal/workflow:test_go_srcs
 //packages/daemon/internal/workflow:workflow_test

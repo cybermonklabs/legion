@@ -58,6 +58,10 @@ The checked-in [installer](../../.github/actions/install-strace/install.sh) veri
 The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256 (`platform_fields` and `identity` in [the installer](../../.github/actions/install-strace/install.sh)).
 Version `6.8` alone never identifies the corrected binary.
 
+Bazel builds `//bazel/tools:prepush_strace` with pinned Make and Zig on both x86-64 and Arm64.
+The Arm64 compiler target is `aarch64-linux-gnu`, without a glibc version suffix.
+Bazel's [source manifest](../../bazel/tools/prepush-strace/source.json) pins the additional compiler compatibility patches.
+
 ## Hosted CI
 
 The [`install-strace` action](../../.github/actions/install-strace/action.yml) restores only the exact `prepush-strace-<os>-<arch>-<platform-hash>-<inputs-hash>` key.

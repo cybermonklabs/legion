@@ -1,52 +1,8 @@
 #!/usr/bin/env bash
-# The fill of the shared Bazel repository cache that the jobs of .github/workflows/ci.yaml restore
-# through .github/actions/setup-bazel: on a push to main, .github/workflows/ci-caches.yaml fills one
-# repository cache per OS and architecture (its bazel-repository job). Merge groups and pull
-# requests restore it and save nothing. Builds and test results are the remote cache's: this fill
-# runs no test and executes no build action.
-#
-# What it fills comes from the build graph and from ci.yaml alone: no catalog of configurations is
-# read.
-#
-#   platforms
-#       Prints, as one JSON array, one {os, arch, runner} entry per distinct (OS, architecture) on
-#       which a job restores the shared repository cache: a job of ci.yaml, or of a workflow ci.yaml
-#       calls (`uses: ./.github/workflows/...`, followed through every call), that has a
-#       ./.github/actions/setup-bazel step whose `restore-cache` is not 'false'. Each runner label
-#       gives the OS and the architecture the restore's key reads (runner.os, runner.arch): Linux,
-#       and ARM64 for a label ending in -arm, X64 otherwise; a label of another shape, an expression
-#       among them, stops it. Of the labels on one platform the first in sort order is printed.
-#       Used as the matrix of ci-caches.yaml's bazel-repository job.
-#
-#   repository <os> <arch>
-#       Fills the shared repository cache for that OS and architecture: runs `bazel build
-#       --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //...` (every
-#       non-manual target, under the default configuration), then, on the platform ci.yaml's
-#       targets job runs on, `bazel mod graph --output=json`, the module graph that job's bazel-diff
-#       reads, whose module archives no --nobuild analysis fetches, then `--nobuild` over that
-#       platform's class population, which covers the manual targets the legs run. The population is
-#       `tests(//...)` except the tests a held tag marks (targets.py's HELD_TAGS, ci-inner and
-#       ci-service-inner: a wrapper's or a service runner's inner test, which only the test that
-#       holds it runs), cut by the class tags to the classes whose test job runs on that platform:
-#       test-arm64 runs the arm64 class (no `x86_64` or `browser` tag), test-x86_64 the x86_64 class
-#       (`x86_64` and not `browser`), and
-#       test-browser the browser class (`browser`), each on its job's runner. A platform whose jobs
-#       include no test job gets the //... analysis alone. No build action is executed. Any
-#       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
-#       only repository cache entries read or written by this run (newer than the moment this verb
-#       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
-#       Explicit targets incompatible with the platform are skipped; other analysis errors fail the fill.
-#       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
-#
-# BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
 set -euo pipefail
 
 bazel=${BAZEL:-bazel}
 
-# jobs_of <verb> [<os> <arch>]: reads ci.yaml's jobs. `platforms` prints the platforms' JSON;
-# `classes` prints, one a line, the classes whose test job runs on <os>/<arch>, and fails when no
-# job restores the repository cache there; `selector` prints true where ci.yaml's targets job,
-# whose bazel-diff reads the module graph, restores it on <os>/<arch>, and false elsewhere.
 jobs_of() {
   python3 - "$@" <<'PY'
 import json
@@ -120,9 +76,6 @@ else:
 PY
 }
 
-# held_tags: one a line, the tags of the tests only the test that holds them runs, which the
-# targets job's queries leave out: targets.py's HELD_TAGS, read from that file so the fill's
-# population and the legs' cannot drift apart.
 held_tags() {
   python3 - <<'PY'
 import ast
@@ -152,15 +105,11 @@ case "${1:-}" in
     : "${REPOSITORY_CACHE:?REPOSITORY_CACHE names the repository cache setup-bazel restored}"
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    # A first fill restores nothing, and a build that writes nothing there makes no directory.
     mkdir -p "$REPOSITORY_CACHE"
-    # The moment the fill starts: every entry older than it after the fetches is one they never read.
     touch "$work/stamp"
-    # The classes whose test job runs here; a platform no job restores on fails by name.
     found=$(jobs_of classes "$os" "$arch") || exit 1
     mapfile -t classes < <(sed '/^$/d' <<< "$found")
     failed=0
-    # fetch_batch <name> <bazel build argument...>: one --nobuild analysis, counted when it fails.
     fetch_batch() {
       local name=$1
       shift
@@ -172,10 +121,6 @@ case "${1:-}" in
       echo "::endgroup::"
     }
     fetch_batch graph //...
-    # The module graph bazel-diff reads in the `targets` job (`bazel mod graph --output=json`), on
-    # the platform that job runs on alone: it fetches module archives the analysis above never
-    # needs, such as rules_jvm_external's, so without them in the cache every pull request's
-    # selection downloads them from GitHub and fails while GitHub's release downloads do.
     if [ "$(jobs_of selector "$os" "$arch")" = true ]; then
       echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json"
       if ! "$bazel" mod graph --output=json > /dev/null; then
@@ -185,8 +130,6 @@ case "${1:-}" in
       echo "::endgroup::"
     fi
     if [ "${#classes[@]}" -gt 0 ]; then
-      # The class queries of the `targets` job: the tests a leg can run, less the held tests only
-      # the tests that hold them run, cut to each class this platform's test jobs run.
       held=""
       tags=$(held_tags)
       for tag in $tags; do held="$held except attr(tags, \"\\b$tag\\b\", //...)"; done

@@ -59,12 +59,11 @@ So a test joins CI by being a Bazel test target, and by nothing else.
    every test of that job.
 6. Nothing for its time. The legs are packed by each test's measured time: the checked-in
    `.github/ci/test-times.json` with the live test times over it, which fold every group run in
-   each hour ([the live test times](../../../.github/scripts/ci-targets/live-times.sh)),
+   each hour,
    so a new test has its row within the hour after the first group run that executes it, and no
    pull request edits the table to keep it current. Until then it still runs: it is packed at the
    90th percentile of the measured tests its job selected (or of the whole table's, or at 60 s),
-   and the `targets` job names it in a notice
-   ([partitioning and measurements](../../../.github/scripts/ci-targets/targets.py)).
+   and the `targets` job names it in a notice.
 
 ## What a test does not need
 

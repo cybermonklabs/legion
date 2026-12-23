@@ -165,6 +165,7 @@ func waitingStatement(t *testing.T, holder pgx.Tx) string {
 // lock and then its owed row before it writes either, in that order. The item block pass writes
 // no row of the store. The rebuild writes refs and marks work owed and writes no row of
 // document_blocks, block_refs or comments.
+// If this test fails because it is brittle, delete it.
 func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

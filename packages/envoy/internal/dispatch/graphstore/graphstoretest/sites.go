@@ -60,14 +60,13 @@ var storeWriteCallSites = map[string]string{
 	// and who wrote it (queueCommentCreated, through QueueCaused and QueueAuthored).
 	"api/comment_create.go#queueCommentCreated": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_create.go#queueCommentRow":     "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	// A delivery's reply and the settle of a delivery attempt, which records the session the
-	// attempt reached, and the one record both replies share of what their answer makes of the
-	// attempt they answer: an attempt the answer flips to sent is one the listener took, and
-	// its session is owed a node (queueAnsweredDelivery, which the reply's driver runs last).
-	"api/comment_delivery.go#completeCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_delivery.go#queueAnsweredDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_delivery.go#answerCommentDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_delivery.go#completeMessageDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	// A delivery's reply and the relay's settle of a delivery attempt, which records the session
+	// the attempt reached, and the one record both replies share of what their answer makes of the
+	// attempt they answer: an attempt the answer flips to sent is one the listener took, and its
+	// session is owed a node (queueAnsweredDelivery, which the reply's driver runs last).
+	"api/comment_delivery.go#queueAnsweredDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delivery.go#answerCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/relay_intent.go#settleRelayIntent":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
 	// owner lock, with the owner lock of each check's document where a risk names a prevented_by
