@@ -142,6 +142,19 @@ type AuthorizationDetail struct {
 	Locations  []string `json:"locations,omitempty"`
 }
 
+// SealFor identifies the run and request that may spend an encrypted release.
+type SealFor struct {
+	Nonce         string `json:"nonce"`
+	RequestSHA256 string `json:"request_sha256"`
+}
+
+func (s SealFor) Valid() bool {
+	return len(s.Nonce) == 32 && len(s.RequestSHA256) == 64 &&
+		strings.IndexFunc(s.Nonce, nonHex) < 0 && strings.IndexFunc(s.RequestSHA256, nonHex) < 0
+}
+
+func nonHex(c rune) bool { return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') }
+
 // Target is the GitHub target a request's signed locations narrow its one GitHub profile to
 // (AuthorizationDetail.Target): an account and, for the repository form, the repositories' names
 // without it, sorted and each once. The zero value is no target, and nil Repositories is the

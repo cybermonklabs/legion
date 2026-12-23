@@ -170,6 +170,7 @@ const ReleasedMessage = "broker: released a grant"
 type ReleaseCall struct {
 	Command []string
 	Reason  string
+	SealFor *record.SealFor
 }
 
 // grantUse is one release as its grant.used row and its ReleasedMessage line record it, beside
@@ -230,6 +231,7 @@ type releaseRead struct {
 	// narrowing is a release body's github_app field (ValuesNarrowed), nil for none: each name is
 	// minted as narrowedServed hands it over, and none is held back by the airlock.
 	narrowing *GitHubAppNarrowing
+	sealFor *record.SealFor
 }
 
 // releasedName is one granted name as a release read it.
@@ -239,6 +241,8 @@ type releasedName struct {
 	// name the airlock does not hold back, and goes no further than the loop for one it does,
 	// which the session holds placeholders for instead.
 	value string
+	// sealed is the only wire value for an encrypted release. value stays for give-back.
+	sealed string
 	// split is how that value takes apart into slots, for a name the airlock holds back: the
 	// real value behind each slot, which the proxy swaps into a request, and how the shape the
 	// session holds is filled with those slots' placeholders. airlockSplitOf always answers a
@@ -294,6 +298,10 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
 		// back.
 		entry := rules.Lookup(g.name)
+		served := checked.set.Secrets[g.name]
+		if err := checkSealedRelease(served.Profile, g.target, entry != nil, want); err != nil {
+			return nil, err
+		}
 		// A name bound by a dpop block is a capability the broker mints and holds, and never a
 		// stored secret's release: it is refused before anything of it is read.
 		if entry != nil && entry.Way == proxyrules.WayDPoP {
@@ -306,13 +314,12 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing == nil && g.gitHubAppField {
 			return nil, gitHubAppFieldRefused("the grant of " + g.name + " was made from a github_app field, so its release carries that field")
 		}
-		if want.narrowing != nil {
+		if want.narrowing != nil || want.sealFor != nil {
 			entry = nil
 		}
 		if entry == nil && want.airlockOnly {
 			continue
 		}
-		served := checked.set.Secrets[g.name]
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
@@ -326,7 +333,14 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, scopes: minted.Scopes, from: from})
 		released := &read[len(read)-1]
 		way := ""
-		if entry != nil {
+		if want.sealFor != nil {
+			released.sealed, err = sealGitHubRelease(served.Profile.GitHub, g.target, *want.sealFor,
+				minted.Value, minted.Expires, m.clock().Now(), checked.expires)
+			if err != nil {
+				return nil, fmt.Errorf("seal the installation token: %w", err)
+			}
+			way = "sealed"
+		} else if entry != nil {
 			way = entry.Way
 			if released.split, err = airlockSplitOf(way, released.secretType, released.gitHubValue, minted.Value); err != nil {
 				return nil, fmt.Errorf("release %s behind the airlock: %w", g.name, err)

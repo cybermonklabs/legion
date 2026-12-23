@@ -37,7 +37,7 @@
 //	agent-secrets whoami [--json]
 //	agent-secrets sign --method M --url U [--enrollment E]
 //	agent-secrets secret list|show|create|set|retag|delete|restore ...
-//	agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]
+//	agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... [--seal-for NONCE:REQUEST_SHA256] -- <command> [args...]
 //
 // Environment: AGENT_SECRETS_URL (the broker's base URL). Every session-authenticated subcommand
 // takes this process's broker identity from the first of four sources that has one (chain.go):
@@ -189,7 +189,7 @@ var commands = []command{
 		"Print this session's enrollment as the broker's JSON, as self --json does."},
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
 		"Print the proof this session would sign for one broker call, without making the call."},
-	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]",
+	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... [--seal-for NONCE:REQUEST_SHA256] -- <command> [args...]",
 		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nA live grant of this session for the same names, --target and --ttl runs <command> before\nany pending request. The command waits up to --wait for an overlapping request of this\nsession. It joins the request if the names, target and lifetime match. Otherwise, the\ncommand asks for its own grant after the decision.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
 
@@ -1320,11 +1320,21 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 
-	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true})
+	flagArgs, words := splitArgs(before, map[string]bool{"reason": true, "wait": true, "ttl": true, "target": true, "seal-for": true})
 	flags := newFlagSet("", stderr)
 	reason := flags.String("reason", "", "why these secrets are needed; necessary where a person approves")
 	wait := flags.Duration("wait", 30*time.Minute, "how long to wait for a pending request")
 	ttlFlagValue := flags.Duration("ttl", 0, ttlFlag)
+	var sealFor *record.SealFor
+	flags.Func("seal-for", "release only a sealed GitHub token for NONCE:REQUEST_SHA256", func(value string) error {
+		nonce, digest, _ := strings.Cut(value, ":")
+		intent := record.SealFor{Nonce: nonce, RequestSHA256: digest}
+		if sealFor != nil || !intent.Valid() {
+			return errors.New("--seal-for requires one lowercase hexadecimal nonce (32 characters) and request digest (64 characters)")
+		}
+		sealFor = &intent
+		return nil
+	})
 	var targets []string
 	flags.Func("target", "narrow the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY (repeatable, all of one account)", func(target string) error {
 		targets = append(targets, target)
@@ -1351,6 +1361,10 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	locations, err := record.TargetLocations(names, targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v\n", err)
+		return exitUsageError
+	}
+	if sealFor != nil && (len(targets) != 1 || strings.Count(targets[0], "/") != 1) {
+		fmt.Fprintln(stderr, "agent-secrets: --seal-for requires one --target ACCOUNT/REPOSITORY")
 		return exitUsageError
 	}
 	path, err := exec.LookPath(command[0])
@@ -1415,13 +1429,17 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	values, err := c.GrantValues(ctx, signer, *grantID, releaseCall{Command: record.ClipCommand(command), Reason: *reason})
+	values, err := c.GrantValues(ctx, signer, *grantID, releaseCall{Command: record.ClipCommand(command), Reason: *reason, SealFor: sealFor})
 	if err != nil {
 		refuse(stderr, "agent-secrets", src(), err)
 		return 1
 	}
 	if len(locations) > 0 && !slices.Equal(values.Locations, locations) {
 		fmt.Fprintf(stderr, "agent-secrets: %s released %s without its --target, as a broker from before --target does; nothing was run: the broker is too old for --target\n", src(), names[0])
+		return exitUsageError
+	}
+	if sealFor != nil && (values.Airlock != nil || len(values.Values) != 1 || strings.Count(values.Values[names[0]], ".") != 4) {
+		fmt.Fprintln(stderr, "agent-secrets: the broker did not return a sealed GitHub envelope; nothing was run")
 		return exitUsageError
 	}
 	var missing []string

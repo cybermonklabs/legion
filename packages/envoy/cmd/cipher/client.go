@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -645,10 +646,11 @@ type AirlockName struct {
 type releaseCall struct {
 	Command []string `json:"command,omitempty"`
 	Reason  string   `json:"reason,omitempty"`
+	SealFor *record.SealFor `json:"seal_for,omitempty"`
 }
 
 // says reports whether call names anything, which is what puts it in a release's body.
-func (call releaseCall) says() bool { return len(call.Command) > 0 || call.Reason != "" }
+func (call releaseCall) says() bool { return len(call.Command) > 0 || call.Reason != "" || call.SealFor != nil }
 
 // GrantValues releases grantID's values, naming what call says of the release; when it says
 // nothing it sends no body, the release as the grant holds it. A broker from before the command
@@ -671,7 +673,7 @@ func (c *client) GrantValues(ctx context.Context, signer Signer, grantID string,
 	path := "/v1/grants/" + grantID + "/values"
 	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "release a grant", func(ctx context.Context) ([]byte, error) {
 		raw, err := c.doProof(ctx, signer, http.MethodPost, path, body)
-		if body != nil && callRefused(err) {
+		if body != nil && call.SealFor == nil && callRefused(err) {
 			body = nil
 			return c.doProof(ctx, signer, http.MethodPost, path, nil)
 		}

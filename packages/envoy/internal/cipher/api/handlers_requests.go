@@ -483,6 +483,7 @@ type grantValuesBody struct {
 	// BROKER_GITHUB_APP_FIELD=off, and for a grant of another shape, it is refused 400
 	// GITHUB_APP_FIELD_REMOVED, and nothing is released.
 	GitHubApp json.RawMessage `json:"github_app"`
+	SealFor *record.SealFor `json:"seal_for"`
 }
 
 // grantValuesResponse is POST /v1/grants/{id}/values's answer.
@@ -733,7 +734,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
-	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason}
+	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason, SealFor: body.SealFor}
 	var release requests.Release
 	var err error
 	var narrowing *requests.GitHubAppNarrowing
@@ -752,6 +753,9 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 	}
 	switch {
 	case rosterUnavailable(w, "read grant values", err):
+		return
+	case errors.Is(err, requests.ErrSealedRelease):
+		writeError(w, http.StatusBadRequest, "SEALED_RELEASE_REFUSED", err.Error())
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())

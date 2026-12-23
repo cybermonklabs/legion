@@ -594,13 +594,16 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	if err != nil {
 		return Release{}, err
 	}
+	if call.SealFor != nil && (!call.SealFor.Valid() || narrowing != nil || len(checked.granted) != 1) {
+		return Release{}, ErrSealedRelease
+	}
 	asked := ""
 	if narrowing != nil {
 		if asked, err = m.narrowedRelease(ctx, checked, *narrowing); err != nil {
 			return Release{}, err
 		}
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing})
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing, sealFor: call.SealFor})
 	if err != nil {
 		return Release{}, err
 	}
@@ -618,6 +621,10 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 			// The real value goes no further than the loop that read it: the session is given
 			// the placeholders airlockRelease mints for the slots the split found.
 			splits[released.name] = released.split
+			continue
+		}
+		if released.sealed != "" {
+			values[released.name] = released.sealed
 			continue
 		}
 		if released.gitHubValue == githubname.ValueApp {

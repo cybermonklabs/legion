@@ -2,6 +2,7 @@ package policy
 
 import (
 	"cmp"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -123,6 +124,10 @@ type GitHubBlock struct {
 	// Value is githubname.ValueInstallations, the default, githubname.ValueToken, or
 	// githubname.ValueApp, the App's own JSON Web Token.
 	Value string `json:"value"`
+	// SealPublicKey permits JWE delivery to one selected repository under this read-only profile.
+	// The broker reads the key from the deployment, never from a grant request.
+	SealPublicKey string `json:"sealPublicKey,omitempty"`
+	sealKey       *rsa.PublicKey
 }
 
 // GoogleBlock is a google-service-account profile's scope: the scopes its token carries, each the
@@ -312,6 +317,13 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			Google:     e.Google.read(),
 			Allow:      e.Allow,
 		}
+		if p.GitHub != nil && p.GitHub.SealPublicKey != "" {
+			key, err := readSealKey(p.GitHub.SealPublicKey)
+			if err != nil {
+				return Profiles{}, refusal(i, e.Name, "github.sealPublicKey", err.Error())
+			}
+			p.GitHub.sealKey = key
+		}
 		switch {
 		case e.Proxy == nil:
 		case e.Proxy.block == nil:
@@ -408,7 +420,8 @@ func (b *GitHubBlock) read() *GitHubBlock {
 	if b == nil {
 		return nil
 	}
-	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations)}
+	read := &GitHubBlock{Permissions: maps.Clone(b.Permissions), Value: cmp.Or(b.Value, githubname.ValueInstallations),
+		SealPublicKey: b.SealPublicKey, sealKey: b.sealKey}
 	for _, account := range b.Accounts {
 		read.Accounts = append(read.Accounts, loginOrAsWritten(account))
 	}
@@ -497,6 +510,16 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	}
 	if err := e.GitHub.check(refuse); err != nil {
 		return err
+	}
+	if e.GitHub != nil && e.GitHub.SealPublicKey != "" {
+		if e.Proxy == nil || e.GitHub.Value != githubname.ValueToken || len(e.GitHub.Repositories) == 0 {
+			return refuse("github.sealPublicKey", "requires a proxied token profile with an explicit repository scope")
+		}
+		for _, level := range e.GitHub.Permissions {
+			if level != "read" {
+				return refuse("github.sealPublicKey", "requires read-only permissions")
+			}
+		}
 	}
 	if err := e.Google.check(refuse); err != nil {
 		return err

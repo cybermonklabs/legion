@@ -8,6 +8,10 @@ package requests
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +22,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -501,5 +507,130 @@ func TestAReleaseMintsTheTargetsScope(t *testing.T) {
 				t.Fatalf("the minter was asked for %+v, want the target's scope %+v", asked, want)
 			}
 		})
+	}
+}
+
+func TestSealedReleaseOnlyReturnsCiphertextForOneAllowedRepository(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki := base64.StdEncoding.EncodeToString(publicKey)
+	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
+		`{"name":"APP_KEY","source":"APP_KEY","github":{"accounts":["ada"],"repositories":["ada/one","ada/two"],`+
+			`"permissions":{"contents":"read","metadata":"read"},"value":"token","sealPublicKey":"`+spki+
+			`"},"proxy":{"hosts":["api.github.com"],"headers":["Authorization"]}}`,
+	))
+	now := m.clock().Now()
+	var mints int
+	const token = "ghs_fixture_token_never_returned_to_the_requester"
+	m.Minters = map[string]Minter{
+		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+			mints++
+			if !slices.Equal(req.GitHub.Repositories, []string{"ada/one"}) ||
+				!maps.Equal(req.GitHub.Permissions, map[string]string{"contents": "read", "metadata": "read"}) {
+				t.Fatalf("the mint is not read only and narrowed to ada/one: %+v", req.GitHub)
+			}
+			return secrets.Minted{Value: token, Expires: now.Add(time.Hour)}, nil
+		},
+	}
+	intent := record.SealFor{Nonce: strings.Repeat("f", 32), RequestSHA256: strings.Repeat("2", 64)}
+	if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada/other"), ""); !errors.Is(err, ErrTargetRefused) {
+		t.Fatalf("third repository = %v; want a target refusal", err)
+	}
+	wide, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
+	if err != nil || wide.GrantID == nil {
+		t.Fatalf("request for the account: %v", err)
+	}
+	if _, err := m.Values(t.Context(), *wide.GrantID, enrollmentID, ReleaseCall{SealFor: &intent}); !errors.Is(err, ErrSealedRelease) {
+		t.Fatalf("account-wide sealed release = %v; want refused", err)
+	}
+	single, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada/one"), "")
+	if err != nil || single.GrantID == nil {
+		t.Fatalf("request for the allowed repository: %v", err)
+	}
+	for _, invalid := range []record.SealFor{
+		{Nonce: strings.Repeat("f", 31), RequestSHA256: intent.RequestSHA256},
+		{Nonce: intent.Nonce, RequestSHA256: strings.Repeat("B", 64)},
+	} {
+		if _, err := m.Values(t.Context(), *single.GrantID, enrollmentID, ReleaseCall{SealFor: &invalid}); !errors.Is(err, ErrSealedRelease) {
+			t.Fatalf("invalid binding = %v; want refused", err)
+		}
+	}
+	if mints != 0 {
+		t.Fatalf("%d tokens minted for a refused request", mints)
+	}
+	release, err := m.Values(t.Context(), *single.GrantID, enrollmentID, ReleaseCall{SealFor: &intent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext := release.Values["APP_KEY"]
+	if release.Airlock != nil || len(release.Values) != 1 || strings.Contains(ciphertext, token) || mints != 1 {
+		t.Fatal("the sealed reply did not contain exactly one fresh ciphertext")
+	}
+	envelope, err := jose.ParseEncrypted(ciphertext, []jose.KeyAlgorithm{jose.RSA_OAEP_256}, []jose.ContentEncryption{jose.A256GCM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := envelope.Decrypt(privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual struct {
+		record.SealFor
+		Repository string `json:"repository"`
+		Expires    int64  `json:"expires"`
+		Token      string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if actual.SealFor != intent || actual.Repository != "ada/one" || actual.Token != token ||
+		actual.Expires <= now.Unix() || actual.Expires > now.Add(10*time.Minute).Unix() {
+		t.Fatal("the decrypted payload does not match the target, binding, token and deadline")
+	}
+}
+
+func TestSealedReleaseRefusesAnUnsealedProfile(t *testing.T) {
+	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
+		`{"name":"APP_KEY","source":"APP_KEY","github":{"accounts":["ada"],"repositories":["ada/one"],`+
+			`"permissions":{"contents":"read","metadata":"read"},"value":"token"},`+
+			`"proxy":{"hosts":["api.github.com"],"headers":["Authorization"]}}`,
+	))
+	m.Minters = map[string]Minter{
+		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			t.Fatal("a request for sealed delivery must not mint an ordinary token")
+			return secrets.Minted{}, nil
+		},
+	}
+	req, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada/one"), "")
+	if err != nil || req.GrantID == nil {
+		t.Fatalf("request for the allowed repository: %v", err)
+	}
+	intent := record.SealFor{Nonce: strings.Repeat("a", 32), RequestSHA256: strings.Repeat("b", 64)}
+	if _, err := m.Values(t.Context(), *req.GrantID, enrollmentID, ReleaseCall{SealFor: &intent}); !errors.Is(err, ErrSealedRelease) {
+		t.Fatalf("sealed release from an ordinary profile = %v; want refused", err)
+	}
+}
+
+func TestSealedReleaseRefusesAnExpiredTokenOrGrant(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	target := record.Target{Account: "ada", Repositories: []string{"one"}}
+	intent := record.SealFor{Nonce: strings.Repeat("a", 32), RequestSHA256: strings.Repeat("b", 64)}
+	expired := now.Add(-time.Second)
+	for _, tc := range []struct {
+		tokenExpiry time.Time
+		grantExpiry *time.Time
+	}{
+		{expired, nil},
+		{now.Add(time.Hour), &expired},
+	} {
+		if value, err := sealGitHubRelease(nil, target, intent, "fixture-token", tc.tokenExpiry, now, tc.grantExpiry); value != "" || !errors.Is(err, ErrSealedRelease) {
+			t.Fatalf("an expired token or grant produced a release, error=%v", err)
+		}
 	}
 }
