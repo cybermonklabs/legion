@@ -436,9 +436,10 @@ _PINS = {"clustered_hub": ["//tools:pinned/nats-server-config-reloader/go.mod"]}
         "cc": [],
         "changie": ["changie"],
         "claude": ["claude"],
+        # The 2.15.4 server is the nats-server fork's release that go_deps builds (the alias above),
+        # so no row pins it: tools.test.sh holds it to the release its label names.
         "clustered_hub": [
             "helm",
-            "nats_server_2_15_4",
             "prometheus_nats_exporter",
         ],
         "codex": ["codex"],
