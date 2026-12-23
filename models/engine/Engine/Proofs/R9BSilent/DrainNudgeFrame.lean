@@ -122,7 +122,7 @@ private theorem nativeNudgeChange {s t : RuleRunner.State} {p e}
       simp [put, same]
   case drain =>
     expose_names
-    cases move <;> first | exact nudgeNoChange rfl | contradiction
+    cases move <;> try solve | exact nudgeNoChange rfl | contradiction
     case cancelWorkerReservation => expose_names; cases successor <;> exact nudgeNoChange rfl
   case dutyInput => expose_names; cases move <;> first | exact nudgeNoChange rfl | exact dutyNudgeChange (by assumption) id
   case trainInput => expose_names; cases move <;> first | exact nudgeNoChange rfl | exact finalizationNudgeChange (by assumption) id
