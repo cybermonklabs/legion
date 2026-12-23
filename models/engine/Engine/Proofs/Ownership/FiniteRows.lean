@@ -111,7 +111,7 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
     · have stable := boundedWorldOwed (‹Move _ _ _ _›) obligations
       unfold world NativeTiming.acceptReady
       split <;> exact stable
-    · exact sources
+    · rw [capturedSources]; exact sources
   case expireQueue =>
     constructor
     · exact obligations
@@ -128,21 +128,44 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact ⟨obligations, sources⟩
     case deliver delivery =>
-      obtain ⟨_, _, _, _, _, _, _, _, frame, _⟩ := delivery.deliveryExactly
-      exact ⟨by change BoundedRows (NativeDuties.world _).dispatch.obligations
-                rw [frame, NativeDuties.deliver_current]
-                exact obligations, sources⟩
+      obtain ⟨_, _, _, _, _, _, _, marked, frame, _⟩ := delivery.deliveryExactly
+      constructor
+      · change BoundedRows (NativeDuties.world _).dispatch.obligations
+        rw [frame, NativeDuties.deliver_current]
+        exact obligations
+      · change BoundedRows (NativeDuties.State.sources _)
+        rw [marked]
+        exact sources
   case trainInput =>
     rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with actual | ⟨_, frame⟩
-    · exact ⟨by simpa only [trainKeepsOwed actual] using obligations, sources⟩
-    · exact ⟨by rw [frame]; exact obligations, sources⟩
+    · refine ⟨?_, sources⟩
+      change BoundedRows (NativeDrain.world _).dispatch.obligations
+      rw [trainKeepsOwed actual]
+      exact obligations
+    · refine ⟨?_, sources⟩
+      change BoundedRows (NativeDrain.world _).dispatch.obligations
+      rw [frame]
+      exact obligations
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;>
-      first | exact ⟨boundedPut obligations, boundedPut sources⟩ | contradiction
+      try exact ⟨boundedPut obligations, boundedPut sources⟩
     case finalized =>
+      expose_names
       refine ⟨boundedPut ?_, boundedPut sources⟩
-      exact (trainKeepsOwed (by assumption)).symm ▸ obligations
-  case finalization => exact ⟨by simpa only [trainKeepsOwed (by assumption)] using obligations, sources⟩
+      rw [trainKeepsOwed recorded]
+      exact obligations
+    all_goals exact ‹False›.elim
+  case finalization =>
+    expose_names
+    refine ⟨?_, sources⟩
+    change BoundedRows (NativeDrain.world _).dispatch.obligations
+    rw [trainKeepsOwed move]
+    exact obligations
+  case ingress =>
+    cases ‹RuleRunner.Ingress› <;> exact ⟨obligations, sources⟩
+  case releaseEndInput =>
+    unfold RuleRunner.NativeState.recordReleaseEnd
+    split <;> exact ⟨obligations, sources⟩
   case eligibility =>
     expose_names
     constructor
@@ -160,13 +183,13 @@ theorem freshOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
     intro k
     induction k with
     | zero =>
+      have initial := boot.2.2.2.2.2
       obtain ⟨⟨_, _, _, fleet⟩, _⟩ := boot
       constructor
       · have empty : (world (r.state 0)).dispatch.obligations = fun _ => none :=
           congrArg (fun s : TimedFleet.State => s.fleet.engine.world.dispatch.obligations) fleet
         exact ⟨0, fun id _ => congrFun empty id⟩
-      · have empty := boot.2.2.2.2.2
-        rw [empty]
+      · rw [initial]
         exact ⟨0, fun _ _ => rfl⟩
     | succ k ih =>
       cases sender : r.senderEvent k with
@@ -174,8 +197,9 @@ theorem freshOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
       | none =>
         have valid := r.valid k
         rw [sender] at valid
-        have original : r.policy k = Original := by simp [Runner.policy]
-        exact boundedNativeTables (original ▸ valid.1) ih.1 ih.2
+        have move : RuleRunner.Step Original (r.state k) (r.owner k) (r.event k) (r.state (k+1)) :=
+          by simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy k) _ _ _ _)
+        exact boundedNativeTables move ih.1 ih.2
   obtain ⟨⟨a, owed⟩, ⟨b, source⟩⟩ := invariant n
   exact ⟨max a b, source _ (Nat.le_max_right _ _), owed _ (Nat.le_max_left _ _)⟩
 

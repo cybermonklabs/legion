@@ -123,6 +123,135 @@ theorem nativeFinishFence (r : Runner Original) (input : InputTrace) (n issue ep
   exact ⟨d, by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using disposed,
     by simpa [project, ProjectedModeLedger, remains, NativeDrain.State.ledger, unchanged] using disposed⟩
 
+private theorem captureDispositions (s : RuleRunner.NativeState) (f t : TimedFleet.State)
+    (e : TimedFleet.Event) (i : IssueId) :
+    ((s.captureFleet f e t).drain.rows i).dispositions = (s.drain.rows i).dispositions := by
+  unfold RuleRunner.NativeState.captureFleet
+  split <;> rfl
+
+private theorem gapDispositions (s : RuleRunner.NativeState) (f t : TimedFleet.State)
+    (e : GapControls.Event) (i : IssueId) :
+    ((s.captureGap f e t).drain.rows i).dispositions = (s.drain.rows i).dispositions := by
+  unfold RuleRunner.NativeState.captureGap
+  split
+  · rfl
+  · cases e <;> first | rfl | exact captureDispositions _ _ _ _ _
+
+private theorem drainDispositions {rules : Rules} {s t : RuleRunner.State} {p e}
+    (step : RuleRunner.Step rules s p e t) (i : IssueId) :
+    (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions ∨
+    ∃ event, e = .drain event := by
+  cases step <;> try exact Or.inl rfl
+  case mode =>
+    unfold RuleRunner.NativeState.afterAttachedMode
+    split
+    · cases ‹OpaqueModeDrain.Event› <;> exact Or.inl rfl
+    · exact Or.inl rfl
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl rfl
+  case gap => exact Or.inl (gapDispositions _ _ _ _ _)
+  case drain => exact Or.inr ⟨_, rfl⟩
+  case releaseEndInput =>
+    unfold RuleRunner.NativeState.recordReleaseEnd
+    split <;> exact Or.inl rfl
+  all_goals exact Or.inl (captureDispositions _ _ _ _ _)
+
+private theorem exactWrite {s : NativeDrain.State} {i j : IssueId} {a address : NativeDrain.Addr}
+    {d disposition : OpaqueModeDrain.Disposition} {after : Table NativeDrain.Addr OpaqueModeDrain.Disposition}
+    (frames : ∀ queried, after queried =
+      if j = i ∧ queried = address then some disposition else (s.rows j).dispositions queried)
+    (present : after a = some d) (different : (s.rows j).dispositions a ≠ some d) :
+    j = i ∧ a = address ∧ d = disposition := by
+  rw [frames] at present
+  split at present
+  · exact ⟨by assumption, by assumption, (Option.some.inj present).symm⟩
+  · exact (different present).elim
+
+private def DisposedAt (r : Runner Original) (input : InputTrace) (n issue : Nat)
+    (addr : NativeDrain.Addr) (d : OpaqueModeDrain.Disposition) : Prop :=
+  let b := project r input
+  (b.modeLedger n issue).nativeDispositions addr = none ∧
+  ∃ effect, (b.modeLedger n issue).effects addr = some effect ∧
+  match d with
+  | .completed => ∃ stamp, (b.modeLedger n issue).receipts addr = some stamp ∧ stamp < (b.modeLedger n issue).epoch
+  | .cancelled => (b.modeLedger n issue).receipts addr = none ∧
+      (effect.kind = .start →
+        (∃ id ticket, id = effect.id ∧ PendingStart (r.state n) id ticket ∧ ticket.key.issue = issue) →
+        b.cancelledStart n effect.id)
+  | .transferred dl => (b.modeLedger n issue).receipts addr = none ∧ dl = effect.kind.deadline ∧
+      ∃ obligation owed, b.drainTransfer n issue addr obligation ∧
+        (world (r.state n)).dispatch.obligations obligation = none ∧
+        (world (r.state (n+1))).dispatch.obligations obligation = some owed ∧ owed.key.issue = issue ∧
+        (∀ deadline, dl = some deadline → owed.deadline = deadline)
+
+private theorem nativeDispositionAt {r : Runner Original} {input : InputTrace} {n issue : Nat}
+    {addr : NativeDrain.Addr} {d : OpaqueModeDrain.Disposition} {event : NativeDrain.Event}
+    (label : r.event n = .drain event)
+    (present : ((r.state (n+1)).native.drain.rows issue).dispositions addr = some d)
+    (different : ((r.state n).native.drain.rows issue).dispositions addr ≠ some d)
+    (configured : (r.state n).native.limits.isSome = true) : DisposedAt r input n issue addr d := by
+  have edge := (r.nativeStepAt n _ label (by intro a bad; cases bad)).drainEffect
+  generalize before : (r.state n).native.drain = s at edge different ⊢
+  generalize beforeFleet : timed (r.state n) = f at edge ⊢
+  generalize after : (r.state (n+1)).native.drain = t at edge present
+  generalize afterFleet : timed (r.state (n+1)) = g at edge
+  unfold DisposedAt
+  have effectAt : ∀ i a, ((project r input).modeLedger n i).effects a = (s.rows i).effects a := by
+    intro i a
+    simp [project, ProjectedModeLedger, configured, NativeDrain.State.ledger, before]
+  have disposed : ∀ i a, ((project r input).modeLedger n i).nativeDispositions a = (s.rows i).dispositions a := by
+    intro i a
+    simp [project, ProjectedModeLedger, configured, NativeDrain.State.ledger, before]
+  have receipt : ∀ i a, ((project r input).modeLedger n i).receipts a = (s.rows i).receipts a := by
+    intro i a
+    simp [project, ProjectedModeLedger, configured, NativeDrain.State.ledger, before]
+  have stamp : ∀ i, ((project r input).modeLedger n i).epoch = (s.ledger f i).epoch := by
+    intro i
+    simp [project, ProjectedModeLedger, configured, before, beforeFleet]
+  rw [disposed]
+  simp only [effectAt]
+  cases edge <;> try exact (different present).elim
+  case complete =>
+    expose_names
+    obtain ⟨rfl, rfl, rfl⟩ := exactWrite
+      (fun queried => by
+        by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    exact ⟨openRow.2.2.1, effect, openRow.1, stamp, by rw [receipt]; exact receipt_1,
+      by rw [stamp]; exact beforeFence⟩
+  case cancel =>
+    expose_names
+    obtain ⟨rfl, rfl, rfl⟩ := exactWrite
+      (fun queried => by
+        by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    refine ⟨openRow.1.2.2.1, effect, openRow.1.1, by rw [receipt]; exact openRow.2, ?_⟩
+    intro kind exactStart
+    obtain ⟨id, ticket, rfl, pending, owned⟩ := exactStart
+    have sameKind := congrArg Prod.fst openRow.1.2.1
+    have sameId := congrArg Prod.snd openRow.1.2.1
+    exact (noLiveStart (kind.symm.trans sameKind) ticket
+      (by simpa [← sameId, ← beforeFleet] using (show (r.state n).fleet.pending effect.id ticket from
+        ⟨pending.1, pending.2.2.1, pending.2.2.2⟩)) owned).elim
+  case cancelStart =>
+    expose_names
+    obtain ⟨rfl, rfl, rfl⟩ := exactWrite
+      (fun queried => by
+        by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    refine ⟨openRow.1.2.2.1, effect, openRow.1.1, by rw [receipt]; exact openRow.2, ?_⟩
+    intro _ _
+    have sameId := congrArg Prod.snd openRow.1.2.1
+    exact ⟨i, by simpa only [NativeDrain.address, Prod.snd] using
+      (show r.event n = .drain (.cancelStart i effect.id) from sameId.symm ▸ label)⟩
+  case transfer =>
+    expose_names
+    obtain ⟨rfl, rfl, rfl⟩ := exactWrite
+      (fun queried => by
+        by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    obtain ⟨_, fresh, _, _, observed, obligation, exactClosed, _, _, committed, scope, deadline⟩ :=
+      (r.nativeStepAt n _ label (by intro a bad; cases bad)).drainEffect.transferredExactly
+    have sameEffect : observed = effect := Option.some.inj (exactClosed.1.1.symm.trans (before ▸ openRow.1.1))
+    subst observed
+    exact ⟨openRow.1.2.2.1, effect, openRow.1.1, by rw [receipt]; exact openRow.2, rfl,
+      _, obligation, label, fresh, committed, scope, deadline⟩
+
 #print axioms attachedCommitFence
 #print axioms attachedFinishFence
 #print axioms attachedDisposition
