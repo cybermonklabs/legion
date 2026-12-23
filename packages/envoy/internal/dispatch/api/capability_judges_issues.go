@@ -95,6 +95,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 		// Made right after the probe, which leaves its plan's error to the plan, and answered where
 		// the write plans, after the close's own refusals.
+		_, _ = planBoardMove(ctx, q, call)
 		moveAtCall := closeMoveAtCall(call)
 		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
 			return nil, err
