@@ -38,6 +38,12 @@ type InboxDelivery struct {
 	// to Claude Code as it came — and Content stays the delivery's text, so a line without the
 	// field is the line it always was and a bridge of any age delivers the text.
 	Blocks []json.RawMessage `json:"blocks,omitempty"`
+	// Carried, where set, is the delivery id of a task the daemon answered the claim's own plugin
+	// (`POST /legion/v1/claims/task`) whose text this line is: the phase hook's resend of an asked
+	// task (packages/claude-envoy, src/legion-phase-hook.ts). The bridge names it in the turn-outcome
+	// report of the turn this line starts or joins (claim.TurnOutcomeRequest.Carried), so a refusal
+	// of that turn alone takes the task back. A line without it is the line it always was.
+	Carried string `json:"carried,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -207,7 +213,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && (d.ID == "" || d.Content == ""):
 				refusal = malformedDelivery
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

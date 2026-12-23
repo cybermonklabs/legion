@@ -987,3 +987,67 @@ test("a classifier that fails leaves the refused turn reported with no code, and
     "legion: the host could not class a refused turn; it is reported with no code",
   ]);
 });
+
+/** The phase reminder's carried delivery as a take (`PhaseReminder.turnCarried`): `card` puts a
+ * delivery in, as a card's start does; each take answers it once and clears it. */
+function carriedSource(): {
+  readonly card: (id: string) => void;
+  readonly take: () => string | undefined;
+  readonly takes: () => number;
+} {
+  let held: string | undefined;
+  let takes = 0;
+  return {
+    card: (id) => {
+      held = id;
+    },
+    take: () => {
+      takes += 1;
+      const taken = held;
+      held = undefined;
+      return taken;
+    },
+    takes: () => takes,
+  };
+}
+
+// A run the phase reminder's card started carries an answered task's delivery, and the report of
+// that turn's settled end names it (`carried`), so a refusal of that turn alone takes the task
+// back at the daemon. Oh My Pi retries a 429 or falls back to the next model within the turn: each
+// step is a run of its own whose start can come before the end it retries, and the card's start
+// comes only in the first. The delivery is taken once, at the settled end, after those steps.
+test("a refused unprompted turn that carried a card reports carried, after the steps Oh My Pi went on from", async () => {
+  const source = carriedSource();
+  const { report, runStarted, posted } = rig({ carried: source.take });
+
+  runStarted(SESSION);
+  source.card("outbox:42");
+  await report(SESSION, step);
+  runStarted(SESSION);
+  await report(SESSION, step);
+  runStarted(SESSION);
+  await report(SESSION, refusedWith(429));
+
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toMatchObject({ outcome: "refused", unprompted: true, carried: "outbox:42" });
+  expect(source.takes()).toBe(1);
+});
+
+// Only a settled end takes the delivery, and only an unprompted turn's report names it: a turn the
+// daemon's prompt ran is judged by that prompt's result, so its report names none, and its take
+// leaves nothing for the next turn; the next settled turn, which carried no card, names none.
+test("a prompted turn reports no carried delivery, and the next settled turn reports none", async () => {
+  const source = carriedSource();
+  const { report, inputArrived, runStarted, posted } = rig({ carried: source.take });
+
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+  source.card("outbox:42");
+  await report(SESSION, refusedWith(503));
+  runStarted(SESSION);
+  await report(SESSION, refusedWith(503));
+
+  expect(posted).toHaveLength(2);
+  for (const body of posted) expect(body).not.toHaveProperty("carried");
+  expect(posted[1]).toMatchObject({ unprompted: true });
+});

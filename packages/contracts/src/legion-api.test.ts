@@ -26,6 +26,8 @@ import {
   LegionCapabilityReport,
   LegionChildRequest,
   LegionClaimRequest,
+  LegionClaimTaskRequest,
+  LegionClaimTaskResponse,
   LegionCompactResponse,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
@@ -367,6 +369,9 @@ const schemas: Record<string, z.ZodType> = {
   // What a session reads at the end of its turn of what its claim owes now (`api.OwedResponse`):
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
+  // What a session reads between its turns of the task the daemon records for its claim's step
+  // (`api.ClaimTaskResponse`), with the id of the pending delivery that task is.
+  "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
   "repository-visibility.json": LegionRepositoryVisibilityResponse,
@@ -874,6 +879,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "defect-withdraw": [LegionDefectWithdrawResponse],
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
+  "claim-task": [LegionClaimTaskResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
@@ -2888,6 +2894,15 @@ test("every request the plugin sends parses and names its required fields", () =
       },
     ],
     [
+      "claim task",
+      LegionClaimTaskRequest,
+      {
+        claimToken: "legion-legion-legion-208-implementer",
+        sessionId: "ses_implementer_208",
+        secret: CLAIM_SECRET,
+      },
+    ],
+    [
       "release records",
       LegionReleaseRecordsRequest,
       {
@@ -4027,6 +4042,42 @@ test("what a claim owes may name the architect that owns the claim, owed or not"
   expect(
     LegionOwedResponse.safeParse({ owes: false, work: "", architect: "" }).success
   ).toBeFalse();
+});
+
+// The task the daemon records for a claim's step is empty when there is nothing to start, and a
+// delivery id names the pending delivery a task is, so it never stands beside an empty task.
+test("the claim task answer carries a task, empty when there is nothing to start, and a delivery id only beside a task", () => {
+  expect(LegionClaimTaskResponse.parse({ task: "" })).toEqual({ task: "" });
+  expect(LegionClaimTaskResponse.parse({ task: "Resume the existing phase work." })).toEqual({
+    task: "Resume the existing phase work.",
+  });
+  expect(
+    LegionClaimTaskResponse.parse({ task: "Implement task a.", deliveryId: "delivery-208" })
+  ).toEqual({ task: "Implement task a.", deliveryId: "delivery-208" });
+
+  expect(LegionClaimTaskResponse.safeParse({ task: "", deliveryId: "delivery-208" }).success).toBe(
+    false
+  );
+  expect(
+    LegionClaimTaskResponse.safeParse({ task: "Implement task a.", deliveryId: "" }).success
+  ).toBe(false);
+  expect(LegionClaimTaskResponse.safeParse({}).success).toBeFalse();
+});
+
+// The claim task request requires its claim, session and secret, each non-empty, as the daemon's
+// own reading of the body does (`api.ClaimTaskRequest`): a client cannot send it without them.
+test("the claim task request requires its claim, session and secret, each non-empty", () => {
+  const whole = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+  };
+  expect(LegionClaimTaskRequest.parse(whole)).toEqual(whole);
+  for (const name of ["claimToken", "sessionId", "secret"] as const) {
+    const absent = Object.fromEntries(Object.entries(whole).filter(([key]) => key !== name));
+    expect(LegionClaimTaskRequest.safeParse(absent).success).toBe(false);
+    expect(LegionClaimTaskRequest.safeParse({ ...whole, [name]: "" }).success).toBe(false);
+  }
 });
 
 // `legionStrandedClaim` exactly as contract 45 holds it (`legion-v19.0.0`, this branch's base on

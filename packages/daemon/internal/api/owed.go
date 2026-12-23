@@ -37,6 +37,14 @@ type OwedRequest struct {
 // (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
 // notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
 // the daemon's own notices of the issue reach, without a read of the daemon's whole state.
+//
+// Wait is the wait the claim declared on its run at its issue's generation (claimRun,
+// `POST /legion/v1/claims/wait`) while that wait stands: not ended, and no cause the record
+// holds ends it (record.WaitEndCause). It is named for a phase worker and for an architect alike,
+// whether or not the claim owes, and left out where the claim declared none or the wait has ended.
+// The daemon ends a wait with a prompt of its own when its time comes or new work arrives, and no
+// news report answers that prompt, so this answer is how the reminder learns the wait has ended
+// (`waitStands` in packages/pi-shared/src/phase-reminder.ts).
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`
 	Work      string      `json:"work"`
@@ -66,10 +74,20 @@ type OwedResponse struct {
 // A daemon that reads no issue record (Options.Pool) answers a phase worker 500 rather than
 // "nothing owed": the answer says only what the record says, and an empty answer would give a
 // guess as the record's word. The reminder reads the 500 as a read that failed, which reminds no
-// one and arms no reminder. A phase worker that owes its phase and goes quiet is sent its task
-// again by the daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not
-// by a reminder. An architect is answered nothing there, as the controller is everywhere: it works
-// no phase, and the retro its owner does (owedBy) is a fact of that record.
+// one, and its timer asks again at its next due (UNREAD_CHECK in
+// packages/pi-shared/src/phase-reminder.ts). A phase worker that owes its phase and sits between
+// turns with no task is answered its task when its plugin asks for it (`POST
+// /legion/v1/claims/task`, claimTask), and the daemon's silence sweep (tellSilentPhaseWorkers in
+// internal/daemon/silence.go) still sends it its task again too, until that ask replaces the
+// sweep. An architect is answered nothing there, as the controller is everywhere: it works no
+// phase, and the retro its owner does (owedBy) is a fact of that record.
+//
+// The answer names the wait the claim declared on its run while that wait stands
+// (OwedResponse.Wait), to an architect as to a phase worker. The daemon ends a wait with a prompt
+// of its own when its time comes or new work arrives, and no news report answers that prompt, so
+// the plugin of either role learns from this answer alone that its wait has ended; its due timer
+// then asks for its task again (owedCheck and dueChoice in
+// packages/pi-shared/src/phase-reminder.ts).
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -77,36 +95,16 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	) {
 		return
 	}
-	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
+	_, c, ok := s.askingClaim(w, r, req.ClaimToken, req.SessionID, req.Secret, AnswerOwed, OwedResponse{},
+		"an owed request", "the owed request")
 	if !ok {
-		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request", true)
-		if !read {
-			return
-		}
-		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
-		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
-		if (failed || retired) && provesTerminalClaim(c, req.Secret) {
-			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
-			return
-		}
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	// The session the claim is held to, the stale check and the answer all come from the claim the
-	// secret was checked against (authenticated). The claim holds its session as the store keeps it,
-	// so the request's is compared as the store would keep it (HoldsSession). The position below reads
-	// the stored claim again, in its own snapshot, only to find the run of the entry it serves.
-	if c.Session != "" && !c.HoldsSession(req.SessionID) {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, c) {
 		return
 	}
 	// The controller works no phase of its own and does no retro, so it owes no phase's work and
 	// no look of a check, and no architect above it is named: nothing is read for it. An architect
-	// works no phase of its own either, but it owes the retro its owner does (owedBy), which only
-	// the record holds: a daemon that reads no record answers it nothing rather than failing.
+	// works no phase of its own either, but it owes the retro its owner does (owedBy), and it can
+	// declare a wait (OwedResponse.Wait), which only the record holds: a daemon that reads no
+	// record answers it nothing rather than failing.
 	architect := c.Role == claim.RoleArchitect
 	if (!isPhaseWorker(c.Role) && !architect) || (architect && s.pool == nil) {
 		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
@@ -116,14 +114,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	var openedAt *time.Time
-	if look := c.ServingCheck(); look.Look > 0 {
-		openedAt = &look.OpenedAt
-	}
-	// The position is read with the stored claim, so it is of the run whose start raised the entry
-	// that claim serves, as the completion route reads it (handoffPosition).
-	var held supervise.Claim
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, &held, true)
+	position, err := s.claimPosition(r.Context(), c)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -139,24 +130,98 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer := owedBy(c, position, owner)
-	if position.issue != nil && !architect {
-		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			run, found, err := s.records.RunOfClaim(ctx, tx, c.Issue, position.issue.Generation, c.Token)
-			if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
-				return err
-			}
-			cause, err := record.WaitEndCause(ctx, s.records, tx, *position.issue, run)
-			if err == nil && cause == "" {
-				answer.Wait = WaitViewOf(run)
-			}
-			return err
-		})
+	if position.issue != nil {
+		run, standing, err := s.claimRun(r.Context(), c, *position.issue)
 		if err != nil {
 			s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's wait")
 			return
 		}
+		if standing {
+			answer.Wait = WaitViewOf(*run)
+		}
 	}
 	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, answer)
+}
+
+// askingClaim authenticates a live role's session asking a read of its own claim — what it owes
+// (claimOwed), what task to start (claimTask) — by the claim token, the session and the secret of
+// its body, and answers what both routes answer before they read the record: an unknown claim, a
+// live claim's wrong secret and a session the claim does not record claim.InvalidSecret, and a
+// stale plugin the stale-contract 409. A retired claim asked from the session it records, and a
+// failed claim this daemon holds asked from that session or from any where it records none, each
+// with the secret of its last launch (provesTerminalClaim), are answered nothing under answer
+// (claimOwed says why); with any other secret they are refused claim.InvalidSecret. ok is false
+// where it answered; one and the name the request in its log and refusal. Each caller has already
+// refused a body with a blank field: claimOwed by its own check (requireFields), claimTask by its
+// body's decoding (ClaimTaskRequest.UnmarshalJSON).
+func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string, answer AnswerID, nothing any,
+	one, the string,
+) (*supervise.Machine, supervise.Claim, bool) {
+	m, c, ok := s.authenticated(token, secret)
+	if !ok {
+		c, held, found, read := s.claimWithoutSecret(w, r, token, one, the, true)
+		if !read {
+			return nil, supervise.Claim{}, false
+		}
+		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(session))
+		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(session)
+		if (failed || retired) && provesTerminalClaim(c, secret) {
+			s.writeAnswer(w, r, answer, http.StatusOK, nothing)
+			return nil, supervise.Claim{}, false
+		}
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		return nil, supervise.Claim{}, false
+	}
+	// The session the claim is held to, the stale check and the answer all come from the claim the
+	// secret was checked against (authenticated). The claim holds its session as the store keeps it,
+	// so the request's is compared as the store would keep it (HoldsSession). The position the
+	// routes read after this reads the stored claim again, in its own snapshot, only to find the run
+	// of the entry it serves (claimPosition).
+	if c.Session != "" && !c.HoldsSession(session) {
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		return nil, supervise.Claim{}, false
+	}
+	if s.refuseIfStaleClaim(w, r, c) {
+		return nil, supervise.Claim{}, false
+	}
+	return m, c, true
+}
+
+// claimPosition is where c's issue stands for c's role as the owed route reads it
+// (handoffPosition), with the look c serves where it serves one. The position is read with the
+// stored claim, read again in the position's own snapshot, so it is of the run whose start raised
+// the entry that claim serves, as the completion route reads it (handoffPosition's claimSnapshot).
+func (s *server) claimPosition(ctx context.Context, c supervise.Claim) (completionPosition, error) {
+	var openedAt *time.Time
+	if look := c.ServingCheck(); look.Look > 0 {
+		openedAt = &look.OpenedAt
+	}
+	var held supervise.Claim
+	return s.handoffPosition(ctx, c.Issue, c.Role, c.Token, openedAt, &held, true)
+}
+
+// claimRun is c's run at issue's generation as the store holds it (record.Store.RunOfClaim), nil
+// where c runs none there, and whether the wait c declared on it still stands — not ended, and
+// record.WaitEndCause answers it no cause — read in a read-only transaction of its own. The owed
+// route names a standing wait (OwedResponse.Wait); the task route answers no task while it stands
+// before the time it named, and names the run in its log entry (claimTask, taskAttempt).
+func (s *server) claimRun(ctx context.Context, c supervise.Claim, issue record.Issue) (*record.Run, bool, error) {
+	var held *record.Run
+	standing := false
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := s.records.RunOfClaim(ctx, tx, c.Issue, issue.Generation, c.Token)
+		if err != nil || !found {
+			return err
+		}
+		held = &run
+		if run.Wait == nil || run.Wait.EndedAt != nil {
+			return nil
+		}
+		cause, err := record.WaitEndCause(ctx, s.records, tx, issue, run)
+		standing = err == nil && cause == ""
+		return err
+	})
+	return held, standing, err
 }
 
 // owningArchitect is the architect claim that owns a phase worker on issue now (OwedResponse's
@@ -181,8 +246,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 }
 
 // owedBy is what claim c owes with its issue's record standing at position, the roles that work
-// the phase its completing task stands in, and owner the architect that owns c. An architect's
-// own answer names no architect above it.
+// the phase its completing task stands in, and owner the architect that owns c: owedOf's answer,
+// without the kind of work it names. An architect's own answer names no architect above it.
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
 // completion would have that completion taken by the completion route (answerCompletion), the
@@ -290,42 +355,64 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // names no check (CHECK_LOOK_NOT_SERVED): a check report itself is held to its look id, never to
 // what the claim serves (checkReport).
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
+	answer, _ := owedOf(c, position, owner)
+	return answer
+}
+
+// owedKind is which of owedBy's rules tells a claim the work it owes, as owedOf answers it beside
+// the answer: no rule (owedNone), a look of a production check (owedLook), a retro of no phase
+// (owedRetro), or the phase the issue stands in (owedPhase). It is the daemon's own reading; the
+// answer's Work is its text for a person, which no rule reads back.
+type owedKind int
+
+const (
+	owedNone owedKind = iota
+	owedLook
+	owedRetro
+	owedPhase
+)
+
+// owedOf is owedBy's answer and the kind of work it tells c it owes (owedKind), by owedBy's rules
+// in their order: a look, then a retro of no phase, then the phase the issue stands in. The task
+// route reads the kind to answer a phase's resume task only to a claim that owes that phase
+// (claimTask's D4).
+func owedOf(c supervise.Claim, position completionPosition, owner claim.Token) (OwedResponse, owedKind) {
 	issue := position.issue
 	if issue == nil {
-		return OwedResponse{}
+		return OwedResponse{}, owedNone
 	}
 	nothing := OwedResponse{Architect: owner}
 	if look := c.ServingCheck(); look.Look > 0 {
 		if check := position.check; check != nil && check.Open() && check.LookOpen && check.Looks == look.Look &&
 			check.NamedBy(look.OpenedAt) && check.IsReportRole(c.Role) {
-			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}
+			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}, owedLook
 		}
 	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
+			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}, owedRetro
 		}
 	}
 	at := position.phase
 	role := position.stepRole(c.Role)
 	if role == claim.RoleArchitect {
-		return nothing
+		return nothing, owedNone
 	}
 	works := issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
 	if position.lingers || !works || notTheStepsWorker {
-		return nothing
+		return nothing, owedNone
 	}
 	entered := position.roleEntry(role).Entry.Entry
 	if !position.stands(role, entered) {
-		return nothing
+		return nothing, owedNone
 	}
 	serving, entry, _ := position.claimServes(c, role, entered)
 	row := position.roleRow(role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, entered, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role),
 		record.MergedInMerging(position.pullRequest, at)) {
-		return nothing
+		return nothing, owedNone
 	}
-	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}
+	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}, owedPhase
 }

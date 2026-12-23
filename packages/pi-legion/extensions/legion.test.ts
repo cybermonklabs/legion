@@ -2454,6 +2454,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
        * (`answersOwed`): that the claim owes `STALL_WORK`, unless given. This answer alone
        * decides whether a reminder goes out. */
       readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>;
+      /** The daemon's answer to `POST /legion/v1/claims/task`: that it records no task for the
+       * claim (`{"task": ""}`), unless given. */
+      readonly task?: (init: RequestInit | undefined) => Response | Promise<Response>;
       /** The daemon's answer to `POST /legion/v1/claims/activity`: the empty 204, unless given. */
       readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>;
       /** What `ctx.getAsyncJobSnapshot()` answers this pane. */
@@ -2538,6 +2541,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             return Response.json({ ...state.issues["REPO-43"], ...claimed });
           }
           if (url.pathname === "/legion/v1/claims/owed") return owed(init);
+          if (url.pathname === "/legion/v1/claims/task") {
+            return options.task?.(init) ?? Response.json({ task: "" });
+          }
           if (url.pathname === "/legion/v1/grants") {
             return Response.json({ grantId: "grant-stall", expiresAt: "2099-01-01T00:00:00Z" });
           }
@@ -2742,6 +2748,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         phase: { nextReminderAt },
       },
     });
+    /** The wake a settle armed, at whatever time: every settle of an architect arms the timer that
+     * asks the daemon for the task it records for the architect (p-plugin-resend P4), and the
+     * report carries its wake. */
+    const armedWake = expect.any(String) as unknown as string;
 
     // Oh My Pi closes some turns without calling any `session_stop` handler (an abort in progress,
     // a disposed session or a prompt generation that moved returns before the handlers run). Such
@@ -2754,7 +2764,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await architect.ends(endedOn("Spec posted."));
 
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
     });
 
     // The two paths never both report one turn: the host awaits the `session_stop` pass before it
@@ -2769,13 +2779,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await architect.settles("Spec posted.");
       await architect.ends(endedOn("Spec posted."));
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       await architect.starts();
       await architect.ends(endedOn("Waves released."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2798,15 +2808,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
       expect(activityReports(architect)).toEqual([]);
       await architect.settles("Waiting on the job.");
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       // A wake came during the pass, so no end follows it: the next run starts, and the host
       // closes that run's turn with no pass.
       await architect.starts();
       await architect.ends(endedOn("Read the job's result."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2867,19 +2877,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       // The runner stopped waiting for it: the host ends the run, and the next run starts.
       await architect.ends({ messages: [stop.last_assistant_message] });
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
       await architect.starts();
 
       // The abort comes, the publish returns, and the pass returns having reported nothing.
       interrupted.abort();
       published.resolve();
       expect(await pass).toBeUndefined();
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       await architect.ends(endedOn("Read the review."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2907,19 +2917,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       // The runner stopped waiting for it at its timeout: the host ends the run with no
       // `willContinue`.
       await architect.ends({ messages: [stop.last_assistant_message] });
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       // The next run has not started. The publish returns, and the pass returns having reported
       // nothing.
       published.resolve();
       expect(await pass).toBeUndefined();
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       await architect.starts();
       await architect.ends(endedOn("Read the review."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2936,7 +2946,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(architect)).toEqual([]);
       await architect.ends(endedOn("Spec posted."));
 
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
     });
 
     // An end the host goes on from is no turn's end: a retry or a continuation it has scheduled
@@ -3081,10 +3091,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // The one step of the pass a phase worker's `agent_end` cannot take: the run's first
     // reminder, which `session_stop` hands the host as the run's continuation. The entry starts no
     // turn of its own in its place, since the host closed this turn rather than go on with the
-    // run, so the reminder is not sent and a warning says so; no timer is armed for it, and the
-    // report says no reminder is due, which leaves the worker's quiet to the daemon's silence
-    // repair. Red when the entry steers the reminder in, or drops it without a word.
-    test("the reminder that would continue a phase worker's turn closed with no session_stop pass is not sent, and its report names no wake", async () => {
+    // run, so a warning says the reminder is not sent now; a timer is armed for it at the
+    // reminder's interval, the report names that wake, and the timer steers the reminder in when
+    // it is due (p-plugin-resend P3). Red when the entry steers the reminder in at once, drops it
+    // without a word, or arms nothing for it.
+    test("the reminder that would continue a phase worker's turn closed with no session_stop pass comes from a timer, whose wake the report names", async () => {
       const worker = await bootStalling({});
       await worker.starts();
       await worker.arrives(assignment);
@@ -3094,11 +3105,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       expect(warnings).toEqual([
         { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
       ]);
-      expect(activityReports(worker)).toEqual([reportOf(worker, null)]);
+      expect(activityReports(worker)).toEqual([
+        reportOf(worker, expect.any(String) as unknown as string),
+      ]);
+
+      await fires(worker);
+      expect(steered(worker)).toEqual([steeredReminder(STALL_REMINDER)]);
     });
 
     // The reminder that such an end does not send leaves no mark on the next run: the worker
@@ -3130,9 +3149,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const said = "Read the CI notice.";
       expect(await worker.settles(said)).toEqual(followUp("handoff_complete"));
 
-      // The continuation is that run's first reminder, so no timer is armed for it: the one timer
-      // is still the boot's resume reminder. Its count is the first the record holds.
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      // The continuation is that run's first reminder, so no timer is armed for it: the timers are
+      // the boot's resume reminder and the one the closed turn armed, both stale now. Its count is
+      // the first the record holds.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       expect(recorded(worker).at(-1)).toEqual({
         state: "active",
         count: 1,
@@ -3636,6 +3659,82 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
     });
 
+    // The plan's red test for p-plugin-resend (dispatch://INFRA-3570): a worker between turns with
+    // no task — its initial task never arrived — owes its phase, and the daemon records that task
+    // for its step. Its resume timer asks the task route and steers that task's text in, after one
+    // lead line that says why it comes. Red when the timer sends only the owed reminder, which names
+    // the work but not the task.
+    test("a worker whose task never arrived is steered the task the daemon records for its step by its resume timer", async () => {
+      const recordedTask =
+        "Working copy: /workspace/REPO-43\n\nWrite the retro of REPO-43. Resume the existing phase work.";
+      const worker = await bootStalling({ task: () => Response.json({ task: recordedTask }) });
+
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      await fires(worker);
+
+      expect(steered(worker)).toEqual([
+        steeredReminder(
+          `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${recordedTask}`
+        ),
+      ]);
+      expect(
+        daemonRequests(worker.requests).filter(
+          (request) => request.path === "/legion/v1/claims/task"
+        )
+      ).toEqual([
+        {
+          path: "/legion/v1/claims/task",
+          body: {
+            claimToken: worker.claimToken,
+            sessionId: "ses_stall",
+            secret: worker.registration.secret,
+          },
+        },
+      ]);
+      // It is counted as any reminder is.
+      expect(recorded(worker)).toEqual([{ state: "active", count: 1, reported: false }]);
+    });
+
+    // The daemon confirms an answered delivery only on the plugin's word that a turn carries its
+    // text. On Oh My Pi that turn is the one the steered `legion-phase-reminder` card holding the
+    // task starts or joins: the card's `message_start` inside a running turn names the delivery to
+    // the daemon as `carried`; one seen while no turn runs is named by the next run's start, and
+    // not before. A message of another input names nothing.
+    test("the card that carries a steered task names its delivery to the daemon once a run holds it, and no other message does", async () => {
+      const recordedTask =
+        "Working copy: /workspace/REPO-43\n\nWrite the retro of REPO-43. Resume the existing phase work.";
+      const worker = await bootStalling({
+        task: () => Response.json({ task: recordedTask, deliveryId: "outbox:42" }),
+      });
+      await fires(worker);
+      const text = `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${recordedTask}`;
+      expect(steered(worker)).toEqual([steeredReminder(text)]);
+      const carried = () =>
+        daemonRequests(worker.requests).flatMap((request) =>
+          request.path === "/legion/v1/claims/task" &&
+          typeof request.body === "object" &&
+          request.body !== null &&
+          "carried" in request.body
+            ? [request.body.carried]
+            : []
+        );
+      const card = (content: string) => ({
+        role: "custom",
+        customType: "legion-phase-reminder",
+        content,
+        display: true,
+        timestamp: Date.now(),
+      });
+
+      await worker.arrives({ message: card("Another reminder.") });
+      expect(carried()).toEqual([]);
+      await worker.arrives({ message: card(text) });
+      expect(carried()).toEqual([]);
+      await worker.starts();
+      await turnsUntil("the run's start to name the card", () => carried().length === 1);
+      expect(carried()).toEqual(["outbox:42"]);
+    });
+
     test.each(["legion-workspace-recreated", "other-context-note"])(
       "an idle context-only %s message preserves the owed resume reminder",
       async (customType) => {
@@ -3745,7 +3844,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(await worker.settles("I think I already completed.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      // The settle's empty answer arms a timer that asks again (R42), reporting no wake.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       // Nothing was put in front of the worker, so nothing is counted.
       expect(recorded(worker).at(-1)).toEqual({
         state: "active",
@@ -3785,9 +3888,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
     });
 
-    test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
-      // A read that fails reminds no one (`UNREAD_CHECK`, @legion/pi-shared/phase-reminder): a
-      // stalled worker is sent its task again by the daemon's own silence sweep.
+    test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails arms the next and reports its wake", async () => {
+      // A read that fails reminds no one now (`UNREAD_CHECK`, @legion/pi-shared/phase-reminder),
+      // and the reminder asks again at its interval (p-plugin-resend P2): the plugin keeps asking
+      // until the daemon answers.
       const failing = () => Response.json({ error: "the daemon is restarting" }, { status: 503 });
       const worker = await bootStalling({ owed: failing });
       await worker.arrives(assignment);
@@ -3799,6 +3903,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         reported: false,
         lastMessage: "Pushed.",
       });
+      // The settle whose read failed armed a timer at the reminder's interval, and its report
+      // carries that wake.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: { phase: { nextReminderAt: expect.any(String) } },
+      });
 
       // A worker relaunched with a reminder counted arms the reminder's timer at its settle with no
       // read, and the settle's report carries its wake.
@@ -3806,42 +3919,95 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         owed: failing,
         branch: branchAt({ state: "active", count: 1, reported: false }),
       });
-      expect(await restored.settles("Still pushing.")).toBeUndefined();
-      expect(activityReports(restored).at(-1)).toMatchObject({
-        activity: { phase: { nextReminderAt: expect.any(String) } },
-      });
+      // The clock is held, so the settle's wake and the next timer's are each read exactly: a
+      // report that names the same wake as the one before it is not sent again.
+      const settledAt = Date.UTC(2026, 11, 22, 1);
+      const firedAt = settledAt + 60_000;
       const reportsBefore = activityReports(restored).length;
+      try {
+        setSystemTime(new Date(settledAt));
+        expect(await restored.settles("Still pushing.")).toBeUndefined();
+        expect(activityReports(restored).at(-1)).toMatchObject({
+          activity: {
+            phase: {
+              nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+            },
+          },
+        });
 
-      // The timer's read fails too: nothing is steered, nothing more is armed, and the pane reports
-      // at once that no reminder is due.
-      const armed = restored.timers.length;
+        // The timer's read fails too: nothing is steered, the next timer is armed at the
+        // reminder's interval, and the pane reports that wake at once.
+        setSystemTime(new Date(firedAt));
+        const armed = restored.timers.length;
+        await fires(restored);
+        const reported = Promise.withResolvers<void>();
+        setImmediate(reported.resolve);
+        await reported.promise;
+        expect(steered(restored)).toEqual([]);
+        expect(restored.timers).toHaveLength(armed + 1);
+        expect(restored.timers.at(-1)?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
+        expect(activityReports(restored)).toHaveLength(reportsBefore + 2);
+        expect(activityReports(restored).at(-1)).toMatchObject({
+          activity: {
+            phase: {
+              nextReminderAt: new Date(firedAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+            },
+          },
+        });
+      } finally {
+        setSystemTime();
+      }
+
+      // The daemon answers again, and the timer the failed read armed reminds.
+      restored.answersOwed(owesWork);
       await fires(restored);
-      const reported = Promise.withResolvers<void>();
-      setImmediate(reported.resolve);
-      await reported.promise;
-      expect(steered(restored)).toEqual([]);
-      expect(restored.timers).toHaveLength(armed);
-      expect(activityReports(restored)).toHaveLength(reportsBefore + 1);
-      expect(activityReports(restored).at(-1)).toMatchObject({
-        activity: { phase: { nextReminderAt: null } },
-      });
+      expect(steered(restored)).toEqual([steeredReminder(STALL_REMINDER)]);
     });
 
-    // An architect arms no phase reminder: nothing in its reply arms one (the WAITING line is
-    // gone), and the owed check answers that an architect owes nothing. So its report names no time
-    // of a next reminder, at its own acceptance as anywhere else, and the daemon tells the owner
-    // its acceptance again by its silence bound alone.
+    // An architect arms its timer at each settle (p-plugin-resend P4), so its report names the
+    // time of the next reminder, at its own acceptance as anywhere else; the timer asks the daemon
+    // for the task it records for the architect when it is due.
     for (const phase of ["accepting", "retro"] as const) {
-      test(`an architect whose own issue stands in ${phase} reports no time of a next reminder`, async () => {
+      test(`an architect whose own issue stands in ${phase} reports the time of its next reminder`, async () => {
         const architect = await bootStalling({ role: "architect", phase });
 
         expect(await architect.settles("Waiting on the children of REPO-43.")).toBeUndefined();
         expect(steered(architect)).toEqual([]);
+        expect(architect.timers.at(-1)?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
         expect(activityReports(architect).at(-1)).toMatchObject({
-          activity: { phase: { nextReminderAt: null } },
+          activity: { phase: { nextReminderAt: expect.any(String) } },
         });
       });
     }
+
+    // P4 on the host: an architect that owes the owner step of an open acceptance sits between
+    // turns, and its timer is sent the step's task the daemon records, uncounted. The owed route is
+    // never asked for it.
+    test("an architect's timer steers in the task the daemon records for it, and never asks what it owes", async () => {
+      const ownerTask = "Accept REPO-43: read its record and sign off or send it back.";
+      const architect = await bootStalling({
+        role: "architect",
+        phase: "accepting",
+        task: () => Response.json({ task: ownerTask }),
+      });
+      expect(architect.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+      ]);
+
+      await fires(architect);
+
+      expect(steered(architect)).toEqual([
+        steeredReminder(
+          `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${ownerTask}`
+        ),
+      ]);
+      expect(
+        daemonRequests(architect.requests).filter(
+          (request) => request.path === "/legion/v1/claims/owed"
+        )
+      ).toEqual([]);
+      expect(recorded(architect)).toEqual([]);
+    });
 
     // INFRA-2746 R7: `session_stop` awaits the owed read and then the activity report, and Oh My
     // Pi ends a handler at 30 s. Each wait has its bound, so a daemon that answers neither route
@@ -4099,7 +4265,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       worker.answersOwed(owesNothing);
       expect(await worker.settles("Asked for the move.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      // The settle's empty answer arms a timer that asks again (R42), reporting no wake.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
     });
 
     // INFRA-484: the update message reaches the worker as an inbound message, and
@@ -4261,7 +4431,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       worker.answersOwed(owesNothing);
       expect(await worker.settles("Reported.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      // The settle's empty answer arms a timer that asks again (R42), reporting no wake.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
 
       // After its phase a worker stays to answer other roles' questions over Envoy.
       await worker.arrives(envoyEvent);
@@ -4278,7 +4452,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
       expect(await worker.settles("Nothing of mine to push.")).toBeUndefined();
       expect(await worker.settles("Still nothing.")).toBeUndefined();
-      for (const timer of worker.timers) await timer.callback();
+      // Each timer armed so far, once: one the daemon answers owes nothing arms the next (R42).
+      for (const timer of [...worker.timers]) await timer.callback();
       expect(steered(worker)).toEqual([]);
 
       // The next round is the daemon's: its record owes the work again, and the reminder says so.
@@ -4457,7 +4632,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await worker.arrives(envoyEvent);
       expect(await worker.settles("Read the notice.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      // The resume timer and each settle the daemon answered owes nothing armed a timer that asks
+      // again (R42), reporting no wake.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
 
       // The same fresh process, with the daemon answering that the work is owed, is reminded at
       // once: what decides is the daemon's answer, which a restart does not change.
@@ -4512,16 +4694,23 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
     });
 
-    test("a sub-architect is never reminded", async () => {
+    // An architect gets no continuation: its boot and its settle each arm the timer that asks the
+    // daemon for the task it records for the architect (p-plugin-resend P4), and a daemon that
+    // records none has it steered nothing.
+    test("a sub-architect gets no continuation, and its timer steers nothing while the daemon records no task for it", async () => {
       const subArchitect = await bootStalling({ role: "architect", issue: "REPO-43" });
       await subArchitect.arrives(assignment);
 
       expect(await subArchitect.settles("Waves released.")).toBeUndefined();
+      expect(subArchitect.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
+      await fires(subArchitect);
       expect(steered(subArchitect)).toEqual([]);
-      expect(subArchitect.timers).toEqual([]);
     });
 
-    test("a root architect is never reminded", async () => {
+    test("a root architect gets no continuation, and its settle arms its timer", async () => {
       // The daemon's record of REPO-42, read for the root architect's claim, says the claim
       // serves no retro and names the phase planning, so its completion is refused after that read.
       const pane = await bootPane({
@@ -4548,7 +4737,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(await root.settles("Spec posted.")).toBeUndefined();
       expect(steered(pane)).toEqual([]);
-      expect(pane.timers).toEqual([]);
+      expect(pane.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       const legionTool = pane.tools.find((tool) => tool.name === "legion");
       await expect(
         legionTool?.execute(

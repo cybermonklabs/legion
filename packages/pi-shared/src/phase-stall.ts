@@ -229,6 +229,15 @@ export function quietReminderText(lastAssistantText: string): string | undefined
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL.trimEnd() : undefined;
 }
 
+/** What a due timer sends with the task the daemon records for the claim's step (`POST
+ * /legion/v1/claims/task`, read by `src/phase-reminder.ts`): one lead line that says the agent is
+ * between turns, that this is the task Legion holds for its current step, and to do it now, then
+ * the task as the daemon wrote it. It recovers a task delivery the agent never received. This is
+ * the one copy, read by both hosts. */
+export function recordedTaskText(task: string): string {
+  return `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`;
+}
+
 /**
  * The next state, and whether the settle has earned a reminder. The count moves only on
  * `reminded`, which the host applies once it has actually put the reminder in front of the worker,
