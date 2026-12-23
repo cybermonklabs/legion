@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestARecordingThatClearsAHeldFailureAndADeleteOfItsReviewBothCommit(t *testing.T) {
@@ -49,31 +50,19 @@ func TestARecordingThatClearsAHeldFailureAndADeleteOfItsReviewBothCommit(t *test
 			return err
 		})
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	testwait.Eventually(t, "the recording to wait on the review's row", func() bool {
 		var waiting int
-		if err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the recording never waited on the review's row")
-		}
-	}
+		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
 	if _, err := deleter.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, reviewID); err != nil {
 		t.Fatalf("the review's delete while the recording waits: %v; want it run", err)
 	}
 	if err := deleter.Commit(ctx); err != nil {
 		t.Fatalf("commit the review's delete: %v", err)
 	}
-	select {
-	case err := <-recorded:
-		if err != nil {
-			t.Fatalf("the recording: %v; want it committed", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the recording did not end")
+	if err := testwait.Receive(t, "the recording to end", recorded); err != nil {
+		t.Fatalf("the recording: %v; want it committed", err)
 	}
 	if _, found := failureOf(t, st, failureID); found {
 		t.Fatal("the open failure is still there; want it deleted by the recording")

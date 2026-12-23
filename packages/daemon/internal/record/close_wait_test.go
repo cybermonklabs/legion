@@ -165,6 +165,7 @@ func cwApproval(approved, current []dispatch.DocumentBlock) *CheckApproval {
 }
 
 func TestCloseWaitOfEachCase(t *testing.T) {
+	t.Parallel()
 	read := func(answer CheckReadAnswer) *CheckRead {
 		t.Helper()
 		encoded, err := json.Marshal(answer)
@@ -618,6 +619,7 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 }
 
 func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
+	t.Parallel()
 	reworded := cwBlock("c-reworded", nil)
 	reworded.Text = "The widget closes when its checks pass and its post is up.\n"
 	marked := map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"}
@@ -676,6 +678,7 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
 func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
+	t.Parallel()
 	resultsOf := func(t *testing.T, fixture string) (dispatch.IssueResults, []byte) {
 		t.Helper()
 		raw, err := os.ReadFile(filepath.Join(cwFixtures, fixture+".json"))

@@ -15,6 +15,7 @@ import (
 const testPreloadModule = "/opt/legion/pi-legion/preload/not-dumpable.ts"
 
 func TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload(t *testing.T) {
+	t.Parallel()
 	shimPID := strconv.Itoa(os.Getpid())
 	for _, tc := range []struct {
 		name           string
@@ -35,6 +36,7 @@ func TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload(t *testing.
 			"unset|unset|unset", "unset|unset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			stub := listen(t, path)
 			child := newOMP(t)
