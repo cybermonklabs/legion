@@ -20,11 +20,8 @@ theorem row07OfStart (start : CertifiedOriginal Temporal (fun r b => StartProgre
 
 #print axioms row07OfStart
 
-theorem row07 : CertifiedOriginal Temporal identity ∧ r12_07_earlyNewAct ∧ r12_07_stopResume := by
-  apply row07OfStart
-  intro r input boot causal temporal
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
-  exact R9A.startProgress r input boot causal temporal configured
+theorem row07 : CertifiedOriginal Temporal identity ∧ r12_07_earlyNewAct ∧ r12_07_stopResume :=
+  row07OfStart R9A.certifiedStartProgress
 
 #print axioms row07
 
