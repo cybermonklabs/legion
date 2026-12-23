@@ -1836,7 +1836,7 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 // child at testing carries its tester's. An issue held from step names the role too, as it names
 // `heldFrom`, and carries neither number, as every held issue does. An issue at a phase of
 // Legion's names no `stepRole`, whatever its plan rows say runs there: its phase names the role.
-func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheServedStateNamesTheRunningPlanRole(t *testing.T) {
 	const project, checker = "LEGION", claim.Role("checker")
 	// issue stands at p at generation 1, the generation admission records an issue at, with one
 	// running step of role at place 2, the step its phase, or the phase its hold is from, runs

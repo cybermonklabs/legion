@@ -376,8 +376,8 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 
 // The roles a step can name are Legion's, then the plan's own, each role of the plan a role of Oh
 // My Pi with its type and its model, and Legion's own roles before the plan's (Validate refuses a
-// plan that takes such a name). The answer is a fresh map, so the deployment's roles stay as they
-// were.
+// plan that takes such a name). The answer is a fresh map, so the role table it was given (Legion's
+// own, Deployment.Roles) stays as it was.
 func TestRolesOfIsLegionsRolesThenThePlans(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	deployed := maps.Clone(d.Roles)

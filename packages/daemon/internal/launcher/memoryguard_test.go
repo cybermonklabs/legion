@@ -833,7 +833,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 // child of the shim. The warm-up is told by its command, the image's `codegraph` script under its
 // shell before the script's exec and its bundled node on codegraph.js after it, never by an
 // agent's argument that only names the CodeGraph plugin, nor by a model the agent is started on
-// whose base name is codegraph.js: a deployment's role names its model, which the agent's command
+// whose base name is codegraph.js: a role of the issue's plan names its model, which the agent's command
 // line carries after `--model`, and the loader takes such a model. It stays the role's, and a
 // session process like every direct child of the shim, for the naming of a kill.
 //

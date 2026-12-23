@@ -208,7 +208,7 @@ func TestTheLegionBoardPutsEachIssueInOneColumn(t *testing.T) {
 	// over it, written out rather than read from legion.Columns and legionBoardColumnLabels, which
 	// the route is built from: a reorder, a lost column or a changed label fails here. Step stands
 	// between Reviewing and Accepting, where a task of the default steps would put a step of a role
-	// the deployment defines.
+	// an issue's plan or its repository's .legion/roles defines.
 	wantColumns := []struct{ id, label string }{
 		{"queue", "Queue"},
 		{"design", "Design"},

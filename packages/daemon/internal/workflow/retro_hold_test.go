@@ -499,7 +499,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 // the implementer's retro once, with the report of the checker's step, the role of the task's last
 // step, as the pass into the retro would have given it: its commit and its verdict, under the
 // checker's own name, not the tester's.
-func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
+func TestAHeldRetroAfterAPlanRoleStepGetsItsReport(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -594,9 +594,8 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 
 // checkerParent is LEGION-208 walking `implementer checker`, after the checker's pass, with
 // heldParentChild in implementing beneath it where child is true, on today's line where todaysLine
-// is true (walksTodaysLine) and else on the line of the retro beside the merge. The deployment
-// defines the checker: a plan of a role the deployment does not define stops its task at that step
-// (stopLostRole).
+// is true (walksTodaysLine) and else on the line of the retro beside the merge. The checker is a
+// role the issue's plan defines, whose step the test stores with the type testing.
 func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -625,7 +624,7 @@ func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine
 // which names the checker's report by its step and role: ` Step 2 (checker) reported: pass.` and
 // its summary, read from the checker's row at step 2. The control is the same parent with no
 // child, whose pass moves it into its retro at once.
-func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+func TestAHeldRetroNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
 	t.Parallel()
 	const says = " Step 2 (checker) reported: pass. All clear."
 
@@ -661,7 +660,7 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 // pass gives it (retroBesideMergeTask): the task's steps, the checker last, and no step's report,
 // which the retro reads from Dispatch (standingPart). The control is the same parent with no
 // child, whose pass moves it into merging at once and starts both.
-func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+func TestAHeldMergeNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
 	t.Parallel()
 	const (
 		says  = " Step 2 (checker) reported: pass. All clear."

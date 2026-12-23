@@ -12,17 +12,15 @@
 // Load resolves path keys against the file's directory and keeps them as paths:
 // `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
 // `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
-// `operator_token_file`, `hooks[].prompt_file`, `role_prompt_files` and
-// `runtime.kubernetes.kubeconfig`. It checks that the prompt files in `role_prompt_files` can be
-// read and are not blank, but keeps no words. Boot and `legion config check` (daemon.CheckStart)
-// read the other files too, through ReadSecretPointer, Config.ReadInstructions,
-// Config.ReadPlanGuidance, ReadHookPrompt, the daemon's read of the private-name rule file
-// (internal/daemon's launchSecrets), and the runtime's client.
-// The daemon reads instructions, the owners' plan guidance and role prompt files again at each
-// launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
-// `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
-// them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
-// way and read by Load and LoadForValidation alike, for the names of its providers, which every
+// `operator_token_file`, `hooks[].prompt_file` and `runtime.kubernetes.kubeconfig`.
+// Boot and `legion config check` (daemon.CheckStart) read those files through ReadSecretPointer,
+// Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt, the daemon's read of the
+// private-name rule file (internal/daemon's launchSecrets), and the runtime's client.
+// The daemon reads instructions and the owners' plan guidance again at each launch, so an edit
+// needs no restart. `answers.conversation_store.dsn_file` and `runtime.tmux.session_dsn_file`
+// are resolved and kept as paths too, and no daemon code reads them yet. `answers.routes_file`,
+// the agents' Oh My Pi model-routes file, is resolved the same way and read by Load and
+// LoadForValidation alike, for the names of its providers, which every
 // key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
 // where that file is, and no other daemon code reads it yet. A model provider's key
 // (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these.
@@ -383,9 +381,6 @@ type Config struct {
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
 	// leaves out names those alone. Nil while the file names none.
 	RoleConfigFiles map[claim.Role][]string
-	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
-	// Paths are resolved against legion.yaml. Nil while the file names none.
-	RolePromptFiles map[claim.Role]RolePromptFile
 	// Models is `models`: the models the file lists, in the file's order; nil while the file names
 	// none. They are the models a role an owner's plan defines may name (ListedModels).
 	Models []string
@@ -548,6 +543,7 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
@@ -647,7 +643,6 @@ type fileConfig struct {
 	WorkerBackends           map[claim.Role]runtime.Backend
 	Answers                  *answersFile
 	RoleConfigFiles          map[claim.Role][]string
-	RolePromptFiles          map[claim.Role]string
 	Models                   []string
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
@@ -726,15 +721,6 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {
 		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
 			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
-		}
-	}
-	if purpose != loadLookup {
-		for _, role := range rolePromptFileRoles {
-			if file, ok := cfg.RolePromptFiles[role]; ok {
-				if _, err := file.Read(role); err != nil {
-					return Config{}, err
-				}
-			}
 		}
 	}
 	if purpose != loadRuntime || file.GitHubApps == nil {
@@ -1827,11 +1813,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
-	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err

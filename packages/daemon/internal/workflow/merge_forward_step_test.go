@@ -108,7 +108,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 	}
 }
 
-func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
+func TestAMergeForwardAtAStepOfAPlanRoleTellsThatRole(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
@@ -191,7 +191,7 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 // does for every issue in the workflow (mergeStateOwed). A rule that reads where the issue stands
 // from its phase finds a step after the implementer on that line at either place, and fails place
 // 1; a worker read that names only Legion's own workers tells the linter nothing, and fails place 3.
-func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing.T) {
+func TestAMergeForwardIsAskedAtAPlanRoleStepOnlyAfterTheImplementer(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {

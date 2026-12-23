@@ -65,9 +65,10 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // which starts the owner's acceptance under the agent its step names where that is the first
 // step), the reconcile of the tree's news is queued (queueMovedNews), and the merge forward
 // follows the start (mergeForwardOnEntry). No start names a pull request, as the move out of
-// admitted names none. A task whose first step names a role the engine's deployment no longer
-// defines starts nothing: it stops at no act, naming the step (stopLostRole), as a move into such a
-// step stops its task (transition), and the next task reads the issue that stop wrote.
+// admitted names none. A task whose first step no role may start, since the plan in force defines
+// its role on a model the deployment no longer lists, starts nothing: it stops at no act, naming
+// the step (stopLostRole), as a move into such a step stops its task (transition), and the next
+// task reads the issue that stop wrote.
 //
 // The guard of an open Dispatch child does not reach the gate's opening, the move out of admitted
 // (childrenHolding), so none is read there. Every other start is the first step of a run already

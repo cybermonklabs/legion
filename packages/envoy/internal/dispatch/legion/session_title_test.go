@@ -6,8 +6,9 @@ import (
 )
 
 // TestASessionTitleNamesARoleAndItsIssue is the title parsing every rule reads a Legion session
-// through (packages/pi-legion/src/session-title.ts). The role is one of Legion's six or a role the
-// deployment defines, a name of the role grammar but the controller's (legionclaim.IsRole): the
+// through (packages/pi-legion/src/session-title.ts). The role is one of Legion's six or a role an
+// issue's plan or its repository's .legion/roles defines, a name of the role grammar but the
+// controller's (legionclaim.IsRole): the
 // owner's acceptance step and a role with a "-" in it among them. A name outside the grammar is no
 // role, and so is no Legion session's title.
 func TestASessionTitleNamesARoleAndItsIssue(t *testing.T) {
@@ -45,7 +46,8 @@ func TestASessionTitleNamesARoleAndItsIssue(t *testing.T) {
 
 // TestRoleSessionWorksIsTheTitleHalfOfPhaseWork: the one rule both reads of the phase-work fact
 // ask (PhaseWorkKeys for the metrics, PhaseWorkOf for the board) — a phase worker, a role the
-// deployment defines or a root architect of that very issue, never a controller, and never a role
+// issue's plan or its repository's .legion/roles defines or a root architect of that very issue,
+// never a controller, and never a role
 // working another issue.
 func TestRoleSessionWorksIsTheTitleHalfOfPhaseWork(t *testing.T) {
 	t.Parallel()

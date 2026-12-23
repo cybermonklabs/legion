@@ -154,8 +154,8 @@ func cwVerdict(trigger TriggerKind) string {
 // awaiting_children holding that start, with no worker started and the one awaiting-children
 // notice in place of the phase-finished the start would have sent. The rule holds step too, the
 // phase of a role the issue's plan defines. Today's line has no step, so the table this test walks
-// holds no row of it: TestAnOpenChildHoldsTheStartOfADeploymentStep and
-// TestAParentAtADeploymentStepWaitsForAnOpenChild hold step on a plan that names such a role.
+// holds no row of it: TestAnOpenChildHoldsTheStartOfAPlanRoleStep and
+// TestAParentAtAPlanRoleStepWaitsForAnOpenChild hold step on a plan that names such a role.
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

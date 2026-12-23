@@ -634,8 +634,9 @@ func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
 // role, the role of the first step its agent works in the plan (PlanStep.OfAnotherRole false): a
 // role's own name, a numbered name, an arbitrary name such as impl-b or rev-x, and another role's
 // numbered name that an agent of this role holds. A keyed agent's step of another role
-// (OfAnotherRole) starts on that role's own claim, for Legion's roles and roles the deployment
-// defines alike. A stored name outside the grammar of a name is refused. A step whose row holds no
+// (OfAnotherRole) starts on that role's own claim, for Legion's roles and the roles an issue's plan
+// or its repository's .legion/roles defines alike. A stored name outside the grammar of a name is
+// refused. A step whose row holds no
 // name, which a release before plan_steps.agent writes, runs on its role's own claim; existing runs
 // keep the claim recorded on their row.
 func TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn(t *testing.T) {

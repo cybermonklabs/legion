@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
@@ -449,52 +448,20 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	if !nameShape(hook.Name) {
 		key = fmt.Sprintf("%s[%d].prompt_file", hooksKey, index)
 	}
-	words, err := readPromptFile(key, hook.PromptFile, hook.promptUnshaped, os.ReadFile)
-	return string(words), err
-}
-
-// readPromptFile is the words of the prompt file at path, which key names, refused naming key and
-// path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
-// no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
-// the path. It is the one reader of hook and role prompt files.
-func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, error)) ([]byte, error) {
-	contents, err := read(path)
-	switch {
-	case err == errPromptNotRegular && unshaped:
-		return nil, fmt.Errorf("%s names a file that could not be read: %w", key, err)
-	case err != nil && unshaped:
-		return nil, unreadable(key, err)
-	case err != nil:
-		return nil, fmt.Errorf("%s %s could not be read: %w", key, path, err)
-	}
-	words := bytes.TrimSpace(contents)
-	switch {
-	case len(words) != 0:
-		return words, nil
-	case unshaped:
-		return nil, fmt.Errorf("%s names a file that is empty", key)
-	}
-	return nil, fmt.Errorf("%s %s is empty", key, path)
-}
-
-var errPromptNotRegular = errors.New("not a regular file")
-
-// readRegularPromptFile follows symlinks but does not wait for a writer on a named pipe.
-// Check and read the same descriptor so the source cannot change type between those operations.
-func readRegularPromptFile(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	contents, err := os.ReadFile(hook.PromptFile)
 	if err != nil {
-		return nil, err
+		if hook.promptUnshaped {
+			return "", unreadable(key, err)
+		}
+		return "", fmt.Errorf("%s %s could not be read: %w", key, hook.PromptFile, err)
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	if words := bytes.TrimSpace(contents); len(words) != 0 {
+		return string(words), nil
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errPromptNotRegular
+	if hook.promptUnshaped {
+		return "", fmt.Errorf("%s names a file that is empty", key)
 	}
-	return io.ReadAll(f)
+	return "", fmt.Errorf("%s %s is empty", key, hook.PromptFile)
 }
 
 // WriteVariantInstructions writes the copy of contents ReadVariantInstructions answered (or, for
@@ -539,37 +506,4 @@ func variantCopyNamed(experiment string, variant Variant) string {
 		return field
 	}
 	return variantNamed(experiment, variant.Name)
-}
-
-// rolePromptsDir holds the daemon's copy of each role prompt file, one `<name>.md` per role.
-const rolePromptsDir = "role-prompts"
-
-// RolePromptCopy is the daemon's copy of the prompt file of a built-in step role
-// (`role_prompt_files`), one per role, whose name cannot hold `/`. WriteRolePrompt writes this
-// copy, and the role's launch reads it.
-func RolePromptCopy(stateDir string, name claim.Role) string {
-	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
-}
-
-// WriteRolePrompt writes the words read from a role's prompt file at RolePromptCopy, with a
-// blank line before them and a newline after. The blank line starts a new paragraph after the
-// part before the copy, mechanics/headless.md or the pod guidance, when a launch joins the parts
-// byte for byte (runtime.ComposePrompt).
-// Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
-// launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
-// its prompt while it is written reads the old copy or the new one, never half of one. A failure
-// names the role and the os error's cause alone (osCause), as writeFailure's does: an os
-// error repeats its path, and the temporary file writeAtomically renames onto the copy has
-// a new name at each try, whose random text can hold a token's run (writeFailure's reason). No
-// pane reads the copy, so it is the 0600 file of the zero Modes under a pane user too.
-func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
-	target := RolePromptCopy(stateDir, name)
-	err := os.MkdirAll(filepath.Dir(target), 0o700)
-	if err == nil {
-		err = writeAtomically(target, "\n"+string(words)+"\n", paneuser.Modes{})
-	}
-	if err != nil {
-		return fmt.Errorf("write the prompt's copy of role %s: %w", name, osCause(err))
-	}
-	return nil
 }

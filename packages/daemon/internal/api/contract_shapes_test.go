@@ -374,9 +374,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		// This fixture carries the built-in step roles' prompt files (role_prompt_files), which
-		// need to exist at load, a type of the deployment's own and a listed model.
-		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n"),
+		Settings:  SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n")),
 	}
 }
 
