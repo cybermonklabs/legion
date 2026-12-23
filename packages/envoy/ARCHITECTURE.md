@@ -31,7 +31,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   The memo of whole pull request histories (`delivery.CommitHistories`) is a cache filled from GitHub, not Postgres, which every request and pass of its process shares, held to a share of its memory limit, dropping the history it kept longest ago first and keeping none past its bound on one history.
-  It keeps a history only once a comparison validated it whole, never a read under way, failed or cut, under the repository and the base and head commits that fix it; every history read uses the App's installation token, whatever the caller's credential; and since it holds no read under way, no request waits on another's read through it, but for a history at GitHub's 10,000-commit cap, which a process reads one at a time (`CommitHistories.takePastCap`).
+  It keeps a history only once a comparison validated it whole, never a read under way, failed or cut, under the repository and the base and head commits that fix it; every history read uses a repository token of Dispatch's own, whatever the caller's credential: the App's installation token, or, where Dispatch reads results through the secrets broker, the broker's repository-scoped token; and since it holds no read under way, no request waits on another's read through it, but for a history at GitHub's 10,000-commit cap, which a process reads one at a time (`CommitHistories.takePastCap`).
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
@@ -136,6 +136,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
+  Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
+  An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
@@ -202,6 +204,8 @@ The three share one module, which pins their dependency versions, and one image;
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+
+- A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 
 - `infra/frontdoor-tailscale/` builds the image of Dispatch's tailnet front door, and `.github/workflows/frontdoor-tailscale-image.yaml` pushes `ghcr.io/cybermonklabs/legion/frontdoor-tailscale` from main, which a `gcp:Dispatch` deployment pins as `tailscaleImage`.
   It is upstream's Tailscale image with only tailscaled rebuilt, by upstream's own Go, from upstream's source plus one patch.
