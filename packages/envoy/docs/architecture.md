@@ -94,7 +94,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   nats.go's listing methods (`ConsumerNames` and the like) end their list at a page that fails, with nothing to say so; a coded, denied or unanswered page, and an answer that holds less than the page its count says it holds, returns its failure to the migration instead, which never reads a failed list as an empty one.
   The listener's and Dispatch's grants hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`); of the programs that start a stream, no other's grant does.
   The measurement grants (`natsgrant.Measure`, `natsgrant.JSRead`) and the operator hold's release hold it too, for reads of their own.
-  Dispatch's grant reads no consumer but its own durables and its listener's.
+  Dispatch's grant reads no consumer but its own durables, its listener's and ClickHouse's durable (`bus.ClickHouseDurable`), whose info Dispatch reads before each publish of its github_rate messages.
   The listener beside `envoy-dispatch` shares that grant and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 - JetStream KV bucket `envoy_interests` for session subscriptions (a subscription too large for one NATS message: `internal/kvchunk`)
 - JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them).

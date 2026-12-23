@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// GrantRequest is a request to mint one short-lived grant, in one of three forms. The claim form
-// preserves the shipped route wire shape: a registered pane identifies its session, tree, issue,
-// and capability secret. The controller-session form is the session registered with the current
-// controller capability and its registration secret, with no tree and no issue (the shipped
-// controller form, credentials.ts:26-47). An empty form is the operator's and must instead carry
-// the operator bearer header.
 type GrantRequest struct {
 	SessionID string `json:"sessionId"`
 	Secret    string `json:"secret"`
@@ -26,14 +20,11 @@ type GrantRequest struct {
 	Issue     string `json:"issue"`
 }
 
-// GrantResponse is the bearer handle a pane stores in its per-command grant file.
 type GrantResponse struct {
 	GrantID   string `json:"grantId"`
 	ExpiresAt string `json:"expiresAt"`
 }
 
-// Failure is the refusal shape for the credential and workflow routes. Its stable code lets a CLI
-// distinguish an expired bearer from an unavailable grant without exposing the bearer itself.
 type Failure struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`

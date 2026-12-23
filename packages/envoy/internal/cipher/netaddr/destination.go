@@ -1,17 +1,3 @@
-// packages/envoy/internal/cipher/netaddr/destination.go
-// The addresses the airlock's private destinations (BROKER_PROXY_PRIVATE_UPSTREAM) may be: the
-// one rule the proxy's dial of each destination (proxy.Server.upstreamAddresses), config's start
-// check of a destination URL that names an address, and `profiles check --private-upstream` read,
-// so none of them can take an address another refuses.
-//
-// The rule is positive. An address is a destination's because it is in a range named here - a
-// private range, 100.64.0.0/10, or the broker cluster's own ranges - and never because another
-// rule refuses it: the general rule of where the proxy may dial (DialRefusal) refuses more forms
-// of an address as it learns them, and each such form read as "private" would be one a
-// destination takes. So every form an address can take is decided here, once: the IPv4-mapped
-// form and a zone (Canonical), each form that carries an IPv4 address (CarriedIPv4) and the
-// local-use translation prefix (LocalUseTranslation), the unspecified and the broadcast addresses,
-// 0.0.0.0/8, loopback, link-local, multicast and the cloud metadata servers.
 package netaddr
 
 import "net/netip"

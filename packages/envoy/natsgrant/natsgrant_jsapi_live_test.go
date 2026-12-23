@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -26,23 +25,18 @@ import (
 
 func replyRefused(reply string) string { return fmt.Sprintf("Publish with Reply of %q", reply) }
 
-func logged(t *testing.T, ctr interface {
-	Logs(context.Context) (io.ReadCloser, error)
-}, what string) {
+func logged(t *testing.T, server *testnats.Server, what string) {
 	t.Helper()
 	testwait.Until(t, "a line of the server's log holding "+strconv.Quote(what), func() (string, bool) {
-		logs, err := ctr.Logs(context.Background())
-		require.NoError(t, err, "read the server's log")
-		read, err := io.ReadAll(logs)
-		require.NoError(t, errors.Join(err, logs.Close()), "read the server's log")
-		return string(read), strings.Contains(string(read), what)
+		log := server.Log()
+		return log, strings.Contains(log, what)
 	})
 }
 
 // The update of a bucket's stream can change its subjects and set a republish, and a republish
 // carries the stored value to its destination as the body, so one to a $JS.API. subject would be
 // a JetStream API request in the stream's account. So the edge holds no bucket stream's create or
-// update. On the clustered hub's server (testnats.HubImage):
+// update. On nats-server 2.15.4:
 //   - the edge's update of the interest bucket's stream with a republish to
 //     $JS.API.STREAM.DELETE.SCRATCH_VICTIM is refused naming the update, and leaves the stream
 //     with no republish, so the edge's write of an empty value to the key the republish would copy
@@ -57,7 +51,7 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge := edge(t, "m", "PRIV")
-	ctr, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
@@ -117,7 +111,7 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 		require.NoError(t, err)
 		_, err = bucket.Put(ctx, "rp", aimed.value)
 		require.NoError(t, err)
-		logged(t, ctr, fmt.Sprintf("suppressing republish with invalid subject %q", target))
+		logged(t, server, fmt.Sprintf("suppressing republish with invalid subject %q", target))
 		require.True(t, present(t, ctx, admin, aimed.victim), "%s, whose delete the server suppressed the republish to", aimed.victim)
 	}
 	const plain = "scratch.republished"
@@ -139,7 +133,7 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 // JetStream client, publishing the stored value as the body on that reply subject. Aimed at
 // $JS.API., a server that took it would have the JetStream API take that value as a request of
 // the account's. So the edge holds no direct get, and reads its buckets with stream message gets
-// (bus.WithStreamMessageReads). On the clustered hub's server (testnats.HubImage):
+// (bus.WithStreamMessageReads). On nats-server 2.15.4:
 //   - the edge's direct gets of an interest bucket key holding a stream update of SCRATCH_DG and
 //     of one holding an empty value, answered on SCRATCH_DG's update and SCRATCH_DG_DELETE's
 //     delete, are refused naming the direct get;
@@ -161,7 +155,7 @@ func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) 
 	listenerSeed, listenerKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -277,9 +271,8 @@ func twoAccountsConfig(a, b []testnats.StaticUser) string {
 
 // A push consumer's deliver subject is checked against no permission, and the stream delivers
 // through its account's own JetStream client, so the edge can aim a push consumer at a subject
-// under $JS.API. or $KV. or at another stream's subjects. This row pins, on the clustered hub's
-// server (testnats.HubImage), what such a consumer of the edge's does to a scratch stream or
-// bucket of its account, over a message the edge stored on its own agent subject:
+// under $JS.API. or $KV. or at another stream's subjects. On nats-server 2.15.4, a consumer
+// of the edge's runs over a message the edge stored on its own agent subject:
 //   - the create of each consumer delivering under $JS.API., on a stream's delete, purge or
 //     update or on a bucket's stream delete, is refused ("invalid push consumer deliver
 //     subject"), whether or not a client subscribes the deliver subject, and the stream it aims
@@ -304,7 +297,7 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 	otherSeed, otherKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	everything := []string{">"}
-	_, uri := testnats.StartImageConfig(t, testnats.HubImage, twoAccountsConfig(
+	_, uri := testnats.StartConfig(t, twoAccountsConfig(
 		[]testnats.StaticUser{
 			{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 			{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
@@ -461,8 +454,8 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 // stored subject, to its deliver subject through the stream's own client, which is how a direct
 // get's answer travels and not how a delivery does, so a heartbeat aimed at a stream delete would
 // be a request of the account's. The edge's grant subscribes no $JS.API. subject, and no Envoy
-// client subscribes one, so the route needs a subscriber outside them. On the clustered hub's
-// server (testnats.HubImage), with a client subscribed to $JS.API.STREAM.DELETE.SCRATCH_HB, so a
+// client subscribes one, so the route needs a subscriber outside them. On nats-server 2.15.4,
+// with a client subscribed to $JS.API.STREAM.DELETE.SCRATCH_HB, so a
 // consumer delivering there would have interest, the edge's create of a consumer over a subject
 // that holds no message, delivering there with a heartbeat, is refused ("invalid push consumer
 // deliver subject"), and so is the same create on SCRATCH_HB_UNSUBSCRIBED's delete, which no
@@ -473,7 +466,7 @@ func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -518,8 +511,8 @@ func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *
 // requester names, each needing no subscriber: a no_wait pull on a consumer with nothing to deliver
 // (CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*) is answered a "404 No Messages" status, and a
 // synchronous ack ($JS.ACK.ENVOY_NOTIFICATIONS.*.>) an empty reply. So either aimed at
-// $JS.API.STREAM.DELETE.<s> would delete stream <s> on a server that took it. On the clustered
-// hub's server (testnats.HubImage) this row has each such publish refused naming its $JS.API.
+// $JS.API.STREAM.DELETE.<s> would delete stream <s> on a server that took it. On nats-server
+// 2.15.4 this row has each such publish refused naming its $JS.API.
 // reply, and both streams stay. Its controls: the edge's own direct stream delete is refused and
 // its stream stays; and the same pull and the same ack answered on the edge's own inbox reach it
 // with the empty body the API-aimed ones would carry, and leave their streams.
@@ -528,7 +521,7 @@ func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},

@@ -1,7 +1,3 @@
-// Package githubnametest holds githubname's tables of GitHub's own words, each word with
-// githubname's verdict on it, written once: githubname's own tests hold its rules to them, and
-// every holder of a rule githubname writes reads the same rows, so it gives githubname's verdict
-// on each. It imports nothing but the standard library.
 package githubnametest
 
 import "strings"

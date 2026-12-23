@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/proofkinds_test.go
-//
-// The four kinds of proof one role key signs, put to the five checks that judge a proof of key,
-// with the real broker (ciphertest.NewRig: real handlers, real Postgres) behind the two that ask
-// it. It skips without BROKER_TEST_DATABASE_URL, as every rig test does.
 package main
 
 import (

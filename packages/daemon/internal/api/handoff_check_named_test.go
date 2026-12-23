@@ -104,10 +104,6 @@ func TestAMergerCanCompleteItsMergeWhileTheIssueIsVerifying(t *testing.T) {
 	}
 }
 
-// A merger whose claim has served no run may finish the merge while its merging task is still
-// unread and the issue is already in verifying. The held task backs that merge's completion, so
-// it clears what the issue owes, and still backs a retry after the mark is cleared: the retry
-// reaches the recorded completion's key instead of being refused as a completion of no run.
 func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *testing.T) {
 	t.Parallel()
 	h, handlers, _ := statusHarness(t)
@@ -125,13 +121,6 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 }
 
-// The merger's held-task exception takes only its own unread merging task, of the issue's current
-// generation and of the entry its run stands on, and only while the issue is in verifying. A
-// merger's held merging task of another entry is refused naming both entries. A task of another
-// generation, a task of another phase, another role's claim holding the merging task, and the
-// merger's own merging task while the issue is in implementing, after a move back, are each
-// refused HANDOFF_NO_RUN with their case's reason. None records a completion or clears what the
-// issue still owes its merger.
 func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

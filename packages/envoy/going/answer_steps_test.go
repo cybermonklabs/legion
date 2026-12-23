@@ -25,15 +25,6 @@ import (
 var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
 	`model (\d+)-(\d+) drew (\d+) spent 2200; model (\d+)-(\d+) drew (\d+) spent 3300 asked again$`)
 
-// TestTheShortAnswerLogsEachFieldOfItsSteps: a run logs one line, "going: the short answer's
-// steps", as it returns. For a run that makes two model calls, the second asked again, the line's
-// fields are each field it writes and no other: its steps in order (stepsLine), each starting
-// where the step before it ended; the run's total in milliseconds, past the last step's end; its 2
-// model calls; the tokens the pacer drew in all, the sum of each call's, and the 5,500 the calls
-// spent, the sum of the usage each reported; the pacer's share of the deployment's tokens a minute
-// where the answerer has a quota, and no such field where it has none, which draws nothing; that
-// the run asked again; and that it answered, with no code.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger.
@@ -121,12 +112,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 
 var noReplyLine = regexp.MustCompile(`^search (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) no reply$`)
 
-// TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds: a run whose deadline passes while the model
-// holds its one call ends its attempt short of an answer with that call out, so the call left no
-// step. Its line logs the call all the same (noReplyLine), from the seeding search's end to the
-// attempt's, marked as one that left no step, with the tokens the pacer drew for it, which the
-// line's drew counts, and nothing spent; and the run ended on the fault ANSWER_DID_NOT_ARRIVE.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
 	synctest.Test(t, checkCallOutAtDeadline)
@@ -182,9 +167,6 @@ func checkCallOutAtDeadline(t *testing.T) {
 
 var pacedLine = regexp.MustCompile(`pacer (\d+)-(\d+); model (\d+)-`)
 
-// The steps record includes the pacer's hold, followed by the model call. Both the
-// pacer and the steps record read virtual time.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
 	synctest.Test(t, checkPacerHold)

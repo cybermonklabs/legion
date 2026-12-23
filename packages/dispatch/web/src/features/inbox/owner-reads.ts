@@ -15,8 +15,13 @@ export function ownerReadKeys(ask: Ask): QueryKey[] {
   return [inboxQuery().queryKey, ...ownerListKeys(ask)];
 }
 
-export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): void {
-  for (const queryKey of ownerReadKeys(ask)) {
-    void queryClient.invalidateQueries({ queryKey });
-  }
+/**
+ * An answer, clarification or hand-on can change whose turn it is. Refresh the Inbox and the
+ * owner's reads so the issue page, document margin and ask block show the same turn. The reads
+ * are returned, so a press can stay held until they answer (`useAskHandOn`'s `holdThrough`).
+ */
+export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): Promise<unknown> {
+  return Promise.all(
+    ownerReadKeys(ask).map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+  );
 }

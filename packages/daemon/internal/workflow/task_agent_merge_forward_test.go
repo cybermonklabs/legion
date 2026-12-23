@@ -86,15 +86,6 @@ func onTaskB(t *testing.T, pool *pgxpool.Pool, engine *Engine, act func(ctx cont
 	})
 }
 
-// The ready of a launch of b's agent k, which works both b's implementer step and its tester step,
-// asks it again the merge of b's head owed to b's implementer, made in testing (askAgain): the ready
-// is the tester's, and the ask is the implementer's, so the ask goes only where k is the agent the
-// plan names for b's implementer step too. One ask, to the implementer under k's claim, carrying the
-// launch.
-//
-// The fault it catches is the asked role's claim read from the role's row (its control: askAgain
-// reading workers.of(asked.Asked()), the implementer's row now, impl-a's, under which k's ready asks
-// nothing).
 func TestAReadyAsksTheMergeOwedToItsTasksAskedStepOfTheAgentOfThatStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -109,11 +100,6 @@ func TestAReadyAsksTheMergeOwedToItsTasksAskedStepOfTheAgentOfThatStep(t *testin
 	}
 }
 
-// The reopen of b's pull request #45 asks the merge of b's head owed to the implementer again, at
-// the launch after the one last told (askAtReopen), of b's implementer agent impl-b.
-//
-// The fault it catches is the asked role's claim read from the role's row (its control:
-// askAtReopen reading workers.of(asked.Asked()), under which the ask goes to a's impl-a).
 func TestTheAskAtTheReopenOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -130,12 +116,6 @@ func TestTheAskAtTheReopenOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// A merge forward of b's head asked in testing (mergeForward) asks b's implementer agent impl-b
-// and holds b's tester agent test-b.
-//
-// The fault it catches is the asker read from the role's row (its control: mergeForward's asker
-// recipient carrying no claim, which addressRoles then reads from the implementer's row now, a's
-// impl-a).
 func TestTheAskOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -151,13 +131,6 @@ func TestTheAskOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// b's step enters testing while #45 holds the implementer's ask of implementing, which the entry
-// withdraws (withdrawUnowed, by main's rule): the implementer is told so under b's
-// implementer agent impl-b.
-//
-// The fault it catches is the withdrawn word read from the role's row (its control: tellRole's
-// recipient carrying no claim, which addressRoles then reads from the implementer's row now, a's
-// impl-a).
 func TestTheWithdrawalOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -172,14 +145,6 @@ func TestTheWithdrawalOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// A merge forward asked of the merger in merging while task c's pull request still holds an
-// unlanded implementer ask withdraws that ask and tells task c's own implementer agent impl-c
-// (mergeForward's withdrawn-implementer recipient), while the implementer's phases row now names
-// task a's impl-a.
-//
-// The fault it catches is mergeForward's withdrawn-implementer recipient carrying no claim (its
-// control: merge_forward.go's withdrawnBy recipient passing claim: "", which addressRoles then
-// reads from the implementer's phases row now, a's impl-a).
 func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -223,15 +188,6 @@ func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// A read of GitHub's merge state that finds b's #45 conflicting at the head the record holds
-// confirmed while b stands at its tester's step (mergeability, which asks no merge forward in the
-// tester's round, classify.ConflictDefersForRound) tells the conflict to b's tester agent test-b
-// (tellConfirmedConflict), and b's #45 records test-b as the notice's owner, the claim a later
-// launch of b's tester is matched against (conflictNoticesAtLaunch). a's #42 holds no notice.
-//
-// The fault it catches is the notice's recipient read from the role's row (its control:
-// tellConfirmedConflict's recipient carrying no claim, which addressRoles then reads from the
-// tester's row now, a's test-a, so the notice goes to test-a and names it the owner).
 func TestTheConflictNoticeOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -255,16 +211,6 @@ func TestTheConflictNoticeOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// A wait on children that ends b's tester's phase while b's #45 holds the implementer's open ask
-// (awaitChildren, with the hold the admission pass's stop builds: the tester ended, at the claim of
-// b's tester step, StopForChildren) tells the dropped merge forward to b's implementer agent k, who
-// works b's tester step too: one agent on both of b's steps, so the phase-ended message, whose row
-// names k, carries no dropped merge forward and tells k to commit and push what it has.
-//
-// The fault it catches is the dropped merge forward's recipient read from the role's row (its
-// control: awaitChildren's recipient carrying no claim, which addressRoles then reads from the
-// implementer's row now, a's impl-a, so the role message reaches impl-a and the phase-ended message
-// to k names the drop and tells it to write nothing while the implementer may be merging).
 func TestTheDroppedMergeForwardOfATasksStepReachesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -293,14 +239,6 @@ func TestTheDroppedMergeForwardOfATasksStepReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// The merge forward of b's head asked of b's implementer in testing lands: GitHub synchronizes b's
-// #45 off the head it was asked of (pullRequestSynchronized, mergeForwardLanded), and b's tester
-// agent test-b, the worker of the phase b stands in, is told the head the merge left, while b's
-// #45 records the ask landed at it.
-//
-// The fault it catches is the landed message's recipient read from the role's row (its control:
-// mergeForwardLanded's recipient carrying no claim, which addressRoles then reads from the tester's
-// row now, a's test-a).
 func TestTheLandingOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -321,13 +259,6 @@ func TestTheLandingOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 	}
 }
 
-// Tasks a and b each stand at their tester's step, so neither implementer agent, impl-a nor
-// impl-b, holds an open run. Each still selects the task of its latest stored implementation run
-// (agentTask, through claimRun): b for impl-b and a for impl-a, whatever the implementer's row
-// now names, a's impl-a. This test acts for a too.
-//
-// Reading the task from the role's latest report instead of the claim's stored run would lose
-// impl-b's task while still finding impl-a's.
 func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

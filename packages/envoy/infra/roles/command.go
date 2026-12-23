@@ -1,5 +1,3 @@
-// Package roles is `envoy-infra roles`: it raises and reads a role's holder generation in the Cloud
-// Storage object package rolegeneration keeps it in.
 package roles
 
 import (
@@ -48,11 +46,6 @@ type shownGeneration struct {
 	ObjectGeneration string `json:"object_generation"`
 }
 
-// Command runs `envoy-infra roles` with args, the words after "roles", and returns its exit code.
-// Its one command is generation advance|show, on the Cloud Storage object package rolegeneration
-// keeps a role's holder generation in, reached with Application Default Credentials alone: neither
-// subcommand opens a NATS connection or reaches the role service, so a recovery runs them with
-// neither up.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	word := ""
 	if len(args) > 0 {

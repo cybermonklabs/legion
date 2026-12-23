@@ -134,11 +134,12 @@ func requireNoViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, who 
 }
 
 // Under the Dispatch grant, which reads the stream's consumer names and still reads no consumer but
-// Dispatch's durables and its listener's, the owning start of the listener beside envoy-dispatch
-// against a stream an older listener made, whose one subject still takes the role lanes, lists the
-// stream's consumers and returns the refusal of the info of another service's consumer it listed to
-// its caller, naming that consumer, rather than reading a list it may not take as one with no
-// consumer. The server refused that read alone, the read of the names among the ones it allowed,
+// Dispatch's durables, its listener's and ClickHouse's durable, the owning start of the listener
+// beside envoy-dispatch against a stream an older listener made, whose one subject still takes the
+// role lanes, lists the stream's consumers and returns the refusal of the info of another service's
+// consumer it listed to its caller, naming that consumer, rather than reading a list it may not take
+// as one with no consumer. The server refused that read alone, the read of the names among the
+// ones it allowed,
 // and the start rewrote no filter and moved no lane. nats-server sends a client its refusal before
 // it logs it, so the test waits for the log line before it counts them.
 func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {

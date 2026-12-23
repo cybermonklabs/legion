@@ -40,6 +40,7 @@ import {
   changeWrite,
   decisionBlockId,
 } from "../decision-card/change-anchor";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
   fieldAfterChangeError,
   useChangeField,
@@ -261,8 +262,7 @@ function DecisionControls({
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={kept.retry}
+              {...heldPress(pending, kept.retry)}
               type="button"
               {...pageChrome}
             >
@@ -271,8 +271,7 @@ function DecisionControls({
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
-              disabled={pending}
-              onClick={() => {
+              {...heldPress(pending, () => {
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
@@ -287,17 +286,20 @@ function DecisionControls({
                     replacing: kept,
                   }
                 );
-              }}
+              })}
               type="button"
               {...pageChrome}
             >
-              {CONTROL_LABELS.send_change}
+              {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
             </button>
           )}
           <button
             className={lineButton}
             disabled={pending}
-            onClick={kept.discard}
+            onClick={(event) => {
+              keepFocusOnRow(event.currentTarget);
+              kept.discard();
+            }}
             type="button"
             {...pageChrome}
           >

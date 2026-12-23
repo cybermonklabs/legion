@@ -1,6 +1,3 @@
-// launcher_read_key_test.go holds the broker's answer to a launcher proof signed with a read
-// token's key: a read token is never bound to a key a live launcher credential is bound to, so a
-// proof that key signs authenticates as none of a person's credentials, whichever it names.
 package api_test
 
 import (

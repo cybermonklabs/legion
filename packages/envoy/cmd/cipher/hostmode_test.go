@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/hostmode_test.go
-//
-// These tests cover the Signer abstraction (buildSigner, fileSigner, helperSigner) and the three
-// host-mode subcommands: register, whoami, and sign. Everything that doesn't exec a child runs
-// in-process (this file is package main, same as main_test.go); register --exec must run in a
-// subprocess, exactly as main_test.go's exec-form tests do, because it replaces the process
-// image.
 package main
 
 import (
