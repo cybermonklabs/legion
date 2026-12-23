@@ -212,6 +212,22 @@ for (const [path, text] of [
   );
 }
 
+// The rule is about imports alone: a web file outside the widget module that writes to a shared
+// document it was handed, through no import of the editor stack, passes it.
+test(
+  "a `.transact(` in a web file outside `editor.ts` passes the rule",
+  async () => {
+    const tree = lintTree({
+      "features/doc/x.ts":
+        "export function write(doc: { transact(change: () => void): void }): void {\n  doc.transact(() => undefined);\n}\n",
+    });
+    const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+    expect({ output, status }).toMatchObject({ status: 0 });
+    expect(output).toContain("editor-import-rule: read 1 files under web/src, 0 forbidden imports");
+  },
+  rowLimit("short")
+);
+
 // `bun run lint` names each file it refuses. Biome prints 20 diagnostics unless it is told
 // otherwise, and in the real tree its warnings fill that budget before an error is printed: the
 // run counts the error ("Found 3 errors") and names no file for it. One forbidden import in each

@@ -881,6 +881,7 @@ tool_step_test(
             "e2e/github-account-link.multiprocess.e2e.ts",
             "e2e/github-bodies.multiprocess.e2e.ts",
             "e2e/github-snippet-cache.multiprocess.e2e.ts",
+            "e2e/lists-rollback.multiprocess.e2e.ts",
         ],
     ),
     directory = "packages/dispatch",
@@ -955,6 +956,36 @@ step_test(
         ":e2e_harness_data",
         "//packages/envoy/scripts:dispatch_build_prepare",
     ] + ["e2e/cross-build.multiprocess.e2e.ts"],
+    deadline = 1800,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_BUILD_CACHE",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "LEGION_BASE_SHA",
+        "HOME",
+        "TWO_BUILDS_PREVIOUS",
+    ],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+step_test(
+    name = "e2e_lists_rollback_previous",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _BUILT + ["e2e/lists-rollback-run.sh"],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_harness_data",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ] + ["e2e/lists-rollback.multiprocess.e2e.ts"],
     deadline = 1800,
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [

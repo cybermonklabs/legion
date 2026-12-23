@@ -814,7 +814,7 @@ test("two concurrent body-row deletions remain applied on each room and fresh lo
 
 // SLOW(>=2s): two pages on two processes, the retype and its stored answer.
 // The editor's `retypeBlock("callout")` lifts the callout out of the ask to the document's top
-// level: `ask-content.ts` keeps an ask's strict content rule, so the retype never makes a callout
+// level: `content-shapes.ts` keeps an ask's strict content rule, so the retype never makes a callout
 // inside an ask. This row holds that the retype the editor makes is sent, applied and stored with
 // no refusal; the ask's own alphabet is proved in
 // `cmd/dispatch/page_update_check_multiprocess_test.go`.

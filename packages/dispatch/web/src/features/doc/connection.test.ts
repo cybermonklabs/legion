@@ -50,8 +50,10 @@ import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "li
 import { createElement } from "react";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { readerManifest } from "../../__tests__/content-shapes";
 import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import type { BlockSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
@@ -1582,7 +1584,8 @@ function requirementId(doc: Y.Doc): Y.ID {
 }
 
 /** An update by client `clientId` over `base` that puts a bullet list in the requirement: content
- *  the Proof schema never admits. */
+ *  a manifest that reads the requirement's list-bearing shape admits, and the page's of a build
+ *  that does not, never. */
 function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   return changeOf(browserDoc(clientId, base), (doc) => {
     const paragraph = new Y.XmlElement("paragraph");
@@ -1596,6 +1599,19 @@ function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   });
 }
 
+/** An update by client `clientId` over `base` that puts a bare list item in the requirement:
+ *  content no rule of the Proof schema admits, a content shape's wider one among them. */
+function bareItemInRequirement(clientId: number, base: Y.Doc): Uint8Array {
+  return changeOf(browserDoc(clientId, base), (doc) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("A listed line.")]);
+    const item = new Y.XmlElement("list_item");
+    item.insert(0, [paragraph]);
+    const requirement = requirementIn(doc);
+    requirement.insert(requirement.length, [item]);
+  });
+}
+
 /** Whether `update` deletes the item `id`. */
 function deletesItem(update: Uint8Array, id: Y.ID): boolean {
   return (
@@ -1605,13 +1621,16 @@ function deletesItem(update: Uint8Array, id: Y.ID): boolean {
   );
 }
 
-/** Mounts the page's editor over `doc`, as ProofDocument does once the first sync's restore has
- *  run, and answers what takes it down again. */
-async function mountEditor(doc: Y.Doc): Promise<() => Promise<void>> {
+/** Mounts the page's editor over `doc`, of the page's manifest or `blockSchema`, as ProofDocument
+ *  does once the first sync's restore has run, and answers what takes it down again. */
+async function mountEditor(
+  doc: Y.Doc,
+  blockSchema: BlockSchema = compiledBlockSchema
+): Promise<() => Promise<void>> {
   const root = document.body.appendChild(document.createElement("div"));
   const editor = await createEditor(root, {
     awareness: null,
-    blockSchema: compiledBlockSchema,
+    blockSchema,
     // This row reads the document the editor keeps, never its decision blocks.
     onAskBlockHosts: () => {},
     // No picture in this row's document, so nothing ever asks for a latest version.
@@ -1629,7 +1648,7 @@ test("the editor's repair of a requirement a restored row broke is never written
   const artifact = artifactId();
   const server = serverWithRequirement();
   const requirement = requirementId(server);
-  const invalid = listInRequirement(9101, server);
+  const invalid = bareItemInRequirement(9101, server);
   await storedRow(artifact, 9101, invalid);
   await withProvider(artifact, async ({ connection, refused, socket, synced }) => {
     const first = await socket(0);
@@ -1638,7 +1657,8 @@ test("the editor's repair of a requirement a restored row broke is never written
     expect(syncPayloads(first, artifact, 2)).toEqual([invalid]);
     const unmount = await mountEditor(connection.doc);
     try {
-      // The editor cannot build a requirement holding a list, so it deletes the requirement.
+      // The editor cannot build a requirement holding a bare list item, which no rule of it
+      // admits, so it deletes the requirement.
       expect(connection.doc.getXmlFragment("prosemirror").toString()).not.toContain("<requirement");
       expect(deletesItem(Y.encodeStateAsUpdate(connection.doc), requirement)).toBe(true);
       await settle();
@@ -1684,7 +1704,7 @@ test("the editor's repair of a requirement the server sent broken, with no edit 
   const artifact = artifactId();
   const server = serverWithRequirement();
   const requirement = requirementId(server);
-  Y.applyUpdate(server, listInRequirement(9201, server));
+  Y.applyUpdate(server, bareItemInRequirement(9201, server));
   await withProvider(artifact, async ({ connection, socket, synced }) => {
     const first = await socket(0);
     serveInYgoOrder(first, server, "read-write", artifact);
@@ -1701,6 +1721,29 @@ test("the editor's repair of a requirement the server sent broken, with no edit 
       );
       answerUpdates(first, server, artifact);
       expect(server.getXmlFragment("prosemirror").toString()).not.toContain("<requirement");
+    } finally {
+      await unmount();
+    }
+  });
+});
+
+test("the editor keeps a list-bearing requirement the server sent and writes no repair", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  const requirement = requirementId(server);
+  Y.applyUpdate(server, listInRequirement(9301, server));
+  await withProvider(artifact, async ({ connection, socket, synced }) => {
+    const first = await socket(0);
+    serveInYgoOrder(first, server, "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    const unmount = await mountEditor(connection.doc, readerManifest);
+    try {
+      await settle();
+      expect(requirementIn(connection.doc).toString()).toContain("A listed line.");
+      expect(deletesItem(Y.encodeStateAsUpdate(connection.doc), requirement)).toBe(false);
+      expect(payloadsOf(first, artifact).some((update) => deletesItem(update, requirement))).toBe(
+        false
+      );
     } finally {
       await unmount();
     }
@@ -1914,12 +1957,13 @@ test("an update the room parks and answers 1 is cleared, and the page hears noth
 });
 
 /**
- * Holds a readwrite transaction on the pending edits' store open, so each later write of the
+ * Holds a readwrite transaction on the store of this release's pending rows open
+ * (`dispatch-pending-rows`), where the refusal's transaction writes, so each later write of the
  * store waits behind it, until the answer lets it end.
  */
 async function holdTheStore(): Promise<() => Promise<void>> {
   const opened = Promise.withResolvers<IDBDatabase>();
-  const request = indexedDB.open("dispatch-pending-edits", 1);
+  const request = indexedDB.open("dispatch-pending-rows", 1);
   request.onsuccess = () => opened.resolve(request.result);
   request.onerror = () => opened.reject(request.error);
   const database = await opened.promise;

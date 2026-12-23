@@ -24,7 +24,7 @@
  */
 import { readFileSync } from "node:fs";
 
-import type { BlockSchema } from "@legion/contracts";
+import type { BlockContentVersions, BlockSchema } from "@legion/contracts";
 
 import { baseUrl } from "./api";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -236,6 +236,19 @@ export async function stageType(): Promise<void> {
  *  the server to serve it so. */
 export async function restoreStagedType(): Promise<void> {
   await writeCreatableSince("supertag", STAGED_TYPE, shippedStagedCreatableSince());
+}
+
+/** The list-bearing content shape's entry of `schema`, read on requirement: blocks.json gives the
+ *  four types one entry, so one is read for them all. Undefined where the schema declares no such
+ *  entry. */
+function contentShapeOf(schema: BlockSchema): BlockContentVersions | undefined {
+  return schema.types.find((type) => type.name === "requirement")?.content_versions?.["block+"];
+}
+
+/** The creatable_since of requirement's `block+` content shape in the schema the server serves
+ *  now: null while no version creates it, and undefined where the schema declares no such entry. */
+export async function servedContentCapability(): Promise<number | null | undefined> {
+  return contentShapeOf(await installedSchema())?.creatable_since;
 }
 
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,

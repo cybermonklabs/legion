@@ -1153,6 +1153,22 @@ export function getDocumentQuestions(artifactID: string, options: ApiOptions = {
   );
 }
 
+/** `GET /api/v1/artifacts/{id}/spec-form`: the requirements of the spec as their form reads them. */
+export function getSpecForm(id: string, options: ApiOptions = {}) {
+  return get("/api/v1/artifacts/{id}/spec-form", { params: { id } }, options);
+}
+
+/** `GET /api/v1/references?to=`: the backlinks of the node `to` names, with that node's own read. */
+export function getReferencesTo(to: string, options: ApiOptions = {}) {
+  return get("/api/v1/references", { query: { to } }, options);
+}
+
+/** `GET /api/v1/references?from=`: the links out of the node `from` names, with that node's own
+ *  read; a mention of a block carries that block's excerpt. */
+export function getReferencesFrom(from: string, options: ApiOptions = {}) {
+  return get("/api/v1/references", { query: { from } }, options);
+}
+
 /** The same markdown by the slug route, `GET /api/v1/issues/{key}/artifacts/{slug}/text`. */
 export function getIssueArtifactText(issue: string, slug: string, options: ApiOptions = {}) {
   return get(
