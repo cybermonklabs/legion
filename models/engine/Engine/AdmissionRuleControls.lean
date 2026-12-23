@@ -58,6 +58,7 @@ private def stage (s : State) (key : EscalationKey) (id : SessionId) : State :=
 
 inductive Variant where
   | original | missesProtectedVerdict | ignoresGrantRevision | startsWithoutReservation | usesStaleBlockerVerdict
+  | commitsStoppedGrant
   deriving DecidableEq, Repr
 
 inductive MoveWith (variant : Variant) : State → Part → Event → State → Prop where
@@ -74,6 +75,15 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (different : r.basis.revision ≠ x.row.basis.revision) :
       MoveWith variant s .dispatch (.base (.admission (.reply id)))
         (answerAs s id { r with basis := { r.basis with revision := x.row.basis.revision } })
+  | commitsStoppedGrant (s : State) (id : Nat) (r : Admission.Reservation) (x : Issue) (stop : StopReceipt)
+      (mutant : variant = .commitsStoppedGrant)
+      (sent : s.fleet.grants id = some r) (sameId : r.id = id) (held : r ∈ s.fleet.occupied)
+      (route : r.route = .needsGrant) (unanswered : s.fleet.grantReplies id = none)
+      (found : s.fleet.engine.world.dispatch.issues r.key.issue = some x)
+      (stopped : x.stopped = some stop) (sameRun : stop.stopped = r.key)
+      (newRun : r.key.epoch < x.row.basis.epoch) :
+      MoveWith variant s .dispatch (.base (.admission (.reply id)))
+        (answerAs s id { r with basis := x.row.basis })
   | startsWithoutReservation (s : State) (key : EscalationKey) (id : SessionId) (x : Issue)
       (mutant : variant = .startsWithoutReservation)
       (found : s.fleet.engine.world.dispatch.issues key.issue = some x)
@@ -316,6 +326,58 @@ theorem staleEligibleAdmissionControl :
   · exact ⟨_, .base _ _ _ _ (.admission _ _ _ _
       (.release _ oldGrant (List.mem_cons_self ..) (Or.inl ⟨.staleRevisionOrStatus, rfl⟩)) trivial trivial)
       trivial trivial, rfl⟩
+
+private def stoppedGrantRow := todo.withStop root .controller
+private def resumedGrantRow : Issue := { stoppedGrantRow with row := stoppedGrantRow.row.edit .todo false }
+
+/-- A real stop and resume leave the original request unanswered. Even
+with a current eligible todo row, the old request must not admit it. -/
+theorem stoppedGrantRaceControl :
+    ∃ reserved stopped resumed ready refused admitted : State,
+      Reachable reserved ∧
+      Step reserved .dispatch (.base (.admission (.stopWaiting 0))) stopped ∧
+      Step stopped .dispatch (.base (.engine (.engine (.resumed 0)))) resumed ∧
+      Step resumed .dispatch (.base (.admission (.eligibility 0))) ready ∧
+      ready.fleet.grants 3 = some oldGrant ∧ ready.fleet.grantReplies 3 = none ∧
+      oldGrant ∈ ready.fleet.occupied ∧ ready.fleet.eligibility 0 = some ⟨⟨3, 1⟩, true⟩ ∧
+      ready.fleet.engine.world.dispatch.issues 0 = some resumedGrantRow ∧
+      resumedGrantRow.stopped = some ⟨root, .controller, 1⟩ ∧ resumedGrantRow.key 0 ≠ oldGrant.key ∧
+      MoveWith .original ready .dispatch (.base (.admission (.reply 3))) refused ∧
+      MoveWith .ignoresGrantRevision ready .dispatch (.base (.admission (.reply 3))) refused ∧
+      MoveWith .commitsStoppedGrant ready .dispatch (.base (.admission (.reply 3))) admitted ∧
+      refused.fleet.grantReplies 3 = some (.refused .staleRevisionOrStatus) ∧
+      admitted.fleet.grants 3 = some oldGrant ∧ admitted.fleet.occupied = ready.fleet.occupied ∧
+      admitted.fleet.grantReplies 3 = some (.committed ⟨1, 4⟩) := by
+  let reserved := snapshot Fleet.AdmissionFixture.reserved
+  let stopped := withWorld reserved (reserved.fleet.engine.world.stopFamily root todo .controller)
+  let resumed := withWorld stopped (stopped.fleet.engine.world.resume 0 stoppedGrantRow)
+  let ready := publish resumed 0 resumedGrantRow true
+  let refused := answerAs ready 3 oldGrant
+  let revised := answerAs ready 3 { oldGrant with basis := { oldGrant.basis with revision := resumedGrantRow.row.basis.revision } }
+  let admitted := answerAs ready 3 { oldGrant with basis := resumedGrantRow.row.basis }
+  have reached : Reachable reserved :=
+    .next (.next (.next (.initial 1)
+      (.base _ .dispatch (.engine (.engine (.create 0))) _ Fleet.AdmissionFixture.createStep trivial trivial))
+      (.base _ .dispatch (.admission (.eligibility 0)) _ Fleet.AdmissionFixture.eligibilityStep trivial trivial))
+      (.base _ .daemon (.admission (.reserve 3)) _ Fleet.AdmissionFixture.reserveStep trivial trivial)
+  have takeStop : Step reserved .dispatch (.base (.admission (.stopWaiting 0))) stopped :=
+    .base reserved .dispatch (.admission (.stopWaiting 0)) stopped.fleet
+      (.admission reserved.fleet .dispatch (.stopWaiting 0) _
+        (.stopWaiting _ 0 todo .controller rfl rfl trivial) trivial trivial) trivial trivial
+  have takeResume : Step stopped .dispatch (.base (.engine (.engine (.resumed 0)))) resumed :=
+    worldStep (.resume _ 0 stoppedGrantRow .controller rfl rfl trivial) rfl trivial trivial trivial trivial
+  have reply : Step ready .dispatch (.base (.admission (.reply 3))) refused :=
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 oldGrant rfl rfl rfl) trivial trivial) trivial trivial
+  have noRevisionBypass : MoveWith .ignoresGrantRevision ready .dispatch (.base (.admission (.reply 3))) revised :=
+    .ignoresGrantRevision _ 3 oldGrant resumedGrantRow rfl rfl rfl rfl rfl (by decide)
+  have corrupted : MoveWith .commitsStoppedGrant ready .dispatch (.base (.admission (.reply 3))) admitted :=
+    .commitsStoppedGrant _ 3 oldGrant resumedGrantRow ⟨root, .controller, 1⟩ rfl
+      rfl rfl (List.mem_cons_self ..) rfl rfl rfl rfl rfl (by decide)
+  exact ⟨reserved, stopped, resumed, ready, refused, admitted, reached, takeStop, takeResume,
+    publishStep _ 0 resumedGrantRow true rfl, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, by decide,
+    .native reply, noRevisionBypass, corrupted, rfl, rfl, rfl, rfl⟩
+
+#print axioms stoppedGrantRaceControl
 
 private def startClock (s : State) (key : EscalationKey) : StartClock :=
   ⟨key, .architect, s.now + s.startLimit⟩
