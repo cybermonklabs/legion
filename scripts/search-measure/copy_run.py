@@ -37,7 +37,7 @@ from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
 from quality_gate import aimed_classes, check_step_name, start_check
 from quality_score import TOP, ScoreRefused
-from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
+from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, item_key, select_half
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -381,10 +381,15 @@ def load_spec(path, profile, *, env=None):
     if len(set(names)) != len(names):
         raise Refused("builds: build names must be unique")
     if spec["set"] is not None:
-        _object(spec["set"], "set", required=("issue",), optional=("version",))
+        _object(spec["set"], "set", required=("issue",), optional=("version", "half"))
         _string(spec["set"]["issue"], "set.issue")
         if spec["set"].get("version") is not None:
             _int(spec["set"]["version"], "set.version")
+        half = spec["set"].get("half", "all")
+        if half not in HALF_CHOICES:
+            raise Refused("set.half: expected all or tuning")
+        if half != "all" and (spec["gate"] is not None or spec["dry_run"] is not None):
+            raise Refused("set.half: gate and dry_run require the whole set")
         models = spec.get("models_under_test", [])
         _strings(models, "models_under_test")
         try:
@@ -854,6 +859,7 @@ def select_set(spec, builds, main_commit, read_dispatch):
     if comparisons and version is not None and version != query_set.version:
         raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
     try:
+        query_set = select_half(query_set, selection.get("half", "all"))
         quality_judge.check_judging(
             query_set, artifacts, models_under_test=quality_judge.parse_models_under_test(spec["models_under_test"]))
     except (ScoreRefused, SetRefused, quality_run.RunRefused, DispatchRefused) as exc:
@@ -955,6 +961,8 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out):
             name = build["name"]
             out(f"Scores for {name}:")
             argv = ["score", *shared, "--no-save", "--set-version", str(query_set.version)]
+            if query_set.half != "all":
+                argv += ["--half", query_set.half]
             for mode in quality_run.MODES:
                 argv += ["--run", f"build-{index}-{mode}={paths[name, mode]}"]
             _score(argv, runner, out)

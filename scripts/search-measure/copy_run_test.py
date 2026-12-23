@@ -1245,6 +1245,28 @@ class ScoringJoinTest(CommandTest):
     def assert_models(self, argv, models):
         self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--model-under-test"], models)
 
+    def test_tuning_selection_excludes_held_out_queries_before_submission_and_scoring(self):
+        tuning = quality_set_test.agent("A001", context=quality_set_test.context())
+        hidden = quality_set_test.agent("A008", text="held-out sentinel", context=quality_set_test.context())
+        self.assertFalse(tuning["held_out"])
+        self.assertTrue(hidden["held_out"])
+        client = Dispatch(quality_set_test.data(tuning, hidden, meta=quality_set_test.header(2)))
+        self.runner.frames = self.runner.frame_log(
+            *(saved_record(build(commit=HEAD), mode, 2, [tuning["id"]]) for mode in MODES))
+        request = spec(set={"issue": "ACME-1", "version": 2, "half": "tuning"})
+        self.assertEqual(self.invoke(request, client=client), 0, self.error)
+        payload = gzip.decompress(manifest_set(self.runner.manifests[-1]))
+        _, *submitted = map(json.loads, payload.splitlines())
+        self.assertEqual([row["id"] for row in submitted], [tuning["id"]])
+        self.assertNotIn(hidden["text"].encode(), payload)
+        [score] = self.runner.scores
+        self.assertEqual(score[score.index("--half") + 1], "tuning")
+
+    def test_gate_refuses_tuning_only_set_before_submission(self):
+        self.refused(spec(set={"issue": REFERENCE_SET_ISSUE, "half": "tuning"},
+                          gate={"issue": "ACME-2", "aim": ["short"]}),
+                     "set.half: gate and dry_run require the whole set")
+
     def test_saved_runs_rebuilt_from_frames_equal_the_runners_files(self):
         client, query = self.query_set()
         source = self.directory / "set.gz"
