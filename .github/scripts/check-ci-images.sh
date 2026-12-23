@@ -1594,6 +1594,14 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                     )
                 else:
                     images.append((key_line(services, name), service, how, True))
+        elif services is not None:
+            # GitHub takes an expression as the whole of `services:`, and an unread block would
+            # pass rules 4 to 6 with any image it starts.
+            problems.append(
+                f"{path}:{key_line(holder, 'services')}: this job's services are {one_line(services)}, "
+                f"which this check cannot read. Write each service as a mapping whose image is "
+                f"{RUNNER_REGISTRY}@<digest>."
+            )
         for line, image, how, is_service in images:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(

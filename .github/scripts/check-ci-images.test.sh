@@ -1314,6 +1314,24 @@ YAML
     "$(contains "$out" "A service must name a row's digest, so that .*mirror-ci-images.sh pin-built. moves it with its row")"
 done
 
+# GitHub takes an expression as the whole of a job's `services:`, which names no image this check
+# can read, so it is refused rather than passed unread.
+root=$(fixture service-block-expression)
+cat > "$root/.github/workflows/postgres.yaml" <<'YAML'
+name: Postgres
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services: ${{ fromJSON(vars.SERVICES) }}
+    steps:
+      - run: go test ./...
+YAML
+run_check tree "$root"
+check "a services block written as an expression fails" "$(is "$status" 1)"
+check "names the file, the line and that this check cannot read it" \
+  "$(contains "$out" "postgres.yaml:6: this job's services are .*, which this check cannot read")"
+
 echo "case: the merge window worker's Dockerfile is in CI's reach"
 # //packages/envoy:merge_window_image builds it in a test-x86_64 leg of ci.yaml and
 # release-envoy-listener.yaml releases it, so its FROM lines are held to the package and a digest
