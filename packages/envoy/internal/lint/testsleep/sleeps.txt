@@ -5,21 +5,16 @@
 # sleeps lowers or deletes its own lines, and none adds a line or raises a count.
 # go run ./internal/lint/testsleep/sleeplist, in packages/envoy, wrote it from the files on disk.
 cmd/dispatch/attribute_removal_test.go 1
-cmd/dispatch/awareness_flood_multiprocess_test.go 2
-cmd/dispatch/awareness_many_sockets_multiprocess_test.go 2
 cmd/dispatch/connection_budget_test.go 1
-cmd/dispatch/coverage_fill_scale_test.go 1
 cmd/dispatch/decision_census_test.go 3
 cmd/dispatch/defect_causes_test.go 1
 cmd/dispatch/document_gone_test.go 2
 cmd/dispatch/graph_cost_test.go 1
-cmd/dispatch/keyed_kill_multiprocess_test.go 2
 cmd/dispatch/main_test.go 3
 cmd/dispatch/memory_harness_test.go 1
-cmd/dispatch/multiprocess_test.go 36
+cmd/dispatch/multiprocess_test.go 35
 cmd/dispatch/nats_unreachable_test.go 3
 cmd/dispatch/one_answer_test.go 5
-cmd/dispatch/outbox_load_steps_test.go 1
 cmd/dispatch/person_drop_test.go 1
 cmd/dispatch/previous_build_answer_test.go 2
 cmd/dispatch/processes_test.go 1
@@ -27,8 +22,6 @@ cmd/dispatch/restore_approvals_test.go 4
 cmd/dispatch/served_addresses_e2e_test.go 4
 cmd/dispatch/settings_decisions_step_test.go 2
 cmd/dispatch/stale_lens_test.go 1
-cmd/dispatch/stream_owner_multiprocess_test.go 1
-cmd/dispatch/twobuild_messages_test.go 3
 cmd/dispatch/twobuild_nodes_test.go 1
 cmd/dispatch/twobuild_owner_lock_test.go 1
 cmd/dispatch/twobuild_previous_cli_test.go 3
