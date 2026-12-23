@@ -270,9 +270,9 @@ func windowStoredCause(cause string) string {
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
 // kinds pr, review, checks, merge_group and push. Pushes can update the default branch's head
-// or invalidate lists on any base branch. It answers whether it wrote a row. Intake.route records
-// the already decoded payload (recordWindowFields) with the process's approval check, whose runs
-// a settlement may ask the reconcile to read. RecordWindowEnvelope asks for no approval check.
+// or invalidate lists on any base branch. It answers whether it wrote a row and uses no approval
+// check. The intake uses applyWindow, which takes supported body fields or the decoded payload
+// and writes the journal in the same transaction.
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
@@ -299,19 +299,22 @@ type windowEnvelope struct {
 	fields map[string]json.RawMessage
 }
 
-// number is the envelope's pull request number.
+// number is the envelope's pull request number. A payload that names none is malformed: the
+// window can record nothing of it (errWindowMalformed).
 func (e windowEnvelope) number() (int, error) {
 	number, err := strconv.Atoi(e.p["number"])
 	if err != nil || number <= 0 {
-		return 0, fmt.Errorf("window %s payload has no pull request number", e.p["kind"])
+		return 0, fmt.Errorf("%w: window %s payload has no pull request number", errWindowMalformed, e.p["kind"])
 	}
 	return number, nil
 }
 
 // recordWindowFields is RecordWindowEnvelope over a payload already decoded: fields, and p, their
 // flat string map (flatPayload), with check, the deployment's approval check, whose runs a checks
-// settlement asks reads of (recordWindowChecks). A repository outside repos records nothing.
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, check mergewindow.ApprovalCheck, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
+// settlement asks reads of (recordWindowChecks), each write on db: the pool, or the transaction of
+// the event's apply (applyWindowSource), in which each write's own transaction is a savepoint. A
+// repository outside repos records nothing.
+func recordWindowFields(ctx context.Context, db windowDB, repos []string, check mergewindow.ApprovalCheck, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -319,15 +322,15 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, c
 	e := windowEnvelope{repo: repos[i], p: p, fields: fields}
 	switch p["kind"] {
 	case "pr":
-		return recordWindowPullRequestEvent(ctx, pool, e)
+		return recordWindowPullRequestEvent(ctx, db, e)
 	case "review":
-		return recordWindowReview(ctx, pool, e)
+		return recordWindowReview(ctx, db, e)
 	case "checks":
-		return recordWindowChecks(ctx, pool, e, check)
+		return recordWindowChecks(ctx, db, e, check)
 	case "merge_group":
-		return recordWindowMergeGroup(ctx, pool, e)
+		return recordWindowMergeGroup(ctx, db, e)
 	case "push":
-		return recordWindowPush(ctx, pool, e)
+		return recordWindowPush(ctx, db, e)
 	}
 	return false, nil
 }
@@ -339,8 +342,8 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, c
 // while the event waits. A dismissal touches the row, even when its opinion is older; a submitted
 // review and a pull request event that applies stamp the row themselves. write answers whether
 // it wrote.
-func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
-	tx, err := pool.Begin(ctx)
+func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -394,7 +397,11 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 // ordered after the read, and one that says closed or no state (an older listener's) says nothing
 // of a reopen, so each of those keeps closed_head, and the pull request stays out of every chain
 // (windowLayers) until a read or a later event says it is open.
-func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+//
+// A body (windowPullRequestFields) also gives GitHub's counts of the change, changed_files,
+// additions and deletions, which key the head's files (readWindowCodeOwners). An envelope that
+// gives none, a payload's, leaves the counts as they were at the same head, and none at a new head.
+func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -431,7 +438,8 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 		clear = append(clear, mergewindow.UnreadStack)
 	}
 	head := e.p["head_sha"]
-	return writeWindowFacts(ctx, pool, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
+	changedFiles, additions, deletions := windowCount(e.p["changed_files"]), windowCount(e.p["additions"]), windowCount(e.p["deletions"])
+	return writeWindowFacts(ctx, db, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
 		requested := false
 		if move || push || canObserveBase {
 			tag, err := tx.Exec(ctx, `
@@ -464,6 +472,9 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 				stack_number = case when $6 then $8 else f.stack_number end,
 				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
 				event_at = greatest(f.event_at, $10),
+				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
+				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
+				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
 				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
 					then null else f.closed_head end,
 				updated_at = stamp.written_at,
@@ -471,7 +482,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 			from stamp
 			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
 			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
-			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack))
+			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack), changedFiles, additions, deletions)
 		if err != nil {
 			return false, err
 		}
@@ -479,21 +490,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 	})
 }
 
-// recordWindowReview keeps a review a reviewer submitted, approving or asking for changes, and a
-// dismissal of one. A review that names no author is no opinion: GitHub names none for an
-// account deleted since it reviewed.
-//
-// The opinion is kept with no write access, so an approval the event carries counts only once a
-// writers-only read of the pull request returns it: GitHub counts an approval only from an account
-// that can write to the repository, a public repository takes an approving review from any
-// account, and a review event proves no write access. Review events notify
-// MergeWindowRefreshChannel, whose refresh reads such an approval (WindowReconcile.Refresh).
-// A request for changes and a dismissal take away standing approvals immediately.
-//
-// Every review moves the row's updated_at, so a reconcile read that began before it writes nothing
-// over it. Each event stamps the row after its lock, as recordWindowPullRequestEvent does.
-// No event clears unread reviews: one reviewer's opinion says nothing of other failed reads.
-func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -504,15 +501,15 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 	}
 	id, err := strconv.ParseInt(e.p["review_id"], 10, 64)
 	if err != nil || id <= 0 {
-		return false, errors.New("window review has no review id")
+		return false, fmt.Errorf("%w: window review has no review id", errWindowMalformed)
 	}
 	submitted, parseErr := time.Parse(time.RFC3339Nano, e.p["submitted_at"])
 	if parseErr != nil && action != "dismissed" {
-		return false, fmt.Errorf("window review submitted_at: %w", parseErr)
+		return false, fmt.Errorf("%w: window review submitted_at: %w", errWindowMalformed, parseErr)
 	}
 	keyed := e.p["author"] != "" && parseErr == nil
 	dismissal := action == "dismissed"
-	return writeWindowFacts(ctx, pool, e.repo, number, e.p["head_sha"], dismissal, func(tx pgx.Tx) (bool, error) {
+	return writeWindowFacts(ctx, db, e.repo, number, e.p["head_sha"], dismissal, func(tx pgx.Tx) (bool, error) {
 		if !dismissal {
 			// writeWindowFacts holds the row; stamp it after that lock.
 			if _, err := tx.Exec(ctx, `
@@ -561,18 +558,18 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // Where check, the deployment's approval check, is configured, a settlement at the facts row's
 // head that names a run of check's name also asks for one direct read of the pull request
 // (askWindowApprovalCheckRead), which wakes a refresh (WindowReconcile.Refresh), so a run of the
-// check counts at that refresh rather than at the next complete pass: the listener's CI record
+// check counts at that refresh rather than at the next repair pass: the listener's CI record
 // keys runs by name and names no App, so only GitHub's check run says whose run it is
 // (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks row is
 // written (recordWindowObservation), so its notifications go with the observation's commit.
-func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
+func recordWindowChecks(ctx context.Context, db windowDB, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
 	}
 	settlement, err := decodeWindowSettlement(e.fields)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
 	var asked bool
 	var ask func(pgx.Tx) error
@@ -585,7 +582,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 			}
 		}
 	}
-	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, ask)
+	wrote, err := recordWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement, ask)
 	return wrote || asked && err == nil, err
 }
 
@@ -638,7 +635,7 @@ func decodeWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary,
 // older than the event finds the group there and does not record it open again, and checks asked
 // again of a destroyed group do not reopen it. GitHub's metadata replaces a queue fallback only;
 // another delivery never replaces already recorded GitHub metadata.
-func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+func recordWindowMergeGroup(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	head := e.p["head_sha"]
 	if head == "" {
 		return false, nil
@@ -662,7 +659,7 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	default:
 		return false, nil
 	}
-	tag, err := pool.Exec(ctx, statement, e.repo, head, e.p["head_ref"], e.p["base_sha"])
+	tag, err := db.Exec(ctx, statement, e.repo, head, e.p["head_ref"], e.p["base_sha"])
 	return tag.RowsAffected() > 0, err
 }
 
@@ -670,34 +667,66 @@ var errWindowBasePushNotRecorded = errors.New("merge window base branch move was
 
 // recordWindowPush moves the default branch's recorded head only from the head the push extends
 // (its before): a push GitHub delivers late, or delivers again, never moves the base back, and
-// the reconcile settles any base no push extends. Rewriting or replacing a branch can move a
-// pull request's merge base without moving its head, so stale file lists must not count as answers.
-func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+// the repair pass's read of the merge queue, which answers the base, settles any base no push
+// extends (WindowReconcile.Repair). A push that moves the base records when (base_moved_at): every
+// mergeable answer the window holds was GitHub's at the old base, so the repository owes a complete
+// read, whose list answers each open pull request's mergeable, at the next pass
+// (windowColdStartOwed). A push to the default branch owes the CODEOWNERS file a read
+// (code_owners_owed) unless its body shows none of its commits touched it (windowPushOwesCodeOwners):
+// a payload names no paths, so a push it carries owes one.
+// A push that creates, deletes or may have rewritten any base branch also invalidates the
+// file lists for that branch (windowPushMovesBase, markWindowBaseForcePush).
+func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
 	var invalidated bool
 	var invalidationErr error
-	forced := e.p[contracts.GithubPushForcedField]
-	// A queued push from an older listener can't distinguish an update from a rewrite.
-	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
-		(forced == "" && before != "" && after != "" && before != after)
-	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, pool, e, branch)
+	if branch, moved := windowPushMovesBase(e.p); moved {
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, db, e, branch)
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
 	}
-	tag, err := pool.Exec(ctx, `
-		update merge_window_repositories set base_sha = $3
+	if e.p["code_owners_owed"] != "false" {
+		if _, err := db.Exec(ctx, `
+			update merge_window_repositories set code_owners_owed = true
+			where repo = $1 and 'refs/heads/' || default_branch = $2 and not code_owners_owed`, e.repo, ref); err != nil {
+			return invalidated, errors.Join(invalidationErr, err)
+		}
+	}
+	tag, err := db.Exec(ctx, `
+		update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
+// windowPushMovesBase is the branch a push payload p moves the base of, where its pull requests'
+// file lists must be read again: a forced push, a created or deleted branch, or a push that does
+// not say whether it was forced and moves the branch.
+func windowPushMovesBase(p map[string]string) (string, bool) {
+	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
+	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
+		(forced == "" && before != "" && after != "" && before != after)
+	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
+	return branch, isBranch && branch != "" && moved
+}
+
+// windowBaseLockKey names the repository advisory lock held across the invalidation write in
+// the event and lost-move transactions. The standalone facts-only pool call does not hold the
+// lock across that write. Owed branch repairs lock their owed rows and use the same advisory lock
+// in the transaction that writes the uncertain invalidations and deletes the rows.
+func windowBaseLockKey(repo string) string {
+	return "merge_window_base:" + repo
+}
+
 // Only the delivery ID distinguishes a replay from another move in the same second.
 // An untimed delivery fences reads without advancing GitHub's clock.
-func markWindowBaseForcePush(ctx context.Context, pool *store.Pool, e windowEnvelope, branch string) (bool, error) {
+func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {
+	if _, err := db.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(e.repo)); err != nil {
+		return false, err
+	}
 	var wrote bool
-	err := appliedOnce(ctx, pool, "merge_window_base_force_push", func(q dbWriter) error {
+	err := appliedOnce(ctx, db, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
 		with marked as (
 			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)
@@ -950,9 +979,9 @@ func windowCheckEvidence(p WindowPullRequest, repository *WindowRepository, chec
 //
 // A pull request with none of those, no read of the check at its head and no run of its name in its
 // head's checks, has no evidence that a run is there, as one with no approving review has none in
-// review mode, and has none. The complete pass reads each pull request this answers unread
-// (WindowReconcile.readRetained), and a settlement that names a run of the check asks a read at the
-// next refresh where recordWindowChecks says.
+// review mode, and has none. A bounded repair can select an unread approval check
+// (windowRepairsDue), and a complete read can select it through readRetained. A settlement that
+// names a run of the check can also ask the next refresh to read it (recordWindowChecks).
 func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (*mergewindow.ApprovalCheckRun, bool) {
 	f := p.Facts
 	if f == nil {
@@ -980,20 +1009,13 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // read holds: one that completed after the read, one whose App changed its conclusion, as GitHub
 // lets the App that made a run do, or one the read holds completed while the listener's CI record
 // still holds it running. A settlement asks no read of a changed conclusion of run once the read
-// holds run completed, nor of any run id asked for before (askWindowApprovalCheckRead), so the
-// next pass that reads the repository whole reads it. The listener's CI record keys runs by name
-// and names no App, so a run of that name by another App is unanswered too until one read answers
-// its id: that read returns the trusted App's newest run alone, and raises the ids answered past
-// the other App's (WindowReconcile.writePull). The record also keeps only the newest run id of each
-// name, so where another App's run of the name is newer than run, the checks name run no longer: no
-// settlement asks a read of a later change of run, so the window takes the stored read until a read
-// of the pull request reads run from GitHub, at the latest the next pass that reads the repository
-// whole, which reaches readRetained. A complete pass starts every WindowReconcileInterval (5
-// minutes) and takes at most windowPassMost, its repository reads, the choosing of its file reads
-// and their least time, and a pass that a rate limit, its deadline or a failed read stops does not
-// read the repository whole. Where no pass reads it whole,
-// the window gives way mergewindow.GitHubReadBound (15 minutes) after the last complete read began,
-// and then holds no head (mergewindow.BuildSnapshot).
+// holds run completed, nor of a run ID already asked for (askWindowApprovalCheckRead). In check
+// mode, both bounded repairs and complete reads can select a mismatch (windowCheckModeSelect).
+// The listener's CI record keys runs by name and names no App, so a run of that name by another
+// App is unanswered until a read covers its ID. That read takes the trusted App's newest run and
+// records which IDs it answered (WindowReconcile.writePull). If a newer run from another App
+// replaces run in the CI record, a settlement does not ask to read a later change to run. The
+// window uses the saved answer until a pull request read fetches the check from GitHub.
 func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergewindow.ApprovalCheckRun) bool {
 	if f.ChecksHead != head {
 		return false
