@@ -231,6 +231,7 @@ func (e *LifetimeBoundError) Unwrap() error { return e.err }
 // SessionRefusal names the pending request that overlaps the same session's ask.
 type SessionRefusal struct {
 	RequestID, SessionID string
+	SessionTitle         string
 	Reason               string
 	ThisSession          bool
 }
@@ -242,7 +243,11 @@ func (e *SessionRefusal) Error() string {
 	if e.SessionID == "" {
 		return words + fmt.Sprintf("; it is this session's request for %q: ask again once it is decided", e.Reason)
 	}
-	return words + fmt.Sprintf("; it is this session's request, made by session %s for %q: ask again once it is decided", DisplaySessionID(e.SessionID), e.Reason)
+	session := DisplaySessionID(e.SessionID)
+	if e.SessionTitle != "" {
+		session += fmt.Sprintf(" (reported title %q)", e.SessionTitle)
+	}
+	return words + fmt.Sprintf("; it is this session's request, made by session %s for %q: ask again once it is decided", session, e.Reason)
 }
 
 type notOwnerError string
@@ -1396,7 +1401,13 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, Reason: kept.Reason, ThisSession: true}
+		var title string
+		if kept.RecordBody != nil && kept.RecordCreatedAt != nil && kept.SessionID != "" {
+			if _, pending, err := m.verifiedRequest(*kept.RecordBody, *kept.RecordCreatedAt); err == nil {
+				title = pending.SessionLabel.TitleFor(kept.SessionID)
+			}
+		}
+		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, SessionTitle: title, Reason: kept.Reason, ThisSession: true}
 		referredTo = kept.ID
 	} else if e.state == "pending" {
 		if name, oldest := fullPendingName(pending, sorted); oldest != "" {
@@ -2115,6 +2126,10 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string, sessionID
 		return ErrNotOwner
 	}
 	if err := checkActionSession(sessionID, callerEnrollmentSession, requestSession); err != nil {
+		// Only callers of the same owner have access to the request's session ID.
+		if requestSession != "" && errors.Is(err, ErrNotYours) {
+			return fmt.Errorf("%w; its requesting session is %s", err, DisplaySessionID(requestSession))
+		}
 		return err
 	}
 	if state != "pending" {

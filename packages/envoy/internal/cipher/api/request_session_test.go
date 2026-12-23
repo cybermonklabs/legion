@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // signInSession is one agent session that signs with a person's shared sign-in key.
@@ -96,6 +98,40 @@ func TestRequestPendingNamesWhoseRequestIsWaiting(t *testing.T) {
 	}
 }
 
+func TestPendingRefusalReportsOnlyTheMatchedRequestsUsableTitle(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	box, key := ts.mintLauncherCredential(t, testApprover, "example-host-one")
+	enrollment := ts.enrolSession(t, launcherLogin{id: box, key: key}, "")
+	for _, c := range []struct{ session, labelID, title, want string }{
+		{"session-a", "session-a", "Review the changes", "Review the changes"},
+		{"session-b", "unrelated-session", "Not this session's title", ""},
+		{"session-c", "session-c", "unsafe\u202etitle", ""},
+	} {
+		lifetime := 600
+		signed, err := record.SignAgentRequest(enrollment.key, ts.URL, []string{"DEEL_API_KEY"}, ownerProxyReason, &lifetime, nil, time.Now(), &record.SessionLabel{ID: c.labelID, Title: c.title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, body := ts.session(t, enrollment.key, enrollment.id, http.MethodPost, "/v1/requests", map[string]any{"request": signed, "session_id": c.session})
+		created := decode[wireCreateRequestResponse](t, body)
+		if status != http.StatusOK || created.State != "pending" || created.RequestID == "" {
+			t.Fatalf("request for %s = %d %s, want its own pending request", c.session, status, body)
+		}
+		status, body = ts.askFor(t, signInSession{enrollment, c.session}, 900, "retry", "DEEL_API_KEY")
+		refusal := decode[struct {
+			wireSessionRefusal
+			Title string `json:"session_title"`
+		}](t, body)
+		if status != http.StatusConflict || refusal.RequestID != created.RequestID || refusal.Reason != ownerProxyReason || refusal.Title != c.want {
+			t.Errorf("refusal for %s = %d %s, want the pending request's reason and title %q", c.session, status, body, c.want)
+		}
+		if c.want == "" && strings.Contains(refusal.Error, c.title) {
+			t.Errorf("refusal exposed a title that does not belong to %s or is not printable: %q", c.session, refusal.Error)
+		}
+	}
+}
+
 func TestPendingOverlapOfAnUnnamedSessionIsItsOwn(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -116,10 +152,11 @@ func TestPendingOverlapOfAnUnnamedSessionIsItsOwn(t *testing.T) {
 
 // wireRequestRead is what GET /v1/requests/{id} answers of who made a request and for what.
 type wireRequestRead struct {
-	State     string  `json:"state"`
-	SessionID *string `json:"session_id"`
-	Reason    string  `json:"reason"`
-	Secrets   []struct {
+	State            string  `json:"state"`
+	SessionID        *string `json:"session_id"`
+	SessionIDEscaped bool    `json:"session_id_escaped"`
+	Reason           string  `json:"reason"`
+	Secrets          []struct {
 		Name     string `json:"name"`
 		Decision string `json:"decision"`
 	} `json:"secrets"`
@@ -206,8 +243,8 @@ func TestAnIllFormedSessionNameIsRefusedAtEnrolmentAndEscapedWhereStored(t *test
 		t.Errorf("the refusal's body holds U+202E: %s", body)
 	}
 	status, body = ts.readAs(t, caller.enrolled, created.RequestID)
-	if read := decode[wireRequestRead](t, body); status != http.StatusOK || read.SessionID == nil || *read.SessionID != shown {
-		t.Errorf("GET /v1/requests/%s = %d %s, want session_id %s", created.RequestID, status, body, shown)
+	if read := decode[wireRequestRead](t, body); status != http.StatusOK || read.SessionID == nil || *read.SessionID != shown || !read.SessionIDEscaped {
+		t.Errorf("GET /v1/requests/%s = %d %s, want session_id %s marked as escaped", created.RequestID, status, body, shown)
 	}
 	if strings.ContainsRune(string(body), '\u202e') {
 		t.Errorf("the request read's body holds U+202E: %s", body)
@@ -236,8 +273,8 @@ func TestAPersonsPodSessionNameIsShownAsItIs(t *testing.T) {
 		t.Errorf("the second request = %d %s, want 409 naming the session %s as it is", status, body, name)
 	}
 	status, body = ts.readAs(t, caller.enrolled, created.RequestID)
-	if read := decode[wireRequestRead](t, body); status != http.StatusOK || read.SessionID == nil || *read.SessionID != name {
-		t.Errorf("GET /v1/requests/%s = %d %s, want session_id %s as it is", created.RequestID, status, body, name)
+	if read := decode[wireRequestRead](t, body); status != http.StatusOK || read.SessionID == nil || *read.SessionID != name || read.SessionIDEscaped {
+		t.Errorf("GET /v1/requests/%s = %d %s, want session_id %s as it is and not marked escaped", created.RequestID, status, body, name)
 	}
 }
 

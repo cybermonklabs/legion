@@ -692,6 +692,14 @@ declares and in the variable of its own name where that name is a shell name. An
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
 
+`agent-secrets status` shows an invalid stored session name as a Go-quoted ASCII string.
+Its JSON response marks that case with `session_id_escaped: true`.
+If you compare session IDs, decode the string only when that flag is present; a valid ID can
+itself look like an escaped string.
+A `REQUEST_PENDING` refusal names the pending request's session and reason.
+It also shows the title reported with that request when `ENVOY_SESSION_TITLE` gave it a printable title for the matched session ID.
+The broker does not look up a title from the claimed ID.
+
 From your own shell (outside every agent session), under this machine's login:
 
 ```sh

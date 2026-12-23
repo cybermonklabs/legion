@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
@@ -88,7 +89,21 @@ func (f *fileSigner) Reenroll(ctx context.Context) error {
 }
 
 func (f *fileSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	return record.Sign(f.key, audience.Raw(), record.SecretDetails(names, locations), reason, "", lifetimeSeconds, time.Now())
+	return record.SignAgentRequest(f.key, audience.Raw(), names, reason, lifetimeSeconds, locations, time.Now(), requestSessionLabel())
+}
+
+func requestSessionLabel() *record.SessionLabel {
+	title := os.Getenv("ENVOY_SESSION_TITLE")
+	if title == "" {
+		return nil
+	}
+	id := requestSessionID()
+	label := record.SessionLabel{ID: id, Title: title}
+	label.Title = label.TitleFor(id)
+	if label.Title == "" {
+		return nil
+	}
+	return &label
 }
 
 // helperSigner asks agent-secrets-helper, over its unix socket, to sign for this process's
@@ -214,7 +229,7 @@ func (h *helperSigner) Sign(method, url string) (string, error) {
 // object it signed is read back here, and one that does not carry the target is refused before
 // it is sent.
 func (h *helperSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	resp, err := h.call(helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations})
+	resp, err := h.call(helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations, SessionLabel: requestSessionLabel()})
 	if err != nil {
 		return "", helperFailure(h.sock, err, false)
 	}

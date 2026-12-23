@@ -3616,6 +3616,9 @@ the broker's own state refuses, so the code alone does not say which state:
   and the identity). The answer names that holder by its kind alone, and by its person only to
   that same person, so this field is the operator's one record of whose the name is.
 
+`GET /v1/requests/{id}` includes `session_id_escaped: true` only when it displays an invalid stored session ID as Go-quoted ASCII.
+Clients retain that representation for display and decode it only for exact comparisons.
+
 A `REQUEST_PENDING` refusal of `POST /v1/requests` names `session` too: the `session_id` the refused
 request reported, where it reported a well-formed one, at most its first 256 bytes, as every text
 field of the line is cut. It names the session the request says asked; the broker does not check

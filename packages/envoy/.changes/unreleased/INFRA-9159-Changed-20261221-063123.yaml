@@ -26,6 +26,11 @@ body: |-
   grant-log line show such a name Go-quoted in ASCII (`"session\u202eb"`), so the character is
   written as its escape; a person's pod's `pod/<UID>` is shown as it is, and which request is the
   session's own is decided on the stored name, as before.
+  The request read marks quoted `session_id` text with `session_id_escaped`; the CLI compares the
+  original stored ID to the requesting process's ID without printing the raw stored characters.
+  `NOT_YOURS` names the request's session when the caller shares its owner but names another
+  session. `REQUEST_PENDING` includes the pending request's reported title when available,
+  without looking up a title from an unsigned session ID.
 time: 2026-12-21T06:31:23Z
 custom:
     Issue: INFRA-9159

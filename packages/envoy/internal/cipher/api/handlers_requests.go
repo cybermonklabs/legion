@@ -205,6 +205,8 @@ type sessionRefusal struct {
 	// SessionID names the enrollment's session or, if unset, the session the request body named,
 	// Go-quoted in ASCII where exchange.ValidStoredSession refuses it (requests.DisplaySessionID).
 	SessionID *string `json:"session_id"`
+	// The pending request's reported title, absent when it supplied no usable title for that ID.
+	SessionTitle string `json:"session_title,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
 	// Whether the request belongs to the asking session, including an unnamed match.
@@ -216,7 +218,7 @@ type sessionRefusal struct {
 func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal *requests.SessionRefusal) {
 	writeJSON(w, status, sessionRefusal{
 		Code: code, Error: msg, RequestID: refusal.RequestID, SessionID: strPtr(requests.DisplaySessionID(refusal.SessionID)),
-		Reason: refusal.Reason, ThisSession: refusal.ThisSession,
+		SessionTitle: refusal.SessionTitle, Reason: refusal.Reason, ThisSession: refusal.ThisSession,
 	})
 }
 
@@ -428,7 +430,7 @@ type requestDecision struct {
 
 // requestStatusResponse is GET /v1/requests/{id}'s answer: state, grant_id, record_id, approver,
 // lifetime_seconds, decided_at, decision, detail, while it is pending approve_url, and who made the
-// request, for what and when: session_id, reason, secrets and created_at — nothing else. The read
+// request, for what and when: session_id, session_id_escaped, reason, secrets and created_at. The read
 // answers only a caller of the request's own owner that the request's private project does not
 // hide it from (readRequest), so who made it goes to nobody else.
 type requestStatusResponse struct {
@@ -467,6 +469,8 @@ type requestStatusResponse struct {
 	JudgeDeciding bool `json:"judge_deciding,omitempty"`
 	// The enrollment's session id, or the request body's id if the enrollment names none.
 	SessionID *string `json:"session_id"`
+	// True when session_id is a Go-quoted ASCII representation, not the stored ID itself.
+	SessionIDEscaped bool `json:"session_id_escaped,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
 	// Each name the request asked for, with how the policy decided it ("automatic", "approval"
@@ -602,10 +606,11 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)
 		return
 	}
+	sessionID, sessionIDEscaped := displayedSession(req.SessionID)
 	resp := requestStatusResponse{
 		State: req.State, GrantID: req.GrantID, RecordID: req.RecordID, Approver: req.Approver, LifetimeSeconds: req.LifetimeSeconds,
 		DecidedAt: req.DecidedAt, Detail: req.Detail, ApproveURL: s.pendingApproveURL(req), JudgeDeciding: req.JudgeDeciding,
-		SessionID: displayedSession(req.SessionID), Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
+		SessionID: sessionID, SessionIDEscaped: sessionIDEscaped, Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
 	}
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}
@@ -613,16 +618,14 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// displayedSession is a stored session name as an answer shows it (requests.DisplaySessionID), or
-// null where none is stored.
-func displayedSession(sessionID *string) *string {
+func displayedSession(sessionID *string) (*string, bool) {
 	if sessionID == nil {
-		return nil
+		return nil, false
 	}
 	if shown := requests.DisplaySessionID(*sessionID); shown != *sessionID {
-		return &shown
+		return &shown, true
 	}
-	return sessionID
+	return sessionID, false
 }
 
 // requestWait reads GET /v1/requests/{id}'s ?wait: 0 for none, else the wait it names, refusing
