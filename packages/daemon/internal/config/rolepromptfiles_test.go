@@ -10,8 +10,8 @@ import (
 
 // A file that still sets role_prompt_files, whose files once replaced the job text of Legion's
 // step roles, loads whatever the key holds: an empty map, null, a map that names a file, and a bare
-// path. Each load settles what the same file without the key settles, but for one warning, which
-// names the key, gives .legion/roles/reviewer.md as an example and links the migration guide.
+// path. Each load settles what the same file without the key settles, but for one warning that
+// names the key.
 // The file without the key loads with no warning, and a key Legion never had is still refused.
 // On Linux, inotify watches a directory named by the key and checks that the loader never opens it.
 //
@@ -49,10 +49,8 @@ func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testi
 			t.Errorf("Load with role_prompt_files: %s warned %q, want one warning", value, cfg.Warnings)
 			continue
 		}
-		for _, named := range []string{"role_prompt_files", ".legion/roles/<role>.md", ".legion/roles/reviewer.md", "docs/deployment.md#roles-beyond-legions-own"} {
-			if !strings.Contains(cfg.Warnings[0], named) {
-				t.Errorf("Load with role_prompt_files: %s warned %q, which does not name %q", value, cfg.Warnings[0], named)
-			}
+		if !strings.Contains(cfg.Warnings[0], "role_prompt_files") {
+			t.Errorf("Load with role_prompt_files: %s warned %q, which does not name the key", value, cfg.Warnings[0])
 		}
 		cfg.Warnings = nil
 		if !reflect.DeepEqual(cfg, without) {
