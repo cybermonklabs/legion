@@ -30,10 +30,12 @@ import {
   type ModHealthBody,
   type ModPostRefusal,
   type ModQueueDrop,
+  type ModRecordState,
   type ModRequest,
   type ModRequestsBody,
   type ModResult,
   type ModResultValue,
+  type ModWriteClass,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
 import { shorterInterval } from "./shorter-interval"
@@ -77,16 +79,42 @@ export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
 }
 
+/** The mod answered that the call failed: its own words, and the write class it named, which
+ *  `writeClass` reads. */
+export class ModRequestFailedError extends Error {
+  override readonly name = "ModRequestFailedError"
+  readonly wrote: ModWriteClass | undefined
+
+  constructor(message: string, wrote: ModWriteClass | undefined) {
+    super(message)
+    this.wrote = wrote
+  }
+}
+
+/** What a refusal or a failure of the mod's wrote (`ModWriteClass`). Only an answer that names
+ *  `nothing` wrote nothing: a mod built before the class names none, and a plugin updated in
+ *  place can pair one with this server. */
+export function writeClass(answer: object): ModWriteClass {
+  return "wrote" in answer && answer.wrote === "nothing" ? "nothing" : "maybe"
+}
+
+/** Whether the write-once record of a message the mod wrote saved (`ModRecordState`). Only an
+ *  answer that names `saved` did: a mod built before the field names none. */
+export function recordState(answer: object): ModRecordState {
+  return "record" in answer && answer.record === "saved" ? "saved" : "unsaved"
+}
+
 export interface ModLink {
   readonly socketPath: string
   /** Everything the mod has sent, in the order it sent it. One consumer: each event goes to the
    *  first `next()` that asks for it. Events sent before the owner starts reading are held, the
    *  oldest dropped past 2048; the iterator ends when the link closes. */
   readonly events: AsyncIterableIterator<ModEvent>
-  /** Ask the mod to make one call, and resolve with its answer. Rejects with the mod's own error
-   *  when the call failed, ModRequestNotSentError when it never left the queue, or
-   *  ModRequestUnansweredError when it was handed out but no answer arrived before the timeout
-   *  or close. A request whose own bound is up leaves the queue with it, so a mod
+  /** Ask the mod to make one call, and resolve with its answer. Rejects with
+   *  ModRequestFailedError, in the mod's own words and with what the call wrote, when the call
+   *  failed, ModRequestNotSentError when it never left the queue, or ModRequestUnansweredError
+   *  when it was handed out but no answer arrived before the timeout or close. A request whose
+   *  own bound is up leaves the queue with it, so a mod
    *  that connects an hour later is handed no work nobody is waiting for (INFRA-1026 review).
    *
    *  Nothing here reports a request handed to a mod. A hand-out is a write into a poll's
@@ -413,7 +441,9 @@ async function bind(server: Server, socketPath: string): Promise<void> {
  * An event too long for one of Claude Code's posts arrives in pieces, and is handed over once its
  * last piece is joined to the rest (`ModEventPiece`). The mod's reports of its posts that failed
  * and of the events its queue dropped are said through `warn`, with what was lost
- * (`ModPostRefusal`, `ModQueueDrop`).
+ * (`ModPostRefusal`, `ModQueueDrop`), and so is a failure that wrote nothing because the
+ * plugin's store refused to read a message's write-once record, in the store's words
+ * (`ModResult`'s `storeRefusal`).
  *
  * Rejects when the session names no socket path or no private directory for it, when another
  * server owns it, and when the bind itself fails. Nothing here stops the MCP server: the caller
@@ -593,12 +623,24 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         return
       }
       for (const result of results) {
+        if (!result.ok && result.storeRefusal !== undefined) {
+          warn(
+            `this session's mod wrote nothing for a message, since the plugin's store refused to read the message's write-once record: ${result.storeRefusal}`,
+          )
+        }
         const waiting = pending.get(result.id)
         if (waiting === undefined) continue
         pending.delete(result.id)
         clearTimeout(waiting.timer)
         if (result.ok) waiting.settle.resolve(result.value)
-        else waiting.settle.reject(new Error(`the mod could not ${waiting.call}: ${result.error}`))
+        else {
+          waiting.settle.reject(
+            new ModRequestFailedError(
+              `the mod could not ${waiting.call}: ${result.error}`,
+              result.wrote,
+            ),
+          )
+        }
       }
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
       return

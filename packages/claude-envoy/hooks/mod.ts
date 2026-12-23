@@ -86,6 +86,7 @@ import {
   type ModAppendDoor,
   type ModAppendMessage,
   type ModAppendOrigin,
+  type ModCallResults,
   type ModEffort,
   type ModEvent,
   type ModEventsBody,
@@ -98,12 +99,13 @@ import {
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
+  type ModWriteClass,
   modStepPartText,
   modVersionAtLeast,
   RECOVERY_MARKER_PREFIX,
   resolveModSocketPath,
 } from "./mod-protocol"
-import { createMessageWriter, type WriterHost } from "./mod-writer"
+import { createMessageWriter, StoreReadRefused, type WriterHost } from "./mod-writer"
 
 /** Whether a row's door is one of the conversation's that this mod watches: the eight it
  *  registers for, which is every door but the ones the host hides from a mod a person installed
@@ -280,19 +282,24 @@ function readRequests(text: string): readonly ModRequest[] {
   })
 }
 
+/** A composer's answer as this mod makes it, with every refusal naming what it wrote. */
+type Admission =
+  | Exclude<ComposerAdmissionResult, { readonly kind: "refused" }>
+  | { readonly kind: "refused"; readonly reason: string; readonly wrote: ModWriteClass }
+
 interface ArmedComposer {
   readonly token: string
   readonly deadline: number
   readonly recovery: ComposerRecovery
   readonly box: PromptBox
   readonly draft: PromptBox
-  readonly result: PromiseWithResolvers<ComposerAdmissionResult>
+  readonly result: PromiseWithResolvers<Admission>
   fill?: Promise<PromptFilled>
   ready: boolean
   claimed: boolean
   matching: boolean
   uuid?: string
-  finishing?: Promise<ComposerAdmissionResult>
+  finishing?: Promise<Admission>
 }
 
 const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
@@ -571,17 +578,20 @@ function createLink(): SessionLink {
     engine: ModHost,
     armed: ArmedComposer,
     sent: boolean,
-  ): Promise<ComposerAdmissionResult> => {
+  ): Promise<Admission> => {
     const missing = {
       kind: "refused",
       reason: "Claude Code did not report the guarded composer submission",
+      // The hook hands the Send to the engine once it matches the composer (`composerPrompt`),
+      // whatever `sent` says: the deadline's own finish says not sent.
+      wrote: sent || armed.matching ? "maybe" : "nothing",
     } as const
     if (!sent) {
       armed.ready = false
       if (admittedCommand === armed) admittedCommand = undefined
       armed.result.resolve(missing)
     }
-    const finish = async (): Promise<ComposerAdmissionResult> => {
+    const finish = async (): Promise<Admission> => {
       const result = sent
         ? await Promise.race([
             armed.result.promise,
@@ -600,10 +610,18 @@ function createLink(): SessionLink {
             (!restored.isFilled || !sameBox(restored, armed.draft)) &&
             (result.kind === "refused" || result.kind === "command")
           ) {
-            return { kind: "refused", reason: "Claude Code did not restore the previous draft" }
+            return {
+              kind: "refused",
+              reason: "Claude Code did not restore the previous draft",
+              wrote: result.kind === "refused" ? result.wrote : "nothing",
+            }
           }
         } else if (result.kind === "command" && !sameBox(current, armed.draft)) {
-          return { kind: "refused", reason: "the composer changed before draft restoration" }
+          return {
+            kind: "refused",
+            reason: "the composer changed before draft restoration",
+            wrote: "nothing",
+          }
         }
       } finally {
         if (composer === armed) composer = undefined
@@ -617,7 +635,11 @@ function createLink(): SessionLink {
           !writer.idle() ||
           Date.now() >= armed.deadline
         ) {
-          return { kind: "refused", reason: "Claude Code is not idle at its composer" }
+          return {
+            kind: "refused",
+            reason: "Claude Code is not idle at its composer",
+            wrote: "nothing",
+          }
         }
         // A lost admission reply leaves one slot, revoked at the original deadline.
         // Only the caller's next request can run the admitted command.
@@ -633,7 +655,7 @@ function createLink(): SessionLink {
   const prepareComposer = async (
     engine: ModHost,
     args: Extract<ModRequest, { call: "composer.prepare" }>["args"],
-  ): Promise<{ readonly deny?: string }> => {
+  ): Promise<ModCallResults["composer.prepare"]> => {
     const { recovery, deadline, token } = args
     const note = writer.notePending()
     if (note !== undefined) await note
@@ -646,16 +668,16 @@ function createLink(): SessionLink {
       admittedCommand !== undefined ||
       Date.now() >= deadline
     ) {
-      return { deny: "Claude Code is not idle at its composer" }
+      return { deny: "Claude Code is not idle at its composer", wrote: "nothing" }
     }
     // The composer holds this text until the Send is submitted, and the prompt hook refuses it
     // whenever no guarded Send owns it, so it must be a marker of the exact shape.
     const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
     if (!isRecoveryMarker(text)) {
-      return { deny: "the guarded Dispatch Send names no recovery marker" }
+      return { deny: "the guarded Dispatch Send names no recovery marker", wrote: "nothing" }
     }
     if (recovery.kind === "prompt" && recovery.text.startsWith("/")) {
-      return { deny: "the Dispatch input is not a literal prompt" }
+      return { deny: "the Dispatch input is not a literal prompt", wrote: "nothing" }
     }
     const draft = await engine.readPrompt()
     if (
@@ -664,7 +686,7 @@ function createLink(): SessionLink {
       admittedCommand !== undefined ||
       Date.now() >= deadline
     ) {
-      return { deny: "Claude Code is not idle at its composer" }
+      return { deny: "Claude Code is not idle at its composer", wrote: "nothing" }
     }
     const armed: ArmedComposer = {
       token,
@@ -672,7 +694,7 @@ function createLink(): SessionLink {
       recovery,
       draft,
       box: { text, cursor: text.length },
-      result: Promise.withResolvers<ComposerAdmissionResult>(),
+      result: Promise.withResolvers<Admission>(),
       claimed: false,
       matching: false,
       ready: false,
@@ -689,7 +711,7 @@ function createLink(): SessionLink {
       // Inspect the composer before restoring: a fill can have taken effect before it threw.
     }
     await finishComposer(engine, armed, false)
-    return { deny: "Claude Code did not fill the exact composer input" }
+    return { deny: "Claude Code did not fill the exact composer input", wrote: "nothing" }
   }
 
   const composerPrompt: SessionLink["composerPrompt"] = async (input, next) => {
@@ -721,7 +743,7 @@ function createLink(): SessionLink {
       (input.attachments?.length ?? 0) !== 0
     ) {
       const reason = "the prompt changed before the guarded Dispatch Send"
-      armed.result.resolve({ kind: "refused", reason })
+      armed.result.resolve({ kind: "refused", reason, wrote: "nothing" })
       return { drop: reason }
     }
     armed.matching = true
@@ -730,7 +752,9 @@ function createLink(): SessionLink {
       return { drop: "Dispatch is submitting your command." }
     }
     const result = await next({ ...input, text: recovery.text })
-    if (result.drop !== undefined) armed.result.resolve({ kind: "refused", reason: result.drop })
+    if (result.drop !== undefined) {
+      armed.result.resolve({ kind: "refused", reason: result.drop, wrote: "nothing" })
+    }
     return result
   }
 
@@ -742,7 +766,7 @@ function createLink(): SessionLink {
     const reason = "the command changed before the guarded Dispatch Send"
     if (!armed.claimed) {
       armed.claimed = true
-      armed.result.resolve({ kind: "refused", reason })
+      armed.result.resolve({ kind: "refused", reason, wrote: "nothing" })
     }
     return { text: reason }
   }
@@ -795,7 +819,9 @@ function createLink(): SessionLink {
       case "composer.finish": {
         const armed = composer?.token === request.args.token ? composer : admittedCommand
         if (armed?.token !== request.args.token) {
-          return { kind: "refused", reason: "the guarded composer input expired" }
+          // The mod gives a composer up at its deadline, and the hook can have handed its Send
+          // to the engine before then, so this finish cannot show the Send never went in.
+          return { kind: "refused", reason: "the guarded composer input expired", wrote: "maybe" }
         }
         return await finishComposer(engine, armed, request.args.sent)
       }
@@ -858,17 +884,29 @@ function createLink(): SessionLink {
    *  be posted, which the server's caller rejects with, rather than wait out its bound. */
   const answer = async (request: ModRequest): Promise<void> => {
     let result: ModResult
-    try {
-      if (host === undefined) throw new Error("the session is gone")
-      result = { id: request.id, ok: true, value: await invoke(host, request) }
-    } catch (error) {
-      result = { id: request.id, ok: false, error: errorText(error) }
+    const engine = host
+    if (engine === undefined) {
+      result = { id: request.id, ok: false, error: "the session is gone", wrote: "nothing" }
+    } else {
+      try {
+        result = { id: request.id, ok: true, value: await invoke(engine, request) }
+      } catch (error) {
+        result = {
+          id: request.id,
+          ok: false,
+          error: errorText(error),
+          // A call that reached the session can throw after it wrote.
+          wrote: "maybe",
+          ...(error instanceof StoreReadRefused ? { storeRefusal: errorText(error.refusal) } : {}),
+        }
+      }
     }
     let body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
     if (body.length > MOD_POST_CHARS_MAX) {
       const error = `the answer is ${body.length} characters, more than the ${MOD_POST_CHARS_MAX} Claude Code posts`
+      // The answer it replaces can be a write's, a row the session now holds.
       body = JSON.stringify({
-        results: [{ id: request.id, ok: false, error }],
+        results: [{ id: request.id, ok: false, error, wrote: "maybe" }],
       } satisfies ModResultsBody)
     }
     await fetch(MOD_ROUTE_RESULTS, body, 1)

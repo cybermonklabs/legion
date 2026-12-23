@@ -458,12 +458,8 @@ test("a request the mod could not make rejects with the mod's own words", async 
   expect(await answered).toBe("the mod could not command.run: unknown command nope")
 })
 
-/** The error a message the mod answered with a failure rejects with, as the server's caller reads
- *  it: its message and the write class it carries. */
-async function failedWith(
-  link: ModLink,
-  result: Record<string, unknown>,
-): Promise<{ readonly message: string; readonly wrote: unknown }> {
+/** The error a message the mod answered with the failure `result` rejects with. */
+async function failedWith(link: ModLink, result: Record<string, unknown>): Promise<Error> {
   const answered = outcome(
     link.request("session.message", {
       content: [{ type: "text", text: "a card" }],
@@ -476,27 +472,25 @@ async function failedWith(
     results: [{ id: request?.id ?? "", ok: false, ...result }],
   })
   const answer = await answered
-  if (!("error" in answer) || !(answer.error instanceof Error)) {
+  const error = "error" in answer ? answer.error : undefined
+  if (!(error instanceof Error)) {
     throw new Error(`the request did not reject with an error: ${JSON.stringify(answer)}`)
   }
-  const { error } = answer
-  return { message: error.message, wrote: "wrote" in error ? error.wrote : undefined }
+  return error
 }
 
 // The server reads what a failure of the mod's wrote off the class the mod names. A mod built
 // before the class names none, and a plugin updated in place can pair one with this server, so a
 // failure with no class reads as one that may have written.
-test("a failure the mod answered keeps the write class it names, and one that names none may have written", async () => {
+test("a failure the mod answered reads as the write class it names, and as one that may have written where it names none", async () => {
   const dir = await directory()
   const link = await start(dir, "s-failure-class")
-  expect(await failedWith(link, { error: "the session is gone", wrote: "nothing" })).toEqual({
-    message: "the mod could not session.message: the session is gone",
-    wrote: "nothing",
-  })
-  expect(await failedWith(link, { error: "the submit threw" })).toEqual({
-    message: "the mod could not session.message: the submit threw",
-    wrote: "maybe",
-  })
+  const named = await failedWith(link, { error: "the session is gone", wrote: "nothing" })
+  expect(named.message).toBe("the mod could not session.message: the session is gone")
+  expect(writeClass(named)).toBe("nothing")
+  const unnamed = await failedWith(link, { error: "the submit threw" })
+  expect(unnamed.message).toBe("the mod could not session.message: the submit threw")
+  expect(writeClass(unnamed)).toBe("maybe")
 })
 
 // The same for the answers that carry a field of their own: a refusal with no class may have
@@ -519,13 +513,12 @@ test("a failure that carries the store's refusal of a read is said on stderr wit
   const warned: string[] = []
   const link = await start(dir, "s-store-refusal", (text) => warned.push(text))
   const cause = "EIO: the plugin's store could not be read"
-  expect(
-    await failedWith(link, {
-      error: `the store refused to read the record, so the message was not written: ${cause}`,
-      wrote: "maybe",
-      storeRefusal: cause,
-    }),
-  ).toMatchObject({ wrote: "maybe" })
+  const refused = await failedWith(link, {
+    error: `the store refused to read the record, so the message was not written: ${cause}`,
+    wrote: "maybe",
+    storeRefusal: cause,
+  })
+  expect(writeClass(refused)).toBe("maybe")
   expect(warned).toEqual([expect.stringContaining(cause)])
 })
 
