@@ -39,7 +39,10 @@ func takeWorkCustody(ctx context.Context, tx pgx.Tx, writer issueWriter, before 
 		parent, before.Project, actor.ID).Scan(&holdsParent); err != nil {
 		return nil, err
 	}
-	if !holdsParent || !actor.Proven || !credentialProvesSession(actor) {
+	if !holdsParent {
+		return nil, nil
+	}
+	if !actor.Proven || !credentialProvesSession(actor) {
 		return nil, statusWriteRefusal("only the receiving issue's architect can take over work")
 	}
 	if before.Claim != nil && issueClaimSession(before.Claim) == actor.ID {

@@ -153,6 +153,7 @@ After a write loses its reply, resend the same JSON body and request ID.
 Use the same `agent_key` in two session requests to ask for the same agent.
 To end a request, record a `session_cancel` action with its request ID and reason.
 Dispatch sends the reason to that session, not to the daemon.
+The daemon gets a delivery receipt only after Envoy takes the reason for that session.
 When a person answers an agent's question, Dispatch records the answer as work for the architect without changing the issue's status.
 
 Use `sub_owner.child_issue` on a selected plan task to assign it to a child workflow.
@@ -163,6 +164,7 @@ A qualified need can claim an original task from another issue in the same tree.
 To request work on the claimed task, set `task_issue_key` to the source issue and `task_id` to its original task ID.
 Dispatch credits reports to the original task.
 Dispatch checks the source task's own prerequisites and approvals before it starts work.
+If another issue holds the claim or the source is not ready, the start refusal names the holder or the unmet condition.
 
 For a handover of live work, its current architect records `handover_acknowledge` with the receiving `parent_issue`.
 The receiving architect then changes the issue's parent with `dispatch issue-update`.

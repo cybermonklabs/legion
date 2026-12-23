@@ -1423,6 +1423,7 @@ export const QUESTION_MAP_RULES: Record<
   "work.report_recorded": "none",
   "work.round_outcome": "none",
   "work.session_cancelled": "none",
+  "work.session_cancel_delivered": "none",
   "work.session_requested": "none",
   "work.task_terminal": "none",
 };
@@ -2718,6 +2719,12 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
       (event.type === "ask.answered" && event.payload.obligation_id !== undefined))
   ) {
     targets.push({ queryKey: issueWorkRecordQuery(event.issue_key).queryKey, exact: true });
+  }
+  if (event.type === "work.report_recorded" && event.payload.task_issue_key !== undefined) {
+    targets.push({
+      queryKey: issueWorkRecordQuery(event.payload.task_issue_key).queryKey,
+      exact: true,
+    });
   }
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {

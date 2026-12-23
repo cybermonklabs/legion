@@ -114,6 +114,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "work.report_recorded": true,
   "work.round_outcome": true,
   "work.session_cancelled": true,
+  "work.session_cancel_delivered": true,
   "work.session_requested": true,
   "work.task_terminal": true,
 };

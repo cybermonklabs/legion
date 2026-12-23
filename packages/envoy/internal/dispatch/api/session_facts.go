@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -88,6 +89,22 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	recorded.Payload.Role = fact.Role
 	recorded.Payload.State = fact.State
 	recorded.Payload.Cause = fact.Cause
+	if in.State == "starting" && in.Cause == "keyed_session_lost" {
+		if in.RequestIDOfSession == nil {
+			return engineAnswerRefused("writer_not_permitted"), nil
+		}
+		err := tx.QueryRow(ctx, `select r.agent_key,r.task_id,to_jsonb(r)->>'step_id'
+			from work_session_requests r where r.issue_key=$1 and r.request_id=$2::text::uuid
+			  and r.run_epoch=$3 and r.mode_epoch=$4 and r.role=$5 and r.state='wanted'`,
+			issue.Key, *in.RequestIDOfSession, issue.RunEpoch, issue.ModeEpoch, in.Role).
+			Scan(&recorded.Payload.AgentKey, &recorded.Payload.TaskID, &recorded.Payload.StepID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return engineAnswerRefused("writer_not_permitted"), nil
+		}
+		if err != nil {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
+	}
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
@@ -115,7 +132,7 @@ func bindRunningWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, i
 		        and f.payload->>'request_id' = $2 and f.payload->>'session_attempt' = $3
 		        and f.payload->>'role' = $6 and f.payload->>'state' = 'starting'
 		        and nullif(f.payload->>'session_id', '') is not null
-		      order by f.recorded_at, f.fact_id
+		      order by f.recorded_at desc, f.fact_id desc
 		      limit 1
 		  ), $4) = $4
 		  and ((r.current_attempt = $3::text::uuid and r.session_id = $4) or

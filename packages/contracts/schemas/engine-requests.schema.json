@@ -366,9 +366,7 @@
         "action_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "kind": { "const": "session_request" },
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
-        "task_issue_key": {
-          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/IssueKey" }, { "type": "null" }]
-        },
+        "task_issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
         "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
         "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
         "work_label": { "type": "string" },

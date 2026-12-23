@@ -45,8 +45,8 @@ func testEngineAskObligations(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close(t.Context())
-	for _, row := range []struct{ key, state string }{{working, "in_progress"}, {parked.Key, "backlog"}} {
-		if _, err := pool.Exec(t.Context(), `update issues set mode = 'a2', status = $2 where key = $1`, row.key, row.state); err != nil {
+	for _, row := range []struct{ key, state, mode string }{{working, "in_progress", "a1"}, {parked.Key, "backlog", "a2"}} {
+		if _, err := pool.Exec(t.Context(), `update issues set mode = $3, status = $2 where key = $1`, row.key, row.state, row.mode); err != nil {
 			t.Fatal(err)
 		}
 		path := "/api/v2/issues/" + row.key

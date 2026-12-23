@@ -266,6 +266,14 @@
       "properties": {
         "plan_revision": { "type": "integer", "minimum": 0 },
         "source": { "enum": ["architect", "migrated", "default"] },
+        "roles": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EnginePlanRole" }
+        },
+        "selected_tasks": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EnginePlanSelectionTask" }
+        },
         "document_ref": {
           "anyOf": [
             { "$ref": "engine-requests.schema.json#/$defs/EnginePlanDocumentRef" },

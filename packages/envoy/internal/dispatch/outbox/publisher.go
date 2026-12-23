@@ -2079,7 +2079,7 @@ func payloadSummary(event model.Event, slug string) string {
 		event.Type == "thread.follower_added", event.Type == "thread.follower_removed":
 		detail = payloadString(event.Payload, "session_id")
 	case event.Type == "issue.claimed", event.Type == "issue.released":
-		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.
+		// "claimed", "takeover", "forced", "released", "closed", or "handover": why the holder changed.
 		detail = payloadString(event.Payload, "reason")
 	case event.Type == "handoff.recorded":
 		// The phase and version (a JSON number decodes to float64, which %v prints as 2), never a

@@ -190,9 +190,35 @@ func TestA2ArchitectClaimsCustodyBeforeReadingOrDeciding(t *testing.T) {
 	decide("architect", http.StatusOK)
 }
 
-func TestAWorkCancellationCommitsOneReasonToTheRunningSession(t *testing.T) {
+func TestAWorkCancellationCommitsOneReasonToTheAssignedSession(t *testing.T) {
 	t.Parallel()
-	rig, caller, key, revision := newWorkLedgerRig(t)
+	for _, state := range []string{"starting", "running"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			testCancellationWithSessionState(t, state)
+		})
+	}
+}
+
+func testCancellationWithSessionState(t *testing.T, sessionState string) {
+	var options testServerOptions
+	wantReceipt := 0
+	if sessionState == "starting" {
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/registry/worker":
+				_, _ = w.Write([]byte(`{"session_id":"worker","title":"Assigned worker","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["steer"],"last_seen":42}`))
+			case "/v1/messages/send":
+				_, _ = w.Write([]byte(`{"event_id":"cancel-reason","recipient":"worker"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(listener.Close)
+		options.envoyURL = listener.URL
+		wantReceipt = 1
+	}
+	rig, caller, key, revision := newWorkLedgerRigOn(t, options)
 	path := "/api/v2/issues/" + key
 	decision := workLedgerBody(revision)
 	decision["actions"] = []any{engineevent.EngineSessionRequestAction{
@@ -212,7 +238,7 @@ func TestAWorkCancellationCommitsOneReasonToTheRunningSession(t *testing.T) {
 	fact := engineevent.EngineSessionFactRequest{
 		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
 		RequestIDOfSession: &requestID, SessionAttempt: uuid.NewString(), SessionID: new("worker"),
-		Role: "implementer", State: "running", Cause: "first_turn",
+		Role: "implementer", State: sessionState, Cause: "first_turn",
 	}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
 	cancel := workLedgerBody(revision)
@@ -241,6 +267,12 @@ func TestAWorkCancellationCommitsOneReasonToTheRunningSession(t *testing.T) {
 	}
 	if state != "cancelled" || messages != 1 || facts != 1 || !projected {
 		t.Fatalf("request state=%s, reason deliveries=%d, cancel events=%d, reason-free engine projection=%t", state, messages, facts, projected)
+	}
+	var delivered int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key=$1
+		and type='work.session_cancel_delivered' and engine_payload->'payload' = jsonb_build_object('request_id',$2::text,'record_revision',2)`,
+		key, requestID).Scan(&delivered); err != nil || delivered != wantReceipt {
+		t.Fatalf("the cancel reason produced %d take receipts, want %d (%v)", delivered, wantReceipt, err)
 	}
 }
 
@@ -284,12 +316,36 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 		return map[string]any{"task_issue_key": source, "task_id": "original", "role": "implementer", "brief": "Run the original task",
 			"inputs": []any{}, "checkout": map[string]any{"repo": "example/project", "ref": "main"}}
 	}
+	refusedStart := func(reply *httptest.ResponseRecorder, resultKey, value string) {
+		t.Helper()
+		requireWorkWriterRefused(t, reply)
+		answer := decodeBody[engineevent.EngineHTTPAnswer](t, reply)
+		var detail map[string]string
+		if err := json.Unmarshal(answer.Result, &detail); err != nil || detail[resultKey] != value {
+			t.Fatalf("missing safe refusal detail %s=%s: %s", resultKey, value, reply.Body)
+		}
+	}
+	badNeed := plan(map[string]any{"task_id": "waiting", "needs": []any{map[string]any{"issue_key": source, "task_id": "not-selected"}}})
+	notAChild := plan(map[string]any{"task_id": "waiting", "sub_owner": map[string]any{"child_issue": source}})
+	for _, bad := range []struct {
+		issue, actor string
+		plan         map[string]any
+	}{{parent, "architect", badNeed}, {other, "other", notAChild}} {
+		got := send(bad.issue, bad.actor, "plan_select", 0, bad.plan)
+		requireWorkEngineStatus(t, got, http.StatusConflict)
+		answer := decodeBody[engineevent.EngineHTTPAnswer](t, got)
+		var detail engineevent.EngineRequestPlanCannotRunResult
+		if err := json.Unmarshal(answer.Result, &detail); err != nil || detail.Detail != "unresolved_need" {
+			t.Fatalf("unresolved reference should identify the refusal: %s", got.Body)
+		}
+	}
 	requireWorkWriterRefused(t, send(other, "other", "session_request", 0, qualified()))
 	need := func() map[string]any {
 		return plan(map[string]any{"task_id": "dependent", "needs": []any{map[string]any{"issue_key": source, "task_id": "original"}}})
 	}
 	requireWorkEngineStatus(t, send(parent, "architect", "plan_select", 0, need()), http.StatusOK)
-	requireWorkEngineStatus(t, send(other, "other", "plan_select", 0, need()), http.StatusConflict)
+	requireWorkEngineStatus(t, send(other, "other", "plan_select", 0, need()), http.StatusOK)
+	refusedStart(send(other, "other", "session_request", 1, qualified()), "holder_issue", parent)
 	refusedRewrite := send(source, "architect", "plan_select", 1, plan(map[string]any{"task_id": "not-the-original-plan"}))
 	requireWorkEngineStatus(t, refusedRewrite, http.StatusForbidden)
 	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set gated_steps = array['spec'] where key = 'WORK'`); err != nil {
@@ -300,8 +356,20 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, parentRead).PrimaryArtifactID
 	reviewDocument(t, rig.handler, parentSpec, "alice", "approved", "")
-	requireWorkWriterRefused(t, send(parent, "architect", "session_request", 1, qualified()))
+	refusedStart(send(parent, "architect", "session_request", 1, qualified()), "condition", "source_approval_pending")
 	reviewDocument(t, rig.handler, original.PrimaryArtifactID, "alice", "approved", "")
+	if _, err := rig.database.Pool.Exec(t.Context(), `update work_tasks set state='done' where issue_key=$1 and task_id='original'`, source); err != nil {
+		t.Fatal(err)
+	}
+	refusedStart(send(parent, "architect", "session_request", 1, qualified()), "condition", "task_not_open")
+	if _, err := rig.database.Pool.Exec(t.Context(), `with reset as (update work_tasks set state='open' where issue_key=$1 and task_id='original')
+		update work_plans set tasks=jsonb_set(tasks,'{0,needs}','[{"task_id":"unrelated"}]') where issue_key=$1`, source); err != nil {
+		t.Fatal(err)
+	}
+	refusedStart(send(parent, "architect", "session_request", 1, qualified()), "condition", "prerequisites_not_done")
+	if _, err := rig.database.Pool.Exec(t.Context(), `update work_tasks set state='done' where issue_key=$1 and task_id='unrelated'`, source); err != nil {
+		t.Fatal(err)
+	}
 	started := send(parent, "architect", "session_request", 1, qualified())
 	requireWorkEngineStatus(t, started, http.StatusOK)
 	answer := decodeBody[engineevent.EngineHTTPAnswer](t, started)
@@ -315,6 +383,22 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
 		RequestIDOfSession: requestID, SessionAttempt: attempt, SessionID: new("worker"), Role: "implementer", State: "running", Cause: "first_turn"}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
+	dropNeed := func(revision int) {
+		t.Helper()
+		replacement := plan(map[string]any{"task_id": "dependent"})
+		replacement["plan_revision"] = revision
+		requireWorkEngineStatus(t, send(parent, "architect", "plan_select", revision-1, replacement), http.StatusOK)
+	}
+	dropNeed(3)
+	var holdsClaim bool
+	readClaim := func(want bool) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(t.Context(), `select exists(select 1 from live_work_task_claims
+			where source_issue=$1 and task_id='original' and claimant_issue=$2)`, source, parent).Scan(&holdsClaim); err != nil || holdsClaim != want {
+			t.Fatalf("live claim=%t, want %t (%v)", holdsClaim, want, err)
+		}
+	}
+	readClaim(true)
 	report := engineevent.EngineWorkReportRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
 		SessionRequestID: *requestID, SessionAttempt: &attempt, WorkRound: 1, Outcome: "pass",
 		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}}, Attests: []string{}, FailedTasks: []string{}}
@@ -330,15 +414,18 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	requireWorkEngineStatus(t, read, http.StatusOK)
 	record := decodeBody[engineevent.EngineWorkRecord](t, read)
 	if len(record.Reports) != 1 || record.Reports[0].TaskID != "original" || record.Reports[0].RequestID != *requestID ||
-		len(record.Tasks) != 2 || record.Tasks[1].TaskID != "unrelated" || record.Tasks[1].LastMovementAt != nil {
+		len(record.Tasks) != 2 || record.Tasks[1].TaskID != "unrelated" || record.Tasks[1].LastMovementAt != nil ||
+		len(record.SessionRequests) != 1 || len(record.SessionFacts) != 1 {
 		t.Fatalf("the original report or unrelated task changed: %s", read.Body)
 	}
 	claimant := rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", "architect", nil))
 	requireWorkEngineStatus(t, claimant, http.StatusOK)
 	claimed := decodeBody[engineevent.EngineWorkRecord](t, claimant)
-	if len(claimed.Tasks) != 1 || claimed.Tasks[0].TaskID != "dependent" || len(claimed.Reports) != 0 {
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].TaskID != "dependent" || len(claimed.Reports) != 1 {
 		t.Fatalf("claimant copied original work into its own tasks: %s", claimant.Body)
 	}
+	dropNeed(4)
+	readClaim(false)
 }
 
 func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T) {

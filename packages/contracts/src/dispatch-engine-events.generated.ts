@@ -45,7 +45,14 @@ type RoleKey = string;
 
 type EngineSessionState = ("starting" | "running" | "waiting" | "failed" | "ended" | "exhausted");
 
+type StepKey = string;
+
 type RuntimeHandleKey = string;
+
+type EngineWorkCancelDeliveredPayload = {
+  readonly "request_id": UUID;
+  readonly "record_revision": number;
+};
 
 type EnginePlanTask = {
   readonly "task_id": TaskKey;
@@ -69,8 +76,6 @@ type EnginePlanStep = {
   readonly "request_id": UUID;
   readonly "runtime_handle": RuntimeHandleKey;
 };
-
-type StepKey = string;
 
 type ObligationSourceKey = string;
 
@@ -194,6 +199,13 @@ type EngineRequestAnswerPayload = ({
   readonly "current_revision": number;
   readonly "result": null;
 } & ({ readonly "request_kind": Exclude<("architect_authority" | "admission_grant" | "obligation" | "session_fact" | "close_request" | "work_decision" | "delivery_set" | "report" | "acceptance" | "defect" | "defect_withdraw" | "protected_bases" | "mode_switch" | "mode_disposition" | "mode_drained" | "mode_abort"), "work_decision"> } | { readonly "reason": Exclude<Exclude<EngineRequestRefusalReason, "plan_cannot_run">, "close_basis_unmet"> }) | {
+  readonly "request_id": UUID;
+  readonly "request_kind": "work_decision";
+  readonly "answer": "refused";
+  readonly "reason": "writer_not_permitted";
+  readonly "current_revision": number;
+  readonly "result": EngineRequestWorkClaimRefusalResult;
+} | {
   readonly "request_id": UUID;
   readonly "request_kind": "work_decision";
   readonly "answer": "refused";
@@ -325,6 +337,15 @@ type EngineRequestModeAbortResult = {
 };
 
 type EngineRequestRefusalReason = ("revision_moved" | "run_epoch_stale" | "mode_epoch_stale" | "authority_stale" | "not_custodian" | "request_id_reused" | "record_revision_moved" | "plan_cannot_run" | "close_basis_unmet" | "not_eligible" | "status_not_todo" | "writer_not_permitted" | "round_already_decided");
+
+type EngineRequestWorkClaimRefusalResult = ({
+  readonly "holder_issue": IssueKey;
+} | {
+  readonly "condition": ("source_approval_pending" | "prerequisites_not_done" | "task_not_open");
+}) & {
+  readonly "holder_issue"?: IssueKey;
+  readonly "condition"?: ("source_approval_pending" | "prerequisites_not_done" | "task_not_open");
+};
 
 type EngineRequestPlanCannotRunResult = {
   readonly "detail": ("cycle" | "unresolved_need" | "pull_request_bound_twice" | "agent_key_two_models" | "experiment_group");
@@ -842,6 +863,9 @@ export type ArchitectEngineEvent =
   readonly "request_id": (UUID | null);
   readonly "role": RoleKey;
   readonly "state": EngineSessionState;
+  readonly "agent_key"?: AgentKey;
+  readonly "task_id"?: TaskKey;
+  readonly "step_id"?: StepKey;
   readonly "cause": ("starting" | "running" | "waiting" | "start_timeout" | "process_lost" | "stale_handle" | "role_unavailable" | "checkout_mismatch" | "voluntary" | "cancelled" | "epoch_raised" | "obligation_overdue" | "stalled" | "budget_spent" | "keyed_session_lost");
 } & (({
   readonly "cause"?: "stalled";
@@ -867,6 +891,7 @@ export type ArchitectEngineEvent =
   readonly "reason": string;
   readonly "decision_id": UUID;
 } }
+  | { readonly type: "work.session_cancel_delivered"; readonly payload: EngineWorkCancelDeliveredPayload }
   | { readonly type: "work.plan_selected"; readonly payload: {
   readonly "plan_revision": number;
   readonly "tasks": ReadonlyArray<EnginePlanTask>;
@@ -882,6 +907,7 @@ export type ArchitectEngineEvent =
   readonly "late": boolean;
   readonly "report_id": UUID;
   readonly "task_id": TaskKey;
+  readonly "task_issue_key"?: IssueKey;
   readonly "author": {
     readonly "session": SessionKey;
     readonly "agent_key": AgentKey;

@@ -777,11 +777,8 @@ func (s *server) askAnswerWorkEvent(ctx context.Context, tx pgx.Tx, ask model.As
 	`, key).Scan(&mode, &runEpoch, &modeEpoch, &recordRevision); err != nil {
 		return row, nil, err
 	}
-	if mode != "a2" {
-		return row, nil, nil
-	}
 	id, obligation, err := s.deps.Events.OpenWorkObligation(ctx, tx, row.Actor, engineevent.EngineWorkObligation{
-		AddressedIssue: key, Kind: "ask_answer", SourceKind: "ask", SourceID: ask.ID,
+		AddressedIssue: key, Kind: "ask_answer", SourceKind: "ask", SourceID: ask.ID + "@" + workTime(ask.Answer.At),
 		OwedSince: workTime(ask.Answer.At), RecordRevision: recordRevision,
 	})
 	if err != nil {

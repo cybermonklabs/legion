@@ -177,13 +177,14 @@ func TestSessionStateObligationUsesTheProjectDaemonAndItsSource(t *testing.T) {
 
 func TestAnAnswerAndItsObligationCommitWithoutStartingTheIssue(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"in_progress", "backlog"} {
-		t.Run(status, func(t *testing.T) {
+	for _, row := range []struct{ mode, status string }{{"a1", "in_progress"}, {"a2", "in_progress"}, {"a2", "backlog"}} {
+		t.Run(row.mode+"/"+row.status, func(t *testing.T) {
+			status := row.status
 			handler, database := newTestHandlerWithStore(t)
 			key := createTestIssue(t, handler, "WORK", "Answer with no architect")
 			ask := createChangeableAsk(t, handler, key)
 			ctx := t.Context()
-			if _, err := database.Pool.Exec(ctx, `update issues set mode = 'a2', status = $2 where key = $1`, key, status); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update issues set mode = $3, status = $2 where key = $1`, key, status, row.mode); err != nil {
 				t.Fatal(err)
 			}
 			answer := func() *httptest.ResponseRecorder {
@@ -209,8 +210,8 @@ func TestAnAnswerAndItsObligationCommitWithoutStartingTheIssue(t *testing.T) {
 				select i.status, o.obligation_id::text, e.payload->>'obligation_id',
 				       (select count(*) from events where issue_key = i.key and type = 'issue.status_changed' and id > $3)
 				from issues i
-				join work_obligations o on o.addressed_issue = i.key and o.kind = 'ask_answer' and o.source_id = $2
 				join events e on e.issue_key = i.key and e.type = 'ask.answered' and e.payload->>'id' = $2
+				join work_obligations o on o.addressed_issue = i.key and o.kind = 'ask_answer' and o.obligation_id::text = e.payload->>'obligation_id'
 				where i.key = $1
 			`, key, ask.ID, edge).Scan(&gotStatus, &id, &eventID, &statusEvents); err != nil {
 				t.Fatal(err)
@@ -219,5 +220,26 @@ func TestAnAnswerAndItsObligationCommitWithoutStartingTheIssue(t *testing.T) {
 				t.Fatalf("status=%s, obligation=%s (answer: %s), status events=%d", gotStatus, id, eventID, statusEvents)
 			}
 		})
+	}
+}
+
+func TestAChangedAnswerReopensWorkAfterTheFirstAnswerWasDecided(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "WORK", " A new decision from the reader")
+	ask := createChangeableAsk(t, handler, issue)
+	if _, err := db.Pool.Exec(t.Context(), `update issues set mode='a2' where key=$1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	first := answerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
+	if _, err := db.Pool.Exec(t.Context(), `update work_obligations set state='decided' where addressed_issue=$1 and kind='ask_answer'`, issue); err != nil {
+		t.Fatal(err)
+	}
+	firstAt := timestampValue(first.Answer.At)
+	answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
+	var open, decided int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) filter (where state='open'),count(*) filter (where state='decided')
+		from work_obligations where addressed_issue=$1 and kind='ask_answer'`, issue).Scan(&open, &decided); err != nil || open != 1 || decided != 1 {
+		t.Fatalf("changed answer produced %d open and %d decided obligations (%v)", open, decided, err)
 	}
 }

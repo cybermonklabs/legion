@@ -41,6 +41,11 @@ export type ArchitectRequestAnswerChecks = [
   MustReject<Accepts<Refusal<"delivery_set", "plan_cannot_run", { detail: "cycle" }>>>,
   MustReject<Accepts<Refusal<"work_decision", "plan_cannot_run", null>>>,
   MustReject<Accepts<Refusal<"work_decision", "close_basis_unmet", null>>>,
+  MustAccept<Accepts<Refusal<"work_decision", "writer_not_permitted", { holder_issue: "DEMO-2" }>>>,
+  MustAccept<
+    Accepts<Refusal<"work_decision", "writer_not_permitted", { condition: "task_not_open" }>>
+  >,
+  MustReject<Accepts<Refusal<"report", "writer_not_permitted", { holder_issue: "DEMO-2" }>>>,
 ];
 
 const SOURCE = import.meta.dir;
