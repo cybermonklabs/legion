@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -36,15 +37,11 @@ const (
 	executorIdleTarget  = 32 << 20
 )
 
-// settleWindow is how long a reading of idle memory watches for its least value: over the Go
-// runtime's two-minute forced collection, after which freed memory goes back to the kernel.
-const settleWindow = 130 * time.Second
-
 // TestDriverMemoryA10 checks that resuming a turn does not read its whole
 // history. The two topologies use the same three checkpointed fixtures.
 func TestDriverMemoryA10(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		r := newRig(t, m)
+		r := newConfiguredRig(t, m, rigOptions{memoryProbe: true})
 		r.startAll()
 		driver := r.proc(r.driverRole())
 
@@ -63,7 +60,7 @@ func TestDriverMemoryA10(t *testing.T) {
 			if end.Code != string(event.CodeDone) {
 				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
 			}
-			after := r.idleMemory(driver, 10*time.Second)
+			after := r.idleMemory(driver)
 			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
 		}
 		if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
@@ -83,8 +80,7 @@ func TestDriverMemoryCheckpointHistorySplit(t *testing.T) { checkpointHistoryMem
 
 func turnsMemory(t *testing.T, m mode) {
 	t.Helper()
-	// Two 130-second settling windows plus preload and held turns take about six minutes.
-	r := newRig(t, m, testwait.Span(7*time.Minute))
+	r := newConfiguredRig(t, m, rigOptions{memoryProbe: true})
 	r.startAll()
 	r.sessionCountMemory(t, r.proc(r.driverRole()))
 }
@@ -103,8 +99,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		release   chan struct{}
 	}
 	var current atomic.Pointer[hold]
-	// Three 130-second settlements and the history fixtures take about eight and a half minutes.
-	r := newRigWithModel(t, m, func(upstream string) string {
+	wrapModel := func(upstream string) string {
 		target, err := url.Parse(upstream)
 		if err != nil {
 			t.Fatal(err)
@@ -151,7 +146,9 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		server := httptest.NewServer(proxy)
 		t.Cleanup(server.Close)
 		return server.URL
-	}, testwait.Span(10*time.Minute))
+	}
+	r := newConfiguredRig(t, m, rigOptions{memoryProbe: true, wrapModel: wrapModel})
+	r.prepareHistoryStorage()
 	r.startAll()
 	driver := r.proc(r.driverRole())
 	client := r.dial()
@@ -161,9 +158,8 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	for _, size := range []int{20, 50, 200} {
 		label := fmt.Sprintf("%dMiB", size)
 		var sessions [turns]uuid.UUID
-		for i := range sessions {
-			sessions[i], _ = r.fixture(size)
-		}
+		sessions[0], _ = r.fixture(size)
+		r.cloneHistory(sessions[0], sessions[1:])
 		t.Run("resume_bytes/"+label, func(t *testing.T) {
 			const tolerance = 64 << 10
 			for i, sid := range sessions {
@@ -193,7 +189,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 			}
 		})
 		t.Run("memory/"+label, func(t *testing.T) {
-			idle := r.idleMemory(driver, settleWindow)
+			idle := r.idleMemory(driver)
 			h := &hold{sessions: make(map[uuid.UUID]bool, turns), arrived: make(chan arrival, turns), release: make(chan struct{})}
 			for _, sid := range sessions {
 				h.sessions[sid] = false
@@ -206,7 +202,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 			for i, sid := range sessions {
 				pendingTurns[i] = client.prompt(sid, "e2e-resume: history-memory "+sid.String(), "")
 			}
-			deadline := time.NewTimer(5 * time.Minute)
+			deadline := time.NewTimer(testwait.Bounded(t, 5*time.Minute, memoryTeardown))
 			defer deadline.Stop()
 			var observed [turns]arrival
 			for i := range observed {
@@ -262,13 +258,19 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	}
 	r.idleSessions(50 - len(held))
 	r.requireSessionCount(t, 50)
-	at50 := r.idleMemory(driver, settleWindow)
+	at50 := r.idleMemory(driver)
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
 	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
+	started := time.Now()
 	r.idleSessions(950)
 	r.requireSessionCount(t, 1000)
-	t.Logf("%s: idle preload reached 1,000 sessions; sampling the driver", r.mode)
-	at1000 := r.idleMemory(driver, settleWindow)
+	t.Logf("%s: idle preload reached 1,000 sessions (950 in %s); sampling the driver", r.mode, time.Since(started).Round(time.Millisecond))
+	var at1000 int64
+	if os.Getenv("LEGION_HARNESS_E2E_COMPARE_SETTLING") == "1" {
+		at1000 = r.compareIdleMemory(driver)
+	} else {
+		at1000 = r.idleMemory(driver)
+	}
 	busy1000 := r.memoryWithModelTurnsHeld(t, c, driver, held, 2)
 	delta50, delta1000 := busy50-at50, busy1000-at1000
 	t.Logf("%s: idle at 50: %s, idle at 1,000: %s (target %s); 8 held turns over idle: %s and %s",
@@ -283,7 +285,7 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 		t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
 	}
 
-	busyTool := r.busyMemory(driver, len(held), busyHolds[0])
+	busyTool := r.memoryWithToolsHeld(driver, len(held))
 	for _, b := range []struct {
 		name  string
 		bytes int64
@@ -296,7 +298,7 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 		}
 	}
 	if r.mode == apart {
-		exec := r.idleMemory(r.proc("executor"), 30*time.Second)
+		exec := r.idleMemory(r.proc("executor"))
 		t.Logf("%s: the idle executor holds %s anonymous (target %s)", r.mode, mib(exec), mib(executorIdleTarget))
 		if exec > executorIdleTarget {
 			t.Logf("REPORT: over target: the idle executor holds %s, above %s", mib(exec), mib(executorIdleTarget))
@@ -324,27 +326,22 @@ func (r *rig) memoryWithModelTurnsHeld(t *testing.T, c *client, driver *proc, si
 	t.Helper()
 	held := func(sid uuid.UUID) bool {
 		evs := r.events(sid)
-		starts, replies := ofKind(evs, event.KindTurnStarted), ofKind(evs, event.KindModelReply)
-		return len(starts) == turn && len(replies) == turn-1
+		return len(ofKind(evs, event.KindTurnStarted)) == turn && len(ofKind(evs, event.KindModelReply)) == turn-1
 	}
-	pending := make([]*pending, 0, len(sids))
+	pendingTurns := make([]*pending, len(sids))
+	for i, sid := range sids {
+		pendingTurns[i] = c.prompt(sid, "e2e-busy-model: hold the model's answer for seconds.", "")
+	}
 	for _, sid := range sids {
-		pending = append(pending, c.prompt(sid, "e2e-busy-model: hold the model's answer for seconds.", ""))
+		waitForMemoryCondition(t, "a model turn to be held", func() bool { return held(sid) })
 	}
-	for _, sid := range sids {
-		testwait.Eventually(t, "a model turn to be held", func() bool { return held(sid) })
-	}
-	var most int64
-	for range 5 {
-		most = max(most, anonMemory(t, driver.pid()))
-		time.Sleep(500 * time.Millisecond)
-	}
+	most := r.sampleBusyMemory(driver)
 	for _, sid := range sids {
 		if !held(sid) {
 			t.Fatalf("session %s left its model hold before the memory reading ended", sid)
 		}
 	}
-	for _, p := range pending {
+	for _, p := range pendingTurns {
 		if end := p.wait(t, time.Minute); end.Turn != turn || end.Code != string(event.CodeDone) {
 			t.Fatalf("the held model turn ended %+v", end)
 		}
@@ -645,29 +642,30 @@ func percentile(ds []time.Duration, p int) time.Duration {
 
 func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
-// idleSessions opens n sessions, 8 at a time, and runs one e2e-idle turn in each, each on a
-// connection of its own that closes after its turn.
+// Open n distinct sessions, each with one completed turn. Reuse one connection per
+// worker during preload and close all eight connections before sampling idle memory.
 func (r *rig) idleSessions(n int) {
 	t := r.t
 	t.Helper()
-	jobs := make(chan struct{})
-	errs := make(chan error, n)
+	const workers = 8
+	errs := make(chan error, workers)
 	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range jobs {
-				if err := r.quickTurn("e2e-idle: print 64 KiB."); err != nil {
-					errs <- err
+	for i := range workers {
+		wg.Go(func() {
+			c, err := r.connect(r.ctx)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer c.close()
+			for j := i; j < n; j += workers {
+				if err := r.quickTurn(c); err != nil {
+					errs <- fmt.Errorf("preload session %d of %d: %w", j+1, n, err)
+					return
 				}
 			}
-		}()
+		})
 	}
-	for range n {
-		jobs <- struct{}{}
-	}
-	close(jobs)
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -675,20 +673,12 @@ func (r *rig) idleSessions(n int) {
 	}
 }
 
-// quickTurn opens a session on a connection of its own, runs a turn of text, and closes.
-func (r *rig) quickTurn(text string) error {
-	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Minute)
-	defer cancel()
-	c, err := r.connect(ctx)
-	if err != nil {
-		return err
-	}
-	defer c.close()
+func (r *rig) quickTurn(c *client) error {
 	sid, err := c.open(r.workDir)
 	if err != nil {
 		return err
 	}
-	end, err := c.prompt(sid, text, "").end(2 * time.Minute)
+	end, err := c.prompt(sid, "e2e-idle: print 64 KiB.", "").end(2 * time.Minute)
 	if err != nil {
 		return err
 	}
@@ -698,64 +688,86 @@ func (r *rig) quickTurn(text string) error {
 	return nil
 }
 
-// idleMemory waits until no session's lease is held, then reads p's anonymous memory once a second
-// for window and answers the least reading, since the Go runtime hands freed memory back to the
-// kernel in the background.
-func (r *rig) idleMemory(p *proc, window time.Duration) int64 {
-	r.t.Helper()
-	testwait.Eventually(r.t, "every lease to be released", func() bool { return r.heldLeases() == 0 })
-	least := anonMemory(r.t, p.pid())
-	for end := time.Now().Add(window); time.Now().Before(end); {
-		time.Sleep(time.Second)
-		least = min(least, anonMemory(r.t, p.pid()))
+// Wait for lease release, then have the measured process collect and return unused memory before
+// reading the same kernel counter used for busy memory. Do not collect during a busy sample.
+func (r *rig) idleMemory(p *proc) int64 {
+	t := r.t
+	t.Helper()
+	waitForMemoryCondition(t, "every lease to be released", func() bool { return r.heldLeases() == 0 })
+	deadline := time.Now().Add(testwait.Bounded(t, 3*time.Second, memoryTeardown))
+	if err := p.memoryRequest.SetWriteDeadline(deadline); err != nil {
+		t.Fatal(err)
 	}
-	return least
+	if err := p.memoryReply.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	command := [1]byte{1}
+	if _, err := p.memoryRequest.Write(command[:]); err != nil {
+		t.Fatalf("%s[%d]: request memory collection: %v", p.role, p.pid(), err)
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(p.memoryReply, ack[:]); err != nil || ack != command {
+		t.Fatalf("%s[%d]: no memory collection acknowledgement: %v (read %v)", p.role, p.pid(), err, ack)
+	}
+	return anonMemory(t, p.pid())
 }
 
-// A turn is busy one of two ways: held on a tool (the scenario's bash call sleeps 8 s), or held in
-// a model call (the mock model holds its answer 10 s).
-type busyHold struct {
-	name, prompt string
-	// held reports whether sid's turn is in its hold, from sid's log.
-	held func(r *rig, sid uuid.UUID) bool
+// Run only on request, with enough time for the former 130-second settling window. Take the
+// old reading first so that it does not benefit from the explicit collection.
+func (r *rig) compareIdleMemory(p *proc) int64 {
+	t := r.t
+	t.Helper()
+	testwait.Eventually(t, "every lease to be released", func() bool { return r.heldLeases() == 0 })
+	least := anonMemory(t, p.pid())
+	for end := time.Now().Add(130 * time.Second); time.Now().Before(end); {
+		time.Sleep(time.Second)
+		least = min(least, anonMemory(t, p.pid()))
+	}
+	collected := r.idleMemory(p)
+	t.Logf("%s: 1,000 idle sessions in pid %d: former settling %d bytes; explicit collection %d bytes; difference %d bytes",
+		r.mode, p.pid(), least, collected, collected-least)
+	if delta := collected - least; delta > 4<<20 || delta < -(4<<20) {
+		t.Fatalf("explicit collection and former settling differ by %s, outside the 4 MiB memory-growth margin", mib(delta))
+	}
+	return collected
 }
 
-var busyHolds = []busyHold{
-	{"on a tool", "e2e-busy: hold a tool for seconds.", func(r *rig, sid uuid.UUID) bool {
-		evs := r.events(sid)
-		return len(ofKind(evs, event.KindToolStarted)) == 1 && len(ofKind(evs, event.KindToolResult)) == 0
-	}},
-	{"in a model call", "e2e-busy-model: hold the model's answer for seconds.", func(r *rig, sid uuid.UUID) bool {
-		evs := r.events(sid)
-		return len(ofKind(evs, event.KindTurnStarted)) == 1 && len(ofKind(evs, event.KindModelReply)) == 0
-	}},
+func waitForMemoryCondition(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, memoryTeardown), testwait.Poll, what, ready)
 }
 
-// busyMemory starts n turns at once, each held the way hold says, reads the driver's anonymous
-// memory while every one of them is in its hold (the most of five readings over two seconds),
-// checks they all still were once the readings end, and waits for the turns to end.
-func (r *rig) busyMemory(p *proc, n int, hold busyHold) int64 {
+// Hold eight real bash calls at a workspace gate until the five memory readings finish.
+func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {
 	t := r.t
 	t.Helper()
 	c := r.dial()
-	var sids []uuid.UUID
-	var turns []*pending
-	for range n {
-		sid := r.session(c)
-		sids = append(sids, sid)
-		turns = append(turns, c.prompt(sid, hold.prompt, ""))
+	sids := make([]uuid.UUID, n)
+	turns := make([]*pending, n)
+	for i := range sids {
+		sids[i] = r.session(c)
+		turns[i] = c.prompt(sids[i], "e2e-busy: hold a tool until released.", "")
+	}
+	held := func(sid uuid.UUID) bool {
+		evs := r.events(sid)
+		return len(ofKind(evs, event.KindToolStarted)) == 1 && len(ofKind(evs, event.KindToolResult)) == 0
 	}
 	for _, sid := range sids {
-		testwait.Eventually(t, "a busy turn to be held "+hold.name, func() bool { return hold.held(r, sid) })
+		waitForMemoryCondition(t, "a busy turn to be held on a tool", func() bool { return held(sid) })
 	}
 	most := r.sampleBusyMemory(p)
 	for _, sid := range sids {
-		if !hold.held(r, sid) {
-			t.Fatalf("the turn of %s left its hold %s before the readings ended: they did not read %d turns held at once", sid, hold.name, n)
+		if !held(sid) {
+			t.Fatalf("the tool in session %s left its hold before the readings ended: did not read %d turns held at once", sid, n)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(r.workDir, "e2e-release-busy-tools"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, turn := range turns {
-		turn.wait(t, 2*time.Minute)
+		if end := turn.wait(t, 2*time.Minute); end.Code != string(event.CodeDone) {
+			t.Fatalf("a held tool turn ended %s, want done", end.Code)
+		}
 	}
 	return most
 }
@@ -798,4 +810,84 @@ func (r *rig) fixture(size int) (uuid.UUID, int64) {
 	}
 	t.Logf("%s", strings.TrimSpace(said))
 	return sid, written
+}
+
+// This disposable database is not restarted. Skip write-ahead logging and compression for the
+// large fixture rows. The loader still reads the same tables, indexes and logical bytes.
+func (r *rig) prepareHistoryStorage() {
+	t := r.t
+	t.Helper()
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(r.ctx)
+	if _, err := conn.Exec(r.ctx, `alter table events set unlogged;
+		alter table output_chunks set unlogged;
+		alter table events alter column body set storage external, alter column raw set storage external;
+		alter table output_chunks alter column bytes set storage external`); err != nil {
+		t.Fatalf("set storage for history fixtures: %v", err)
+	}
+}
+
+// The measured operation is reading history, not writing it. Generate one history through the
+// log API, then copy its head, events and output chunks inside Postgres for the other held turns.
+// Each copy is a distinct root with the same checkpoint, tail and pre-checkpoint payload.
+func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID) {
+	t := r.t
+	t.Helper()
+	start := time.Now()
+	for i := range copies {
+		copies[i] = uuid.New()
+	}
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(r.ctx)
+	tx, err := conn.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(r.ctx)
+	var events, chunks int64
+	if err := tx.QueryRow(r.ctx, `select
+		(select count(*) from events where session_id = $1),
+		(select count(*) from output_chunks where session_id = $1)`, source).Scan(&events, &chunks); err != nil {
+		t.Fatal(err)
+	}
+	if events == 0 || chunks == 0 {
+		t.Fatalf("history fixture %s is incomplete: %d events, %d output chunks", source, events, chunks)
+	}
+	for _, copy := range []struct {
+		table, sql string
+		rows       int64
+	}{
+		{"sessions", `insert into sessions
+			(id, root_id, depth, agent, agent_digest, workspace, tools, env, lease_epoch,
+			 head_seq, checkpoint_seq, owner, ancestors, definition_origin, definition_digest)
+			select id_copy, id_copy, depth, agent, agent_digest, workspace, tools, env, lease_epoch,
+			 head_seq, checkpoint_seq, owner, ancestors, definition_origin, definition_digest
+			from sessions cross join unnest($2::uuid[]) as copy(id_copy)
+			where id = $1 and parent_id is null and not unfinished and lease_owner is null and state = 'open'`, 1},
+		{"events", `insert into events (session_id, seq, kind, at, author, epoch, body, raw, actor, actor_via)
+			select id_copy, seq, kind, at, author, epoch, body, raw, actor, actor_via
+			from events cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, events},
+		{"output_chunks", `insert into output_chunks (session_id, call_id, n, bytes)
+			select id_copy, call_id, n, bytes
+			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, chunks},
+	} {
+		result, err := tx.Exec(r.ctx, copy.sql, source, copies)
+		if err != nil {
+			t.Fatalf("copy history fixture %s: %v", copy.table, err)
+		}
+		if want := copy.rows * int64(len(copies)); result.RowsAffected() != want {
+			t.Fatalf("copied %d history fixture rows into %s, want %d", result.RowsAffected(), copy.table, want)
+		}
+	}
+	if err := tx.Commit(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("cloned %s into %d distinct histories (%d event rows, %d output chunks each) in %s",
+		source, len(copies), events, chunks, time.Since(start).Round(time.Millisecond))
 }

@@ -57,10 +57,10 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
 
-    # Controls run one witness, not the full baseline. The two memory witnesses
-    # take 307/336 seconds; other service-backed witnesses use medium.
+    # Most service-backed witnesses use medium. The filtered memory witnesses
+    # collect idle memory explicitly in the measured child and fit in small.
     if test.startswith("e2e_memory_turns_"):
-        attrs.update(size = "large", deadline = 540)
+        attrs.update(size = "small", deadline = 60)
     elif attrs.get("services") or getattr(target, "images", []):
         attrs.update(size = "medium", deadline = 300)
     else:

@@ -157,6 +157,7 @@ type rig struct {
 	driverArgs        []string
 	callerTokens      map[string]string
 	noAutoCompaction  bool
+	memoryProbe       bool
 
 	mu       sync.Mutex
 	procs    map[string]*proc
@@ -164,14 +165,30 @@ type rig struct {
 	sessions []uuid.UUID
 }
 
-func newRig(t *testing.T, m mode, spans ...testwait.Span) *rig {
-	t.Helper()
-	return newRigWithModel(t, m, nil, spans...)
+const memoryTeardown = 3 * time.Second
+
+type rigOptions struct {
+	memoryProbe bool
+	wrapModel   func(string) string
 }
 
-func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...testwait.Span) *rig {
+func newRig(t *testing.T, m mode) *rig {
 	t.Helper()
-	r := &rig{t: t, ctx: testwait.Context(t, spans...), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
+	return newConfiguredRig(t, m, rigOptions{})
+}
+
+func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
+	t.Helper()
+	var ctx context.Context
+	if opts.memoryProbe {
+		// The 60-second Bazel wrapper already leaves time for teardown.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), testwait.Bounded(t, 5*time.Minute, memoryTeardown))
+		t.Cleanup(cancel)
+	} else {
+		ctx = testwait.Context(t)
+	}
+	r := &rig{t: t, ctx: ctx, mode: m, memoryProbe: opts.memoryProbe, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
@@ -187,10 +204,10 @@ func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...te
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir, wrap == nil)
+	r.model = startMockModel(t, r.dir, !opts.memoryProbe)
 	modelURL, modelSpec := r.model.url, "vision: true"
-	if wrap != nil {
-		modelURL = wrap(modelURL)
+	if opts.wrapModel != nil {
+		modelURL = opts.wrapModel(modelURL)
 		modelSpec += ", context_window: 100000000"
 		r.noAutoCompaction = true
 	}
@@ -391,11 +408,20 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	cmd.Dir = workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out
+	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
+	if r.memoryProbe && (name == r.driverRole() || name == "executor") {
+		request, send := probePipe(r.t)
+		ack, reply := probePipe(r.t)
+		defer request.Close()
+		defer reply.Close()
+		cmd.ExtraFiles = []*os.File{request, reply}
+		cmd.Env = append(cmd.Env, "LEGION_HARNESS_E2E_MEMORY_PROBE=1")
+		p.memoryRequest, p.memoryReply = send, ack
+	}
 	if err := cmd.Start(); err != nil {
 		_ = out.Close()
 		r.t.Fatal(err)
 	}
-	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
 		_ = out.Close()
@@ -405,6 +431,19 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	r.procs[name] = p
 	r.mu.Unlock()
 	return p
+}
+
+func probePipe(t *testing.T) (read, write *os.File) {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = read.Close()
+		_ = write.Close()
+	})
+	return read, write
 }
 
 func (r *rig) waitListening(p *proc, addr string) {
@@ -426,11 +465,12 @@ func (r *rig) waitListening(p *proc, addr string) {
 
 // proc is one harness process the rig started.
 type proc struct {
-	role   string
-	cmd    *exec.Cmd
-	log    string
-	exited chan struct{}
-	err    error
+	role                       string
+	cmd                        *exec.Cmd
+	log                        string
+	exited                     chan struct{}
+	err                        error
+	memoryRequest, memoryReply *os.File
 }
 
 func (p *proc) pid() int { return p.cmd.Process.Pid }
