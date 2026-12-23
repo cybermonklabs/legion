@@ -10,7 +10,7 @@ private def workKey : V3.RequestKey := ⟨0, 1⟩
 private def work : V3.WorkRequest := ⟨1, 9⟩
 private def decision : AuthoredDecision := ⟨0, 3, key, 0, workKey, work⟩
 private def debt : OwedRecord := ⟨key, 0, 1⟩
-private def duty : DispatchDuty := .commit 4 decision
+def duty : DispatchDuty := .commit 4 decision
 private def stamp : OpaqueModeDrain.Effect := ⟨4, .workDecision, .a2, 0⟩
 
 private def authorEvent : TimedFleet.Event := .base (.engine (.engine (.workDecided 4)))
@@ -35,7 +35,7 @@ private def requestedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   let s := authored merge
   { s.fleet with fleet := { (fleet s) with workRequests := put (fleet s).workRequests 5 (some duty) } }
 
-private def requested (merge : OpaqueMerge.State) := capture (authored merge) enqueueEvent (requestedFleet merge)
+def requested (merge : OpaqueMerge.State) := capture (authored merge) enqueueEvent (requestedFleet merge)
 
 private def storedWork : V3.WorkRecord := put (fun _ => none) workKey (some work)
 
