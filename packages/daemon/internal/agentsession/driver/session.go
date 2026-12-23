@@ -341,6 +341,16 @@ func (s *session) resume() error {
 	if err := s.openWindow(); err != nil {
 		return err
 	}
+	// Replay drops the effects of earlier events. Answer a still-pending request
+	// that Recovered found ineligible, unless catch-up already queued its answer.
+	if s.head.CompactPending && !s.state.Compacting && !slices.ContainsFunc(s.queue, func(e core.Effect) bool {
+		_, skipped := e.(core.CompactSkipped)
+		return skipped
+	}) {
+		if err := s.do(core.CompactSkipped{Reason: "nothing_to_compact"}); err != nil {
+			return err
+		}
+	}
 	// A holder that lost its lease before recording the cancellation left only its spend.
 	s.stopAtCostLimit()
 	if s.head.State == sessionlog.StateEnded {
@@ -618,7 +628,7 @@ func (s *session) placeable(names []string) []string {
 // replacement candidate when opening a new window.
 func (s *session) newWindowHead() event.WindowHead {
 	result := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.placeable(s.base)))
-	if s.setupErr == nil && s.extensionErr == nil && s.d.mcp.windowHead != nil {
+	if s.extensionErr == nil && (s.setupErr == nil || s.head.DefinitionDigest != "") && s.d.mcp.windowHead != nil {
 		result = s.d.mcp.windowHead(s, result, s.def.Tools)
 	}
 	return result

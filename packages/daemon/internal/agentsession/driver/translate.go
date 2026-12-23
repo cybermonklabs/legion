@@ -12,8 +12,8 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// translate is a log event as the core event Step takes, or nil for one the core does not read (a
-// document revision, a failed model attempt that ends no turn).
+// translate maps log events to the core events Step takes. It returns nil for records
+// that do not change core state, including opening checkpoints and nonterminal model attempts.
 func (s *session) translate(ev event.Event) (core.Event, error) {
 	translated, err := s.translateBase(ev)
 	if err == nil && s.d.hooks.translate != nil {

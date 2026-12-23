@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -670,6 +671,67 @@ func (r *rig) startAuditDriver(owner string) *proc {
 		return online
 	})
 	return p
+}
+
+func TestReplayAnswersSkippedInitialCompaction(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		for _, order := range []string{"no_prompt", "compact_first", "prompt_first"} {
+			t.Run(order, func(t *testing.T) {
+				r := newRig(t, m)
+				r.noAutoCompaction = true
+				r.startAll()
+				c := r.dial()
+				sid := r.session(c)
+				// Queue the inputs in the chosen order before allowing any driver to start.
+				epoch, err := r.log.Acquire(r.ctx, sid, "audit-before-first-window")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if order == "prompt_first" {
+					c.submit(t, sid, "e2e-definition-source", "")
+				}
+				actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+				if order == "compact_first" {
+					c.submit(t, sid, "e2e-definition-source", "")
+				}
+				if h := r.auditHead(sid); !h.CompactPending || h.CheckpointSeq != 0 || h.Epoch != epoch {
+					t.Fatalf("the request was not queued before the first window: %+v", h)
+				}
+				if err := r.log.Release(r.ctx, sid, epoch); err != nil {
+					t.Fatal(err)
+				}
+				open := r.waitEvent(sid, "the first opening checkpoint", event.KindCheckpoint, nil)
+				if order != "no_prompt" {
+					r.waitTurnEnd(sid, 1)
+				}
+				idle := testwait.Until(t, "the first driving lease to end", func() (sessionlog.Head, bool) {
+					h := r.auditHead(sid)
+					return h, h.LeaseOwner == "" || h.Epoch > open.Epoch
+				})
+				failed := ofKind(r.events(sid), event.KindCompactionFailed)
+				if order == "prompt_first" {
+					// When the prompt comes first there is a boundary to compact.
+					if idle.CompactPending || idle.CheckpointSeq <= open.Seq || len(failed) != 0 {
+						t.Fatalf("replay discarded an eligible compaction: head=%+v failures=%+v", idle, failed)
+					}
+					return
+				}
+				if idle.CompactPending || idle.Epoch != open.Epoch || len(failed) != 1 ||
+					decode[event.CompactionFailed](t, failed[0]).Reason != "nothing_to_compact" {
+					t.Fatalf("replay did not settle a skipped compaction in %s: pending=%v, opening epoch=%d, current epoch=%d, failures=%+v",
+						t.Name(), idle.CompactPending, open.Epoch, idle.Epoch, failed)
+				}
+				select {
+				case <-time.After(lease + renew):
+				case <-r.ctx.Done():
+					t.Fatal(r.ctx.Err())
+				}
+				if h := r.auditHead(sid); h.Epoch != open.Epoch || h.LeaseOwner != "" || h.CompactPending {
+					t.Fatalf("the skipped compaction reacquired the lease in %s: %+v", t.Name(), h)
+				}
+			})
+		}
+	})
 }
 
 func (r *rig) holdAuditEvent(sid uuid.UUID, kind event.Kind, step string) (wait, release func()) {

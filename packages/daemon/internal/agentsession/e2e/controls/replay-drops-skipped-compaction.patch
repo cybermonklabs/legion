@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -343,7 +343,7 @@
+ 	}
+ 	// Replay drops the effects of earlier events. Answer a still-pending request
+ 	// that Recovered found ineligible, unless catch-up already queued its answer.
+-	if s.head.CompactPending && !s.state.Compacting && !slices.ContainsFunc(s.queue, func(e core.Effect) bool {
++	if false && s.head.CompactPending && !s.state.Compacting && !slices.ContainsFunc(s.queue, func(e core.Effect) bool {
+ 		_, skipped := e.(core.CompactSkipped)
+ 		return skipped
+ 	}) {

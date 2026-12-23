@@ -1,10 +1,10 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -618,7 +618,7 @@
+@@ -628,7 +628,7 @@
  // replacement candidate when opening a new window.
  func (s *session) newWindowHead() event.WindowHead {
  	result := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.placeable(s.base)))
--	if s.setupErr == nil && s.extensionErr == nil && s.d.mcp.windowHead != nil {
+-	if s.extensionErr == nil && (s.setupErr == nil || s.head.DefinitionDigest != "") && s.d.mcp.windowHead != nil {
 +	if s.extensionErr == nil && s.d.mcp.windowHead != nil {
  		result = s.d.mcp.windowHead(s, result, s.def.Tools)
  	}

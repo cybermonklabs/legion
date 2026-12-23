@@ -749,6 +749,82 @@ func TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority(t *testing.T) {
 	})
 }
 
+func TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		record := filepath.Join(r.dir, "pinned-mcp.jsonl")
+		server, err := testserver.New(nil, testserver.Echo).Record(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		http := httptest.NewServer(server.Handler())
+		t.Cleanup(http.Close)
+		r.startAll()
+		c := r.dial()
+		body := fmt.Sprintf(`---
+model: recovered/mock-model
+tools: ["mcp__stdio__*"]
+mcpServers: {stdio: {type: http, url: %q}}
+---
+Use the configured MCP tool.
+`, http.URL)
+		req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+		if err := req.Meta.Set(legionacp.KeyAgentDefinition, legionacp.AgentDefinition{Name: "pinned", Body: body}); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.conn.NewSession(c.ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid := uuid.MustParse(string(resp.SessionId))
+		if end := c.prompt(sid, "e2e-definition-source", "").wait(t, 15*time.Second); end.Code != "provider_error" {
+			t.Fatalf("the pinned session did not fail before the route was installed: %+v", end)
+		}
+		failed := r.waitEvent(sid, "the missing route fault", event.KindModelReply, nil)
+		if fault := decode[event.ModelReply](t, failed).Fault; fault == nil || !strings.Contains(fault.Detail, `no provider "recovered"`) {
+			t.Fatalf("setup failed for the wrong reason: %+v", fault)
+		}
+		before := r.auditHead(sid)
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
+		if before.DefinitionDigest != digest || before.DefinitionOrigin != "embedded:pinned" || before.CheckpointSeq == 0 {
+			t.Fatalf("the failed setup did not have an already recorded definition: %+v", before)
+		}
+		models, err := os.ReadFile(r.modelsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models = bytes.Replace(models, []byte("  mock:\n"), []byte("  recovered:\n"), 1)
+		models = bytes.Replace(models, []byte("default: [mock/mock-model]"), []byte("default: [recovered/mock-model]"), 1)
+		if err := os.WriteFile(r.modelsFile, models, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the failed setup to release its lease", func() bool { return r.auditHead(sid).LeaseOwner == "" })
+		r.kill9(r.driverRole())
+		r.start(r.driverRole())
+		if end := r.dial().prompt(sid, "e2e-mcp-stdio", "").wait(t, 20*time.Second); end.Code != "done" {
+			t.Fatalf("the repaired pinned session did not finish: %+v", end)
+		}
+		requests := r.model.forRule(t, "mcp-stdio")
+		if len(requests) == 0 {
+			t.Fatal("the recovered session did not send a model request")
+		}
+		_, names := modelTools(t, requests[0])
+		if !slices.Contains(names, "mcp__stdio__echo") {
+			t.Fatalf("recovered pinned setup hid its MCP tool in %s: %v", t.Name(), names)
+		}
+		if len(requests) != 2 {
+			t.Fatalf("the recovered tool turn made %d model requests, want the call and its follow-up", len(requests))
+		}
+		if n := len(mcpLines(t, record, testserver.KindCall)); n != 1 {
+			t.Fatalf("the recovered session called its pinned server %d times, want 1", n)
+		}
+		if after := r.auditHead(sid); after.Epoch <= before.Epoch || after.CheckpointSeq != before.CheckpointSeq || after.DefinitionDigest != digest {
+			t.Fatalf("recovery changed the pinned definition or opened another window: %+v", after)
+		}
+	})
+}
+
 func TestFailedDefinitionReloadStopsDiscovery(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRig(t, m)
