@@ -1,1 +1,10 @@
 import Engine.Proofs.R12a.Row04
+import Engine.Proofs.R12a.ReleaseSafety
+import Engine.Proofs.R12a.IndependentPass
+import Engine.Proofs.R12a.StaleRelease
+import Engine.Proofs.R12a.StopArrival
+import Engine.Proofs.R12a.Capacity
+import Engine.Proofs.R12a.DutyServiceControls
+import Engine.Proofs.R12a.ReportCurrent
+import Engine.Proofs.R12a.ParentCurrency
+import Engine.Proofs.R12a.Originals
