@@ -17,3 +17,4 @@ import Engine.Proofs.R9.StopWitness
 import Engine.Proofs.R9.OutboxEnable
 import Engine.Proofs.R9.OutboxFrames
 import Engine.Proofs.R9.Work
+import Engine.Proofs.R9.WorkerRetention
