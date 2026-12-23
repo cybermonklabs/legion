@@ -51,7 +51,7 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 		Run: "go-checks", State: model.CIStatePass, Case: "success",
 		Detail: fmt.Sprintf("CI run go-checks concluded success at %s, the head of acme/widgets#70.", ciEachHeadH1),
 		Line:   fmt.Sprintf("- Check c1 (before_merge): pass at %s, from CI run go-checks. The server builds at the head.", ciEachHeadH1),
-		Commit: ciEachHeadH1, Repo: "acme/widgets", Result: ciResultIDPrefix + "81",
+		Commit: ciEachHeadH1, Repo: "acme/widgets", Result: ciResultIDPrefix + "81", URL: ciRunURL(81),
 	}
 	if !reflect.DeepEqual(atH1.CI, want) {
 		t.Errorf("the read at H1 answers ci %+v, want the read at H1 %+v", atH1.CI, want)
