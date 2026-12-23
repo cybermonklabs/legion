@@ -35,6 +35,9 @@ const (
 	backupPrefix = "events/"
 )
 
+// This test restores the backup, not Keeper's log after a crash.
+const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync></coordination_settings>"
+
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
 	wgetBinary := "wget"
@@ -68,13 +71,16 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		override: "<keeper_server>\n" +
 			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
 			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
+			"        " + backupTestKeeperSettings + "\n" +
 			"    </keeper_server>",
 	})
 	source.exec(t, "default", "", createDatabase)
+	started := time.Now()
 	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(source.url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	require.NoError(t, err)
 	require.NotEmpty(t, applied)
+	t.Logf("migrating the backup source took %s", time.Since(started))
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	want := source.counts(t)
@@ -130,19 +136,25 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		return r
 	}
 	writer := startReplica(1)
+	started = time.Now()
 	applied, err = telemetry.Migrate(t.Context(), telemetry.NewClient(writer.url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	require.NoError(t, err)
+	t.Logf("migrating the restore destination took %s", time.Since(started))
 
 	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
 	restorer := startReplica(0)
+	started = time.Now()
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
+	t.Logf("loading the schema on the second replica took %s", time.Since(started))
 	const later = 5
 	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
 
 	newest := endpoint + strings.TrimPrefix(names[2], backupPrefix)
+	started = time.Now()
 	restorer.exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
+	t.Logf("restoring the backup took %s", time.Since(started))
 	held := maps.Clone(want)
 	held["events.bus"] += later
 	delete(held, "events.legion_schema_versions")
@@ -291,6 +303,7 @@ func startKeeper(t *testing.T, binary string, id int, host string, members []str
 		"conf.d/zz-test.xml": "<clickhouse>\n    <listen_host replace=\"replace\">" + host + "</listen_host>\n" +
 			"    <interserver_listen_host>" + host + "</interserver_listen_host>\n    <path>" + data + "/</path>\n" +
 			"    <keeper_server>\n        <log_storage_path>" + data + "/log</log_storage_path>\n" +
+			"    " + backupTestKeeperSettings + "\n" +
 			"        <snapshot_storage_path>" + data + "/snapshots</snapshot_storage_path>\n    </keeper_server>\n</clickhouse>\n",
 	})
 	cmd := exec.Command(binary, "keeper", "--config-file="+filepath.Join(dir, eventstore.KeeperConfigFile))

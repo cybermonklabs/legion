@@ -65,8 +65,7 @@ CONTAINER_PARTS = {
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
     ],
     "telemetry_containers_prerequisite_edges_test": [
-        "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
-        "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
+        "TestPrerequisiteEdges",
     ],
     "telemetry_containers_project_deploys_test": [
         "TestEveryDeployOfAProjectsRepositories",
@@ -280,7 +279,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_timeline_volume_test": ("clickhouse_claims", 4500),
+    "telemetry_containers_timeline_volume_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
 }
 
@@ -409,8 +408,8 @@ filegroup(
 # leg's only test; 1,337 MB in run 50592398535's test-arm64 (9) at 07:04:28Z), a lower bound, since
 # the line lists three processes and its NATS and Redpanda Connect containers were not among them;
 # with a tenth more (INFRA-6469). Bazel would otherwise count a medium test's 100 MB.
-# The timeline volume part's fills run alongside merges in a 4 GiB service.
-# Its reservation also covers the reader and JetStream.
+# The volume part uses the 2 GiB ClickHouse service and reserves memory for
+# the reader and JetStream.
 # The CI volume part, the review rounds' read part and the deliveries' projection part have the same
 # ClickHouse cap; their peak memory use may differ (the two reads' fills asked for 846 and 791 MiB
 # of their 1 GiB servers in run 51155846925, one server each).

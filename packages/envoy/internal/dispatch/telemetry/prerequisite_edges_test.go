@@ -75,16 +75,18 @@ func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
 	return f
 }
 
-func prerequisiteEdgesStore(t *testing.T) *telemetrytest.Store {
-	t.Helper()
+func TestPrerequisiteEdges(t *testing.T) {
 	store := migratedStore(t)
 	prerequisiteEdgesFixture(t).send(store)
-	return store
+	t.Run("TestAStackedPullRequestIsABlockedByEdgeWithNoLink", func(t *testing.T) {
+		stackedPullRequestEdges(t, store)
+	})
+	t.Run("TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone", func(t *testing.T) {
+		publicStackEdges(t, store)
+	})
 }
 
-func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
-	store := prerequisiteEdgesStore(t)
-
+func stackedPullRequestEdges(t *testing.T, store *telemetrytest.Store) {
 	const waitsQuery = "SELECT repo, source, pull_request, prerequisite, formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), open, " +
 		"added_event_id > 0, removed_event_id > 0 FROM events.pull_request_prerequisites ORDER BY source, pull_request, prerequisite"
 	wantWaits := strings.Join([]string{
@@ -150,9 +152,7 @@ func TestAStackedPullRequestIsABlockedByEdgeWithNoLink(t *testing.T) {
 	restore()
 }
 
-func TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone(t *testing.T) {
-	store := prerequisiteEdgesStore(t)
-
+func publicStackEdges(t *testing.T, store *telemetrytest.Store) {
 	const counts = "SELECT (SELECT count() FROM events.issue_blocked_by_edges{suffix} WHERE project = 'TL' AND issue_key = 'TL-41'), " +
 		"(SELECT count() FROM events.issue_blocked_by_edges{suffix} WHERE project = 'TL' AND issue_key = 'TL-42')"
 	public, own := strings.ReplaceAll(counts, "{suffix}", "_public"), strings.ReplaceAll(counts, "{suffix}", "")
