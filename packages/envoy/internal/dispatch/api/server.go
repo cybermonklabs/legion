@@ -2081,7 +2081,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				case until.After(now):
 					next = until
 					checks.ResetAt(until)
-				case until.After(checkedFrom):
+				case until.After(checkedFrom), !until.After(now):
 					next = now
 					checks.ResetAt(now)
 				}
