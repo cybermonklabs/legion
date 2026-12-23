@@ -291,6 +291,9 @@ func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 	restore := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project", "f.project AS project")
 	truncateChanges()
 	refillCheckResults(t, store)
+	// legion_reader reads the stored visits (events.stage_visits_public), so the refresh stores the
+	// issues the refill marked changed first.
+	refreshTimeline(t, store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), "PUB\tPRIV-3\ttester\t['cross-private']"; got != want {
 		t.Errorf("control: with results keyed by their check's project, legion_reader reads public visits %q, want %q", got, want)
 	}
@@ -366,11 +369,15 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'PUB' AND issue_key = 'PUB-4' AND vid LIKE 'check/%'"); got != "1" {
 		t.Errorf("PUB-4's check runs as Dispatch's login reads them: got %s, want 1", got)
 	}
+	// legion_reader reads the stored segments (events.issue_intervals_public), so the control marks
+	// PUB-4 changed and refreshes it with the changed view, and again once the view is restored.
 	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits\n")
+	refreshIssue(t, store, "PUB", "PUB-4")
 	if got := store.Query(t, telemetrytest.Reader, strings.Replace(segments, "events.%s", "events.issue_intervals_public", 1)); got == noStage {
 		t.Errorf("control: events.issue_intervals reading check runs still gives PUB-4's public segments %q", got)
 	}
 	restoreIntervals()
+	refreshIssue(t, store, "PUB", "PUB-4")
 
 	const visits = "SELECT project, issue_key, stage, visit, vid LIKE 'check/%', arrayMap(c -> (c.check_issue, c.check, c.commit, c.verdict), checks) " +
 		"FROM events.%s WHERE project = 'PUB' AND issue_key = 'PUB-3' ORDER BY stage, vid LIKE 'check/%', visit, ended_at"
@@ -389,8 +396,8 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 		t.Errorf("PUB-3's visits as legion_reader reads them:\n got %s\nwant %s", got, wantPublic)
 	}
 	restore := changedView(t, store, "stage_visits_public",
-		"REPLACE (arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks) AS checks, ", "REPLACE (",
-		"\n    AND (NOT startsWith(vid, 'check/') OR has(public_keys, splitByChar('-', checks[1].check_issue)[1]))", "")
+		"arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), v.checks) AS checks", "v.checks AS checks",
+		"\n    AND (NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1]))", "")
 	if got := store.Query(t, telemetrytest.Reader, public); !strings.Contains(got, "('PRIV-1','private-check-id','bbbbbbbb','pass')") {
 		t.Errorf("control: the public view of every column of a public project's rows gives PUB-3's visits with nothing of PRIV-1:\n%s", got)
 	}
@@ -504,6 +511,7 @@ func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
 	private := result("PRIV-9", "17:00", "ses_h", "tester", "private", "h3")
 	public := result("TL-51", "17:30", "ses_h", "tester", "unit", "h3")
 	f.send(store)
+	refreshTimeline(t, store)
 
 	const query = "SELECT stage, next_check.state, next_check.id, formatDateTime(next_check.at, '%H:%i') FROM events.%s " +
 		"WHERE project = 'TL' AND issue_key = 'TL-51' AND NOT startsWith(vid, 'check/') ORDER BY started_at"
@@ -533,7 +541,7 @@ func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
 		}
 		restore()
 	}
-	restore := changedView(t, store, "stage_visits_public", ", public_next_check AS next_check)", ")")
+	restore := changedView(t, store, "stage_visits_public", "v.public_next_check AS next_check", "v.next_check AS next_check")
 	if got := store.Query(t, telemetrytest.Reader, publicQuery); !strings.Contains(got, private) {
 		t.Errorf("control: the public twin reading the trusted next check gives G no private successor:\n%s", got)
 	}

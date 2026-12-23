@@ -417,8 +417,9 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 // marked public and keeps out one that is not, and keeps out every pull request until Dispatch's
 // first snapshot and a pull request a private project's repository holds after it. In order:
 // before TL is marked public it reads nothing of TL; once a stream event marks TL public, it reads
-// TL-1's segments, live and stored, but none of its pull requests, deliveries or pull-request refs,
-// as no snapshot says which repositories are private; once a snapshot names acme/widgets as public
+// TL-1's stored segments, through events.issue_intervals_public and events.issue_timeline_public,
+// but none of its pull requests, deliveries or pull-request refs, as no snapshot says which
+// repositories are private; once a snapshot names acme/widgets as public
 // TL's alone, it reads them (the control, which shows the guard can let them through); and once a
 // newer snapshot names acme/widgets as private PV's too, it reads them no more. legion_reader is
 // refused the views themselves.
@@ -431,7 +432,7 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 		"(SELECT countIf(ref LIKE 'pr/%') FROM events.issue_intervals_public WHERE project = 'TL' AND issue_key = 'TL-1'), " +
 		"(SELECT countIf(ref LIKE 'pr/%') FROM events.issue_timeline_public WHERE project = 'TL' AND issue_key = 'TL-1')"
 	if got := store.Query(t, telemetrytest.Reader, segments); got != "0\t0" {
-		t.Errorf("legion_reader reads %q live and stored segments of TL-1 before TL is marked public, want none", got)
+		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public before TL is marked public, want none", got)
 	}
 	for _, view := range []string{"issue_intervals", "issue_timeline"} {
 		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
@@ -444,10 +445,10 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 	f.dispatch("", "project.access_changed", "2026-12-13T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got := store.Query(t, telemetrytest.Reader, segments); got != "23\t23" {
-		t.Errorf("legion_reader reads %q live and stored segments of TL-1 once a stream event marks TL public, want its 23 of each", got)
+		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public once a stream event marks TL public, want its 23 of each", got)
 	}
 	if got := store.Query(t, telemetrytest.Reader, pulls); got != "0\t0\t0\t0" {
-		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and live and stored pull-request refs %q before any snapshot, want none", got)
+		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and pull-request refs of both segment views %q before any snapshot, want none", got)
 	}
 
 	snapshot := func(projects ...telemetry.Visibility) {
@@ -458,15 +459,15 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 	}
 	snapshot(telemetry.Visibility{Project: "TL", EventID: 90001, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}})
 	if got := store.Query(t, telemetrytest.Reader, pulls); got != "1\t7\t2\t2" {
-		t.Errorf("control: legion_reader reads TL-1's pull requests, GitHub deliveries and live and stored pull-request refs %q once a snapshot names its repository public, want 1, 7, 2 and 2", got)
+		t.Errorf("control: legion_reader reads TL-1's pull requests, GitHub deliveries and pull-request refs of both segment views %q once a snapshot names its repository public, want 1, 7, 2 and 2", got)
 	}
 	snapshot(telemetry.Visibility{Project: "TL", EventID: 90002, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
 		telemetry.Visibility{Project: "PV", EventID: 90002, Visibility: "private", Repositories: []string{"acme/widgets"}})
 	if got := store.Query(t, telemetrytest.Reader, pulls); got != "0\t0\t0\t0" {
-		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and live and stored pull-request refs %q once a private project names the repository, want none", got)
+		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and pull-request refs of both segment views %q once a private project names the repository, want none", got)
 	}
 	if got := store.Query(t, telemetrytest.Reader, segments); got != "23\t23" {
-		t.Errorf("legion_reader reads %q live and stored segments of TL-1 once a private project names its repository, want its 23 of each, the pull-request waits without a ref", got)
+		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public once a private project names its repository, want its 23 of each, the pull-request waits without a ref", got)
 	}
 	window := "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
 	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.issue_type_summaries_public("+window+")"); got != "4" {
