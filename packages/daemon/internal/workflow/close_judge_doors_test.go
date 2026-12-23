@@ -319,7 +319,6 @@ var closeDoorSites = map[string]string{
 	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
-	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
 	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
