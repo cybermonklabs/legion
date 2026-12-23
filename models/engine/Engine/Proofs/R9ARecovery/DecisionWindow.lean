@@ -1,5 +1,6 @@
 import Engine.Proofs.R9ARecovery.DecisionService
 import Engine.Proofs.R9ARecovery.DecisionCurrency
+import Engine.Proofs.R9ARecovery.RefusalHistory
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -62,5 +63,42 @@ theorem stableAuthoredDecisionSubmitsOrRecordsRefusal (r : Runner Original) (boo
       · exact (invalid (ready m later)).elim
 
 #print axioms stableAuthoredDecisionSubmitsOrRecordsRefusal
+
+/-- A work request already present at the recovery query may already have
+been answered. Start at its exact pending birth and retain that outcome
+through the query; do not require or fabricate a second reply. -/
+theorem storedNativeDecisionHasDurableOutcome (r : Runner Original) (boot : Boots r)
+    (service : DispatchService r) (limits : Limits) (cfg : (r.state 0).native.limits = some limits)
+    (origin n id transport : Nat) (d : AuthoredDecision)
+    (beforeAuthor : (world (r.state origin)).agents.decisions id = none)
+    (authored : (world (r.state (origin+1))).agents.decisions id = some d)
+    (registered : (fleet (r.state n)).workRequests transport = some (.commit id d))
+    (window : ∀ m ≥ origin+1, (timed (r.state m)).current d.key ∧
+      ∀ row, (world (r.state m)).dispatch.issues d.key.issue = some row → row.stepless = true) :
+    ∃ m ≥ n, (world (r.state m)).dispatch.decided id = some d.work ∨ AuthoredDecisionRefused (r.state m) id d := by
+  obtain ⟨birth, _, _, pending, waiting, ready⟩ :=
+    storedWorkRequestHasPendingBirth r boot n transport (.commit id d) registered
+  have signed : (world (r.state birth)).agents.decisions id = some d := by
+    obtain ⟨_, _, _, _, _, _, stored, _⟩ := ready
+    exact stored
+  have afterAuthor : origin < birth := Classical.byContradiction fun tooEarly => by
+    have impossible := authoredDecisionPersists r birth origin id (by omega) d signed
+    rw [beforeAuthor] at impossible
+    cases impossible
+  obtain ⟨m, lower, outcome⟩ := queuedNativeDecisionEventuallyRecordsOutcome r boot service limits
+    (fun cut => (r.configurationIsImmutable cut).trans cfg) (birth+1) id transport d pending waiting (by
+      intro cut past
+      have after : origin+1 ≤ cut := by omega
+      exact ⟨authoredDecisionPersists r (origin+1) cut id after d authored, window cut after⟩)
+  refine ⟨max n m, Nat.le_max_left _ _, ?_⟩
+  rcases outcome with committed | ⟨_, exactRequest, reply, duty, recorded, key⟩
+  · have authorAt := authoredDecisionPersists r (origin+1) m id (by omega) d authored
+    exact Or.inl ((authoredDecidedPersists r id m d authorAt committed (max n m) (Nat.le_max_right _ _)).2)
+  · have authorAt := authoredDecisionPersists r (origin+1) m id (by omega) d authored
+    have refused : AuthoredDecisionRefused (r.state m) id d :=
+      ⟨authorAt, transport, Or.inl exactRequest, reply, duty, recorded, key⟩
+    exact Or.inr (authoredDecisionRefusalPersists r m (max n m) id d (Nat.le_max_right _ _) refused)
+
+#print axioms storedNativeDecisionHasDurableOutcome
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

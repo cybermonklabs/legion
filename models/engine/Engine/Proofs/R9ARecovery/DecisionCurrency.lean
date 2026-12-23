@@ -68,6 +68,7 @@ private theorem fleetAuthorityWrite {s t : Fleet.State} {part event} (move : Fle
     | exact Or.inl rfl
     | contradiction
     | exact engineAuthorityWrite (by assumption)
+    | exact worldAuthorityWrite (by assumption)
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> first
     | exact Or.inl rfl
@@ -102,7 +103,9 @@ private theorem dutyAuthorityWrite {s t f g z z' p event} (move : NativeDuties.S
     AuthorityWrite (NativeDrain.world f) (NativeDrain.world g) := by
   cases move <;> try exact Or.inl rfl
   case delivery => cases ‹NativeDuties.Duty› <;> exact Or.inl rfl
-  case finalized => exact finalAuthorityWrite (‹NativeFinalization.Step _ _ _ _ _ _›)
+  case finalized =>
+    have frame := finalAuthorityWrite (‹NativeFinalization.Step _ _ _ _ _ _›)
+    exact frame
 
 private theorem stepAuthorityWrite {s t : RuleRunner.State} {part event} (move : RuleRunner.Step Original s part event t) :
     AuthorityWrite (world s) (world t) := by
@@ -167,7 +170,7 @@ theorem supersededAuthorityCannotReturn (r : Runner Original) (n m : Nat) (later
     intro returned
     rcases authorityWritesAt r (n+k) with unchanged | ⟨other, a, _, pendingRow, pending, written⟩
     · exact previous ((congrFun unchanged key).symm.trans returned)
-    · rw [written] at returned
+    · rw [← Nat.add_assoc, written] at returned
       by_cases sameKey : key = a.key
       · have sameId : other = id := Option.some.inj (by simpa [put, sameKey] using returned)
         subst other
@@ -205,7 +208,7 @@ theorem activeDecisionInvalidityPersists (r : Runner Original) (boot : Boots r)
       storedDecisionHasExactAuthoredDebt r boot n id d authored
     obtain ⟨attempt, live, nonpending⟩ :=
       R9A.nonpendingAttemptNeverPending r origin d.architectAttempt ⟨d.key, .architect, .running⟩
-        author.2.2.2.2.2 (by decide) n (Nat.le_of_lt born)
+        author.2.2.2.2.2.2 (by intro impossible; cases impossible) n (Nat.le_of_lt born)
     have excludes := supersededAuthorityCannotReturn r n m later d.key d.architectAttempt attempt live nonpending veto
     have remembered := authoredDecisionPersists r n m id later d authored
     obtain ⟨stamp, saved⟩ := storedDecisionHasDurableAuthority r boot m id d remembered

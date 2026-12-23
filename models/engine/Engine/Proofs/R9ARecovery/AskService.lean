@@ -295,6 +295,9 @@ private theorem unpublishedAskCannotCaptureReceipt (f g : TimedFleet.State) (eve
   cases event <;> try rfl
   case base action =>
     cases action <;> try rfl
+    case admission | work | terminal =>
+      rename_i action
+      cases action <;> rfl
     case engine action =>
       cases action <;> try rfl
       case engine action =>
