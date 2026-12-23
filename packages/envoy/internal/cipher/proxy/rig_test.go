@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -100,6 +101,10 @@ func TestMain(m *testing.M) {
 	default:
 		fmt.Fprintf(os.Stderr, "AIRLOCK_PROXY_TEST_PROTOCOL is %q, want %q or %q\n", protocol, protocolHTTP1, protocolH2)
 		os.Exit(2)
+	}
+	flag.Parse()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(m.Run())
 	}
 
 	code := 0
