@@ -116,9 +116,8 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 	// assertBroughtBack is the shape of a start that brings a role's session back: it carries no
 	// task, since the role is asked nothing, and waits for no slot, since it puts nobody to work.
-	// claimable is whether a lane may run it now: at once where the member's run needs no first
-	// admission of its own, and only once it has one for a re-admitted member in accepting
-	// (pods.FirstAdmissionWaitSQL).
+	// claimable says whether a lane may claim it: a re-admitted member's roles wait for its
+	// current run permit even when the resumes carry no task (pods.FirstAdmissionWaitSQL).
 	assertBroughtBack := func(t *testing.T, rows map[claim.Role]midPhaseStart, claimable bool, roles ...claim.Role) {
 		t.Helper()
 		for _, role := range roles {
@@ -184,7 +183,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		// one thing still holding a start back.
 		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
-		assertBroughtBack(t, rows, true, claim.RolePlanner, claim.RoleImplementer)
+		assertBroughtBack(t, rows, false, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
 		assertCarriesThePhase(t, rows, claim.RoleTester)
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
@@ -286,7 +285,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		runBranchRows(t, pool, member)
 		rows := startRows(t, pool, member)
 		assertCarriesThePhase(t, rows, claim.RoleTester)
-		assertBroughtBack(t, rows, true, claim.RolePlanner)
+		assertBroughtBack(t, rows, false, claim.RolePlanner)
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
 		survived(t, pool, tokens)
 	})

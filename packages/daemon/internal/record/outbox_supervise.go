@@ -210,10 +210,8 @@ type SuperviseRequest struct {
 	// merging runs too. The mark affects only claimability: the transition still records its
 	// phase, status, entry, task and notices in its own transaction.
 	//
-	// This mark requires a real task and phase. A re-admitted member's taskless accepting-role
-	// resumes keep their existing shape and instead wait for first admission through the
-	// shared pods.FirstAdmissionWaitSQL predicate. Such a run needs permission even under a
-	// rule that keeps no counted row in acceptance.
+	// This mark requires a real task and phase. A taskless re-admission resume waits for
+	// the run permit instead (pods.FirstAdmissionWaitSQL), even under a slotless rule.
 	//
 	// A waiting start takes no lease and holds no idle pod. The outbox, idle-release and
 	// backstop readers use the same waiting predicates; other rows of the issue remain runnable.

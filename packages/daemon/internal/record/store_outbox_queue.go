@@ -429,10 +429,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	return nil
 }
 
-// OwedStarts lists pending worker tasks marked for an admission row and real taskless
-// accepting-role resumes waiting for their current tree run's first admission. Both are ordered
-// by creation time and id and exclude live leases. Role, phase, generation, write mark and lease
-// token let the existing fence repair finish worker tasks that can no longer act. A row a lane
+// OwedStarts lists worker tasks marked for a slot and taskless re-admission resumes
+// waiting for a permit, in creation order. It excludes live leases. Role, phase, generation,
+// write mark and lease token let the fence repair finish worker tasks that can no longer act. A row a lane
 // holds now is left out: it is neither waiting in the line nor safe for
 // admission's repair to finish. A row whose lease has lapsed is not that — the lane that held
 // it is gone and only a finished delivery removes a row — so it is listed, exactly as the

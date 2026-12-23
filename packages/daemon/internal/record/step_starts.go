@@ -831,10 +831,8 @@ var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4",
 
 // WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
 // slot while no slot of the issue stands (startWaitsForSlot, outboxInOrder's rule), or a taskless
-// accepting-role resume that waits for its run's first-admission permit (pods.FirstAdmissionWaitSQL),
-// even under a rule that keeps no acceptance row. The outbox holds such a start back until the slot
-// or the permit comes, so a backstop must not wake the worker while admission says the issue may
-// not run.
+// re-admission resume that waits for its permit (pods.FirstAdmissionWaitSQL).
+// A backstop must not wake the worker while admission holds its outbox row.
 //
 // Only a marked start whose selected task and actual claim still have an open run at its phase and
 // current generation counts (queuedStartStandsSQL), as admission's finishFencedStarts reads it

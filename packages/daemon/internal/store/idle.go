@@ -111,10 +111,9 @@ func idleWaitingRow(outOfWorkflowParam string) string {
 // slotWaitingStart is the shared outbox wait the idle rule reads. A marked worker task waits for
 // its counted row, as record's outboxInOrder holds it back until the slot comes, written out here
 // as the store writes every statement of its own; TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot
-// holds the two together. A taskless accepting-role resume of a new tree run waits for
-// first-admission permission, including under a rule that keeps no acceptance row
-// (pods.FirstAdmissionWaitSQL). The idle rule leaves such a start out (idleWaitingRow); whether it
-// silences a backstop is record's to read, by the same task/run fence as admission
+// holds the two together. A taskless re-admission resume waits for its permit
+// (pods.FirstAdmissionWaitSQL). The idle rule leaves that start out (idleWaitingRow);
+// the record uses the same fence to decide whether a backstop may wake it
 // (record.Postgres.WaitsForItsSlot).
 func slotWaitingStart(outOfWorkflowParam string) string {
 	return `((kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'

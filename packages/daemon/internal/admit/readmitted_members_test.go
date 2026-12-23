@@ -271,6 +271,11 @@ func TestAReadmittedAcceptingMemberNeedsItsOwnFirstAdmission(t *testing.T) {
 					a = slotlessAdmission(t, 1)
 				}
 				runningTree(t, pool, false)
+				// The reopened sibling ranks B4. Give the accepting member the first new
+				// slot by rank, so this case can observe what happens to its queued resumes.
+				if _, err := pool.Exec(t.Context(), `update issues set rank = 'B3' where key = $1`, rmAccepting); err != nil {
+					t.Fatal(err)
+				}
 				if !claimed {
 					if _, err := pool.Exec(t.Context(), `delete from claims where issue = $1`, rmAccepting); err != nil {
 						t.Fatal(err)

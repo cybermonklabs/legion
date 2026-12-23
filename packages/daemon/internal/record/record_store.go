@@ -1661,9 +1661,8 @@ type Store interface {
 	// stopped leaves that claim its start in its place (ReleaseStoppedStart), at the generation a
 	// start of its role serves now (Issue.GenerationOf).
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
-	// OwedStarts lists the project's worker tasks waiting for a row and taskless accepting-role
-	// resumes waiting for their new run's first admission. Rows under live leases are excluded;
-	// lapsed leases remain owed. Creation time and id give the waiting line's durable order.
+	// OwedStarts lists the project's worker tasks waiting for a row and taskless
+	// re-admission resumes waiting for a permit, in creation order. It excludes live leases.
 	// An issue owing several starts appears once per row.
 	OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error)
 	// DueRows is every row of project a lane may run at now — due, under no live lease, in order

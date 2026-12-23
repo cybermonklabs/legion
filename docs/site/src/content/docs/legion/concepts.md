@@ -401,6 +401,7 @@ The set and clear commands, tool operations and HTTP routes for that bound no lo
 Each started run receives a durable permit for its issue generation, from ordinary admission or an explicit Force start action.
 The daemon gives the run a slot while it has runnable work.
 The permit remains until the issue is done, leaves the workflow or starts a new generation.
+A member of a re-admitted tree with no current permit waits in rank order with other new runs, even if it has a task to resume.
 Removing a started root's `legion` label does not end its run.
 A phase list alone cannot grant permission to a new generation.
 The permit survives phase changes, waits, idle releases and daemon restarts.

@@ -4825,9 +4825,8 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if !workflow.StartFor(runs[other.token], root, start.Generation, start.Phase) {
 				continue
 			}
-			// An accepting member may still need its new tree run's first admission. This real
-			// stored-role resume stays taskless: the shared first-admission predicate gates it on
-			// its current permit without weakening NeedsSlot's task contract.
+			// A stored role waits for its member's current permit rather than a slot:
+			// this resume has no worker task, so it cannot carry NeedsSlot.
 			if err := a.enqueue(ctx, tx, member.Key, start, now); err != nil {
 				return err
 			}

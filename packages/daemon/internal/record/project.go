@@ -1785,6 +1785,16 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		id    int64
 	}
 	var returned []timed
+	var starting []LineEntry
+	queueResume := func(root Issue, entry LineEntry, at time.Time, id int64) {
+		// A carried phase alone is not a run permit. A re-admitted member that still
+		// needs permission competes at its Dispatch rank, not in the returned part.
+		if entry.Issue.Key != root.Key && !Continues(entry.Issue) && root.Readmitted() != nil {
+			starting = append(starting, entry)
+			return
+		}
+		returned = append(returned, timed{entry: entry, at: at, id: id})
+	}
 	// The issues this first loop puts in the line as LineWaitingOnIssue, which the branches
 	// below skip so that the line carries each issue once: an issue released for a wait stands
 	// at admitted as often as not, where the first-phase branch would reach it again.
@@ -1852,8 +1862,8 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 				at, id = *issue.ReleasedForWaitAt, 0
 			}
 			releasedForWait[issue.Key] = struct{}{}
-			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
-				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
+			queueResume(root, LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
+				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at, id)
 			continue
 		}
 		if !owes && !acceptingAdmission {
@@ -1861,15 +1871,14 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			continue
 		}
 		if !owes {
-			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning}, at: acceptingAt})
+			queueResume(root, LineEntry{Issue: issue, Kind: LineReturning}, acceptingAt, 0)
 			continue
 		}
 		// This issue holds no row and waits on nothing: the skip above took every holder out of
 		// the line, so the entry says so and its promotion takes one for it.
-		returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning}, at: owed.CreatedAt, id: owed.ID})
+		queueResume(root, LineEntry{Issue: issue, Kind: LineReturning}, owed.CreatedAt, owed.ID)
 	}
 
-	var starting []LineEntry
 	for _, issue := range queued {
 		if issue.Answered() {
 			hold(issue)

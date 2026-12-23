@@ -536,9 +536,8 @@ type OwedStart struct {
 	Phase      phase.Phase
 	Generation uint64
 	LeaseToken string
-	// FirstAdmission identifies a real taskless accepting-role resume waiting on its run
-	// permit rather than a needsSlot-marked worker task. A slotless rule still has to admit
-	// that run before the stored roles resume.
+	// FirstAdmission identifies a taskless re-admission resume waiting on its run
+	// permit rather than a needsSlot-marked worker task.
 	FirstAdmission bool
 
 	// Claim is the actual claim named by the queued payload, resolving an empty claim to the
