@@ -147,7 +147,7 @@ func emptyDatabase(t *testing.T) *testDatabase {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if server == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run the Postgres listener's tests")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run the Postgres listener's tests")
 	}
 	pool, err := testpool.NewPool(context.Background(), testdb.DatabaseOn(t, server, "", "pglisten"))
 	if err != nil {
