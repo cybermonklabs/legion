@@ -212,6 +212,19 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
 			return err
 		},
+		// A nil set is no set told, which writes nothing; a serial counts from 1, and 0 is the fence of
+		// a record written while the issue had no state event, which reads nothing.
+		"record Postgres.PutCheckSet": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.PutCheckSet(ctx, tx, "A-1", "acme/widgets", "h", []string{"k1"}, 1)
+			return err
+		},
+		"record Postgres.PutCheckStateSerial": func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutCheckStateSerial(ctx, tx, "A-1", 1)
+		},
+		"record Postgres.StatesFenceReached": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.StatesFenceReached(ctx, tx, "A-1", 1)
+			return err
+		},
 		"store PauseLetOutsTx": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := store.PauseLetOutsTx(ctx, tx, "TEST", 1, "implementer", time.Now())
 			return err

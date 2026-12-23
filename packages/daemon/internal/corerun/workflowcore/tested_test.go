@@ -45,15 +45,16 @@ func TestAReportAtAStandingReportsHeadReadsTheFenceOfItsOwnSerial(t *testing.T) 
 
 // The loader reads the check states of the task the step reads a report on (workflow.ReportSiteOf).
 // A tester's report that names no task and no claim, on a plan of two running tasks, a at its
-// implementer's step and b at its tester's, is read on b, the first running task whose step is the
-// tester's. The record holds serial 1 and k1 yes at b's tested head hb, so the report passes: b no
-// longer runs at its tester's step, and no bound is asked.
+// implementer's step and b at its tester's, and a task merge that needs both and waits, is read on
+// b, the first running task whose step is the tester's. The record holds serial 1 and k1 yes at b's
+// tested head hb, so the report passes: b no longer runs at its tester's step, and no bound is
+// asked.
 func TestAReportNamingNoTaskReadsTheStatesOfTheTaskItIsReadOn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Admitted, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: []string{"implementer"}},
-			contractTask{id: "b", roles: []string{"tester"}}); err != nil {
+			contractTask{id: "b", roles: []string{"tester"}}, contractTask{id: "merge", needs: []string{"a", "b"}, roles: []string{"implementer"}}); err != nil {
 			return err
 		}
 		for _, task := range []string{"a", "b"} {

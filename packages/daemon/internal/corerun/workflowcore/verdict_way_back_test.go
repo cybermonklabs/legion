@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -184,17 +185,19 @@ func TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict(t *tes
 // waits on the check states must be reopened and its run raised as a running one is: under the
 // release before, a completed row with no verdict reads as a finished test that decided nothing. The
 // tester's first completion, on a test record of serial 3 while the daemon holds no state event, is
-// applied as the completion route applies it and waits on the states; then its claim fails and its
-// owner escalates the hold, each through the engine. The three ways back run newest first: the row
-// is reopened, the held task's open run raised, and the retest's key is spent nowhere the release
-// before's route and core read it, while the first completion's key, read where the claim serves
-// its entry, is spent in both. Rolled forward, the owner's retry releases the hold as the release
-// before releases it (workflow's retryHold and restart, which that release shares unchanged), and
-// its start hands the tester the raised entry. Once the claim serves that entry, the retest at the
-// same head and verdict is taken under the release before's key and moves the task to its review.
-// A way back that reopens only a running task's tester leaves the held row completed and its run's
-// entry where the first completion spent it, and the route answers the retest
-// HANDOFF_ALREADY_RECORDED.
+// applied as the completion route applies it and waits on the states. A failed claim holds no task
+// (the core's workerLostJudge owes its entry again), so the task's hold for a failed claim is the
+// one the record keeps from a release before: it is seeded as the record stores it, the task held
+// in place with its open run (recordtest.SeedAt held from testing), and its owner escalates it
+// through the engine. The three ways back run newest first: the row is reopened, the held task's
+// open run raised, and the retest's key is spent nowhere the release before's route and core read
+// it, while the first completion's key, read where the claim serves its entry, is spent in both.
+// Rolled forward, the owner's retry releases the hold as the release before releases it
+// (workflow's retryHold and restart, which that release shares unchanged), and its start hands the
+// tester the raised entry. Once the claim serves that entry, the retest at the same head and
+// verdict is taken under the release before's key and moves the task to its review. A way back
+// that reopens only a running task's tester leaves the held row completed and its run's entry
+// where the first completion spent it, and the route answers the retest HANDOFF_ALREADY_RECORDED.
 func TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -212,8 +215,16 @@ func TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased(t *t
 	if result := r.complete(firstKey, first); result.Refusal != nil || result.Duplicate {
 		t.Fatalf("the first completion %s was answered %+v (refusal %+v), want it taken", firstKey, result, result.Refusal)
 	}
-	r.engineFact("claim-failed", intake.ClaimFailed{Issue: issueKey, Role: claim.RoleTester, Claim: token, Reason: "the tester's pane died",
-		Cause: supervise.CauseDied})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, issueKey)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", issueKey, err)
+		}
+		issue.Hold = &record.Hold{From: phase.Testing}
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Held)
+		return err
+	})
 	r.engineFact("escalate", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.EscalateDecision, Reason: "a person must look",
 		Generation: rule.generation})
 	if got := r.rows(`select row(t.state, t.hold_reason, t.step_wait, p.handoff_commit, p.states_serial, p.verdict)::text
