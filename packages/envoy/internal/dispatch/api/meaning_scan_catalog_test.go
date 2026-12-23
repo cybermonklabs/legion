@@ -913,7 +913,7 @@ func (f *meaningCatalogFixture) readLive(t *testing.T, issueKey string) {
 	check := func(input relatedInput) func(ctx context.Context) error {
 		input.viewer = fixedRelatedViewer(everyProjectViewer)
 		return func(ctx context.Context) error {
-			if suggestions := f.checks.relatedCheck(ctx, input); suggestions.Search != relatedMeaningAndKeywords {
+			if suggestions := f.checks.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input); suggestions.Search != relatedMeaningAndKeywords {
 				return fmt.Errorf("the check searched by %q (%s), want %q", suggestions.Search, suggestions.SearchNote, relatedMeaningAndKeywords)
 			}
 			return nil
@@ -950,7 +950,9 @@ func (f *meaningCatalogFixture) readLive(t *testing.T, issueKey string) {
 // document_search_chunks too, in a second transaction, lets the first index go, and reads the
 // statements that queue behind the second hold, the related-item check's pages over its walks'
 // rows. Not sooner: the check's probe of its words reads that table before its walks start. It
-// then lets the index go and waits for the run's answer.
+// then lets the index go and waits for the run's answer. A run that answers before its statements
+// have queued fails the case with its answer at once: it sent none to queue, and the wait would
+// otherwise last to the binary's deadline.
 func (f *meaningCatalogFixture) observe(t *testing.T, live meaningCatalogLiveCase) {
 	t.Helper()
 	ctx := context.Background()
@@ -978,6 +980,11 @@ func (f *meaningCatalogFixture) observe(t *testing.T, live meaningCatalogLiveCas
 	seen := map[statement]meaningCatalogLive{}
 	queue := func(behind pgx.Tx, index string, want int, done func() bool) {
 		testwait.Until(t, fmt.Sprintf("%s: %d meaning statements in all to queue behind the held index %s (how many had)", shape, want, index), func() (int, bool) {
+			select {
+			case err := <-answered:
+				t.Fatalf("%s: the run answered before %d meaning statements queued behind %s (%d had): %v", shape, want, index, len(seen), err)
+			default:
+			}
 			for _, flight := range f.tracer.inflightOf(shape) {
 				key := statement{flight.pid, flight.text}
 				if _, read := seen[key]; read || !meaningCatalogMeaning(flight.text) {
