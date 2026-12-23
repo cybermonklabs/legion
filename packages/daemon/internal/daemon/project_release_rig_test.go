@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -409,6 +410,11 @@ func (r *idleWakeRig) assertLeftForOperator(release api.ProjectReleaseResponse, 
 // grace for testing a role process that outlives a wake retry.
 const releaseTestStopGrace = 10 * time.Second
 
+func releaseStopTiming() (*clocktest.Fake, projectReleaseTiming) {
+	bound := clocktest.New(time.Now())
+	return bound, projectReleaseTiming{boundClock: bound, settleOnBoundClock: true, reread: idleRigTick}
+}
+
 // The release deletes the controller's pod, cutting a turn at the bound
 // at the latest. The controller's stop is asked once every issue pod has ended, and a controller
 // in a turn then is stopped at the turn's end, which can come later than the stop timeout after
@@ -417,12 +423,14 @@ const releaseTestStopGrace = 10 * time.Second
 // stored suspended by `project_release`, which the next boot starts.
 func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	t.Parallel()
+	bound, timing := releaseStopTiming()
 	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			cfg.ControllerLaunch = config.ControllerLaunchDaemon
 			cfg.WorkerStopTimeout = releaseTestStopGrace
 		},
 		controllerPlan: &idleRigPlan{StayInTurn: true},
+		releaseTiming:  timing,
 	}, idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer}})
 	clean := rig.issue("clean")
 	rig.launchAll()
@@ -444,7 +452,7 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 		return rig.api.claim(rig.token(clean)).LastTurnEnd != nil
 	})
 
-	rig.startRelease("2m")
+	started := rig.startRelease("2m")
 	idleRigEventually(t, "the clean pod ended", func() bool {
 		release, _ := rig.readRelease()
 		line, listed := releaseLineNow(release, clean.pod)
@@ -456,7 +464,14 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	}
 	// The controller's stop was asked as the clean pod ended, and its turn holds the stop. The
 	// turn runs on past the stop timeout, well before the bound.
-	time.Sleep(rig.cfg.WorkerStopTimeout + 5*time.Second)
+	idleRigEventually(t, "the project release to hold the controller's suspension for its turn", func() bool {
+		return rig.api.claim(controller).SuspensionHeldBy == string(supervise.SuspendedByProjectRelease)
+	})
+	pending := bound.AwaitArmed(t, "the release's controller settlement deadline", 1)
+	if want := started.BoundAt.Add(rig.cfg.WorkerStopTimeout); len(pending) != 1 || !pending[0].Equal(want) {
+		t.Fatalf("controller settlement timers: %v, want only %s", pending, want)
+	}
+	bound.Advance(rig.cfg.WorkerStopTimeout + 5*time.Second)
 	if release, _ := rig.readRelease(); release.FinishedAt != nil {
 		t.Fatalf("the release finished while the controller's turn ran before the bound, with the lines %+v", release.Result.Sandboxes)
 	}
@@ -534,13 +549,27 @@ func (r *idleWakeRig) refuseReleaseStops(token claim.Token) {
 // its disk, its line naming how the store holds the claim, and holds the claim for an operator.
 func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{configure: func(cfg *config.Config) {
-		cfg.WorkerStopTimeout = releaseTestStopGrace
-	}}, nil, "refused")
+	bound, timing := releaseStopTiming()
+	rig := newIdleWakeRigWith(t, idleRigOptions{
+		releaseTiming: timing,
+		configure: func(cfg *config.Config) {
+			cfg.WorkerStopTimeout = releaseTestStopGrace
+		},
+	}, nil, "refused")
 	refused := rig.issue("refused")
 	rig.refuseReleaseStops(rig.token(refused))
 
-	rig.startRelease("10s")
+	started := rig.startRelease("10s")
+	token := rig.token(refused)
+	idleRigEventually(t, "the project release suspension to stand in the claim's machine", func() bool {
+		c := rig.api.claim(token)
+		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByProjectRelease)
+	})
+	pending := bound.AwaitArmed(t, "the release's refused stop settlement deadline", 1)
+	if want := started.BoundAt.Add(rig.cfg.WorkerStopTimeout); len(pending) != 1 || !pending[0].Equal(want) {
+		t.Fatalf("refused stop settlement timers: %v, want only %s", pending, want)
+	}
+	bound.Set(pending[0])
 	release, _ := rig.awaitReleaseFinished()
 	line := releaseLine(t, release, refused.pod)
 	if line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "the store holds it") {

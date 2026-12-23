@@ -236,10 +236,11 @@ type projectReleaser struct {
 	// armTakenOver), and listPause the pause between two lists of the project (list): the daemon
 	// runs on projectReleaseRetry and projectReleaseListPause (newProjectReleaser), and a test
 	// shortens them. Neither may be zero, which would make a try follow a failed one at once.
-	retry, listPause time.Duration
-	now              func() time.Time
-	boundClock       clock.Clock
-	log              *slog.Logger
+	retry, listPause   time.Duration
+	now                func() time.Time
+	boundClock         clock.Clock
+	settleOnBoundClock bool
+	log                *slog.Logger
 
 	mu  sync.Mutex
 	run *releaseRun
@@ -263,6 +264,10 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	if timing := s.plan.releaseTiming; timing.boundClock != nil {
 		r.boundClock = timing.boundClock
 		r.now = r.boundClock.Now
+		r.settleOnBoundClock = timing.settleOnBoundClock
+	}
+	if reread := s.plan.releaseTiming.reread; reread > 0 {
+		r.reread = reread
 	}
 	if pods, ok := s.runtime.(runtime.ProjectPods); ok {
 		r.pods = pods
@@ -284,8 +289,10 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 // projectReleaseTiming controls the release and delivery clocks in fixtures.
 // The zero value preserves the daemon's wall clock.
 type projectReleaseTiming struct {
-	boundClock  clock.Clock
-	deliveryNow func(claim.Token) time.Time
+	boundClock         clock.Clock
+	deliveryNow        func(claim.Token) time.Time
+	settleOnBoundClock bool
+	reread             time.Duration
 }
 
 // wallBound preserves the duration left on the release clock when handing a
@@ -833,7 +840,7 @@ func (r *projectReleaser) finish(ctx context.Context, run *releaseRun) {
 	held := slices.Clone(run.held)
 	run.mu.Unlock()
 	within := 2 * r.stopTimeout
-	pending := r.awaitSettled(ctx, held, true, time.Now().Add(within), run.heldRefused)
+	pending := r.awaitSettled(ctx, held, true, r.settlementClock().Now().Add(within), run.heldRefused)
 	if ctx.Err() != nil {
 		return
 	}
