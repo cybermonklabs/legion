@@ -82,6 +82,7 @@ that a request stays eligible after a fence. -/
 private theorem sameEpochStepWindow {rules : Rules} {s t : RuleRunner.State} {p e i limits}
     (move : RuleRunner.Step rules s p e t) (configured : s.native.limits = some limits)
     (address : NativeDrain.Addr) (mode : OpaqueModeDrain.Mode)
+    (notGrant : ∀ generation, address.1 ≠ .admissionGrant generation)
     (active : (s.native.drain.ledger s.fleet i).phase = .active mode)
     {x y : Issue} (known : (world s).dispatch.issues i = some x)
     (stored : (world t).dispatch.issues i = some y) (sameEpoch : y.modeEpoch = x.modeEpoch) :
@@ -146,7 +147,8 @@ private theorem sameEpochStepWindow {rules : Rules} {s t : RuleRunner.State} {p 
       (congrArg (fun d : NativeDrain.State => (d.rows i).dispositions address) drainFrame)
   case mode =>
     expose_names
-    exact attachedKeepsTerminalWindow (.mode s move bound observes drain) configured bound address mode active known stored sameEpoch
+    exact attachedKeepsTerminalWindow (.mode s move bound observes drain) configured bound address mode
+      notGrant active known stored sameEpoch
   case drain =>
     expose_names
     by_cases thisOne : i = issue
@@ -177,6 +179,7 @@ private theorem configuredAt (r : Runner Original) (limits : Limits)
 
 private theorem composedWindow {r : Runner Original} {n i : Nat} {limits : Limits}
     (initial : (r.state 0).native.limits = some limits) (address : NativeDrain.Addr) (mode : OpaqueModeDrain.Mode)
+    (notGrant : ∀ generation, address.1 ≠ .admissionGrant generation)
     (active : ((r.state n).native.drain.ledger (timed (r.state n)) i).phase = .active mode)
     {x y : Issue} (known : (world (r.state n)).dispatch.issues i = some x)
     (stored : (world (r.state (n + 1))).dispatch.issues i = some y) (sameEpoch : y.modeEpoch = x.modeEpoch) :
@@ -186,7 +189,7 @@ private theorem composedWindow {r : Runner Original} {n i : Nat} {limits : Limit
   cases tag : r.senderEvent n with
   | none =>
     rw [tag] at valid
-    exact sameEpochStepWindow valid.1 (configuredAt r limits initial n) address mode active known stored sameEpoch
+    exact sameEpochStepWindow valid.1 (configuredAt r limits initial n) address mode notGrant active known stored sameEpoch
   | some action =>
     have unchanged := ((r.senderMoveAt n action).mp tag).2.1
     rw [unchanged] at stored ⊢
@@ -252,7 +255,8 @@ theorem pendingReadyTerminalKeepsStamp (r : Runner Original) (boot : Boots r) (l
       obtain ⟨old, oldSeen, oldEpoch, oldMode, oldPhase, ledgerEpoch, oldDisposition⟩ := prior (by omega)
       obtain ⟨row, stored, epoch⟩ := rowAt (author + k + 1) (by omega) byNow
       obtain ⟨⟨phaseSame, epochSame, dispositionSame⟩, modeSame⟩ :=
-        composedWindow initial (.terminalRequest, id) effect.mode oldPhase oldSeen stored (epoch.trans oldEpoch.symm)
+        composedWindow initial (.terminalRequest, id) effect.mode (by intro _ h; cases h)
+          oldPhase oldSeen stored (epoch.trans oldEpoch.symm)
       exact ⟨row, stored, epoch, modeSame.trans oldMode, phaseSame.trans oldPhase,
         epochSame.trans ledgerEpoch, dispositionSame.trans oldDisposition⟩
   have windowAtNow : ∃ row, (world (r.state n)).dispatch.issues req.key.issue = some row ∧

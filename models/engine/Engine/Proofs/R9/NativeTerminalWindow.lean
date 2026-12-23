@@ -47,6 +47,7 @@ theorem nativeCutoverFramesOtherIssue {s t : NativeDrain.State} {f g : TimedFlee
       (NativeDrain.world g).dispatch.issues i = (NativeDrain.world f).dispatch.issues i := by
   cases move <;> cases scope <;>
     simp only [NativeDrain.State.ledger, NativeDrain.State.setControl, NativeDrain.State.setRows,
+      NativeDrain.State.handoverGrants,
       NativeDrain.reflect, NativeDrain.retireStart, NativeDrain.writeObligation, NativeDrain.world, put,
       ite_eq_right other, and_self]
 

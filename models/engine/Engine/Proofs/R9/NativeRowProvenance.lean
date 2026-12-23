@@ -1,4 +1,4 @@
-import Engine.Contracts
+import Engine.Proofs.R9.GrantHandoverFrames
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -70,6 +70,28 @@ private theorem transferProvenance {s : NativeDrain.State} {i : IssueId} {addres
       transfers := put (s.rows i).transfers address (some id) }) :=
   setRowsProvenance _ _ _ prior (dispositionHasEffect s i address effect _ known.1.1 prior)
 
+private theorem handoverProvenance (s : NativeDrain.State) (f : TimedFleet.State) (owner : IssueId)
+    (target : OpaqueModeDrain.Mode) (generation : Nat) (prior : LedgerProvenance s) :
+    LedgerProvenance (s.handoverGrants f owner target generation) := by
+  intro i addr absent
+  have before : (s.rows i).effects addr = none := by
+    cases saved : (s.rows i).effects addr with
+    | none => rfl
+    | some effect =>
+      rw [handoverKeepsEffect saved] at absent
+      cases absent
+  obtain ⟨receipt, disposition⟩ := prior i addr before
+  refine ⟨(congrFun (s.handoverGrantKeepsReceipts f owner i target generation) addr).trans receipt, ?_⟩
+  by_cases same : i = owner
+  · subst i
+    simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_left rfl]
+    split
+    · rename_i selected
+      rw [selected.1] at before
+      exact (selected.2.2.1 before).elim
+    · exact disposition
+  · simpa only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_right same] using disposition
+
 private theorem drainProvenance {s t : NativeDrain.State} {f g : TimedFleet.State} {p e}
     (move : NativeDrain.Step s f p e t g) (prior : LedgerProvenance s) : LedgerProvenance t := by
   cases move <;> first
@@ -79,13 +101,21 @@ private theorem drainProvenance {s t : NativeDrain.State} {f g : TimedFleet.Stat
   | exact exactDispositionProvenance (by assumption) prior
   | expose_names; exact exactDispositionProvenance openRow.1 prior
   | exact transferProvenance (by assumption) prior
+  | exact handoverProvenance _ _ _ _ _ prior
 
-private theorem attachedProvenance (s : RuleRunner.NativeState) (i : IssueId)
+private theorem attachedProvenance (s : RuleRunner.NativeState) (f : TimedFleet.State) (i : IssueId)
     (mode : OpaqueModeDrain.State) (e : OpaqueModeDrain.Event) (prior : LedgerProvenance s.drain) :
-    LedgerProvenance (s.afterAttachedMode i mode e).drain := by
+    LedgerProvenance (s.afterAttachedMode f i mode e).drain := by
   unfold RuleRunner.NativeState.afterAttachedMode
   split
-  · cases e <;> exact prior
+  · unfold NativeDrain.State.followAttached
+    have frame : LedgerProvenance (s.drain.switchAttachedGrants f i mode e) := by
+      cases e <;> try exact prior
+      · exact handoverProvenance _ _ _ _ _ prior
+      · cases active : mode.phase <;> simp only [NativeDrain.State.switchAttachedGrants, active]
+        · exact handoverProvenance _ _ _ _ _ prior
+        · exact prior
+    split <;> exact frame
   · exact prior
 
 private theorem stepProvenance {rules : Rules} {s t : RuleRunner.State} {p e}
@@ -94,7 +124,7 @@ private theorem stepProvenance {rules : Rules} {s t : RuleRunner.State} {p e}
   | exact prior
   | exact captureFleetProvenance _ _ _ prior
   | exact captureGapProvenance _ _ _ prior
-  | exact attachedProvenance _ _ _ _ prior
+  | exact attachedProvenance _ _ _ _ _ prior
   | exact drainProvenance (by assumption) prior
   | expose_names; cases event <;> exact prior
   | unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact prior
