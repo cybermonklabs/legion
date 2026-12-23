@@ -85,7 +85,7 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	t.Parallel()
 	rig, _ := walkedReviewerBesideA(t, true)
-	refusedStopTakenAsBefore(t, rig, "r")
+	mustTake(t, "the architect's stop of r", rig.fact(ownersStop(t, rig.issue(waitRoot), "r")))
 	if issue := rig.issue(waitRoot); issue.Phase != phase.Held || issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after the stop of r the issue stands in %s with own state %q, want held with own state verifying: m's merge still verifies",
 			issue.Phase, issue.OwnState)
@@ -145,10 +145,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 			apply := applyFactsRaw(t, rig.pool, rig.engine)
 			stop := func(task string) {
 				t.Helper()
-				if verifies {
-					refusedStopTakenAsBefore(t, rig, task)
-					return
-				}
 				mustTake(t, "the owner's stop of "+task, apply("stop-"+task, ownersStop(t, rig.issue(waitRoot), task)))
 			}
 			stop("a")
@@ -331,12 +327,10 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	t.Helper()
 	apply := applyFactsRaw(t, rig.pool, rig.engine)
-	if merged {
-		refusedStopTakenAsBefore(t, rig, "r")
-	} else {
+	if !merged {
 		mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
-		mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
 	}
+	mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
 	stopped := rig.issue(waitRoot)
 	if stopped.Phase != phase.Held {
 		t.Fatalf("before the todo the issue stands in %s, want held", stopped.Phase)
@@ -349,21 +343,6 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 		mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
 	}
 	joinEnds(t, rig.pool, rig.engine, waitRoot, "r")
-}
-
-func refusedStopTakenAsBefore(t *testing.T, rig *waitRig, task string) {
-	t.Helper()
-	before := tasksOf(t, rig.pool, rig.engine, waitRoot)[task]
-	result := applyFactsRaw(t, rig.pool, rig.engine)("refused-stop-"+task, ownersStop(t, rig.issue(waitRoot), task))
-	want := intake.TaskWhileWorkVerifies(waitRoot, task)
-	if result.Refusal == nil || result.Refusal.Status != want.Status || result.Refusal.Code != want.Code || result.Refusal.Message != want.Message {
-		t.Fatalf("the owner's stop of %s while m verifies = %+v (refusal %+v), want refused %d %s: %s", task, result, result.Refusal,
-			want.Status, want.Code, want.Message)
-	}
-	if after := tasksOf(t, rig.pool, rig.engine, waitRoot)[task]; after.State != before.State || after.Place != before.Place {
-		t.Fatalf("the refused stop moved %s from %s at %+v to %s at %+v, want it where it stood", task, before.State, before.Place, after.State, after.Place)
-	}
-	stopAsTheReleaseBefore(t, rig, task)
 }
 
 func todoAsTheReleaseBefore(t *testing.T, rig *waitRig, todo intake.DispatchIssue) {

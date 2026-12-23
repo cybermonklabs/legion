@@ -323,15 +323,6 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)
 				continue
 			}
-			blocks, err := e.verifyingBlocksStop(ctx, tx, s.issue)
-			if err != nil {
-				return err
-			}
-			if blocks {
-				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped while a task of its issue verifies",
-					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position)
-				continue
-			}
 			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {
 				return err
 			}

@@ -1729,12 +1729,6 @@ func TaskAwaitsPerson(issue, task string) *Refusal {
 		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
 }
 
-func TaskWhileWorkVerifies(issue, task string) *Refusal {
-	return &Refusal{Status: 409, Code: "MERGED_WORK_VERIFIES", Message: fmt.Sprintf(
-		"the merged work of %s verifies, and no task of it runs until its close or its next change, so Legion cannot stop task %s now. A later version of the plan that adds a task opens the issue's next change (register_plan). This stop changed nothing.",
-		issue, task)}
-}
-
 func TaskRequired(issue string, tasks []string, at phase.Phase) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_REQUIRED", Message: fmt.Sprintf(
 		"tasks %s of %s each stand at %s: name the task with task.", strings.Join(tasks, ", "), issue, at)}

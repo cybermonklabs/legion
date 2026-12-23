@@ -13,9 +13,8 @@ body: |-
   after the verifying ends gives a passed task no wait and any other its attestation wait, a task
   held for its claim included, and rejoins or returns it where it still would. A GitHub request for
   changes holds its failed inputs the same way. A review does not decide a round for a task that
-  waits for verification. While the issue verifies, the owner's stop of a task is refused, the boot
-  stops none, and a todo restarts no stopped task: only rows an older build wrote hold a task
-  stopped then, and the todo leaves it stopped.
+  waits for verification. While a task of the issue verifies, a todo restarts no stopped task, so
+  the verification of the merged change goes on.
 time: 2026-12-20T01:16:45Z
 custom:
   Issue: INFRA-3570

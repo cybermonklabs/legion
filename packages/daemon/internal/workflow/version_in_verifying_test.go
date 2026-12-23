@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -282,17 +281,9 @@ func putVersionAddingLostSink(t *testing.T, tx pgx.Tx, gen uint64) error {
 	})
 }
 
-// The daemon's boot stops no task while a task of its issue verifies. The root's own pull request
-// merged, so m verifies, and its version 3 added x, waiting at no act, whose step uses a plan
-// role on an unlisted model (rootBesideTesterAddingLostX). The boot's stop of lost roles
-// (stopLostRoles) passes x over: x waits as it stood, and the root stands in verifying with its own
-// state verifying. The control: the same plan on a root at its merge, whose close does not wait,
-// where the boot stops x at its lost step.
-//
-// The fault it catches is the boot's stop taken over the verifying root: x stopped holds the root in
-// held with its own state verifying, where the close's read, the judge of a next change and a todo
-// all move nothing, and no version ends the stop.
-func TestABootStopsNoTaskWhileATaskVerifies(t *testing.T) {
+// Boot still stops a task with an unlisted model, even if another task of the issue verifies.
+// It does not start the stopped task in either case.
+func TestABootStopsALostPlanRoleWhileAnIssueVerifies(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
 		name := "its merged work verifies"
@@ -302,22 +293,18 @@ func TestABootStopsNoTaskWhileATaskVerifies(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig, gen := rootBesideTesterAddingLostX(t, merged)
+			before := startsOfRootTask(t, rig, "x")
 			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return rig.engine.stopLostRoles(ctx, tx)
 			})
 			after, x := rig.issue(waitRoot), tasksOf(t, rig.pool, rig.engine, waitRoot)["x"]
-			t.Logf("after the boot's stop of lost roles: %s in %s, own state %q, generation %d; x %s at %+v (%q)", waitRoot, after.Phase,
-				after.OwnState, after.Generation, x.State, x.Place, x.StoppedReason)
-			if !merged {
-				if x.State != record.TaskStopped {
-					t.Fatalf("control: x after the boot = %s at %+v, want stopped at its lost step", x.State, x.Place)
-				}
-				return
+			t.Logf("after the boot's stop of lost roles: %s in %s, own state %q, at generation %d (was %d); x %s at %+v (%q)",
+				waitRoot, after.Phase, after.OwnState, after.Generation, gen, x.State, x.Place, x.StoppedReason)
+			if x.State != record.TaskStopped || x.Place.Started() {
+				t.Fatalf("x after the boot = %s at %+v, want stopped before its first step", x.State, x.Place)
 			}
-			if x.State != record.TaskWaiting || x.Place.Started() || after.Phase != phase.Verifying ||
-				after.OwnState != record.IssueVerifying || after.Generation != gen {
-				t.Errorf("the boot's stop over the verifying root left x %s at %+v and %s in %s with own state %q at generation %d; want x waiting at no act and the root verifying at %d",
-					x.State, x.Place, waitRoot, after.Phase, after.OwnState, after.Generation, gen)
+			if starts := startsOfRootTask(t, rig, "x") - before; starts != 0 {
+				t.Errorf("boot queued %d starts of x, want none", starts)
 			}
 		})
 	}
@@ -342,57 +329,52 @@ func rootTodo(issue record.Issue) intake.DispatchIssue {
 		Title: issue.Title, Rank: issue.Rank}
 }
 
-// The owner's stop of a task while a task of its issue verifies is refused, and writes nothing. The
-// root's own pull request merged, so m verifies (rootVerifyingBesideTester). In "a passed task" the
-// owner stops t, whose work ran; in "a version's waiting task" the owner stops x, which version 3
-// added. Each stop is refused with words that say the merged work verifies; the root still stands
-// in verifying at its generation, the task stands as it stood, and nothing starts. The controls: the
-// owner's stop of a task of a root at work is taken and holds the root (stoppedAtTesting), and a
-// todo on that root starts the task again at step 1.
-//
-// The fault it catches is the stop taken while m verifies. It holds the root with its own state
-// verifying, a phase in which the close never runs: the close's read of passing checks after the
-// merger's hour leaves it held, a todo on it starts nothing (releaseHeldRoot), and no version but
-// one that adds a task moves it.
-func TestAStopWhileATaskVerifiesIsRefused(t *testing.T) {
+// A verifying task holds new starts, not an architect's stop of an already running sibling.
+// Seed the open tester run that a release without the start hold could have left.
+func TestAStopWhileATaskVerifiesEndsTheStoppedStep(t *testing.T) {
 	t.Parallel()
-	for _, stopped := range []string{"t", "x"} {
-		name := "a passed task"
-		if stopped == "x" {
-			name = "a version's waiting task"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig, gen := rootVerifyingBesideTester(t, stopped == "x")
-			stood := tasksOf(t, rig.pool, rig.engine, waitRoot)[stopped]
-			before := startsOfRootTask(t, rig, stopped)
-			result := rig.fact(ownersStop(t, rig.issue(waitRoot), stopped))
-			if result.Refusal == nil {
-				held := rig.issue(waitRoot)
-				rig.now = rig.now.Add(2 * time.Hour)
-				rig.readAt(waitRoot, gen, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-				read := rig.issue(waitRoot)
-				rig.fact(rootTodo(read))
-				after := rig.issue(waitRoot)
-				task := tasksOf(t, rig.pool, rig.engine, waitRoot)[stopped]
-				t.Fatalf("the owner's stop of %s while m verifies was taken: %s stood %s with own state %q; the passing checks read after the merger's hour left it %s; a todo then left it %s, with %s %s at %+v and %d starts of it. Want the stop refused, writing nothing",
-					stopped, waitRoot, held.Phase, held.OwnState, read.Phase, after.Phase, stopped, task.State, task.Place, startsOfRootTask(t, rig, stopped)-before)
-			}
-			after := rig.issue(waitRoot)
-			task := tasksOf(t, rig.pool, rig.engine, waitRoot)[stopped]
-			t.Logf("refusal %+v; %s in %s, own state %q, generation %d; %s %s at %+v", result.Refusal, waitRoot, after.Phase, after.OwnState,
-				after.Generation, stopped, task.State, task.Place)
-			if result.Refusal.Code != "MERGED_WORK_VERIFIES" || !strings.Contains(result.Refusal.Message, "verifies") {
-				t.Errorf("the refusal is %s: %q, want MERGED_WORK_VERIFIES, with words that say the merged work verifies", result.Refusal.Code, result.Refusal.Message)
-			}
-			if after.Phase != phase.Verifying || after.OwnState != record.IssueVerifying || after.Generation != gen || task.State != stood.State ||
-				task.Place != stood.Place || startsOfRootTask(t, rig, stopped) != before {
-				t.Errorf("after the refused stop %s stands in %s with own state %q at generation %d and %s is %s at %+v with %d starts; want verifying at %d and %s %s at %+v, nothing started",
-					waitRoot, after.Phase, after.OwnState, after.Generation, stopped, task.State, task.Place, startsOfRootTask(t, rig, stopped)-before, gen,
-					stopped, stood.State, stood.Place)
-			}
+	t.Run("a running sibling stops while the merge verifies", func(t *testing.T) {
+		t.Parallel()
+		rig, gen := rootVerifyingBesideTester(t, false)
+		place := stepPlace(1)
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			task := storedTaskID(t, tx, records, waitRoot, gen, "t")
+			return records.MoveTask(t.Context(), tx, task, place, record.TaskRunning)
 		})
-	}
+		tester := agentClaim(t, waitRoot, "test-t")
+		run := seedRunAt(t, rig.pool, waitRoot, gen, place.StepPlace("t"), tester,
+			record.RunEntry{Entry: 2, Task: "Test a."}, rig.now, true)
+		issue := rig.issue(waitRoot)
+		if issue.OwnState != record.IssueVerifying || run.Mark != record.RunOpen {
+			t.Fatalf("setup: issue state %q, tester run %q; want verifying with an open tester run", issue.OwnState, run.Mark)
+		}
+		starts := startsOfRootTask(t, rig, "t")
+		stopCount := len(superviseRowsOf(t, rig.pool, waitRoot, "step_stop"))
+		if result := rig.fact(ownersStop(t, issue, "t")); result.Refusal != nil {
+			t.Fatalf("the architect's stop while m verifies was refused: %s (%d); want it committed",
+				result.Refusal.Code, result.Refusal.Status)
+		}
+		task := tasksOf(t, rig.pool, rig.engine, waitRoot)["t"]
+		if task.State != record.TaskStopped || task.Place != place || startsOfRootTask(t, rig, "t") != starts {
+			t.Fatalf("t after stop = %s at %+v with %d starts; want stopped at step 1, no new start",
+				task.State, task.Place, startsOfRootTask(t, rig, "t")-starts)
+		}
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			ended, found, err := record.NewStore().LatestRun(t.Context(), tx, waitRoot, place.StepPlace("t"))
+			if err != nil {
+				return err
+			}
+			if !found || ended.Ref != run.Ref || ended.Mark != record.RunEnded {
+				t.Errorf("latest tester run = %+v (found %t); want seeded run ended", ended, found)
+			}
+			return nil
+		})
+		stops := superviseRowsOf(t, rig.pool, waitRoot, "step_stop")[stopCount:]
+		if len(stops) != 1 || stops[0].Claim != tester || stops[0].Role != claim.RoleTester || stops[0].Generation != gen {
+			t.Errorf("new step stops = %+v; want one for tester claim %s at generation %d", stops, tester, gen)
+		}
+	})
 	t.Run("control: a stop on a root at work is taken", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
@@ -418,12 +400,11 @@ func TestAStopWhileATaskVerifiesIsRefused(t *testing.T) {
 
 // A todo on a root held for a task stopped while a task of the root verifies starts nothing. The
 // root's own pull request merged, so m verifies (rootVerifyingBesideTester), and its task t or x
-// stands stopped as the release before this one took the owner's stop then (stopAsTheReleaseBefore):
-// rows such a release left, since this one refuses the stop (TestAStopWhileATaskVerifiesIsRefused).
+// is stopped by the architect.
 // The person's todo leaves the stopped task stopped, the root's own state verifying at its
 // generation, and writes the status the record keeps back over the todo with why. The workflow
-// core's StartReady door, run as a later fact runs it, then starts nothing. The controls, a todo on
-// a root at work that starts its stopped task, are TestAStopWhileATaskVerifiesIsRefused's.
+// core's StartReady door, run as a later fact runs it, then starts nothing. The at-work controls
+// in TestAStopWhileATaskVerifiesEndsTheStoppedStep still take both the stop and the restart.
 //
 // The faults it catches: the release that restarts t at its first step (startAtFirstStep), which
 // moves the root to implementing at the generation whose work merged; and the release that puts x
@@ -439,7 +420,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig, gen := rootVerifyingBesideTester(t, stopped == "x")
-			stopAsTheReleaseBefore(t, rig, stopped)
+			mustTake(t, "the architect's stop while m verifies", rig.fact(ownersStop(t, rig.issue(waitRoot), stopped)))
 			held := rig.issue(waitRoot)
 			if held.Phase != phase.Held || held.OwnState != record.IssueVerifying || held.Generation != gen {
 				t.Fatalf("setup: after the stop of %s, %s stands in %s with own state %q at generation %d; want held, verifying, at %d",
@@ -476,26 +457,6 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 			}
 		})
 	}
-}
-
-// stopAsTheReleaseBefore stops task of the rig's root as the release before this one took the
-// owner's stop of a task while a task of the root verified: through stopTask, the stop taskStopped
-// makes, with no refusal of the verifying.
-func stopAsTheReleaseBefore(t *testing.T, rig *waitRig, task string) {
-	t.Helper()
-	issue := rig.issue(waitRoot)
-	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := rig.engine.scopeOf(ctx, tx, issue, task)
-		if err != nil {
-			return err
-		}
-		why := fmt.Sprintf("task %s of %s was stopped by its owner", task, issue.Key)
-		refusal, err := rig.engine.stopTask(ctx, tx, s, why, why, stepStopped, false)
-		if err == nil && refusal != nil {
-			return fmt.Errorf("the stop of %s was refused: %s", task, refusal.Message)
-		}
-		return err
-	})
 }
 
 // endedChildChange stands the rig's child, in a tree that runs, where a next change that opened no
