@@ -87,7 +87,7 @@ var runtimeControls = map[string]runtimeControl{
 	"results-no-attempts-line": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:",
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:"}}},
 	"results-warm-record-no-digest": {"results", "warm-record", "server", []runtimeMutation{{runtimeBot + "bot_view.go",
-		"facts.Records[pr.Number] = revision", "_ = revision"}}},
+		"facts.Records[pr.Number] = version", "_ = version"}}},
 	"agent-pass-for-red-group": {"group-ci-and-results", "", "server", []runtimeMutation{
 		{runtimeBot + "ready.go", "type IssueResults struct {", "type IssueResults struct {\n\tCurrentAgentPass bool"},
 		{"packages/envoy/internal/dispatch/api/gate_results.go", "results.CIHeads = ciHeads", `results.CIHeads = ciHeads
