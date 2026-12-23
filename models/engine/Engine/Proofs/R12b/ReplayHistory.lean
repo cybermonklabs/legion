@@ -34,9 +34,11 @@ private def awake (merge : OpaqueMerge.State) : RuleRunner.State := {
   native := { (buffered merge).native.captureFleet (buffered merge).fleet (.connected 3) (awakeFleet merge) with
     pendingInput := none } }
 
-private theorem readyConsumes (merge : OpaqueMerge.State) (v : GapControls.Variant) :
-    RuleRunner.Step (gapRules v) (buffered merge) .daemon (.acceptReady 3) (awake merge) := by
-  let s := buffered merge
+private theorem readyConsumesWith (merge : OpaqueMerge.State) (v : GapControls.Variant)
+    (cursor : Option GapControls.Cursor) :
+    RuleRunner.Step (gapRules v) { buffered merge with gap := cursor } .daemon (.acceptReady 3)
+      { awake merge with gap := cursor } := by
+  let s := { buffered merge with gap := cursor }
   have ready : (gapRules v).authorizesReady s launchTicket :=
     ⟨Or.inl ⟨active, rfl, rfl, Or.inl rfl⟩, Or.inr ((gapRules v).permitsEpochZero _ _ rfl)⟩
   have fired : Move (world s) .daemon (.receiveRunning 3) (awakeWorld merge) :=
@@ -62,6 +64,10 @@ private theorem readyConsumes (merge : OpaqueMerge.State) (v : GapControls.Varia
   exact .acceptReady s 3 launchTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl ready (show 0 < 1 by decide) fired
     (by intro _ bound; cases bound) drain
 
+private theorem readyConsumes (merge : OpaqueMerge.State) (v : GapControls.Variant) :
+    RuleRunner.Step (gapRules v) (buffered merge) .daemon (.acceptReady 3) (awake merge) :=
+  readyConsumesWith merge v (buffered merge).gap
+
 /-- The same configured launch without a gap cursor. It reaches a real
 running architect before any authored work or ask is introduced. -/
 def configuredArchitect (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -71,11 +77,7 @@ theorem configuredArchitectStarts (merge : OpaqueMerge.State) :
     ∃ ready, RuleRunner.Step Original (RuleRunner.grantLaunchState merge 6) .daemon (.ingress (.ready 3)) ready ∧
       RuleRunner.Step Original ready .daemon (.acceptReady 3) (configuredArchitect merge) := by
   let ready := { buffered merge with gap := none }
-  refine ⟨ready, .ingress _ (.ready 3) rfl, ?_⟩
-  have edge := readyConsumes merge .original
-  cases edge with
-  | acceptReady s id ticket next sampled pending sent current timely fired kept drain =>
-    exact .acceptReady ready id ticket next sampled pending sent current timely fired kept drain
+  exact ⟨ready, .ingress _ (.ready 3) rfl, readyConsumesWith merge .original none⟩
 
 #print axioms configuredArchitectStarts
 
