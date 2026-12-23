@@ -65,6 +65,67 @@ func TestVerdictTimeKeepsTheLabelWhileOnlyAPeerIsUnread(t *testing.T) {
 	}
 }
 
+// TestVerdictTimeMatchesTheLabelOnADerivedPeerReadRow holds #12 held with its label written, then
+// a derived row (source dispatch, kind peer_read_decision, event_at == decided_at) that the merge
+// window writes when a peer-read decision changes and no source-event row covers that head. The
+// row's verdict is held to the label like any changed decision, whatever its changed field says.
+func TestVerdictTimeMatchesTheLabelOnADerivedPeerReadRow(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, verdict, peerReadUntil string
+		fail                         bool
+	}{
+		{"a free verdict needs the label's removal", "free", ``, true},
+		{"an unread verdict before its peer deadline keeps the label", "unread", `,"peer_read_until":"2026-12-07T10:20:00Z"`, false},
+		{"an unread verdict past its peer deadline needs the label's removal", "unread", `,"peer_read_until":"2026-12-07T10:05:00Z"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r verdictTimeRecord
+			if err := json.Unmarshal([]byte(`{"decisions":[
+				{"number":12,"head":"h","kind":"push","source":"github","event_at":"2026-12-07T10:00:02Z","decided_at":"2026-12-07T10:00:04Z","verdict":"held","changed":true},
+				{"number":12,"head":"h","kind":"peer_read_decision","source":"dispatch","event_at":"2026-12-07T10:10:02Z","decided_at":"2026-12-07T10:10:02Z","verdict":"`+tc.verdict+`","changed":false`+tc.peerReadUntil+`}]}`), &r); err != nil {
+				t.Fatal(err)
+			}
+			var p dayPull
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"number":12,"issue_events":[
+				{"id":1,"event":"labeled","created_at":"2026-12-07T10:00:05Z","label":{"name":%q},"performed_via_github_app":{"id":%d}}]}`,
+				heldLabel, labelWriterAppID)), &p); err != nil {
+				t.Fatal(err)
+			}
+			var out result
+			r.checkLabelWrites(day, day.AddDate(0, 0, 1), map[int]*dayPull{12: &p}, &out)
+			want := "#12 changed to " + tc.verdict + " at 2026-12-07T10:10:02Z"
+			failed := slices.ContainsFunc(out.failures, func(f string) bool { return strings.HasPrefix(f, want) })
+			if failed != tc.fail || len(out.failures) > 1 {
+				t.Fatalf("failures %q; want a failure starting %q: %t, and no other", out.failures, want, tc.fail)
+			}
+		})
+	}
+}
+
+// TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow adds a derived peer-read row to
+// a passing day: it joins no source event and adds no decision-time sample, so the day's counts
+// and percentiles stay as they were.
+func TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow(t *testing.T) {
+	t.Parallel()
+	plain := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+	derived := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+	at := time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC)
+	derived.Decisions = append(derived.Decisions, journalRow{Number: 12, Head: "h12b", Kind: "peer_read_decision", Source: "dispatch",
+		EventAt: at, DecidedAt: &at, Verdict: "free", Changed: true})
+	want, got := checkVerdictTime(&plain, options{}), checkVerdictTime(&derived, options{})
+	timing := func(summary []string) []string {
+		return slices.DeleteFunc(slices.Clone(summary), func(line string) bool {
+			return !strings.HasPrefix(line, "events on ") && !strings.HasPrefix(line, "decision time of ")
+		})
+	}
+	if len(got.failures) != 0 || len(got.unknown) != 0 || len(timing(want.summary)) != 2 || !slices.Equal(timing(got.summary), timing(want.summary)) {
+		t.Fatalf("with a derived row: failures %q, unknown %q, timing %q; want no failure and the timing %q", got.failures, got.unknown, timing(got.summary), timing(want.summary))
+	}
+}
+
 func requiring(checks ...string) *rulesetState {
 	rule := branchRule{Type: "required_status_checks"}
 	for _, check := range checks {

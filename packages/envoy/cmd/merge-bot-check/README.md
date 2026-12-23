@@ -339,7 +339,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `peer_read_until` needs no write: the window keeps the posted verdict and label while the only
   blocker is another pull request's unread head facts or pending mergeability. With no
   `peer_read_until`, at or after it, or for any other verdict, the write is still needed, and every
-  such row stays in the decision-time population. The labels route is read every day, and its writes are judged
+  such row stays in the decision-time population. A derived row (`source` `dispatch`, `kind`
+  `peer_read_decision`, `event_at` equal to `decided_at`), which the window writes when a
+  peer-read decision changes and no source-event row covers that head, is held to the label the
+  same way and is never a source event or a decision-time sample. The labels route is read every day, and its writes are judged
   whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
   writer: where #11123 had not merged when the day ended, no label write is judged; where it
   merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
