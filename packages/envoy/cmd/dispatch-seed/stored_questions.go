@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // storedQuestion is one line of --stored-questions: an ask a create took with its question cut to
@@ -21,11 +20,12 @@ type storedQuestion struct {
 }
 
 // StoreQuestions stores each question r names, one storedQuestion a line, as an ask written before
-// Dispatch capped a create's question holds it: in the ask's row, its ask.opened event and revision
-// 1 of its parts, the revision the create indexed, with the question's references reconciled, its
-// windows written and the queues the row's update owes settled, so a reference pinned to that
-// revision reads the whole question and nothing of the ask is owed. Production still serves such
-// questions. Each ask is one transaction, and it answers how many it stored.
+// Dispatch capped a create's question holds it: in the ask's row, its ask.opened event, the keyword
+// version the fill made of that event, and revision 1 of its parts, the revision the create
+// indexed, with the question's references reconciled and its windows written, so a reference
+// pinned to that revision and a search at a cut read the whole question, and nothing of the ask is
+// owed. Production still serves such questions. Each ask is one transaction under the ask's owner
+// lock, as every writer of an ask takes it, and it answers how many it stored.
 func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, error) {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -52,6 +52,17 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if found, err := refs.LockItemOwner(ctx, tx, refs.ItemAsk, line.ID); err != nil {
+		return err
+	} else if !found {
+		return errors.New("no such ask")
+	}
+	// The keyword fill holds its cursor row through each batch's read and write, so with it held
+	// here the fill either has stored the ask.opened event's version, which the update below
+	// rewrites, or reads the event after this commit, with the whole question.
+	if _, err := tx.Exec(ctx, `select from search_text_versions_fill where id = 1 for update`); err != nil {
+		return err
+	}
 	ask := model.Ask{ID: line.ID, Question: line.Question}
 	var author, options []byte
 	if err := tx.QueryRow(ctx, `
@@ -74,28 +85,26 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("%d ask.opened events took it, want 1", tag.RowsAffected())
 	}
-	index, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
+	// The body and its vector as the keyword fill makes them of an ask's event (textversions'
+	// askBodySQL and insertVersionsQuery).
+	if _, err := tx.Exec(ctx, `
+		with opened as (
+			select e.id, (e.payload->>'question') || ' ' || ask_search_suffix(e.payload->'options', e.payload->'answer') as body
+			from events e where e.type = 'ask.opened' and e.payload->>'id' = $1::text)
+		update search_text_versions v set body = opened.body, search = search_vector('', search_text(opened.body))
+		from opened where v.kind = 'ask' and v.id = $1::text and v.event_id = opened.id`, ask.ID); err != nil {
+		return err
+	}
+	held, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
 	if err != nil {
 		return err
 	}
-	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
-	// Planned against an index that holds nothing, as the create's was, the parts take the create's
-	// block ids and revision 1, so the write replaces that revision's rows.
-	parts, err := refs.PlanAskParts(refs.ItemIndex{}, reader, ask, ask.CreatedAt)
+	windowed, err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt)
 	if err != nil {
 		return err
 	}
-	held, _ := index.HeldRefs()
-	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, text.Refs(reader.Mentions(ask.Question)), &ask.CreatedAt).SettlingForms()
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		parts.SettlingGrammar().Queue(b)
-		questionRefs.Queue(b)
-		return nil
-	}); err != nil {
-		return err
-	}
-	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
-		return fmt.Errorf("write the windows: %w", err)
+	if !windowed {
+		return errors.New("its parts do not split into the blocks its index holds, so no window was written")
 	}
 	return tx.Commit(ctx)
 }

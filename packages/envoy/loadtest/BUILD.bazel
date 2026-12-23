@@ -237,9 +237,14 @@ go_test(
         anchored(DISPATCH_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "asks-census-2026-12-03.json",  # keep
         "cluster/manifests/oidc-issuer.yaml",  # keep
+        "common.sh",  # keep
+        "listener-census-2026-12-03.json",  # keep
         "open-docs-2026-11-30.json",  # keep
+        "read-limits.sh",  # keep
         "routes-polls.txt",  # keep
+        "routes-read-limits.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep

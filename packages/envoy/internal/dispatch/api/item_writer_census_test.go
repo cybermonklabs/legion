@@ -30,6 +30,13 @@ const itemRowNoOwnerLock = "takes no owner lock at all, which is its census entr
 // tomorrow is a row of that table, or it is named here with what its row would cost - the fixture
 // it needs - and either way nobody has to read the table to find out which writers it left out.
 var itemRowLockNoRow = map[string]map[string]string{
+	// A command's writer, run against a served database rather than by a request.
+	"cmd/dispatch-seed/stored_questions.go": {
+		"storeQuestion": "loadgen seed-asks runs it, through dispatch-seed --stored-questions, against the load " +
+			"stack's database while Dispatch serves it; it takes the ask's owner (refs.LockItemOwner) " +
+			"before the update. A row would drive the dispatch-seed command from this package's tests, " +
+			"which build no command",
+	},
 	// Writers whose statements run in a transaction some other writer opened and locked.
 	"internal/dispatch/api/comment_actions.go": {"recordOrphanedCommentAnchor": itemRowCallersTransaction},
 	"internal/dispatch/api/comment_create.go":  {"queueCommentRow": itemRowCallersTransaction},

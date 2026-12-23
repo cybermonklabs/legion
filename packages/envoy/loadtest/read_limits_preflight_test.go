@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,7 +127,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	}
 	overCap, err := database.Pool.Query(t.Context(), `
 		select a.id::text, e.payload->>'question', coalesce(a.issue_key, ''), coalesce(ar.project_key, ''), coalesce(ar.slug, ''),
-		       array(select b.block_id from ask_blocks b where b.ask_id = a.id and b.type = 'question' and b.position is not null),
+		       array(select t.block_id from ask_block_texts t where t.ask_id = a.id and t.revision = 1 order by t.block_id),
 		       s.owed_at is not null
 		         or exists (select from refs_forms_owed f where f.kind = 'ask' and f.id = a.id)
 		         or exists (select from refs_grammar_owed g where g.kind = 'ask' and g.id = a.id)
@@ -162,25 +163,28 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		if ask.owed {
 			t.Errorf("ask %s still owes its block index, references' forms or grammar after the seed", ask.id)
 		}
-		if len(ask.blocks) != 1 {
-			t.Fatalf("ask %s holds question parts %v, want one", ask.id, ask.blocks)
+		// The create numbers the question b1 and the one option b2 at revision 1.
+		if !slices.Equal(ask.blocks, []string{"b1", "b2"}) {
+			t.Errorf("revision 1 of ask %s holds parts %v, want the create's b1 and b2", ask.id, ask.blocks)
 		}
-		pinned := ask.ref + "#b-" + ask.blocks[0] + "@v1"
-		var read struct {
-			Node struct {
-				Pin *struct {
-					Text string `json:"text"`
-				} `json:"pin"`
-			} `json:"node"`
-		}
-		if err := writer.request(t.Context(), "GET", "/api/v1/references?to="+url.QueryEscape(pinned), who{}, nil, &read); err != nil {
-			t.Fatal(err)
-		}
-		switch {
-		case read.Node.Pin == nil:
-			t.Errorf("%s answers no pin", pinned)
-		case read.Node.Pin.Text != ask.question:
-			t.Errorf("%s reads %d bytes of the question, want the %d the ask.opened event holds", pinned, len(read.Node.Pin.Text), len(ask.question))
+		for block, want := range map[string]string{"b1": ask.question, "b2": seedAnswerOption} {
+			pinned := ask.ref + "#b-" + block + "@v1"
+			var read struct {
+				Node struct {
+					Pin *struct {
+						Text string `json:"text"`
+					} `json:"pin"`
+				} `json:"node"`
+			}
+			if err := writer.request(t.Context(), "GET", "/api/v1/references?to="+url.QueryEscape(pinned), who{}, nil, &read); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case read.Node.Pin == nil:
+				t.Errorf("%s answers no pin", pinned)
+			case read.Node.Pin.Text != want:
+				t.Errorf("%s reads %d bytes, want the %d of the create's part with the whole question", pinned, len(read.Node.Pin.Text), len(want))
+			}
 		}
 	}
 	if got := dismissWrites.Load(); got != 3 {

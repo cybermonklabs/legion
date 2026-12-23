@@ -60,11 +60,15 @@ func (a *plannedAsk) writeRequests() int {
 	}
 	// The read that stores the display tree of a question over the create's cap
 	// (askSeedWriter.storeQuestion).
-	if a.question > asks.InputUnits {
+	if a.overCap() {
 		n++
 	}
 	return n
 }
+
+// overCap says the ask's question is longer than a create takes, so the seed stores it below the
+// route (askSeedWriter.storeQuestion).
+func (a *plannedAsk) overCap() bool { return a.question > asks.InputUnits }
 
 type plannedCommentThread struct {
 	count        rankedCount

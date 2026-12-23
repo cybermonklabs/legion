@@ -124,6 +124,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeInboxReader":         seedLoaderException,
 		"writeReaderConversations": seedLoaderException,
 	},
+	"cmd/dispatch-seed/stored_questions.go": {
+		"storeQuestion": "the ask's owner (refs.LockItemOwner), taken first in its own transaction, before the update of the ask's row",
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,

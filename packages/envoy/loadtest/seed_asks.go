@@ -105,7 +105,7 @@ func runSeedAsks(args []string) error {
 	}
 	var overCap int
 	for _, a := range plan.asks {
-		if a.question > asks.InputUnits {
+		if a.overCap() {
 			overCap++
 		}
 	}
@@ -127,7 +127,9 @@ func runSeedAsks(args []string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("seed-asks: stored %d questions over the create's cap through %s", overCap, *dispatchSeed)
+	if overCap > 0 {
+		log.Printf("seed-asks: stored %d questions over the create's cap through %s", overCap, *dispatchSeed)
+	}
 	if err := os.WriteFile(filepath.Join(dir, seedReadersFile), []byte(strings.Join(plan.checkReaderOrder(), "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
@@ -153,12 +155,15 @@ func writeDatabaseURLFile(dir, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.WriteString(url); err != nil {
-		_ = f.Close()
+	_, err = f.WriteString(url)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		_ = os.Remove(f.Name())
 		return "", err
 	}
-	return f.Name(), f.Close()
+	return f.Name(), nil
 }
 
 var askSeedActor = sessionActor("ses-ask-seed")
@@ -444,7 +449,7 @@ func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) e
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, s.dispatchSeed, "--database-url-file", s.databaseURLFile, "--stored-questions", "-")
+	cmd := exec.CommandContext(ctx, s.dispatchSeed, "--database-url-file", s.databaseURLFile, "--stored-questions")
 	cmd.Stdin = bytes.NewReader(append(line, '\n'))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("store the %d-byte question of ask %s with %s: %w: %s", len(question), id, s.dispatchSeed, err, bytes.TrimSpace(out))

@@ -164,24 +164,27 @@ func TestRunPlanRefusesNoMigrate(t *testing.T) {
 	}
 }
 
-// --stored-questions writes nothing but the questions it reads, so it refuses a flag of the seed's
-// data set, and the database comes from one flag.
+// --stored-questions writes nothing but the questions it reads, so it refuses every flag of the
+// seed's data set; the database comes from one flag, and a --database-url-file it cannot read is
+// refused without its value, which can be a database URL given in the file's place.
 func TestRunStoredQuestionsRefusesTheSeedsFlags(t *testing.T) {
 	urlFile := filepath.Join(t.TempDir(), "database-url")
 	if err := os.WriteFile(urlFile, []byte("postgres://seed@db.invalid/dispatch\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	at := "@"
 	for _, row := range []struct {
 		args    []string
 		refusal string
 	}{
-		{[]string{"--scale", "2"}, "dispatch-seed: --scale cannot be used with --stored-questions\n"},
-		{[]string{"--profile", "expert-press"}, "dispatch-seed: --profile cannot be used with --stored-questions\n"},
-		{[]string{"--plan"}, "dispatch-seed: --plan cannot be used with --stored-questions\n"},
-		{[]string{"--database-url", "postgres://seed@db.invalid/dispatch"}, "dispatch-seed: give the database as --database-url or --database-url-file, not both\n"},
+		{[]string{"--database-url-file", urlFile, "--scale", "2"}, "dispatch-seed: --scale cannot be used with --stored-questions\n"},
+		{[]string{"--database-url-file", urlFile, "--profile", "expert-press"}, "dispatch-seed: --profile cannot be used with --stored-questions\n"},
+		{[]string{"--database-url-file", urlFile, "--plan"}, "dispatch-seed: --plan cannot be used with --stored-questions\n"},
+		{[]string{"--database-url-file", urlFile, "--database-url", "postgres://seed@db.invalid/dispatch"}, "dispatch-seed: give the database as --database-url or --database-url-file, not both\n"},
+		{[]string{"--database-url-file", "postgres://seed:zqsecret0123" + at + "db.invalid/dispatch"}, "dispatch-seed: --database-url-file names no file this command can read; the value is not printed, since it can be a database URL and its password\n"},
 	} {
 		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), append([]string{"--stored-questions", "-", "--database-url-file", urlFile}, row.args...), &stdout, &stderr)
+		code := run(t.Context(), append([]string{"--stored-questions"}, row.args...), &stdout, &stderr)
 		if code != 2 || stdout.Len() != 0 || stderr.String() != row.refusal {
 			t.Fatalf("run %q = %d, stdout %q, stderr %q; want %q", row.args, code, stdout.String(), stderr.String(), row.refusal)
 		}

@@ -554,14 +554,19 @@ type NewItemPlan struct {
 	indexing ItemIndexing
 }
 
-// PlanNewItemIndex is PlanItemIndex of body against the index of an item no index holds yet: the
-// index ReadItemIndex reads of an item whose insert the calling transaction has just made, never
-// indexed, with no block and no block mention. It reads nothing and writes nothing; its document
-// work - the split of body, the excerpts cut around the dashboard URLs of origins, the server's
-// (BlockExcerpt), and the extraction located came from - is all of the index's, so binding the
-// plan does none.
+// NeverIndexed is the index ReadItemIndex reads of an item no index holds yet, such as one whose
+// insert the calling transaction has just made: never indexed, with no block and no block mention,
+// and its first block numbered 1. A plan against it numbers the item's blocks as its create did.
+func NeverIndexed() ItemIndex {
+	return ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+}
+
+// PlanNewItemIndex is PlanItemIndex of body against the index of an item no index holds yet
+// (NeverIndexed). It reads nothing and writes nothing; its document work - the split of body, the
+// excerpts cut around the dashboard URLs of origins, the server's (BlockExcerpt), and the
+// extraction located came from - is all of the index's, so binding the plan does none.
 func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
-	fresh := ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+	fresh := NeverIndexed()
 	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
 	if err != nil {
 		return NewItemPlan{}, err
