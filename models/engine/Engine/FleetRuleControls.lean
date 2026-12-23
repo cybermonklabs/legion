@@ -19,6 +19,7 @@ inductive Variant where
   | dropsReportObligation | acceptsUnapprovedLateReport
   | restartsDeadlineOnActivity
   | restartsWorkerProgressOnHeartbeat
+  | redeliversWorkerFirstTurn
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
   | acceptsSelfPass
