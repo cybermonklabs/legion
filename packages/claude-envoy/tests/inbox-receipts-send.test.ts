@@ -1970,7 +1970,10 @@ test("beside a bridge that takes receipts, a Send a Stop left unknown whose cann
 // nothing more. Controls: the pass's supersede only where records are kept
 // (`supersede-records-only`); a written save that leaves the reply supersedable
 // (`supersede-posts-twice`).
-for (const read of ["the first pass after a restart", "a later pass of the same process"] as const) {
+for (const read of [
+  "the first pass after a restart",
+  "a later pass of the same process",
+] as const) {
   test(`beside a bridge that takes receipts, a Send a Stop left unknown whose cannot-tell reply posted at its bound gets one write receipt when ${read} reads its own row, which supersedes that reply`, async () => {
     const directory = scratch()
     const transcript = join(directory, "transcript.jsonl")

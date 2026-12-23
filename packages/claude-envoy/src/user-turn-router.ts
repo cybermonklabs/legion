@@ -1326,10 +1326,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  one the turn state restored after a restart, a Send's the bridge answered taken, which the
    *  inbox watches for the settled line of that take, or a watched Send's whose row came while its
    *  reservation stood, which went the way every Send's row goes (`lateRow`). The bridge sends
-   *  that line only once a read of the transcript found the Send's row and an fsync covered it.
-   *  `saveTake` saves its native-write retry before the inbox drops the hold, so a crash after the
-   *  ack needs no second settled line. The post runs apart from the ack, shared with any row event
-   *  through `nativeWrite`. */
+   *  that line only once a read of the transcript found the Send's row and an fsync covered it,
+   *  so it also supersedes a cannot-tell reply posted while the bridge held the line
+   *  (`ReceiptTurnState.confirmCannotTell`). `saveTake` saves its native-write retry before the
+   *  inbox drops the hold, so a crash after the ack needs no second settled line. The post runs
+   *  apart from the ack, shared with any row event through `nativeWrite`. */
   const settledHold = (hold: InboxHold): void => {
     const key = settledAttempt(hold)
     const attempt = key === undefined ? undefined : parseAttemptKey(key)
@@ -2879,6 +2880,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const recordReply = (key: string): Promise<void> =>
     state.command(key) === "started" ? state.confirmCommand(key) : state.confirmReceipt(key)
 
+  /** Saves the cannot-tell reply posted on the attempt `key` names, as `recordReply` does. Beside
+   *  a bridge that takes receipts and writes each line under its attempt's own id, the reply of a
+   *  Send a Stop left unknown stays one the Send's own row can supersede
+   *  (`ReceiptTurnState.confirmCannotTell`), as it stays where records are kept: that row, or the
+   *  bridge's settled line of the Send's line, shows the Send written (`supersedeByOwnRow`). Not
+   *  so the reply of a Send the bridge answered `transcript_unread` or a watch follows, whose row
+   *  the bridge said no sync covered, so only its settled line proves the write (`LateWatch`),
+   *  nor one whose row a failed fsync may have dropped. */
+  const recordCannotTell = (key: string): Promise<void> =>
+    state.kind === "receipt" &&
+    inboxRows === "attempt" &&
+    state.command(key) === undefined &&
+    state.leftUnknownByStop(key) &&
+    !cannotTell.has(key) &&
+    !state.rowUnsynced(key) &&
+    ![...lateWrites.values()].some((late) => late.key === key)
+      ? state.confirmCannotTell(key)
+      : recordReply(key)
+
   /** Saves, in a session that keeps records, the error reply `posted` posted on the attempt `key`
    *  names: its command answered where it started, and otherwise that answer from the record
    *  standing then (`RecordTurnState.answerPosted`). A posted cannot-tell answer that rests on its
@@ -2970,6 +2990,53 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
     superseding.set(key, sync)
     return sync
+  }
+
+  /** Supersedes, beside a bridge that takes receipts, the posted cannot-tell reply of the attempt
+   *  `key` names with its own row, which a live event or a read found
+   *  (`ReceiptTurnState.cannotTellRow`, `supersedable`): the row is the Send's message, with its
+   *  take, and its write is recorded. This process syncs no row there, so the write receipt waits
+   *  for the bridge's durable take, which the line marked `row_seen` asks for (`handSeenAgain`),
+   *  and posts once. */
+  const supersedeByOwnRow = (receipts: ReceiptTurnState, key: string): void => {
+    const attempt = parseAttemptKey(key)
+    if (attempt === undefined || inboxRows === undefined) return
+    record(
+      receipts.rowUuid(key) ?? inboxLineUUID(attempt, inboxRows),
+      attempt.messageId,
+      "identity",
+      key,
+    )
+    const confirm = (): Promise<void> =>
+      confirmWrite(
+        () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        options.sessionId(),
+        attempt.messageId,
+        attempt.attempt,
+      )
+    void nativeWrite(key, confirm)
+      .then(() => handSeenAgain(key, confirm))
+      .catch((error: unknown) =>
+        warn(`could not record the write of attempt ${key} on its own row: ${messageFor(error)}`),
+      )
+  }
+
+  /** Reads Claude Code's transcript once, with no wait and no fsync, for the own row of each
+   *  posted cannot-tell reply its own row can supersede beside a bridge that takes receipts
+   *  (`ReceiptTurnState.supersedable`), which no live event may report: one written while no
+   *  process of this plugin watched, as before a restart, or a fold that names the Send's row
+   *  only by `source_uuid`. Each row found supersedes its reply (`supersedeByOwnRow`). A read that
+   *  fails is a warning, and the next pass reads again. */
+  const supersedeOnReadRows = async (receipts: ReceiptTurnState): Promise<void> => {
+    try {
+      for (const key of receipts.supersedable()) {
+        if (await receipts.rowLanded(key)) supersedeByOwnRow(receipts, key)
+      }
+    } catch (error) {
+      warn(
+        `could not read this session's transcript for the rows of its cannot-tell replies: ${messageFor(error)}`,
+      )
+    }
   }
 
   /** Saves the Stop's posted error without confirming a native write observed during its post.
@@ -3443,7 +3510,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       await errorReplyRecorded(
         delivery,
         NATIVE_WRITE_UNKNOWN_REPLY,
-        recordReply,
+        recordCannotTell,
         cannotTell.has(key) || state.rowUnsynced(key) || state.leftUnknownByStop(key)
           ? "transcript_unread"
           : undefined,
@@ -4376,7 +4443,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           // A sync superseding a posted cannot-tell answer on its own row that rejected, or that a
           // process end cut off, runs again and records the take as the live path does, so the
           // walk below posts the receipt it gives. One that found the row missing runs again only
-          // once a read finds that row (`readLandedRows`).
+          // once a read finds that row (`readLandedRows`). Beside a bridge that takes receipts, the
+          // pass reads the transcript for the rows that supersede such a reply
+          // (`supersedeOnReadRows`).
           if (state.kind === "record") {
             await readLandedRows(state)
             await Promise.all(
@@ -4385,7 +4454,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 .filter((key) => !rowMissing.has(key))
                 .map((key) => supersedeCannotTell(state, key)),
             )
-          }
+          } else await supersedeOnReadRows(state)
           // Beside a bridge that takes receipts, an owed give-up reply has a pass of its own
           // (`recoverGivenUpReplies`); a record posts it in this walk.
           const asked = reconciled
@@ -4560,11 +4629,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // missing when its write settled and it lands later, or where the row landing rested a
       // posted answer on it (`UserTurnState.nativeRow`), is superseded by a sync that finds the
       // row durable (`supersedeCannotTell`), which proves Claude Code has the Send, so its take is
-      // recorded as the live path records it. Beside a bridge that takes receipts the row proves no
-      // write: the bridge's settled line does (`settledWatch`).
+      // recorded as the live path records it. Beside a bridge that takes receipts, which syncs the
+      // rows itself, the Send's own row supersedes such an answer, and the bridge's take then
+      // posts the write receipt (`supersedeByOwnRow`); a watched Send's row proves no write, and
+      // only its settled line does (`settledWatch`).
       if (state.kind === "record") {
         const superseded = state.cannotTellRow(event.uuid)
         if (superseded !== undefined) void supersedeCannotTell(state, superseded)
+      } else if (event.message.type === "user") {
+        const superseded = state.cannotTellRow(line)
+        if (superseded !== undefined) supersedeByOwnRow(state, superseded)
       }
       // A row its writer names as a Dispatch message is that message: the prompt the composer
       // took for a person's Send, and the card a person's Send arrived as, which the mod stamps
