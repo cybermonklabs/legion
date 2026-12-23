@@ -218,7 +218,6 @@ go_test(
         }),
     },  # keep
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/embed",
@@ -245,7 +244,6 @@ go_test(
     embed = [":loadtest_lib"],
     deps = ["@com_github_google_pprof//profile"],
 )
-
 
 # gazelle:exclude replay_anchor_test.go
 # gazelle:exclude replay_edit_test.go
