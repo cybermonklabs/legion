@@ -36,75 +36,48 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The bounds the listener's CI store keeps its memory to as its bucket grows, set from a
-// deployment's bucket of 53,232 records and 828,634,651 stored bytes.
 const (
-	// heapRecords is that bucket's count; the test reads at it and at twice it.
-	heapRecords = 53_232
-	// todaysMeanBytes is that bucket's stored bytes over its records, rounded up: a fill whose
-	// records store less is smaller than today's records, and reads nothing the bound is about.
-	todaysMeanBytes = 15_567
-	// heapLine is the most live heap the store may hold at either count: a quarter of the
-	// listener's GOMEMLIMIT of 2,560 MiB, so the heap Go's default pacing lets it reach, twice the
-	// live heap, stays half of that limit.
-	heapLine = 640 << 20
-	// heapGrowthLine is the most the live heap may grow from one count to the other: 1.2 KiB for
-	// each record added, against 15.6 KB stored, so a store that keeps each record's body in the
-	// heap crosses it.
-	heapGrowthLine = 64 << 20
-	// residentLine is the most resident memory the process may hold at either count: the heap line
-	// and 384 MiB, the memory outside Go's count the listener's limit allows.
-	residentLine = 1024 << 20
-	// residentGrowthLine is the most the resident memory may grow between the counts: 2.5 KiB for
-	// each record added, so a store that keeps a sixth of the records' bytes anywhere in the
-	// process, in the heap or outside it, crosses it.
+	heapRecords        = 53_232
+	todaysMeanBytes    = 15_567
+	heapLine           = 640 << 20
+	heapGrowthLine     = 64 << 20
+	residentLine       = 1024 << 20
 	residentGrowthLine = 128 << 20
 )
 
-// The shape of each record: a pull request head of a deployment's repository with 116 check runs,
-// whose names hold 18.5 characters on average and whose job links hold 85, and 6 suites.
 const (
 	heapChecks = 116
 	heapSuites = 6
-	// heapOwner and each of heapRepos are 11 and 13 characters, so a job link is 85.
-	heapOwner = "example-org"
+	heapOwner  = "example-org"
 )
 
 var heapRepos = [...]string{"service-alpha", "service-delta", "service-gamma"}
 
-// heapServerEnv selects a child role in TestTheCIStoreHeapServer: run a broker
-// and fill it, or measure the small listener. A broker never shares the
-// listener's heap or resident memory count.
 const heapServerEnv = "CISTORE_HEAP_SERVER"
 
 const heapServerLine = "cistore-heap-server "
 
 const heapSampleLine = "cistore-heap-sample "
 
-// heapFillWindow is how many records the child publishes before it waits for every one of them to
-// be acknowledged, and the most async publishes its JetStream context lets be in flight
-// (PublishAsyncMaxPending). nats.go makes a publish past that limit wait 200 ms for an
-// acknowledgement and then fails it ("stalled with too many outstanding async published messages",
-// nats.go v1.55.0 js.go:1095-1100), which a server busy storing gigabytes can take that long to
-// send. Draining each window keeps the pending count at the limit or under it, so no publish of the
-// fill ever reaches that wait. heapFillWait bounds the whole fill, every window's drain included.
 const (
 	heapFillWindow = 256
 	heapFillWait   = 20 * time.Minute
 )
 
-// The listener's CI store holds its live heap and its resident memory under their lines at a
-// bucket of today's 53,232 records of today's shape and at twice that, and neither grows with the
-// records by more than its growth line. At each count the store is opened as the listener opens
-// it (Open with its replicas and its seven-day TTL), its cache read whole, and the summary
-// loop run over it until a pass has looked at every record; then two collections and
-// debug.FreeOSMemory, and only then the reads: runtime.MemStats.HeapAlloc and VmRSS of
-// /proc/self/status. The bucket is on a NATS server in another process, which also fills it, so
-// nothing but the store and the loop is in this process's memory. A bucket short of the count, or
-// of today's bytes per record, reads nothing the bound is about, and the test fails it as UNKNOWN.
 func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
-	// Each sample has its own listener process and broker, so the replays can
-	// overlap without sharing a Go heap or contributing to each other's RSS.
+	switch role := os.Getenv(heapServerEnv); role {
+	case "sample":
+		first := measureHeapStore(t, startHeapServer(t), heapRecords)
+		fmt.Printf("%s%d %d %d\n", heapSampleLine, first.records, first.heap, first.resident)
+		return
+	case "broker":
+		runHeapBroker(t)
+		return
+	case "":
+	default:
+		t.Fatalf("unknown memory test process role %q", role)
+	}
+
 	readSmall := startSmallHeapSample(t)
 	second := measureHeapStore(t, startHeapServer(t), 2*heapRecords)
 	first := readSmall()
@@ -134,7 +107,7 @@ func startSmallHeapSample(t *testing.T) func() heapRead {
 		timeout = time.Until(deadline).String()
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0],
-		"-test.run=^TestTheCIStoreHeapServer$", "-test.count=1", "-test.v", "-test.timeout="+timeout)
+		"-test.run=^TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles$", "-test.count=1", "-test.v", "-test.timeout="+timeout)
 	cmd.Env = append(os.Environ(), heapServerEnv+"=sample")
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
@@ -243,10 +216,6 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	runtime.ReadMemStats(&stats)
 	resident, residentAfter := residentRead(t)
 	runtime.KeepAlive(store)
-	// Each read carries the collections that came before it: the heap read its own NumGC, the
-	// resident read the count taken with it. Two collections and FreeOSMemory's own come first; a
-	// heap read that skipped them would count the open's garbage, and a resident read before
-	// FreeOSMemory the pages Go has not given back.
 	if stats.NumGC < before+3 {
 		t.Fatalf("the heap read at %d records followed %d collections, not the three of two collections and debug.FreeOSMemory", records, stats.NumGC-before)
 	}
@@ -283,15 +252,12 @@ func (p *heapPassObserver) SummaryScheduled(_ string, _ uint64, reason string) {
 }
 
 func (p *heapPassObserver) SummaryPassEnded() {
-	// The observer must not block the summary loop. Only the first pass is measured.
 	if p.completed != nil {
 		p.completed <- p.counts
 		p.completed = nil
 	}
 }
 
-// countingPublisher counts the settlements the summary loop publishes: the fill's records are
-// settled, so none is expected, and a publish changes no read.
 type countingPublisher struct{ count atomic.Int64 }
 
 func (p *countingPublisher) Publish(contracts.Envelope) error {
@@ -305,8 +271,6 @@ func collections() uint32 {
 	return stats.NumGC
 }
 
-// residentRead is this process's VmRSS, read from /proc/self/status, and the collections Go had
-// run when it was read, so a read moved before a collection says so.
 func residentRead(t *testing.T) (int64, uint32) {
 	t.Helper()
 	status, err := os.ReadFile("/proc/self/status")
@@ -336,17 +300,14 @@ type heapServer struct {
 	output  *logtest.Buffer
 }
 
-// startHeapServer runs this test binary again as TestTheCIStoreHeapServer, in a process of its
-// own, and returns once it reports its server's address. The child ends when its standard input
-// closes, which the test's cleanup does, as does this process's end.
 func startHeapServer(t *testing.T) *heapServer {
 	t.Helper()
 	timeout := "0"
 	if deadline, bounded := t.Deadline(); bounded {
 		timeout = time.Until(deadline).String()
 	}
-	child := exec.Command(os.Args[0], "-test.run=^TestTheCIStoreHeapServer$", "-test.count=1", "-test.timeout="+timeout)
-	child.Env = append(os.Environ(), heapServerEnv+"=1")
+	child := exec.Command(os.Args[0], "-test.run=^TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles$", "-test.count=1", "-test.timeout="+timeout)
+	child.Env = append(os.Environ(), heapServerEnv+"=broker")
 	stdin, err := child.StdinPipe()
 	if err != nil {
 		t.Fatalf("the server child's input: %v", err)
@@ -361,20 +322,23 @@ func startHeapServer(t *testing.T) *heapServer {
 		t.Fatalf("start the server child: %v", err)
 	}
 	replies := make(chan string, 1)
+	exited := make(chan error, 1)
 	go func() {
-		defer close(replies)
 		lines := bufio.NewScanner(stdout)
 		for lines.Scan() {
 			line := lines.Text()
 			if reply, ours := strings.CutPrefix(line, heapServerLine); ours {
-				replies <- reply
+				select {
+				case replies <- reply:
+				case <-t.Context().Done():
+				}
 				continue
 			}
 			output.Write([]byte(line + "\n"))
 		}
+		close(replies)
+		exited <- child.Wait()
 	}()
-	exited := make(chan error, 1)
-	go func() { exited <- child.Wait() }()
 	t.Cleanup(func() {
 		stdin.Close()
 		if err := testwait.Receive(t, "the server child to end once its input closed", exited); err != nil {
@@ -414,8 +378,6 @@ func (s *heapServer) fill(t *testing.T, records int64) heapFill {
 	return fill
 }
 
-// reply waits for the child's next line for the parent, and fails the test with the child's output
-// when the child ends first: a reply is never empty, so an empty one is the channel's close.
 func (s *heapServer) reply(t *testing.T, what string) string {
 	t.Helper()
 	line := testwait.Receive(t, what, s.replies)
@@ -425,27 +387,14 @@ func (s *heapServer) reply(t *testing.T, what string) string {
 	return line
 }
 
-func TestTheCIStoreHeapServer(t *testing.T) {
-	switch os.Getenv(heapServerEnv) {
-	case "sample":
-		first := measureHeapStore(t, startHeapServer(t), heapRecords)
-		fmt.Printf("%s%d %d %d\n", heapSampleLine, first.records, first.heap, first.resident)
-		return
-	case "":
-		t.Skip(heapServerEnv + " is not set: this test is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles")
-	}
-	// Both brokers hold their buckets in RAM. Limit heap growth here, in the
-	// broker child only, so the two live buckets do not also reserve as much
-	// room for garbage. The measured listeners keep their normal GC settings.
+func runHeapBroker(t *testing.T) {
+	t.Helper()
 	debug.SetGCPercent(25)
 	if err := serveHeapBucket(os.Stdin, os.Stdout, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// serveHeapBucket runs a real JetStream bucket in the broker's memory. Only
-// the broker's storage medium differs from the deployment: the listener
-// watches the same messages over the same protocol, in another process.
 func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host:               testport.LoopbackIP().String(),
@@ -498,8 +447,6 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	for i := range heapRepos {
 		templates[0][i] = newHeapTemplate(i, false, eventTime, &shape)
 		templates[1][i] = newHeapTemplate(i, true, eventTime, &shape)
-		// Check a late row against normal encoding: all the linked suite IDs,
-		// run IDs and head fields must still be the ones for this row.
 		sample := 2*heapRecords - len(heapRepos) + i
 		for kind, legacy := range []bool{false, true} {
 			_, got := templates[kind][i].record(sample)
@@ -577,8 +524,6 @@ func (s *heapShape) add(st State) {
 	}
 }
 
-// checks and suites are the fewest a template held. Names and URLs have the
-// same lengths in every template and in every record seeded from them.
 func (s *heapShape) checks() int        { return s.fewestChecks }
 func (s *heapShape) suites() int        { return s.fewestSuites }
 func (s *heapShape) nameChars() float64 { return float64(s.nameBytes) / float64(max(s.checkRuns, 1)) }
@@ -590,9 +535,6 @@ const (
 	heapSuiteBase = 12_319_000_000
 )
 
-// All generated run, job and suite IDs are 11 digits. Reuse each repo's
-// encoded records and change only the identity fields instead of constructing
-// and sorting 116 checks and 6 suites for each of 106,464 heads.
 var heapID = regexp.MustCompile(`\b[0-9]{11}\b`)
 
 type heapIDSlot struct {
@@ -659,8 +601,6 @@ func heapSHA(i int) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// heapSeed encodes a template as the listener writes it, or as an earlier
-// listener left an hour-old unsettled record that the summary loop holds back.
 func heapSeed(i int, legacy bool, eventTime int64, shape *heapShape) []byte {
 	st := State{
 		Owner:          heapOwner,

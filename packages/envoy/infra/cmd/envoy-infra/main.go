@@ -29,14 +29,10 @@ import (
 	"github.com/sjawhar/envoy/infra/topology"
 )
 
-var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in the release job
+var version = "0.0.0-dev"
 
-// stores are the secret stores `envoy-infra seed --store` names.
 var stores = seed.Stores{seed.AWSSecretsManager: seed.AWS, seed.GCPSecretManager: seed.GCP}
 
-// main cancels the command's context on an interrupt or SIGTERM rather than dying at once, so a
-// write in flight ends as the command reports any write whose answer never came: with the public
-// key it printed before the write and an error telling the operator to check the secret.
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl, barrierread.Open)
@@ -44,9 +40,6 @@ func main() {
 	os.Exit(code)
 }
 
-// run runs the command line args, the words after the program's name, and returns its exit code.
-// stores are the seed command's stores, open the Source the routes command reads a hub through, and
-// openStack what barrier-read and step-read read a stack through.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
@@ -78,7 +71,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		// The words given are not echoed: a seed pasted there must not reach the terminal.
 		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, barrier-read or step-read, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
@@ -95,8 +87,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	return 2
 }
 
-// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
-// go, and the exit code still carries the outcome.
 func stderrf(stderr io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(stderr, format, args...)
 }

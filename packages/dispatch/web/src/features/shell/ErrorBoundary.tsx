@@ -9,9 +9,7 @@ import {
 
 interface ErrorBoundaryProps {
   children: ReactNode;
-  /** A page identity: navigating to a different page clears an error from the old one. */
   resetKey?: string;
-  /** What stopped rendering, named for the reader: `this page`, `the margin`, `Dispatch`. */
   region: string;
 }
 
@@ -19,11 +17,6 @@ interface ErrorBoundaryState {
   message: string | undefined;
 }
 
-/**
- * React unmounts the whole tree when a render throws and nothing catches it, which is a blank
- * page — no sidebar, no error, nothing to act on. This catches the throw where it happened, so
- * the rest of the shell stays usable and the reader is told which region failed and why.
- */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { message: undefined };
 

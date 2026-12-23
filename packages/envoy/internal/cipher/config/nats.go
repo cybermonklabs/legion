@@ -127,9 +127,6 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
 		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
-		// No service: only edge listeners' entries are read without one. Any other entry is
-		// the auth service's alone, which this broker would not run, so it is refused rather than
-		// silently admitting nothing.
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)

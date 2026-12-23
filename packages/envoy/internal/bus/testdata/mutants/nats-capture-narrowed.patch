@@ -3,10 +3,10 @@
 # must fail: TestStreamCarriedSubjectsAreMainsList
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -685,7 +685,7 @@
- // record and a takeover record are no envelope at all. The listener reads the lanes itself instead
- // (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
- // is carried by the stream and kept out of every consumer's filter by that one list.
+@@ -708,7 +708,7 @@
+ 	ExceptionTopicPrefix + "notifications.team.>",
+ }
+ 
 -var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 +var listenerOwnStreamLanes = []string{KeptRoleSubjectPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
  
