@@ -78,10 +78,17 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 // judgeBuilt judges each text the code that builds statement's text gives (builtTexts): the calls
 // of them all that provenCall cannot prove, in one report, and then each text by the other rules
 // of a statement the census reads, up to the first that reports. A string literal of that code
-// that no text holds, one behind a leaf the entry names, is still read alone (pieceTakes).
+// that no text holds, one behind a leaf the entry names, is still read alone (pieceTakes). Where
+// that code can give more texts than maxBuiltTexts, which the census does not read, the one report
+// names each call its string literals make that provenCall cannot prove (unprovenPieces), before
+// the report of the texts it does not read.
 func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built builtText) {
 	texts, more := w.c.code.builtTexts(built.in, built.text)
 	if more {
+		if unproven := w.unprovenPieces(built.pieces); len(unproven) > 0 && !w.admits(statement, at, "", nil) {
+			w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the string literals of the code that builds it call "+
+				strings.Join(unproven, ", ")+", "+unprovenAdvice)
+		}
 		w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the code that builds it can build more than "+strconv.Itoa(maxBuiltTexts)+
 			" texts, which the census does not read, so it cannot tell each from a write: build fewer")
 		return
@@ -118,14 +125,15 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 
 // builtText is the code that builds a statement's text at run time, as Census.BuiltReads pins it:
 // its hash (builtCode.closure), each leaf of the text no hash holds, each string literal of that
-// code that reads as a write, a lock or a transaction's begin or end, quoted, and the function
-// that sends the statement and the text it sends, which judgeBuilt reads; read is false where the
-// census holds no text of the statement (program.TextFunc.Sent), and missing is each function an
-// entry pins besides that the census holds no text of.
+// code, once, and each that reads as a write, a lock or a transaction's begin or end, quoted, and
+// the function that sends the statement and the text it sends, which judgeBuilt reads; read is
+// false where the census holds no text of the statement (program.TextFunc.Sent), and missing is
+// each function an entry pins besides that the census holds no text of.
 type builtText struct {
 	read    bool
 	hash    string
 	others  []string
+	pieces  []string
 	writes  []string
 	missing []string
 	in      *program.TextFunc
@@ -197,6 +205,7 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 				}
 			}
 			for _, piece := range pieces {
+				built.pieces = append(built.pieces, piece)
 				takes, ok := code.takes[piece]
 				if !ok {
 					takes = keyedwrite.Writes(piece) || pieceTakes(piece)
@@ -207,6 +216,8 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 				}
 			}
 		}
+		slices.Sort(built.pieces)
+		built.pieces = slices.Compact(built.pieces)
 		slices.Sort(built.writes)
 		built.writes = slices.Compact(built.writes)
 		return built
@@ -216,13 +227,11 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 
 // pieceTakes reports whether piece, a string literal of the code that builds a statement's text,
 // begins or ends a transaction, takes a lock, notifies or calls a function of lockingFunctions, as
-// Postgres's scanner reads it. A piece is a part of a statement, which can hold one end of a
-// string literal, so it is read as it stands, as the end of a literal before it, as the start of
-// one after it, and as both: it takes where any of those readings the scanner reads does, and
-// where the scanner reads none.
+// Postgres's scanner reads it: where any of its readings (pieceReadings) the scanner reads does,
+// and where the scanner reads none.
 func pieceTakes(piece string) bool {
 	scanned := false
-	for _, reading := range []string{piece, "'" + piece, piece + "'", "'" + piece + "'"} {
+	for _, reading := range pieceReadings(piece) {
 		read := scanSQL(reading, nil)
 		if read.unread != "" {
 			continue
@@ -233,6 +242,30 @@ func pieceTakes(piece string) bool {
 		scanned = true
 	}
 	return !scanned
+}
+
+// pieceReadings are the readings of piece, a string literal of the code that builds a statement's
+// text, which is a part of the statement and can hold one end of a string literal of it: as it
+// stands, as the end of a literal before it, as the start of one after it, and as both.
+func pieceReadings(piece string) []string {
+	return []string{piece, "'" + piece, piece + "'", "'" + piece + "'"}
+}
+
+// unprovenPieces is each call that provenCall cannot prove in any reading (pieceReadings) the
+// scanner reads of each of pieces, the string literals of the code that builds a statement's text,
+// once each.
+func (w *writesWalk) unprovenPieces(pieces []string) []string {
+	var unproven []string
+	for _, piece := range pieces {
+		for _, reading := range pieceReadings(piece) {
+			for _, name := range w.readSQL(reading).unproven {
+				if !slices.Contains(unproven, name) {
+					unproven = append(unproven, name)
+				}
+			}
+		}
+	}
+	return unproven
 }
 
 // builtTexts is each text the code that builds text, a statement of in's, can give, read along
