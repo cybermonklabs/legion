@@ -11,7 +11,6 @@ export interface NatsWssRoute {
   close(): Promise<void>;
 }
 
-/** Holds a TCP route as its NATS backend changes; the original TLS stream reaches NATS untouched. */
 export async function startNatsWssRoute(
   cert: string,
   key: string,
@@ -22,7 +21,6 @@ export async function startNatsWssRoute(
   let connections = 0;
   const credentials = { cert: readFileSync(cert), key: readFileSync(key) };
   const context = createSecureContext(credentials);
-  // The inspector receives a copy of each ClientHello; it is not on the forwarded path.
   const inspector = createTlsServer({
     ...credentials,
     SNICallback(name, answer) {

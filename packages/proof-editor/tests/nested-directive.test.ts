@@ -1,16 +1,3 @@
-/**
- * Container directives nest at most 32 deep (INFRA-581). The read-only engine draws an opener
- * standing inside 32 open directive containers as the line of text it is, and the default mode
- * refuses it naming its line, as the document service refuses a 33rd nested typed block. Bodies
- * that nest `:::` thousands deep, which froze a reader's tab for about a minute, are read here
- * for what they produce and what they cost: the read-only engine's parse for its text, the
- * default mode's for the line its refusal names, and both for their cost, within
- * `parseCpuBudgetMs` of CPU time and growing no faster than their growing dimension does. A row
- * reads each body at its full size and at an eighth of that dimension, in CPU time rather than
- * wall time (tests/cpu-time.ts), because a busy machine stretches wall time without the parse
- * doing any more work.
- */
-
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -23,7 +10,6 @@ import {
   refusalWithinCostBounds,
 } from "./cpu-time";
 
-/** The document service's own block schema: its callout takes `block+`, so callouts nest. */
 const serverBlockSchema: BlockSchema = JSON.parse(
   readFileSync(
     new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
@@ -33,32 +19,19 @@ const serverBlockSchema: BlockSchema = JSON.parse(
 
 const maxNesting = 32;
 
-/**
- * A body that nests `:::` deeply, as a reader was sent it and as a row measures it: `CostShape`
- * of tests/cpu-time.ts, with what the row reads on the parse.
- *
- * `CostShape.grow` builds the body at a size of the dimension whose growth costs, which is the
- * openers of both bodies. tests/heavy-bodies.test.ts's `HeavyShape` extends the same type.
- */
 type DirectiveBody = CostShape & {
-  /** What a parse of the full body produces in the read-only engine. */
   expectDoc: (doc: ProseMirrorNode) => void;
-  /** What the default mode refuses the full body with. */
   refusedInDefaultMode: RegExp;
 };
 
-/** The long line's characters for each opener, so `grow` scales the two together. */
 const lineCharsPerOpener = 21_000 / 2_000;
 
-/** The two bodies, each at the size a reader was sent it. */
 const bodies: DirectiveBody[] = [
   {
     name: "2,000 nested unclosed openers then a long line",
     grow: (size) => ":::a\n".repeat(size) + "x".repeat(Math.round(size * lineCharsPerOpener)),
     full: 2_000,
     expectDoc: (doc) => {
-      // The openers past the bound, and the long line, are the text of the 32 paragraphs the
-      // bound allows and of the one that holds the rest.
       expect(doc.childCount).toBe(33);
       expect(doc.textContent.length).toBe(30_968);
     },
@@ -76,12 +49,6 @@ const bodies: DirectiveBody[] = [
   },
 ];
 
-/**
- * `depth` callouts nested inside one another and closed, the innermost holding a paragraph. A
- * closing line closes the outermost block whose fence it satisfies, so the fences shorten inwards:
- * level i of `depth` opens with 3 + (depth - i) colons, and the blocks close innermost first, each
- * with its own run. The level-i opener stands on line i.
- */
 function nestedCallouts(depth: number): string {
   const lines: string[] = [];
   for (let level = 1; level <= depth; level++) {
@@ -92,7 +59,6 @@ function nestedCallouts(depth: number): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** How many callouts stand inside one another on `node`'s deepest path. */
 function calloutDepth(node: ProseMirrorNode): number {
   let deepest = 0;
   node.forEach((child) => {
@@ -101,7 +67,6 @@ function calloutDepth(node: ProseMirrorNode): number {
   return node.type.name === "callout" ? deepest + 1 : deepest;
 }
 
-/** The innermost callout on `node`'s first path of callouts. */
 function innermostCallout(node: ProseMirrorNode): ProseMirrorNode | undefined {
   let found: ProseMirrorNode | undefined;
   node.forEach((child) => {
@@ -121,8 +86,6 @@ async function defaultProof() {
 }
 
 test("read-only draws the 33rd nested opener and every line after it as text", async () => {
-  // Each level's opener is followed by a line of its own, so every line drawn as text can be
-  // found by its words; the openers past the bound are left unclosed, as the reported body's were.
   const lines: string[] = [];
   for (let level = 1; level <= maxNesting + 1; level++) {
     lines.push(":::callout{}", `level ${level} words`, "");
@@ -136,7 +99,6 @@ test("read-only draws the 33rd nested opener and every line after it as text", a
   innermost?.forEach((child) => {
     expect(child.type.name).toBe("paragraph");
   });
-  // The 33rd opener, its line, and every line after it stand in the innermost callout as text.
   for (const line of lines.slice(maxNesting * 3).filter((line) => line !== "")) {
     expect(innermost?.textContent).toContain(line);
   }

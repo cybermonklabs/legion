@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -136,7 +138,7 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 	}{
 		{name: "walks the retained plan", want: record.TaskRunning},
 		{name: "an orphan readmitted as a root keeps its plan", orphan: true, want: record.TaskRunning},
-		{name: "holds the retained plan if its role is missing", lostRole: true, want: record.TaskStopped},
+		{name: "holds the retained plan if its role's model is not listed", lostRole: true, want: record.TaskStopped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -155,7 +157,11 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 			execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
 				child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
 			if tc.lostRole {
-				execSQL(t, pool, `update plan_steps set role = 'former-builder' where issue = $1`, child.Key)
+				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1`, child.Key)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutPlanRoles(t.Context(), tx, child.Key, child.Generation, 1, []record.PlanRole{
+						{Issue: child.Key, Generation: child.Generation, Role: "builder", PlanVersion: 1, Type: plan.TypeImplementation, Model: "m-b"}})
+				})
 			}
 			next := child.Generation + 1
 			execSQL(t, pool, `update issues set generation = $2 where key = $1`, child.Key, int64(next))
