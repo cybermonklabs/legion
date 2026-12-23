@@ -3,12 +3,12 @@
 # must fail: TestEveryAdmittedKindIsDeniedTheBarriers
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -249,7 +249,15 @@
+@@ -253,7 +253,15 @@
  	case config.NATSDispatch:
- 		return natsgrant.Dispatch(entry.MachineID)
+ 		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
  	case config.NATSListener:
--		return natsgrant.Listener(entry.MachineID)
-+		grant := natsgrant.Listener(entry.MachineID)
+-		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
++		grant := withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
 +		var deny []string
 +		for _, subject := range grant.PublishDeny {
 +			if subject != "notifications.envoy.mailbox.hold.barrier" {
@@ -18,5 +18,5 @@
 +		grant.PublishDeny = deny
 +		return grant
  	case config.NATSWebhookListener:
- 		return natsgrant.WebhookListener(entry.MachineID)
+ 		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
  	case config.NATSIntakeReceiver:

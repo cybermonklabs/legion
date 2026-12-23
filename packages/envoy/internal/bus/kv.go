@@ -2010,6 +2010,13 @@ type StreamState struct {
 	FromLeader bool
 }
 
+// Unchanged reports whether both reads describe the same stream and stored messages.
+// LastSeq alone misses a purge or message deletion, which can remove messages without advancing it.
+func (s StreamState) Unchanged(other StreamState) bool {
+	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
+		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs
+}
+
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
 // within RequestTimeout (WithBucketReadTimeout's bound where the owning client set one) and ctx,
 // fetching the stream afresh so no read shares state with another

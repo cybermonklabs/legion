@@ -564,11 +564,11 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 
 // userKind is one way a hub user names its grant. input is the schema input selecting the kind and
 // kind its core.UserKind; id is that input's machine id for a machine kind and nil for daemon,
-// clickHouse and permissions; set says whether the user selected it; fixed names the durables a
-// machine kind binds beside its listener-<id> one whose grant includes their deletion
-// (core.DispatchDurables), so Dispatch's merge-bot-runner-events, which it binds with no delete, is
-// not among them; and grant builds its permissions from the machine id, or ignores the empty
-// string passed to a non-machine kind.
+// clickHouse and permissions; set says whether the user selected it; fixed names every durable a
+// machine kind binds beside its listener-<id> one, which the duplicate-durable check reserves for
+// it: for Dispatch, the ones its grant may delete and the two it never deletes, dispatch-ci and
+// merge-bot-runner-events (core.DispatchReservedDurables); and grant builds its permissions from
+// the machine id, or ignores the empty string passed to a non-machine kind.
 type userKind struct {
 	input string
 	kind  core.UserKind
@@ -593,7 +593,7 @@ func userKinds(u NATSUserArgs) [6]userKind {
 	return [6]userKind{
 		builder("machineId", core.KindHost, u.MachineID, u.MachineID != nil, nil),
 		builder("listenerMachineId", core.KindListenerHost, u.ListenerMachineID, u.ListenerMachineID != nil, nil),
-		builder("dispatchMachineId", core.KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil, core.DispatchDurables()),
+		builder("dispatchMachineId", core.KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil, core.DispatchReservedDurables()),
 		builder("daemon", core.KindDaemon, nil, u.Daemon, nil),
 		builder("clickHouse", core.KindClickHouse, nil, u.ClickHouse, nil),
 		{input: "permissions", kind: core.KindPermissions, set: u.Permissions != nil, grant: func(string) core.Permissions {

@@ -182,9 +182,9 @@ var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listene
 
 // listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
 // Dispatch's user alone publishes, GitHub's lane and the CI lane, which the user of the listener
-// that receives GitHub's webhook alone publishes, and both stream barriers, which the held operator
-// alone publishes. Each of those sets takes its own lanes off, and Dispatch's set takes the CI lane
-// off too.
+// that receives GitHub's webhook publishes, and both stream barriers, which the held operator alone
+// publishes. Each of those sets takes its own lanes off, and Dispatch's set takes GitHub's lane and
+// the CI lane off too.
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
 // listenerSubscribeDeny is the subscribe deny of every set built on the base grant, the CI lane,
@@ -452,11 +452,8 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 	require.Contains(t, core.ListenerHostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
 }
 
-// Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call, and it ends with the control store's two leader reads.
-// Its publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch publishing
-// every event there and nothing on GitHub's lane, then the listener's resume lane, which only a
-// listener holding the session consumers' calls writes.
+// The CI intake creates its multi-filter durable without a filter token and never deletes it.
+// Dispatch's set ends with the control store's two leader reads.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -473,6 +470,10 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
@@ -496,7 +497,7 @@ func TestDispatchPermissions(t *testing.T) {
 	// pin mover moves the broker only to a release whose Dispatch grant contains every serving
 	// Dispatch build's, which a new subscribe deny breaks (natsgrant.Dispatch).
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -504,6 +505,10 @@ func TestDispatchPermissions(t *testing.T) {
 	}
 	got := core.DispatchPermissions("example-host-a")
 	require.Equal(t, want, got)
+	for _, durable := range []string{"dispatch-ci", "merge-bot-runner-events"} {
+		require.NotContains(t, core.DispatchDurables(), durable)
+		require.NotContains(t, got.Publish.Allow, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+durable)
+	}
 }
 
 func permissionSets(t *testing.T) map[string]core.Permissions {
@@ -643,7 +648,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
