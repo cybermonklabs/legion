@@ -34,6 +34,11 @@ func TestForkAtCommittedEvent(t *testing.T) {
 		if source.DefinitionDigest == "" || source.DefinitionOrigin != filepath.Join(r.agentsDir, "worker.md") {
 			t.Fatalf("source recorded definition %q at %q, want a digest and the deployment agent path", source.DefinitionDigest, source.DefinitionOrigin)
 		}
+		recorded, err := os.ReadFile(source.DefinitionOrigin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.file("agents/worker.md", string(recorded)+"The deployment changed this agent after the source recorded it.\n")
 		fork, point := r.forkSession(c, parent, fmt.Sprintf("after:%d", first.Seq))
 		if point != first.Seq {
 			t.Fatalf("fork answered point %d, want the first turn end at %d", point, first.Seq)
@@ -217,6 +222,13 @@ func TestSubagentFork(t *testing.T) {
 		call := decode[event.ToolPlanned](t, planned).CallID
 		child := r.child(parent)
 		r.trackSession(child)
+		parentHead, childHead := r.auditHead(parent), r.auditHead(child)
+		if want := filepath.Join(r.agentsDir, "worker.md"); parentHead.DefinitionDigest == "" || parentHead.DefinitionOrigin != want ||
+			childHead.Spec.AgentDigest != parentHead.DefinitionDigest || childHead.DefinitionDigest != parentHead.DefinitionDigest ||
+			childHead.DefinitionOrigin != want {
+			t.Fatalf("child fork pinned %q and recorded %q at %q, want the parent's definition %q at %q",
+				childHead.Spec.AgentDigest, childHead.DefinitionDigest, childHead.DefinitionOrigin, parentHead.DefinitionDigest, parentHead.DefinitionOrigin)
+		}
 		r.finishForkTurn(child, childPrompt, kill)
 		if end := r.waitTurnEnd(parent, 1); end.Code != event.CodeDone {
 			t.Fatalf("parent's task turn ended %s, want done", end.Code)

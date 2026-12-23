@@ -1087,6 +1087,12 @@ func TestForkMethod(t *testing.T) {
 	_, err = fork(sid, "after:5", "", false)
 	requireForkRefusal(t, err, -32602, "invalid_params", "dev.theorem.legion/workspace")
 	unpinned := c.newSession()
+	queued := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{
+		DeliveryID: "queued", Source: event.SourceACP, Wake: true, Items: []event.Item{forkText(event.RoleUser, "queued")},
+	})
+	if _, _, err := r.log.AppendInput(r.ctx, unpinned, event.Person(testOwner), queued, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
 	_, err = fork(unpinned, "", "", true)
 	requireForkRefusal(t, err, -32602, "no_window", "")
 	openForkSource(r, unpinned, 1)

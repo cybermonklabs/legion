@@ -47,7 +47,6 @@ type Log interface {
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
-	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
 	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, error)
 }
 

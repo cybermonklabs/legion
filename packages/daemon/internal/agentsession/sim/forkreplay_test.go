@@ -149,6 +149,13 @@ func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covere
 		t.Fatal(err)
 	}
 	r.write(w.sid, boot, open)
+	digest, err := db.log.PutAgentDefinition(w.ctx, "sim", r.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.log.RecordAgentDefinition(w.ctx, w.sid, boot, "/sim/sim.md", digest); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.log.Release(w.ctx, w.sid, boot); err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +512,7 @@ func (r *forkReplay) drive(prev forkState, want event.Kind, unseen int64) (resul
 	var lastStep core.Event
 	d, err := driver.New(driver.Config{Log: l, Owner: prev.text("holder"), Logger: testLogger(r.t),
 		Executor:   func(context.Context, string) (executor.Commander, error) { return r.m.current(), nil },
-		Agents:     func(string) ([]byte, string, error) { return r.agent, "", nil },
+		Agents:     func(string) ([]byte, string, error) { return r.agent, "/sim/sim.md", nil },
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"}}},
 		Model: func(ctx context.Context, _ agentloop.CallRequest) (agentloop.CallResult, error) {
 			<-ctx.Done()

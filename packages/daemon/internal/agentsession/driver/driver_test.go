@@ -3766,7 +3766,9 @@ func forkRoot(t *testing.T, r *rig, source uuid.UUID, point int64, keep []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := r.head(source).Spec
+	head := r.head(source)
+	spec := head.Spec
+	spec.AgentDigest, spec.AgentOrigin = head.ForkDefinitionDigest(), head.DefinitionOrigin
 	spec.OneTurn = oneTurn
 	spec.Fork = &sessionlog.ForkPoint{Session: source, Seq: point, Keep: keep}
 	id, err := r.log.CreateFork(ctx, uuid.New(), testOwner, spec, cp)
