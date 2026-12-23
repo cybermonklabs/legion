@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "dispatch-seed_lib",
@@ -63,6 +63,10 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The embedding state test seeds two databases at once, so it runs in a part of its own: in a shard
+# it would share that shard's bound with the other tests that seed, such as TestSeedAtASmallScale.
+EMBEDDING_STATE = ["TestTheSeedLeavesEveryItemsEmbeddingState"]
+
 go_test(
     name = "dispatch-seed_test",
     size = "small",
@@ -88,6 +92,10 @@ go_test(
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(EMBEDDING_STATE),
+    ],  # keep
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -130,4 +138,16 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch-seed_embedding_state_test",
+    size = "small",
+    of = "dispatch-seed_test",
+    args = [
+        "-test.run",
+        anchored(EMBEDDING_STATE),
+    ],
+    services = ["postgres"],
 )
