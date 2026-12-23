@@ -17,8 +17,9 @@ import (
 // tester and a reviewer; a runs an implementer on the issue's own branch, and c, the plan's one
 // last task, needs both and runs a tester.
 var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
-	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "tester"}}
+	needs:   map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
+	attests: map[string][]string{"c": {"a", "b"}},
+	steps:   map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "tester"}}
 
 // The tester and the reviewer of a task on its own branch work in the working copy its implementer
 // made. The implementer's turn runs the `legion working-copy --branch <task branch>` its task

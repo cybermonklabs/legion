@@ -57,6 +57,7 @@ func (l line) inputTask(issue record.Issue) workflow.Task {
 	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue), Pass: int64(l.task.Counts.Pass)}
 	if l.planned {
 		t.Needs = slices.Clone(l.task.Needs)
+		t.AttestationTargets = l.task.AttestsForAttempt()
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	}

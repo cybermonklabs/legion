@@ -195,8 +195,9 @@ func (r *tasksRig) siblingReadScoped(id, input, sib string) {
 func TestSiblingTestersAtTheirOwnCommitsFinish(t *testing.T) {
 	t.Parallel()
 	r := siblingWalk(t, tasksPlan{order: []string{"w", "t", "v", "m"},
-		needs: map[string][]string{"t": {"w"}, "v": {"w"}, "m": {"t", "v"}},
-		steps: map[string]string{"w": "implementer", "t": "tester", "v": "tester", "m": "implementer reviewer"}},
+		needs:   map[string][]string{"t": {"w"}, "v": {"w"}, "m": {"t", "v"}},
+		attests: map[string][]string{"t": {"w"}, "v": {"w"}},
+		steps:   map[string]string{"w": "implementer", "t": "tester", "v": "tester", "m": "implementer reviewer"}},
 		[]string{"t", "v"}, true)
 	r.siblingReadScoped("t", "w", "v")
 	r.siblingReadScoped("v", "w", "t")
@@ -207,8 +208,9 @@ func TestSiblingTestersAtTheirOwnCommitsFinish(t *testing.T) {
 func TestSiblingTestersOfDifferentNeedsFinish(t *testing.T) {
 	t.Parallel()
 	r := siblingWalk(t, tasksPlan{order: []string{"w", "x", "t", "v", "m"},
-		needs: map[string][]string{"t": {"w", "x"}, "v": {"w"}, "m": {"t", "v"}},
-		steps: map[string]string{"w": "implementer", "x": "implementer", "t": "tester", "v": "tester", "m": "implementer reviewer"}},
+		needs:   map[string][]string{"t": {"w", "x"}, "v": {"w"}, "m": {"t", "v"}},
+		attests: map[string][]string{"t": {"w", "x"}, "v": {"w"}},
+		steps:   map[string]string{"w": "implementer", "x": "implementer", "t": "tester", "v": "tester", "m": "implementer reviewer"}},
 		[]string{"t", "v"}, false)
 	r.siblingReadScoped("v", "w", "t")
 }
@@ -220,8 +222,9 @@ func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"w", "x", "v", "d", "m"},
-		needs: map[string][]string{"v": {"w", "x"}, "d": {"w"}, "m": {"d", "v"}},
-		steps: map[string]string{"w": "implementer", "x": "implementer", "v": "tester", "d": "implementer reviewer", "m": "implementer reviewer"}})
+		needs:   map[string][]string{"v": {"w", "x"}, "d": {"w"}, "m": {"d", "v"}},
+		attests: map[string][]string{"v": {"w", "x"}},
+		steps:   map[string]string{"w": "implementer", "x": "implementer", "v": "tester", "d": "implementer reviewer", "m": "implementer reviewer"}})
 	r.openGate(phase.Implementing)
 	var dFirst string
 	for steps := 0; !r.done; steps++ {

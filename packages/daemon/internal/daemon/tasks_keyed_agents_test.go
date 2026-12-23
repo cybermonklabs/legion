@@ -30,7 +30,8 @@ import (
 // one last task. A step of the key owner other than acceptance is another issue's work, which this
 // head does not carry, so the plan holds none (the check's words).
 var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
-	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
+	needs:   map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
+	attests: map[string][]string{"e": {"a", "d", "x", "y"}},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
 		"x": "implementer:k", "y": "implementer:k", "e": "reviewer"}}
 

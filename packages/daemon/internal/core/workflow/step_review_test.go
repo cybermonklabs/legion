@@ -274,7 +274,7 @@ func reviewSequences() []sequence {
 		s.PullRequest = pull(nil)
 		s.Tasks = []Task{
 			{ID: "i", At: 1, State: TaskDone, PassedHead: "p1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation}}},
-			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i"}, JoinAttempt: 1, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
+			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i"}, AttestationTargets: []string{"i"}, JoinAttempt: 1, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
 		}
 		s.Runs = []Run{{Task: "x", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
 		s.Rows = []Row{{Task: "x", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h3", Body: "fix it"}}}

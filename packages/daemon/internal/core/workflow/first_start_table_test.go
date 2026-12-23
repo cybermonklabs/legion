@@ -9,7 +9,7 @@ import "testing"
 func firstStartState(started bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "ia", Implements: true}
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
-	d := Task{ID: "d", State: TaskRunning, Needs: []string{"a"}, Line: []LineStep{test}}
+	d := Task{ID: "d", State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{test}}
 	runs := []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true}}
 	if started {
 		d.At = 1

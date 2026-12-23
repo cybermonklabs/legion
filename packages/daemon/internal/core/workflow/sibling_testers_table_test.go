@@ -21,7 +21,7 @@ import (
 
 func siblingTesterTask(id, joined string) Task {
 	return Task{ID: id, Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "q", Attests: true}}, At: 1,
-		State: TaskRunning, Needs: []string{"w"}, JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
+		State: TaskRunning, Needs: []string{"w"}, AttestationTargets: []string{"w"}, JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
 		JoinAttempt: 1}
 }
 
@@ -131,7 +131,7 @@ func TestAttestationHeadScope(t *testing.T) {
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
 	w := Task{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}, At: 1,
 		State: TaskDone, PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}}
-	v := Task{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv",
+	v := Task{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "hv",
 		JoinedHead: "hv", JoinedInputs: []Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}}
 	evidence := []Attestation{
 		{Task: "w", Attester: "t", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "rt", Verdict: VerdictPass},
@@ -142,7 +142,7 @@ func TestAttestationHeadScope(t *testing.T) {
 		done bool
 	}{
 		{name: "a tester holds no sibling's head", done: true,
-			task: Task{ID: "t", Line: []LineStep{test}, At: 1, State: TaskPassed, Needs: []string{"w"}, PassedHead: "h",
+			task: Task{ID: "t", Line: []LineStep{test}, At: 1, State: TaskPassed, Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "h",
 				JoinedHead: "h", JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
 				ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}}, ReadComparedKnown: true}},
 		{name: "a task that implements keeps the fence",
@@ -200,10 +200,10 @@ func TestAttestationHeadScopeAtTheGate(t *testing.T) {
 			Tasks: []Task{
 				{ID: "w", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}, At: 1,
 					State: TaskDone, PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}},
-				{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv",
+				{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "hv",
 					JoinedHead: "hv", JoinedInputs: []Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
 				{ID: "m", Line: []LineStep{test, {Phase: Merging, Role: Merger, Claim: "merger"}}, At: 1,
-					State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, PassedHead: "h", JoinedHead: "h",
+					State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, AttestationTargets: []string{"w"}, PassedHead: "h", JoinedHead: "h",
 					JoinedInputs:      joined,
 					ReadCompared:      []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
 					ReadComparedKnown: true}},

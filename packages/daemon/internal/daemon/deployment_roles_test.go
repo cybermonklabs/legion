@@ -306,7 +306,7 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Roles = deploymentRoles(t)
 	r := newTasksPodRig(t, &proof, false)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{env: createsStagedAttests}), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -316,7 +316,8 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 	ctx := context.Background()
 	checkerStep := string(deploymentChecker) + ":k"
 	p := tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
-		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer"}}
+		attests: map[string][]string{"c": {"b"}},
+		steps:   map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer"}}
 	artifact := r.document("plan.md", r.planText(p))
 	r.registeredRunning(artifact, 1)
 	p.steps["a"] = "implementer tester:k"

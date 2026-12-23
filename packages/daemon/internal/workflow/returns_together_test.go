@@ -342,8 +342,8 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 	w := newReturnWalk(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "r", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-r"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "r", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-r"}, needs: []string{"a", "b"}, attests: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
 	)
 	for _, task := range []string{"a", "b", "t", "r"} {
 		w.check(w.pulls[task].HeadSHA)

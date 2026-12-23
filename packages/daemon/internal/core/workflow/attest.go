@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
@@ -380,9 +381,13 @@ func implementationInputs(tasks []Task, t Task) []string {
 	return inputs
 }
 
-// attestedInputs is the work the step at place of t attests: t's own where t implements and its
-// last implementation step is behind the step, since a step before it reads no implementation of
-// the task yet; else the implementation inputs t reads.
+func attestationTargets(tasks []Task, t Task, implementing bool) []string {
+	return attesttarget.Direct(t.ID, implementing, t.AttestationTargets, func(id string) bool {
+		u, ok := taskOf(tasks, id)
+		return ok && implements(u)
+	})
+}
+
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
@@ -391,16 +396,29 @@ func attestedInputs(s State, t Task, place int64) []string {
 }
 
 func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
-	if step, ok := stepAt(t, place); !ok || !step.Attests {
+	first, last := attestationWindow(t)
+	if step, ok := stepAt(t, place); !ok || !step.Attests || place < first {
 		return nil
 	}
-	if implements(t) {
-		if place < lastImplementation(t) {
-			return nil
+	return attestationTargets(tasks, t, last != 0 && place >= last)
+}
+
+// Without a later attester, an early attester reads only listed work.
+func attestationWindow(t Task) (first, last int64) {
+	last = lastImplementation(t)
+	for i, step := range t.Line {
+		if !step.Attests {
+			continue
 		}
-		return []string{t.ID}
+		p := int64(i + 1)
+		if p >= last {
+			return p, last
+		}
+		if first == 0 {
+			first = p
+		}
 	}
-	return implementationInputs(tasks, t)
+	return first, last
 }
 
 func currentAttestationPass(tasks []Task, a Attestation, passedHead string) bool {
@@ -1414,10 +1432,8 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 	st.emit(Effect{Kind: EffectReadInputs, Inputs: read})
 }
 
-// rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
-// first attesting step to read its inputs' corrected work: a pass is counted, the task's owed
-// tasks are withdrawn, and the step's start waits for the join of its needs at the next attempt.
-// The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
+// rejoinAttester rejoins an integration task at its first attesting step. The rejoin clears the
+// step's round (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
 // reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
@@ -1487,12 +1503,11 @@ func (st *stepping) releaseVerifying() {
 }
 
 func firstAttesting(t Task) int64 {
-	for p := int64(1); p <= int64(len(t.Line)); p++ {
-		if t.Line[p-1].Attests {
-			return p
-		}
+	first, last := attestationWindow(t)
+	if first == 0 && last == 0 {
+		return 1
 	}
-	return 1
+	return first
 }
 
 func inputsDone(tasks []Task, t Task) bool {
@@ -1553,13 +1568,7 @@ func taskAttested(s State, task string) bool {
 	for grew := true; grew; {
 		grew = false
 		for _, attester := range s.Tasks {
-			if !slices.ContainsFunc(attester.Line, func(step LineStep) bool { return step.Attests }) {
-				continue
-			}
-			inputs := []string{attester.ID}
-			if !implements(attester) {
-				inputs = implementationInputs(s.Tasks, attester)
-			}
+			inputs := attestedInputs(s, attester, firstAttesting(attester))
 			if !slices.ContainsFunc(inputs, func(id string) bool { return slices.Contains(required, id) }) {
 				continue
 			}

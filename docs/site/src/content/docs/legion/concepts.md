@@ -264,9 +264,23 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
-steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
-and review, and its attestation of their joined work gates the merge.
+A plan can name several tasks and their `needs`.
+A task starts after the tasks it needs pass their steps.
+Each task has its own branch; a later task can join the work of its needed tasks for testing and review.
+
+An integration task has testing or review steps and no implementation step.
+Its steps attest only the tasks it lists in `attests`, in the same form as `needs`.
+For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
+Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
+A testing or review step of a task with an implementation step attests its own task after the task's last implementation step, and attests each task its `attests` lists only there too: before that step, the listed work is not in the task's head yet.
+A task with no testing or review step after its last implementation step, such as one whose steps are `tester implementer`, attests its list from every such step, as before.
+A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
+The order of an `attests` list changes nothing, so a later version that reorders it leaves the task as it was.
+A plan registered before this release keeps what it attested: the upgrade fills the list of each task with no implementation step with the implementation tasks its needs reached.
+A later version whose block leaves out `attests` keeps a filled list, filled again from that version's needs, so a need it drops is no longer attested; an explicit `attests`, `attests=""` included, replaces it.
+A later version may change a running task's `attests`: its current attempt keeps the list it started with, and its next attempt uses the new one.
+The owner's acceptance attests no task.
+A run that started before task attestations keeps its original completion rules and does not use `attests`; Legion takes a version that adds or changes a list in such a run and tells the architect once that the list selects nothing there.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -302,6 +316,7 @@ hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the
 whatever the plan holds.
 Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
 Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
+This registration check still counts a `needs` link even though that link does not make a step record attestation evidence.
 Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
 A step the version keeps as Legion stored it is judged at the type its role had when it was stored, as the work is judged when it runs, so a role whose type the deployment changed since attests only where its stored type does; a step the version writes takes its role's type now.
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.

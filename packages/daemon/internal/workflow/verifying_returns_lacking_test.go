@@ -43,7 +43,7 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 				{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskPassed,
 					place: stepPlace(1)},
-				{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
+				{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 			}, []string{"k"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 				Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
 			// Seeded.

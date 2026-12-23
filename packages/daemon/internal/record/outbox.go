@@ -668,7 +668,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `plan-not-taken` tells the architect which plans the first step passed over and which plan it
 // chose (workflow's tellPassedOver and tellNotTaken). If passing over a plan would discard work,
 // the notice instead explains why Legion kept it (applyFirstPlan). For a default-step group,
-// the notice explains either why the default steps ran or why Legion kept the owner plan.
+// the notice explains either why the default steps ran or why Legion kept the owner plan. It also
+// tells the architect, once for a version, which `attests` lists the version adds or changes in a
+// run that started without task attestations, where they select nothing (tellInertAttests).
 //
 // `session-forgotten` tells the architect the daemon left the old session intact. It could not be
 // resumed by ID, could not be resumed in the required workspace, or does not match the launch's

@@ -514,7 +514,8 @@ func (l *tasksLive) dropFromPlanNode(task string) {
 // agentsPlan is the plan of step-waits-for-agent: x and y each one step of the key k, and z, which
 // needs both, so the plan has one last task.
 var agentsPlan = tasksPlan{order: []string{"x", "y", "z"}, needs: map[string][]string{"z": {"x", "y"}},
-	steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "z": "tester"}}
+	attests: map[string][]string{"z": {"x", "y"}},
+	steps:   map[string]string{"x": "implementer:k", "y": "implementer:k", "z": "tester"}}
 
 // stepWaitsForAgent is the check step-waits-for-agent, on the plan of x and y whose one step each
 // is of the key k (agentsPlan): once the gate opens, x and y both run. y works on a branch of its
@@ -725,6 +726,9 @@ type liveTasksRun struct {
 func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, boot func(*tasksRig)) *liveTasksRun {
 	t.Helper()
 	r := newTasksPodRig(t, &proof, false)
+	dispatch.stop()
+	dispatch.env = append(dispatch.env, createsStagedAttests...)
+	dispatch.start()
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, nil)
 	boot(r)
 	r.registerArchitects()

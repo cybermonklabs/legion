@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -21,7 +23,7 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)
 	assertAttestationRun(t, pool, root.Key, root.Generation)
@@ -47,7 +49,7 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Generation: 1}
-	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{{Task: "a"}, {Task: "c", Needs: []string{"a"}}},
+	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{{Task: "a"}, {Task: "c", Needs: []string{"a"}, Attests: []string{"a"}}},
 		Steps: map[string][]record.PlanStep{
 			"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
 			"c": {{Position: 1, Role: "tester", Type: "testing"}},
@@ -82,6 +84,37 @@ func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 				t.Errorf("task %s of a run that takes no task attestations (stored plan %v) carries attesters %v, want none, not recorded",
 					task.ID, plan != nil, *task.Attesters)
 			}
+		}
+	}
+}
+
+func TestPlanComparisonKeepsAStoredTesterBeforeImplementation(t *testing.T) {
+	stored := &record.StoredPlan{
+		TaskAttestations: true,
+		Steps: map[string][]record.PlanStep{
+			"a": {{Position: 1, Role: "implementer", Type: plan.TypeImplementation}},
+			"c": {
+				{Position: 1, Role: "tester", Type: plan.TypeTesting},
+				{Position: 2, Role: "implementer", Type: plan.TypeImplementation},
+			},
+		},
+	}
+	p := plan.Plan{Tasks: []plan.Task{{ID: "a"}, {ID: "c", Needs: []string{"a"}, Attests: []string{"a"},
+		Steps: []plan.Step{{Role: "tester"}, {Role: "implementer"}}}}}
+	held := attestsForComparison(p, stored, nil, func(task plan.Task) bool {
+		return storedHasListAttester(stored.Steps[task.ID])
+	})
+	incoming := attestsForComparison(p, stored, nil, func(task plan.Task) bool {
+		return hasListAttester(task.Steps, func(step plan.Step) plan.Type {
+			if step.Role == "tester" {
+				return plan.TypeTesting
+			}
+			return plan.TypeImplementation
+		}, plan.StepAttests)
+	})
+	for _, view := range []plan.Plan{held, incoming} {
+		if got := view.Tasks[1].Attests; !slices.Equal(got, []string{"a"}) {
+			t.Errorf("tester before the last implementation keeps the listed target a, got %v", got)
 		}
 	}
 }

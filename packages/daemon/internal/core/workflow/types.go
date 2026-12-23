@@ -220,6 +220,8 @@ type Task struct {
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.
 	Forward Forward
+	// AttestationTargets is the task's attests list: nil or empty attests no other task.
+	AttestationTargets []string
 }
 
 type LineStep struct {

@@ -150,6 +150,7 @@ func maskedBands() []maskedBand {
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)}, // no reading left to take `working.oldest` from
 		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},            // the member rebuilt from its place and length, so no `waitingOn` left
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},      // no `dispatchCredential` left to take `liveLaunchesComplete` from
+		{masked: entryNumber(planAttestsContract), below: entryNumber(tasksContract)},               // no task left to take `attests` from
 	}
 }
 
@@ -665,8 +666,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// carries either, since the band of heldContract took `admission.held` whole, and the `caches`
 	// source's line again; a caller at assignmentsContract is served the line of
 	// assignmentPlanContract's band, which no assignment is left for below that contract; and a
-	// caller at slotsReadingContract is served the line of workingHolderTimesContract's band, of the
-	// same kind, which no slots reading is left for below that contract.
+	// caller at tasksContract is served the line of workingHolderTimesContract's band, of the
+	// same kind, which no slots reading is left for below slotsReadingContract, and the line of
+	// planAttestsContract's band, which no task is left for below tasksContract.
 	// One line for all of them, or a line that named the contract and nothing else, would leave a
 	// reader of the log to find out elsewhere what left the body.
 	// Three checks share the work. The table check guards the table: no two rows of
@@ -728,16 +730,17 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			}
 		}
 		// The three callers above are all below slotsReadingContract, where
-		// workingHolderTimesContract's band finds no reading left, so a caller at
-		// slotsReadingContract, which states it as every plugin from shapedAnswersContract on does,
-		// is the one that band's line reaches. It is held to its lines as the three are, outside
-		// their loop: no value strip stands above that contract, so its last line is a band's and
+		// workingHolderTimesContract's band finds no reading left, and below tasksContract, where
+		// planAttestsContract's band finds no task left. A caller at tasksContract, which states it
+		// as every plugin from shapedAnswersContract on does, stands above both, so it is the one
+		// those two bands' lines reach. It is held to its lines as the three are, outside their
+		// loop: no value strip stands above slotsReadingContract, so its last line is a band's and
 		// the loop's check of a value strip's line does not apply to it.
-		readingCaller := entryNumber(slotsReadingContract)
-		readingState := narrowingState(t)
-		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
-		wantNarrowings(t, readingNarrowings, readingCaller, narrowingsExpected(readingState, readingCaller))
-		for _, line := range readingNarrowings {
+		entryCaller := entryNumber(tasksContract)
+		entryState := narrowingState(t)
+		_, entryNarrowings := stateNarrowedStating(t, entryState, statePodAddr+":41000", podClaims(0), entryCaller)
+		wantNarrowings(t, entryNarrowings, entryCaller, narrowingsExpected(entryState, entryCaller))
+		for _, line := range entryNarrowings {
 			told[line.Dropped] = true
 		}
 		for _, narrowing := range stateNarrowings() {

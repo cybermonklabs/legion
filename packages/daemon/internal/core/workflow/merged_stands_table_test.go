@@ -37,7 +37,7 @@ func msATask(pull string) Task {
 }
 
 func msCIntegration() Task {
-	return Task{ID: "c", Line: []LineStep{msReviewStep, msMergeStep}, At: 1, State: TaskRunning, Needs: []string{"a"},
+	return Task{ID: "c", Line: []LineStep{msReviewStep, msMergeStep}, At: 1, State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"},
 		JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"}
 }
 
@@ -109,7 +109,7 @@ func msStaleJoin(iState TaskState, pull string) State {
 	s.Tasks = []Task{
 		{ID: "a", Line: []LineStep{msImplStep("i")}, At: 1, State: TaskPassed, PassedHead: "a2", JoinedHead: "a2",
 			JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}, ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "a2"},
-		{ID: "i", Line: []LineStep{msTestStep}, At: 1, State: iState, Needs: []string{"a"}, PassedHead: "i1", JoinedHead: "i1",
+		{ID: "i", Line: []LineStep{msTestStep}, At: 1, State: iState, Needs: []string{"a"}, AttestationTargets: []string{"a"}, PassedHead: "i1", JoinedHead: "i1",
 			JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: pull, PullHead: "i1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true},
 		{Task: "i", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true}}
@@ -131,7 +131,7 @@ func msNoFailed(tPull, aPull string) State {
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestOpen, "t", "t1")
 	s.Tasks = []Task{msDoneInput("a", "ia", "a1", aPull), msDoneInput("c", "ic", "c1", aPull),
-		{ID: "t", Line: []LineStep{msTestStep}, At: 1, State: TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
+		{ID: "t", Line: []LineStep{msTestStep}, At: 1, State: TaskRunning, Needs: []string{"a", "c"}, AttestationTargets: []string{"a", "c"}, JoinedHead: "t0",
 			JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1, PullState: tPull, PullHead: "t1"}}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true},
 		{Task: "c", Place: 1, Role: Implementer, Claim: "ic", Entry: 1, Given: true},
@@ -175,7 +175,7 @@ func msLateTwo() State {
 		JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true, PullState: PullRequestOpen,
 		PullHead: "b1"}
 	c := msCIntegration()
-	c.Needs, c.JoinedInputs, c.Wait = []string{"a", "b"}, []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}, WaitAttestation
+	c.Needs, c.AttestationTargets, c.JoinedInputs, c.Wait = []string{"a", "b"}, []string{"a", "b"}, []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}, WaitAttestation
 	s.Tasks = []Task{msATask(PullRequestMerged), b, c}
 	s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
 		{Task: "b", Place: 1, Role: Implementer, Claim: "ib", Entry: 1, Given: true},

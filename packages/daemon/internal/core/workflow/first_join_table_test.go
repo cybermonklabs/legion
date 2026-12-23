@@ -29,7 +29,7 @@ func firstJoinSentBack(aState TaskState, joined string) State {
 			{ID: "a", Line: []LineStep{impl}, At: 1, State: aState, Pass: 1, PassedHead: "a1", JoinedHead: "a1",
 				JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: PullRequestOpen, PullHead: "a1"},
 			{ID: "x", Line: []LineStep{review, accept}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-				Needs: []string{"a"}, JoinedHead: joined, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "a1"},
+				Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: joined, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "a1"},
 		},
 		Rows: []Row{{Task: "x", Place: 1, Role: Reviewer,
 			Decision: ReviewDecision{State: DecisionChangesRequested, Head: "a1", Body: "a is wrong", Person: true}}},

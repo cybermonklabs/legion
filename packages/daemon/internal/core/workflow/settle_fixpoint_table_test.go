@@ -29,7 +29,7 @@ func sfPre(joined string, t Task, rows []Row, evidence []Attestation) State {
 	w := Task{ID: "w", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning, PassedHead: "hw", JoinedHead: "hw",
 		JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}, PullState: PullRequestMerged, PullHead: "hw"}
 	u := Task{ID: "u", Line: []LineStep{sfTestStep()}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-		Needs: []string{"w"}, PassedHead: "hu", JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
+		Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "hu", JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
 		PullState: PullRequestMerged, PullHead: joined}
 	uPasses := Attestation{Task: "w", Attester: "u", Position: 1, Entry: 2, SourceHead: "hw", ReadHead: "ru",
 		Verdict: VerdictPass}

@@ -65,6 +65,9 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if !given.recorded {
 		return intake.Result{}, nil
 	}
+	if err := e.tellInertAttests(ctx, tx, fact, given.stored); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
 	}
@@ -84,6 +87,48 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 	e.logOnCommit(ctx, "workflow: an owner's plan is given again by another owner", "issue", fact.Issue, "generation", fact.Generation,
 		"version", fact.Plan.Version, "document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "giver", giversOf(held))
 	return nil
+}
+
+// tellInertAttests tells the issue's architect, in one plan-not-taken notice, each task whose
+// attests list the version adds or changes over held, the version in force, where the run started
+// without task attestations: that run keeps the completion rules it started with, so the lists
+// select nothing in it, and only a run of the issue that starts later reads them. A run that has
+// no run row yet but whose tasks already stood at an act is such a run; one that has not started is
+// not, since its first step reads the version with task attestations.
+func (e *Engine) tellInertAttests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, held *record.StoredPlan) error {
+	if held == nil || held.TaskAttestations {
+		return nil
+	}
+	var changed []string
+	for _, task := range fact.Plan.Tasks {
+		if task.Attests == nil {
+			continue
+		}
+		if row, ok := held.TaskOf(task.ID); ok && row.Attests != nil && sameIDs(row.Attests, task.Attests) {
+			continue
+		}
+		changed = append(changed, task.ID)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil || run != nil && run.TaskAttestations {
+		return err
+	}
+	if run == nil && !slices.ContainsFunc(held.Tasks, func(task record.PlanTask) bool { return task.Place.Started() }) {
+		return nil
+	}
+	return e.notice(ctx, tx, fact.Issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Version %d of the plan of %s names attests for %s, but its run started without task attestations: "+
+			"Legion took the version, and those lists select nothing in this run, which keeps the completion rules it started with. "+
+			"A run of %s that starts later reads them.",
+		fact.Plan.Version, fact.Issue, strings.Join(changed, ", "), fact.Issue)})
+}
+
+// sameIDs says whether a and b hold the same ids, whatever their order.
+func sameIDs(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(b, func(id string) bool { return !slices.Contains(a, id) })
 }
 
 // givenVersion is what versionRefusal read of a version it judged: the issue the record holds (nil
@@ -124,13 +169,16 @@ type givenVersion struct {
 	steps      []record.PlanStep
 	unattested []plan.Refusal
 	warned     []plan.Refusal
+	// derivedAttests is shared by the comparison and the write so they judge the same targets.
+	derivedAttests map[string][]string
+	pendingAttests []string
 }
 
 // retextsAlone says whether the version changes nothing of the plan in force but the text of its
 // running tasks: a plan is in force, the version changes, adds and removes no other task, and it
 // changes the text of at least one running task.
 func (g givenVersion) retextsAlone() bool {
-	return g.stored != nil && len(g.changed) == 0 && len(g.textOnly) > 0
+	return g.stored != nil && len(g.changed) == 0 && len(g.pendingAttests) == 0 && len(g.textOnly) > 0
 }
 
 // retakesDefault says whether the version is the version in force (taken) as an issue whose group
@@ -315,6 +363,146 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
+// deriveAttestsFromNeeds follows the migration's walk on the incoming plan. An implementing
+// need is a target and stops the walk; a non-implementing need passes it through to its needs.
+func deriveAttestsFromNeeds(next plan.Plan, stored *record.StoredPlan, implements func(plan.Task) bool) map[string][]string {
+	var lists map[string][]string
+	for _, row := range stored.Tasks {
+		if row.AttestsFromNeeds {
+			if lists == nil {
+				lists = make(map[string][]string)
+			}
+			lists[row.Task] = nil
+		}
+	}
+	if lists == nil {
+		return nil
+	}
+	type node struct {
+		needs      []string
+		implements bool
+	}
+	var graph map[string]node
+	var seen map[string]bool
+	for _, task := range next.Tasks {
+		if _, derive := lists[task.ID]; !derive || task.Attests != nil {
+			continue
+		}
+		targets := []string{}
+		if len(task.Needs) != 0 {
+			if graph == nil {
+				graph = make(map[string]node, len(next.Tasks))
+				for _, input := range next.Tasks {
+					graph[input.ID] = node{needs: input.Needs, implements: implements(input)}
+				}
+				seen = make(map[string]bool)
+			}
+			var visit func(string)
+			visit = func(id string) {
+				if seen[id] {
+					return
+				}
+				seen[id] = true
+				input := graph[id]
+				if input.implements {
+					targets = append(targets, id)
+					return
+				}
+				for _, need := range input.needs {
+					visit(need)
+				}
+			}
+			for _, need := range task.Needs {
+				visit(need)
+			}
+			clear(seen)
+			slices.Sort(targets)
+		}
+		lists[task.ID] = targets
+	}
+	return lists
+}
+
+func attestsForVersion(task plan.Task, derived map[string][]string) (targets []string, fromNeeds bool) {
+	if task.Attests != nil {
+		return task.Attests, false
+	}
+	targets, fromNeeds = derived[task.ID]
+	return targets, fromNeeds
+}
+
+// attestsForComparison ignores lists the run cannot use. A derived list is already limited to
+// implementing targets. An explicit list compares against the held implementation tasks: changing
+// only a stopped input's steps does not change the block of the task that names it.
+func attestsForComparison(p plan.Plan, stored *record.StoredPlan, derived map[string][]string, canAttest func(plan.Task) bool) plan.Plan {
+	var tasks []plan.Task
+	for i, task := range p.Tasks {
+		list, fromNeeds := attestsForVersion(task, derived)
+		var targets []string
+		if stored.TaskAttestations && len(list) != 0 && canAttest(task) {
+			targets = list
+			if !fromNeeds {
+				if skip := slices.IndexFunc(list, func(id string) bool { return !stored.Implements(id) }); skip >= 0 {
+					targets = slices.Clone(list[:skip])
+					for _, id := range list[skip+1:] {
+						if stored.Implements(id) {
+							targets = append(targets, id)
+						}
+					}
+				}
+			}
+		}
+		if len(targets) == 0 {
+			targets = nil
+		}
+		if !fromNeeds && (task.Attests == nil) == (targets == nil) && len(targets) == len(task.Attests) {
+			continue
+		}
+		if tasks == nil {
+			tasks = slices.Clone(p.Tasks)
+		}
+		tasks[i].Attests = targets
+	}
+	if tasks != nil {
+		p.Tasks = tasks
+	}
+	return p
+}
+
+// hasListAttester prefers the attesting steps after the last implementation step. If there
+// are none, earlier attesting steps still attest the list, but not the task's own work.
+func hasListAttester[S any](steps []S, stepType func(S) plan.Type, attests func(S, plan.Type) bool) bool {
+	for i, step := range slices.Backward(steps) {
+		typ := stepType(step)
+		if typ == plan.TypeImplementation {
+			return slices.ContainsFunc(steps[:i], func(earlier S) bool { return attests(earlier, stepType(earlier)) })
+		}
+		if attests(step, typ) {
+			return true
+		}
+	}
+	return false
+}
+
+func storedHasListAttester(steps []record.PlanStep) bool {
+	return hasListAttester(steps, func(step record.PlanStep) plan.Type { return step.Type },
+		func(step record.PlanStep, _ plan.Type) bool { return record.AttestingStep(step) })
+}
+
+// permitsNewAttests ignores the targets for the next attempt, but not any other change protected
+// by RunningChange. The stored task's current attempt keeps its own targets.
+func permitsNewAttests(held, next plan.Plan, id string) bool {
+	from := slices.IndexFunc(held.Tasks, func(task plan.Task) bool { return task.ID == id })
+	to := slices.IndexFunc(next.Tasks, func(task plan.Task) bool { return task.ID == id })
+	if from < 0 || to < 0 {
+		return false
+	}
+	task := next.Tasks[to]
+	task.Attests = held.Tasks[from].Attests
+	held.Tasks, next.Tasks = held.Tasks[from:from+1], []plan.Task{task}
+	return plan.RunningChange(held, next, id) == nil
+}
+
 // nameClaims is issue's stored claims by name, each with its role and the key whose agent's
 // session it holds (record.NameClaimsOf), read in tx with the rows a version is named from: the
 // claim of a key's name and the session it holds wait for the key whatever the rows still name, and
@@ -416,8 +604,25 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return refusal, err
 		}
 	}
-	held := heldPlan(given.stored, fact.Held)
-	changed := plan.ChangedTasks(held, fact.Plan) // sorted
+	held := attestsForComparison(heldPlan(given.stored, fact.Held), given.stored, nil, func(task plan.Task) bool {
+		return storedHasListAttester(given.stored.Steps[task.ID])
+	})
+	var roles map[string]plan.RoleDef
+	stepType := func(step plan.Step) plan.Type {
+		if roles == nil {
+			roles = plan.RolesOf(fact.Plan, e.cfg.Deployment)
+		}
+		return roles[step.Role].Type
+	}
+	given.derivedAttests = deriveAttestsFromNeeds(fact.Plan, given.stored, func(task plan.Task) bool {
+		return slices.ContainsFunc(plan.StepsOf(task, e.cfg.DefaultSteps), func(step plan.Step) bool {
+			return stepType(step) == plan.TypeImplementation
+		})
+	})
+	next := attestsForComparison(fact.Plan, given.stored, given.derivedAttests, func(task plan.Task) bool {
+		return hasListAttester(plan.StepsOf(task, e.cfg.DefaultSteps), stepType, plan.StepAttests)
+	})
+	changed := plan.ChangedTasks(held, next) // sorted
 	var refused []plan.Refusal
 	for _, id := range changed {
 		task, ok := given.stored.TaskOf(id)
@@ -450,22 +655,26 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(fact, given.stored, task, held) {
+		if refusal := plan.RunningChange(held, next, id); refusal != nil && !e.definesRefusedRole(fact, given.stored, task, held, next) {
+			if state.RunningOrHeld() && permitsNewAttests(held, next, id) {
+				given.pendingAttests = append(given.pendingAttests, id)
+				continue
+			}
 			refused = append(refused, *refusal)
 			continue
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	// The version keeps the stored steps of each task it leaves as it was and of each running task
-	// it changes in its text alone (givenRows), so each of those steps is judged at its stored type.
+	// The version judges each step it keeps at its stored type, including steps of running tasks
+	// whose next attempt takes a new selection.
 	stored := given.stored.StepTypes()
 	kept := plan.StepTypes{}
 	for task, types := range stored {
-		if _, found := slices.BinarySearch(changed, task); !found || slices.Contains(given.textOnly, task) {
+		if _, found := slices.BinarySearch(changed, task); !found || slices.Contains(given.textOnly, task) || slices.Contains(given.pendingAttests, task) {
 			kept[task] = types
 		}
 	}
-	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
+	unattested, warned := plan.UnattestedSince(next, held, e.cfg.Deployment, stored, kept)
 	given.warned = warned
 	refused = append(refused, mergeMovedFromRunning(given.stored, fact.Plan, refused)...)
 	refused = append(refused, mergeMovedToPassed(given.stored, fact.Plan, refused)...)
@@ -550,7 +759,7 @@ func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []pla
 // (plan.RunningChange of the version with held's definition of the role). A version that runs the
 // step as another role still changes the running task beyond its text and is refused, since the
 // start the core owes names the role, and so is one whose definition leaves the step lost.
-func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
+func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held, next plan.Plan) bool {
 	if task.State != record.TaskRunning {
 		return false
 	}
@@ -565,12 +774,11 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 		return false
 	}
 	named := func(r plan.PlanRole) bool { return r.Name == role }
-	kept := fact.Plan
-	kept.Roles = slices.DeleteFunc(slices.Clone(fact.Plan.Roles), named)
+	next.Roles = slices.DeleteFunc(slices.Clone(next.Roles), named)
 	if i := slices.IndexFunc(held.Roles, named); i >= 0 {
-		kept.Roles = append(kept.Roles, held.Roles[i])
+		next.Roles = append(next.Roles, held.Roles[i])
 	}
-	return plan.RunningChange(held, kept, task.Task) == nil
+	return plan.RunningChange(held, next, task.Task) == nil
 }
 
 // startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
@@ -939,8 +1147,9 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
+		attests, fromNeeds := attestsForVersion(task, given.derivedAttests)
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Attests: attests, AttestsFromNeeds: fromNeeds, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

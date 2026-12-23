@@ -138,6 +138,11 @@ type Task struct {
 	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
 	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
 	Needs []string
+	// Attests are the other tasks whose work this task's testing and review steps attest, each by
+	// its id, in the order the block writes them (R24): nil or empty attests no other task. A task
+	// that implements attests its own work as well. Explicit lists read from blocks name only
+	// tasks in Needs. An omitted list is nil and can retain a list filled on upgrade.
+	Attests []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.
