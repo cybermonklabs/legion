@@ -340,12 +340,18 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 	return tx.Commit(ctx)
 }
 
-func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
+// A pending attempt owns its question. The delivery sweep (attempt zero)
+// handles legacy and completed runs, but never races their model workers.
+const sideQuestionSweepOwned = `(attempts is null or finished_at is not null)`
+
+func (s *server) resumeSideQuestion(ctx context.Context, id string, attempt int16) error {
 	var writer, question string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, '') from definitions
-		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()`,
-		id, intervalOf(sideQuestionWait)).Scan(&writer, &question)
+		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()
+		  and (case when $3::smallint = 0 then `+sideQuestionSweepOwned+`
+		            else attempts = $3 and finished_at is null end)`,
+		id, intervalOf(sideQuestionWait), attempt).Scan(&writer, &question)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

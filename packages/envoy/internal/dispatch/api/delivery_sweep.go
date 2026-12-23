@@ -77,7 +77,7 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 			for definitionID := range pending {
 				worker, err := poolguard.ForConcurrentRead(sending)
 				if err == nil {
-					err = s.resumeSideQuestion(worker, definitionID)
+					err = s.resumeSideQuestion(worker, definitionID, 0)
 				}
 				if err != nil {
 					slog.Error("dispatch: resume an owed side question", "definition", definitionID, "error", err)
@@ -96,7 +96,7 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 func (s *server) owedSideQuestions(ctx context.Context) ([]string, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select id::text from definitions
-		where question_owed and agent_answer is null
+		where question_owed and agent_answer is null and `+sideQuestionSweepOwned+`
 		  and created_at < now() - $1::interval and created_at + $2::interval > now()
 		order by created_at
 		limit $3

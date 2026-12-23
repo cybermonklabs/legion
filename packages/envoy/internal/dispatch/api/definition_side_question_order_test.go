@@ -154,6 +154,30 @@ func TestASideQuestionSentOnceKeepsItsQuestionWhicheverSendEndsFirst(t *testing.
 	}
 }
 
+func TestADefinitionsPendingAttemptOwnsItsOwedSideQuestion(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	defined, _ := rig.sentSideQuestion(askID)
+	ctx := t.Context()
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update definitions set created_at = now() - interval '20 seconds', question_owed = true
+		where id = $1`, defined.ID); err != nil {
+		t.Fatal(err)
+	}
+	owed, err := rig.served.owedSideQuestions(ctx)
+	if err != nil || len(owed) != 1 || owed[0] != defined.ID {
+		t.Fatalf("the sweep can send the completed definition's question: got %v, %v, want %s", owed, err, defined.ID)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `update definitions set finished_at = null where id = $1`, defined.ID); err != nil {
+		t.Fatal(err)
+	}
+	owed, err = rig.served.owedSideQuestions(ctx)
+	if err != nil || len(owed) != 0 {
+		t.Fatalf("the sweep must not send a pending attempt's question: got %v, %v", owed, err)
+	}
+}
+
 func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -162,7 +186,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	ctx := context.Background()
 	rig.oweSideQuestion(defined.ID)
 	rig.endSideQuestionWait(defined.ID)
-	if err := rig.served.resumeSideQuestion(ctx, defined.ID); err != nil {
+	if err := rig.served.resumeSideQuestion(ctx, defined.ID, 0); err != nil {
 		t.Fatalf("resume definition %s's side question: %v", defined.ID, err)
 	}
 	if frames := rig.definitionFrames(defined.ID); len(frames) != 1 {
