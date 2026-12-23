@@ -15,8 +15,9 @@
 -- P0 check of a new child. api/project_proven_sessions.go describes those checks, and
 -- api/issue_role_holders.go holds the publication's refusal (writeRoleHoldersNotProven) and the
 -- proof test the other three read (roleHolderEligibleSQL, readIssueActorRole).
--- PUT /api/v1/projects/{key}/proven-sessions turns it on, and DELETE on the same path, which
--- needs a person, turns it off.
+-- PUT /api/v1/projects/{key}/proven-sessions turns it on, and DELETE on the same path turns it
+-- off. Each needs the settings scope, or a credential that proves the session of the project's
+-- registered Legion controller (api/controller_rule.go).
 -- The release before this migration inserts a project naming its own columns alone, and that row
 -- reads as off (internal/dispatch/store/README.md).
 --

@@ -444,6 +444,9 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
 NATS binary for the session authentication and reply grant tests.
 
+Run `bazel test //packages/envoy-client:bun_test_delivery` for the delivery and
+card-rendering tests, including the deeply nested payload cases.
+
 `LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
 start, each built from this checkout as a regular file named as `go build` names it, but
 `./cmd/cipher`, which is `agent-secrets`: `natsd`, `fixturebuckets` and `listener` for the Envoy

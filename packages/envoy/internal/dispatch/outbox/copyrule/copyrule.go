@@ -1,9 +1,9 @@
 // Package copyrule reads the order rule of a comment's mention copies: the earlier event of the
 // comment's owner that a copy waits behind before it reaches its session. It is the order the
 // outbox keeps for its own sends (planChains in internal/dispatch/outbox), asked by the two roads
-// a copy takes outside the outbox's chains - the API's own send of the mention
-// (internal/dispatch/api) and the outbox's fallback pass (decideFallbackCopy) - so both call
-// Holder, and nothing else reads the rule (the code-rule analyzer copyrule, internal/lint/copyrule).
+// a copy takes outside the outbox's chains - the relay's lane of delivery intents
+// (relayIntentLane) and the outbox's fallback pass (decideFallbackCopy) - so both call Holder, and
+// nothing else reads the rule (the code-rule analyzer copyrule, internal/lint/copyrule).
 package copyrule
 
 import (

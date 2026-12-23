@@ -126,8 +126,7 @@ func readBlockRows(ctx context.Context, database *store.Store, after string) ([]
 // the event that recorded the version it was last written at, or $3, the store's sentinel, where
 // none is found, and its document's project and its conversation's session. The documents of the
 // rows it selects are the ones the block batch marks (writeBlockBatch), so it is one of the
-// statements that decide what this build marks, and it is named so the test that holds the
-// marking rule to them reads it (refs.BlockIndexMarkingRule).
+// statements that decide what this build marks (refs.BlockIndexMarkingRule).
 //
 // It leaves a retired document's rows out because the batch writes nothing of them: a walk that
 // listed them would take their documents' owner locks on every run only to read them retired.
@@ -136,9 +135,8 @@ func readBlockRows(ctx context.Context, database *store.Store, after string) ([]
 // under the locks (HeldBlockRowsStatement) is the one that leaves out a document retired
 // meanwhile. The clause probes artifact_retirements' primary key by each row's document, so each
 // batch still reads document_blocks_naming_no_node in its order, from the address $1 on
-// (TestTheBackfillsWalksReadOnlyTheirBatch). The documents it selects are those it selected before
-// less the retired ones, which take no new version, so the marking rule stays, with its digest
-// recorded anew (docs' markingStatementDigests).
+// (TestTheBackfillsWalksReadOnlyTheirBatch). A retired document takes no new version, so leaving
+// it out needs no new marking rule.
 //
 // Each batch reads document_blocks_naming_no_node (migration 20261119020900) from the address $1
 // on: that index holds the rows this walk reads, keyed in its order, and its predicate is the
@@ -151,12 +149,12 @@ func readBlockRows(ctx context.Context, database *store.Store, after string) ([]
 // pairs' lookups are a materialized CTE, so the plan runs them once per batch: inlined, the
 // generic plan a prepared statement settles on reran them for each row of the batch, 7,200
 // lookups for a batch of 120 rows and 60 pairs. The word `materialized` changes the plan and not
-// the rows (TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot), so the marking
-// rule stays, with its digest recorded anew (docs' markingStatementDigests). Each lookup probes
-// events_artifact_version_number (migration 20261119020700) by the document and the version, whose
-// expressions it compares as that index writes them, and whose predicate its own type clause
-// proves: with no index to serve it, each one read the whole of events, so a run took time growing
-// with the square of the data (TestTheBackfillsEventReadsProbeTheirIndexes).
+// the rows (TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot), so it needs no
+// new marking rule. Each lookup probes events_artifact_version_number (migration 20261119020700)
+// by the document and the version, whose expressions it compares as that index writes them, and
+// whose predicate its own type clause proves: with no index to serve it, each one read the whole
+// of events, so a run took time growing with the square of the data
+// (TestTheBackfillsEventReadsProbeTheirIndexes).
 var BlockRowsStatement = `
 		with batch as (
 			select d.artifact_id, d.block_id, d.node_id, d.created_at, d.changed_version,
@@ -350,8 +348,7 @@ func heldBlockRows(ctx context.Context, tx pgx.Tx, batch []blockRow) ([]blockRow
 // block of $2 beside it, that still name no node and whose document is not retired
 // (refs.DocumentRetired), each locked `for update`, in key order. The documents of the rows it
 // answers are the ones the block batch marks (BlockBatchMarkStatement), so it is one of the
-// statements that decide what this build marks, and it is named so the test that holds the
-// marking rule to them reads it (refs.BlockIndexMarkingRule).
+// statements that decide what this build marks (refs.BlockIndexMarkingRule).
 //
 // It is the read that decides whether the batch writes a retired document's rows, and it writes
 // none of them: a retired document keeps its rows as they stood when it was retired. It runs after

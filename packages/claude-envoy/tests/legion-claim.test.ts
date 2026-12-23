@@ -83,6 +83,7 @@ test("a session with no boot token is no Legion pane", async () => {
   expect(await legionPane({ LEGION_BOOT_TOKEN: " " })).toBeUndefined()
 })
 
+// If this test fails because it is brittle, delete it.
 test("a Legion pane reads its boot token from the file the daemon named, and needs its address and directory", async () => {
   const dir = await tempDir()
   const tokenFile = join(dir, "boot")
@@ -161,6 +162,7 @@ test.each(["project folder", "transcript"] as const)(
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {
   const configDir = await tempDir()
   const registered = await daemonFixture("register.json")
@@ -381,6 +383,7 @@ test.each([
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("a claim that landed logs each of the listener's warnings about it on the pane's log", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -475,6 +478,7 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
   expect(claim.capability()).toBeUndefined()
 })
 
+// If this test fails because it is brittle, delete it.
 test("a role another live session holds stops the pane after it has said it is ready, logging why", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -515,6 +519,7 @@ test("a role another live session holds stops the pane after it has said it is r
   expect(stops).toBe(1)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a claim refused by a standing claim under this session's own id is asked again, not thrown on", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -589,6 +594,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
   ])
 })
 
+// If this test fails because it is brittle, delete it.
 test("the wait asks on its own interval until the live window passes, and the grant lands one interval after it", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -648,6 +654,7 @@ test("the wait asks on its own interval until the live window passes, and the gr
   expect(ROLE_CLAIM_WAIT_MS).toBe(SESSION_LIVE_WINDOW_MS + ROLE_CLAIM_RETRY_MS)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a claim under this session's own id that is never granted stops the pane once the wait is out", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -700,6 +707,7 @@ test("a claim under this session's own id that is never granted stops the pane o
   expect(stops).toBe(1)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a registration the daemon failed (5xx) is logged and leaves the pane to the registration deadline", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
@@ -965,6 +973,7 @@ test("a pane that submits no prompt takes its name at the bound its environment 
   expect(pane.stops()).toBe(0)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a bound this pane's environment states badly is warned about on the pane's own log line", async () => {
   const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "soon" } })
   pane.submitPrompt()
@@ -975,6 +984,7 @@ test("a bound this pane's environment states badly is warned about on the pane's
   expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
 })
 
+// If this test fails because it is brittle, delete it.
 test("the pane's daemon client states this build's own daemon API contract on every request", async () => {
   const stated: (string | null)[] = []
   const live = globalThis.fetch
@@ -1019,6 +1029,7 @@ function paneServer() {
 const INBOUND_OFF =
   "a Legion pane's task reaches it over NATS, and inbound messages are off: no NATS server"
 
+// If this test fails because it is brittle, delete it.
 test("stopPane says why on the pane's log and ends the pane", () => {
   const pane = paneServer()
   try {

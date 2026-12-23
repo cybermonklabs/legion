@@ -70,9 +70,8 @@ func markStaleDocuments(ctx context.Context, database *store.Store, rule int) ([
 // $3.
 //
 // It reads the debt marks (refs.OwedMarkAbsent), so it is one of the statements that decide what
-// this build marks (docs' markingStatements). The retirement clause moves only retired documents,
-// which take no new version, out of what it selects, so the marking rule stays, with its digest
-// recorded anew (docs' markingStatementDigests).
+// this build marks (refs.BlockIndexMarkingRule). The retirement clause moves only retired
+// documents, which take no new version, out of what it selects, so it needs no new marking rule.
 var StaleDocumentsStatement = `
 	select artifact_id::text from document_block_versions
 	where store_version < version and ` + refs.OwedMarkAbsent("", "$3::integer") + `

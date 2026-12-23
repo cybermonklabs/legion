@@ -49,8 +49,11 @@
 -- reply holds (api/message_delivery.go): a cycle Postgres breaks by killing one of them
 -- (TestAcceptAClaimAndAReplyOfOneAttemptAllLand saw it as three 500s). Asking for the level the
 -- row is already held at waits for nothing, and a reply deeper in the thread, which holds its own
--- parent rather than the root, takes it afresh without upgrading anything. Two sessions replying
--- in one thread still do not queue behind each other, since neither writes the row.
+-- parent rather than the root, takes it afresh without upgrading anything. This `for key share`
+-- does not make two sessions replying in one thread queue behind each other, since neither writes
+-- the root. Other locks a reply takes can make two replies queue: an issue message's owner lock
+-- (api/messages.go, api/message_delivery.go), and `for no key update` on the parent whose block
+-- the reply names (api/reply_blocks.go, queueReplyParentMessageLock).
 --
 -- It is taken after the walk because the root is what the walk answers, and the walk reads rows
 -- the delete never touches.

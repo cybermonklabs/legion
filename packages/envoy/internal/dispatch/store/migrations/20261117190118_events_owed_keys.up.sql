@@ -8,9 +8,11 @@
 --   owed_keys   the destination keys of the sends the event still owes once the outbox's last
 --               record of it was written: the key of every destination of its list that no
 --               batch has reached, a copy that waits on a mention among them. It holds no
---               destination NATS refused for good, no copy a comment_fallback_copies row owns
---               and no role route reached with nothing to send. The owner's topic family is
---               spelled model.OwedTopicFamily, a session's own subject is that subject, and a role
+--               destination NATS refused for good, no copy a comment_fallback_copies row owns,
+--               no role route reached with nothing to send, and no copy the batch skipped
+--               because a mention's own intent delivered the comment to that session
+--               (batchEvent.skippedSubject). The owner's topic family is spelled
+--               model.OwedTopicFamily, a session's own subject is that subject, and a role
 --               route is its role topic whichever holder it resolved to, since the holder can
 --               change before the event's next record; an event whose list ends at a recipient
 --               read that failed owes model.OwedAnySession beside them. An event the record
@@ -32,11 +34,14 @@
 --               had a write the record did not see, a route, a claim or a follower that moved
 --               among them. Null is an event no record has written it for yet.
 --
--- A copy of a mention reaches its session outside the outbox's chains - the API's own send, and
--- the outbox's fallback pass - so it is held behind the earlier events of its owner that still
--- owe a send its session may take (model.MentionCopyHolderSQL), and these columns are what say
--- so: only the outbox computes an event's destinations. An earlier event holds the copy while its
--- owed_keys name a send that session may take, or while its owed_seq is behind the seq of the
+-- A copy of a mention reaches its session outside the outbox's chains - the outbox's relay of
+-- delivery intents (relayIntentLane) and its fallback pass (decideFallbackCopy) - so it is held
+-- behind the earlier events of its owner that still owe a send its session may take
+-- (model.MentionCopyHolderSQL), and these columns are what say so: an outbox batch computes what
+-- an event still owes (eventDestinations, owedKeys) and records it here (recordBatch). A write's
+-- answer also selects an event's destinations (outbox.SelectWriteDestinations), but records
+-- nothing. An earlier event holds the copy while its owed_keys name a send that session may take,
+-- or while its owed_seq is behind the seq of the
 -- owner's newest event, until a batch that read the owner's last write records it again. A
 -- pending subscription command is not counted: it makes no session a destination and no batch
 -- reads it. The read walks events_outbox_owner, whose rows are the owner's unpublished events,

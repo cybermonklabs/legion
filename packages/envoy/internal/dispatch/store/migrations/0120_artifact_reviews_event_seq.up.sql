@@ -38,7 +38,7 @@
 -- unmarked migration, by `pgmigrate.MigrationStatementTimeout` (`pgmigrate.Pin`), and a build cut
 -- there rolls the migration back and fails the run that applies it, a boot or `envoy-dispatch
 -- migrate`. That comment also names "latestReviewBy" among the index's reads; no function of that
--- name exists now, and the reads are the two named above.
+-- name exists. Package `docs` has two reads of a document's newest review, the two named above.
 --
 -- During the roll, and during any image rollback, a review written by the earlier release without
 -- `event_seq` would have ranked below even older sequenced reviews: an approval would read as the

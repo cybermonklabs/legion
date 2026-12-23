@@ -390,18 +390,20 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // settleKeptDelivery records, in tx, that the copy notice names ended, and settles the attempts of
 // post that the copy carried and that nobody answered, as undelivered: the copy the listener's
 // publish route kept for the role's first holder (Dispatch's publishForRole,
-// internal/dispatch/api) ended with no session taking it - its hour ended, or the role's live
-// holder does not take its delivery mode. It reports false, and writes nothing, for a post the
-// store holds no delivery of to the role (keptDeliveryAttemptsOf): another role's attempt is never
-// settled, nor recorded as ended, by a notice stored for this one. The post's owner is locked
+// internal/dispatch/api) ended with no session taking it - its hour ended, its key met a terminal
+// key conflict (it names another role's withdrawn forward), or the role's live holder does not take
+// its delivery mode. It reports false, and writes nothing, for a post the store holds no delivery
+// of to the role (keptDeliveryAttemptsOf): another role's attempt is never settled, nor recorded
+// as ended, by a notice stored for this one. The post's owner is locked
 // first (events.Broker.LockOwners), then the end is recorded and the attempts are updated, the
-// order every writer of these rows that appends a receipt takes (settleAbandoned in mentions.go,
-// settleDeliveryAttempt in internal/dispatch/api).
+// order every writer of these rows that appends a receipt takes (settleAbandoned in mentions.go;
+// settleRelayIntent and settleDeliveryAttempt in internal/dispatch/api).
 //
-// An attempt the copy carried records the copy's envelope, notice.EventID, which publishForRole
-// recorded on it - a second attempt that repeated the first's key records the same copy's id - so
-// every attempt still queued under that envelope with no session pinned and no reply is settled:
-// failed, with the error that says whether the copy's forward may have reached the role's holder
+// An attempt the copy carried records the copy's envelope, notice.EventID, which the relay's
+// settle (settleRelayIntent) recorded on it from publishForRole's answer - a second attempt that
+// repeated the first's key records the same copy's id - so every attempt still queued under that
+// envelope with no session pinned and no reply is settled: failed, with the error that says
+// whether the copy's forward may have reached the role's holder
 // (model.KeptDeliveryExpiredError, notice.ForwardUnconfirmed), and with its envelope cleared, since
 // a failed attempt that carries an envelope reads as one its session answered with an error, which
 // the dashboard offers no Retry for (rowAnsweredWithError in packages/dispatch/web/src/features/
@@ -416,12 +418,12 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // notifies nobody whoever its actor (events.Quiet).
 //
 // The end is recorded whether or not an attempt is queued under the envelope yet
-// (store.RecordKeptDeliveryExpiry): the API records an attempt queued when its send reports, in a
-// transaction that takes the same owner lock, and a notice read before that finds the attempt
-// still pending and settles nothing. The API's transaction then reads the record and settles the
-// attempt failed instead of queued (settleDeliveryAttempt), so the attempt ends settled in either
-// order, and the pass moves its cursor past the notice instead of holding it for an attempt that
-// is not queued yet.
+// (store.RecordKeptDeliveryExpiry): the relay's settle records an attempt queued when its send
+// reports, in a transaction that takes the same owner lock, and a notice read before that finds
+// the attempt still pending and settles nothing. The relay's settle then reads the record
+// (keptDeliveryExpired in internal/dispatch/api) and writes the attempt failed, with no envelope,
+// in place of queued, so the attempt ends settled in either order, and the pass moves its cursor
+// past the notice instead of holding it for an attempt that is not queued yet.
 func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) ([]model.Event, bool, error) {
 	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {

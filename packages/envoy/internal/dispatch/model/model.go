@@ -3875,10 +3875,10 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 // for each role topic one of them owes, that topic and the earliest such event, with its id and
 // publish_error, the comment's comment.created event's id being $1. Its rows are the earlier
 // events MentionCopyHolderSQL cannot judge: each holds a copy bound for the role's holder, and
-// only the caller can read who that is now (copyrule.Holder's holds, which the API's send and the
-// outbox's fallback pass each give it). It reads the same owner's unpublished events as
-// MentionCopyHolderSQL, through events_outbox_owner, and answers no row - the usual case - when
-// none of them owes a role route.
+// only the caller can read who that is now (copyrule.Holder's holds, which the relay's lane of
+// delivery intents and the outbox's fallback pass each give it). It reads the same owner's
+// unpublished events as MentionCopyHolderSQL, through events_outbox_owner, and answers no row -
+// the usual case - when none of them owes a role route.
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id, k.publish_error
 		from events c
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)

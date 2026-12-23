@@ -41,10 +41,10 @@
 --
 -- Partial over the five kinds meaning search reads, as embeddings_window_owner
 -- (20261102233630) is partial over the four window kinds, and for a sharper reason than its
--- size: the whole-text rows it leaves out - the retired 'comment', 'message', 'ask' and
--- 'document' kinds the block index deletes as each owner gains a current window - are read by
--- one statement, the retirement's own delete, which must reach each row by its primary key
--- and not by its kind (docs/block_index.go, retireWholeText). An index on (kind, …) that held
+-- size. The rows this index leaves out include those of the retired whole-text kinds 'comment',
+-- 'message', 'ask' and 'document', which the block index deletes as each owner gains a current
+-- window. That delete names a kind and a batch of ids, and must reach each row by its primary
+-- key and not by its kind (docs/block_index.go, retireWholeText). An index on (kind, …) that held
 -- those rows offers the planner a read of every row of such a kind, and it took it:
 -- docs.TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey fails on exactly that plan.
 -- Outside that list the index therefore does not exist, and inside it every arm proves the

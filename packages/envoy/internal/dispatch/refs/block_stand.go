@@ -187,9 +187,8 @@ func (b BlockIndexing) queueStand(batch *store.WriteBatch) {
 // version the row already stands at is OwedMarkListed over the row: that arm holds the row's
 // version equal to excluded.version, so the condition the owed listing reads (docs'
 // owedDocuments) decides there whether the pass wins, and a change to that rule lands in the
-// fence too. It is one of the statements that decide what a build of a marking rule owes, and it
-// is named so the test that holds the rule to them reads it (docs'
-// TestTheMarkingRuleNamesTheStatementsItMarksWith).
+// fence too. It is one of the statements that decide what a build of a marking rule owes
+// (BlockIndexMarkingRule).
 var RevisionFenceStatement = `
 		insert into document_block_versions (artifact_id, version, store_version, windows_owed_at) values ($1, $2, $2, now())
 		on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version,
@@ -203,8 +202,7 @@ var RevisionFenceStatement = `
 
 // BlockIndexMarkingRule is the version of the marking rule this build applies: what a block-index
 // pass and the tick owe, which is which documents a build marks owed a block index
-// (store_owed_at) and which comments its tick writes. A change of what a pass owes raises it, and
-// TestTheMarkingRuleNamesTheStatementsItMarksWith holds it to the statements that decide it. A
+// (store_owed_at) and which comments its tick writes. A change of what a pass owes raises it. A
 // mark records the rule of the build that set it (store_owed_rule), and so do the block-index
 // tick's cursor rows and the backfill's horizons (marking_rule, migration 20261120122600): a build
 // starts reading the event log where a build or a backfill of its own rule left off and never

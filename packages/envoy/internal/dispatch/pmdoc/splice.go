@@ -154,8 +154,9 @@ func (d ValidDocument) InsertAt(boundary Boundary, with *Node) (*Node, error) {
 // paragraph; one anchored on a list item's text lands in the item, beside its text; and one
 // anchored on a quote's paragraph lands in the quote. One anchored on such a block's own range
 // lands beside that block, among its parent's children - a list item's beside its list, since a
-// list holds items alone - and one anchored in a table lands after the whole table, whose cells
-// hold one paragraph each. The zero ValidDocument wants a document.
+// list holds items alone - and one anchored in a table lands beside the whole table, before it or
+// after it as after asks, since its cells hold one paragraph each. The zero ValidDocument wants a
+// document.
 func (d ValidDocument) BlockBoundary(target Range, after bool) (Boundary, error) {
 	return d.boundary("BlockBoundary", target, after, false)
 }
