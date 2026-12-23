@@ -40,7 +40,7 @@ const asOfCorpusURLEnv = "DISPATCH_ASOF_CORPUS_URL"
 // copy of the event log, in the order it writes them.
 var asOfCorpusDerived = []string{
 	"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
-	"issue_sessions", "asks", "comments", "messages",
+	"issue_sessions", "asks", "comments", "messages", "agent_activity", "user_agent_unread", "comment_anchor_artifacts",
 }
 
 // asOfCostCuts are the two fixed cuts that the plan names. The third cut is the copy's newest
@@ -506,23 +506,36 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
 }
 
-// fillReusedAsOfCorpus fills issue_sessions on a copy an earlier run derived, which deriveAsOfCorpus
-// does not derive again. A copy that a build before 20261204124950 derived holds its events and no
-// (issue, session) pair, and the Migrate that brought it to this head found those events and wrote
-// the fill's progress row (20261204124952), so the table answers main's group by over the events
-// only once store.FillIssueSessions has run, as a server's boot runs it before any reader of the
-// table. On a copy this head derived the fill finds no progress row and writes nothing.
+// fillReusedAsOfCorpus runs the boot's fills on a copy an earlier run derived, which
+// deriveAsOfCorpus does not derive again, in the order a server's boot runs them before any reader
+// of their tables (cmd/dispatch/startup_database.go). A copy that a build before 20261204124950
+// derived holds its events and no (issue, session) pair, and the Migrate that brought it to this
+// head found those events and wrote the fill's progress row (20261204124952), so issue_sessions
+// answers main's group by over the events only once store.FillIssueSessions has run; such a copy
+// likewise owes agent_activity, user_agent_unread and comment_anchor_artifacts (20261218171501
+// through 20261218171514). On a copy this head derived each fill finds no progress
+// row and writes nothing.
 func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
-	started := time.Now()
-	written, err := database.FillIssueSessions(t.Context())
-	if err != nil {
-		t.Fatalf("fill issue_sessions on the copy an earlier run derived: %v", err)
+	for _, fill := range []struct {
+		table string
+		run   func(context.Context) (int64, error)
+	}{
+		{"issue_sessions", database.FillIssueSessions},
+		{"agent_activity", database.FillAgentProjection},
+		{"user_agent_unread", database.FillUserAgentUnread},
+		{"comment_anchor_artifacts", database.FillCommentAnchorArtifacts},
+	} {
+		started := time.Now()
+		written, err := fill.run(t.Context())
+		if err != nil {
+			t.Fatalf("fill %s on the copy an earlier run derived: %v", fill.table, err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public."+fill.table); err != nil {
+			t.Fatalf("vacuum public.%s: %v", fill.table, err)
+		}
+		t.Logf("filled %s on the copy an earlier run derived: %d rows in %v", fill.table, written, time.Since(started).Round(time.Millisecond))
 	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.issue_sessions"); err != nil {
-		t.Fatalf("vacuum public.issue_sessions: %v", err)
-	}
-	t.Logf("filled issue_sessions on the copy an earlier run derived: %d rows in %v", written, time.Since(started).Round(time.Millisecond))
 }
 
 // asOfSearchItemsPrepared is what fillAsOfSearchItems did: whether it ran the fill, the search
@@ -656,17 +669,31 @@ func withoutAsOfCorpusPairsInsert(t *testing.T, statements string) string {
 	return asOfCorpusPairsInsert.ReplaceAllString(statements, "\n")
 }
 
+// asOfCorpusListsWrites is the derivation's block that writes agent_activity, user_agent_unread
+// and comment_anchor_artifacts and clears the three boot fills' cursor tables.
+var asOfCorpusListsWrites = regexp.MustCompile(`(?s)\n-- The agents projection's activity counts:.*?\ndelete from public\.comment_anchor_artifacts_fill;\n`)
+
 // mainsAsOfCorpusDerivation is the derivation as a build before 20261204124950 ran it on its own
-// schema, which holds no issue_sessions: the file without its insert into the table and without the
-// table in its analyze.
+// schema, which holds no issue_sessions, no agent_activity, no user_agent_unread and no
+// comment_anchor_artifacts (20261218171501 through 20261218171514 come after it): the file without
+// its insert into issue_sessions, the kept values' block and those four tables in its analyze.
 func mainsAsOfCorpusDerivation(t *testing.T) string {
 	t.Helper()
 	statements := withoutAsOfCorpusPairsInsert(t, asOfCorpusDerivation(t))
-	const analyzed = "public.issue_sessions, "
-	if found := strings.Count(statements, analyzed); found != 1 {
-		t.Fatalf("the derivation names %q %d times beside the insert, want once, in its analyze", analyzed, found)
+	if found := len(asOfCorpusListsWrites.FindAllStringIndex(statements, -1)); found != 1 {
+		t.Fatalf("the derivation holds %d blocks writing the kept values, want 1", found)
 	}
-	return strings.Replace(statements, analyzed, "", 1)
+	statements = asOfCorpusListsWrites.ReplaceAllString(statements, "\n")
+	for _, cut := range []struct{ from, to string }{
+		{"public.issue_sessions, ", ""},
+		{", public.agent_activity, public.user_agent_unread,\n        public.comment_anchor_artifacts;", ";"},
+	} {
+		if found := strings.Count(statements, cut.from); found != 1 {
+			t.Fatalf("the derivation holds %q %d times beside the writes cut above, want once", cut.from, found)
+		}
+		statements = strings.Replace(statements, cut.from, cut.to, 1)
+	}
+	return statements
 }
 
 // firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,
@@ -903,6 +930,132 @@ func TestAsOfCorpusFillsSearchItemsAfterTheDerivation(t *testing.T) {
 	explaintest.RequireControlFails(t, "the derivation without fillAsOfSearchItems", "the control",
 		"a corpus whose search_items is filled after the derivation from one left as the derivation leaves it", nil,
 		func(tb testing.TB) { checkAsOfSearchItems(tb, control) })
+}
+
+// asOfCorpusDeriveRowName is the subtest name the kept-value equality tests share for the row
+// that derives a small corpus.events through testdata/asof_corpus_derive.test.sql.
+const asOfCorpusDeriveRowName = "the as-of corpus derivation (testdata/asof_corpus_derive.test.sql)"
+
+// deriveSmallAsOfCorpus opens a migrated database with an empty public.events, seeds a small
+// corpus.events holding a session's comment, an open ask, an anchored comment, a direct message
+// with a session's reply and an unanswered direct message, and runs deriveAsOfCorpus
+// (testdata/asof_corpus_derive.test.sql) on it. The equality tests for agent_activity,
+// user_agent_unread and comment_anchor_artifacts share it so the derivation, which turns user
+// triggers off while writing, is held to each kept value's live read.
+func deriveSmallAsOfCorpus(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `
+		create schema corpus;
+		create table corpus.events (
+			id bigint primary key,
+			issue_key text,
+			artifact_id uuid,
+			project text,
+			seq integer,
+			type text not null,
+			actor jsonb not null,
+			payload jsonb not null,
+			created_at timestamptz not null
+		)`); err != nil {
+		t.Fatalf("create corpus.events: %v", err)
+	}
+	const (
+		specID     = "11111111-1111-4111-8111-111111111111"
+		commentID  = "22222222-2222-4222-8222-222222222222"
+		anchoredID = "33333333-3333-4333-8333-333333333333"
+		askID      = "44444444-4444-4444-8444-444444444444"
+		rootMsgID  = "55555555-5555-4555-8555-555555555555"
+		replyMsgID = "66666666-6666-4666-8666-666666666666"
+		quietMsgID = "77777777-7777-4777-8777-777777777777"
+	)
+	base := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	type corpusEvent struct {
+		id        int64
+		issueKey  any
+		project   any
+		seq       int
+		eventType string
+		actor     string
+		payload   string
+		at        time.Time
+	}
+	seed := []corpusEvent{
+		{
+			id: 1, project: "TEST", seq: 1, eventType: "project.created",
+			actor:   `{"kind":"user","id":"alice"}`,
+			payload: `{"key":"TEST","name":"Test"}`,
+			at:      base,
+		},
+		{
+			id: 2, issueKey: "TEST-1", project: "TEST", seq: 1, eventType: "issue.created",
+			actor:   `{"kind":"user","id":"alice"}`,
+			payload: `{"key":"TEST-1","number":1,"title":"Corpus issue","status":"open","primary_artifact_id":"` + specID + `"}`,
+			at:      base.Add(time.Minute),
+		},
+		{
+			id: 3, issueKey: "TEST-1", project: "TEST", seq: 2, eventType: "comment.created",
+			actor:   `{"kind":"session","id":"ses-corpus-1"}`,
+			payload: `{"id":"` + commentID + `","author":{"kind":"session","id":"ses-corpus-1"},"body":"Session note"}`,
+			at:      base.Add(2 * time.Minute),
+		},
+		{
+			id: 4, issueKey: "TEST-1", project: "TEST", seq: 3, eventType: "comment.created",
+			actor:   `{"kind":"user","id":"alice"}`,
+			payload: `{"id":"` + anchoredID + `","author":{"kind":"user","id":"alice"},"body":"Anchored note","anchor":{"artifact_id":"` + specID + `","quote":"Context","version":1}}`,
+			at:      base.Add(3 * time.Minute),
+		},
+		{
+			id: 5, issueKey: "TEST-1", project: "TEST", seq: 4, eventType: "ask.opened",
+			actor:   `{"kind":"session","id":"ses-corpus-1"}`,
+			payload: `{"id":"` + askID + `","author":{"kind":"session","id":"ses-corpus-1"},"question":"Proceed?","state":"open"}`,
+			at:      base.Add(4 * time.Minute),
+		},
+		{
+			id: 6, seq: 0, eventType: "message.created",
+			actor:   `{"kind":"user","id":"alice"}`,
+			payload: `{"id":"` + rootMsgID + `","author":{"kind":"user","id":"alice"},"body":"Status?","target":"session:ses-corpus-2"}`,
+			at:      base.Add(5 * time.Minute),
+		},
+		{
+			id: 7, seq: 0, eventType: "message.answered",
+			actor:   `{"kind":"session","id":"ses-corpus-2"}`,
+			payload: `{"id":"` + replyMsgID + `","author":{"kind":"session","id":"ses-corpus-2"},"body":"All clear","target":"session:ses-corpus-2","in_reply_to":"` + rootMsgID + `"}`,
+			at:      base.Add(6 * time.Minute),
+		},
+		{
+			id: 8, seq: 0, eventType: "message.created",
+			actor:   `{"kind":"user","id":"bob"}`,
+			payload: `{"id":"` + quietMsgID + `","author":{"kind":"user","id":"bob"},"body":"Ping","target":"session:ses-corpus-1"}`,
+			at:      base.Add(7 * time.Minute),
+		},
+	}
+	for _, event := range seed {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into corpus.events (id, issue_key, artifact_id, project, seq, type, actor, payload, created_at)
+			values ($1, $2, null, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
+		`, event.id, event.issueKey, event.project, event.seq, event.eventType, event.actor, event.payload, event.at); err != nil {
+			t.Fatalf("seed corpus.events row %d (%s): %v", event.id, event.eventType, err)
+		}
+	}
+	if derived, _ := deriveAsOfCorpus(t, database); !derived {
+		t.Fatalf("deriveAsOfCorpus reported false on a database holding corpus.events")
+	}
+	return database
+}
+
+// requireFillCursorEmpty fails t if table still holds a fill cursor row: a derivation that writes
+// every kept value itself owes no boot fill.
+func requireFillCursorEmpty(t *testing.T, database *store.Store, table string) {
+	t.Helper()
+	var rows int
+	if err := database.Pool.QueryRow(t.Context(), "select count(*) from public."+table).Scan(&rows); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	if rows != 0 {
+		t.Fatalf("%s holds %d cursor row(s), want 0 after the derivation filled its kept value", table, rows)
+	}
 }
 
 // asOfCostTable is rows as a table of aligned columns.

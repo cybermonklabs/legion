@@ -98,6 +98,20 @@ const tables = [
   // so issue_sessions is emptied with events whatever this list says; the entry is a second guard
   // beside that trigger.
   "issue_sessions",
+  // The agents lists' kept tables (migrations 20261218171501 and 20261218171505): each session's
+  // open-ask count and newest activity, which triggers on events and asks write, and the stored
+  // roster's sessions with the sent_at of the roster they are, which a trigger on route_roster
+  // writes. No foreign key reaches them, so the closure below does not find them: a row a scenario
+  // left would count an earlier scenario's asks and events for a session of the same id, and list
+  // an earlier scenario's sessions until the next store of the roster.
+  "agent_activity",
+  "agent_roster",
+  "agent_roster_state",
+  // Each person's kept count of each session's unread direct replies (migration 20261218171506),
+  // which triggers on messages, user_agent_read, user_agent_state and user_agent_reply_read keep.
+  // No foreign key reaches it, so the closure below does not find it: a row left behind would
+  // count an earlier scenario's unread replies for a person and session of the same names.
+  "user_agent_unread",
   // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
   // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
   // the closure below does not find them: a row a scenario stored would show its issue's facts on
@@ -528,6 +542,9 @@ const kept: Readonly<Record<string, string>> = {
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
   issue_sessions_fill: keptFillOwed,
   session_titles_backfill: keptFillOwed,
+  agent_activity_fill: keptFillOwed,
+  user_agent_unread_fill: keptFillOwed,
+  comment_anchor_artifacts_fill: keptFillOwed,
   session_projects_filled: "marks a fill done",
   search_coverage_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",

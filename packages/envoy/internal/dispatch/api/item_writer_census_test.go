@@ -77,6 +77,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeComment":  itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       itemRowNoOwnerLock,
+		"seedPerson": itemRowNoOwnerLock,
+	},
 	"internal/dispatch/api/broadcasts.go":          {"writeBroadcast": itemRowNoOwnerLock},
 	"internal/dispatch/docs/decided_wording.go":    {"restoreWordings": itemRowCallersTransaction},
 	"internal/dispatch/api/relay_intent.go":        {"intentClaimMirrorSQL": itemRowNoOwnerLock},

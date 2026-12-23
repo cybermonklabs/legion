@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each session as the listener describes it (its state, live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session id. limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
+    "description": "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each session as the listener describes it (its state, live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session id byte for byte. Position: last_seen,session_id, each bound \u003cRFC3339 time\u003e,\u003csession_id\u003e, a session's last_seen (epoch milliseconds in its row) written as an RFC3339 time, read to the millisecond, and its session_id: after keeps the sessions that follow that position in this order, and before the nearest ones that precede it, both answered in this order, and the two together the sessions between them. Page by after, the position of the last row a page answered: heartbeats move sessions in the list, so a position need name no session that still stands there, and one past the list's end answers an empty page. An after or a before that is no time and session id is 400 POSITION_INVALID naming the parameter and last_seen,session_id. limit 1 to 200 (default 50); offset reads only 0, and one above 0 is 400 INVALID_OFFSET naming after, since the sessions at an offset move with every heartbeat; total the number of sessions in the list. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered. 503 DATABASE_UNAVAILABLE with a Retry-After where the listener answered and Dispatch could not store that answer, since a page is read from the stored copy and is never one of an older answer.",
     "operationId": "getApiV2Agents",
     "parameters": [
       {
@@ -18,8 +18,23 @@
         "in": "query",
         "schema": {
           "default": 0,
+          "maximum": 0,
           "minimum": 0,
           "type": "integer"
+        }
+      },
+      {
+        "name": "after",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string"
         }
       },
       {
@@ -34,6 +49,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -44,6 +68,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -53,10 +86,28 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -79,6 +130,10 @@
       "max_limit": 200,
       "min_limit": 1
     },
+    "x-position": {
+      "field": "last_seen,session_id",
+      "type": "time,id"
+    },
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
@@ -88,6 +143,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DATABASE_UNAVAILABLE": 503,
       "ENVOY_REFILLING": 503,
       "ENVOY_UNAVAILABLE": 503,
       "IDENTITY_ERROR": 500,
@@ -100,6 +156,7 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "POSITION_INVALID": 400,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "RESTRICTED_MEMBER": 403,

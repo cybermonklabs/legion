@@ -13,13 +13,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"session as the listener describes it (its state, live or unresponsive" +
 			"), with open_asks, the open asks it asked on open issues and on documents, and " +
 			"last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session " +
-			"id. limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where " +
+			"id byte for byte. Position: last_seen,session_id, each bound <RFC3339 time>,<session_id>, a session's " +
+			"last_seen (epoch milliseconds in its row) written as an RFC3339 time, read to the millisecond, and its " +
+			"session_id: after keeps the sessions that follow that position in this order, and before the nearest " +
+			"ones that precede it, both answered in this order, and the two together the sessions between them. " +
+			"Page by after, the position of the last row a page answered: heartbeats move sessions in the list, so a " +
+			"position need name no session that still stands there, and one past the list's end answers an empty " +
+			"page. An after or a before that is no time and session id is 400 POSITION_INVALID naming the parameter " +
+			"and last_seen,session_id. limit 1 to 200 (default 50); offset reads only 0, and one above 0 is 400 " +
+			"INVALID_OFFSET naming after, since the sessions at an offset move with every heartbeat; total the " +
+			"number of sessions in the list. 503 ENVOY_UNAVAILABLE where " +
 			"Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills " +
-			"its list, and 503 for as long as the listener has not answered.",
+			"its list, and 503 for as long as the listener has not answered. 503 DATABASE_UNAVAILABLE with a " +
+			"Retry-After where the listener answered and Dispatch could not store that answer, since a page is read " +
+			"from the stored copy and is never one of an older answer.",
 		Handler:  s.listAgentsV2,
-		Resource: "agents", Kind: kindCollection, Key: "{session_id}",
+		Resource: "agents", Kind: kindLog, Key: "{session_id}", Position: lastSeenPosition,
 		Query:    agentsV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
-		Refusals: listRefusals(envoyListenerRefusals()...),
+		Refusals: listRefusals(envoyListenerRefusals(positionRefusal, agentRosterNotStoredRefusal)...),
 	}
 })

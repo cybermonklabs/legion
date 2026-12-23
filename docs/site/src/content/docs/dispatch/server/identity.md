@@ -145,3 +145,18 @@ A dev-sign-in server therefore needs a database of its own.
 The one exception to the per-process key is a harness that runs several dev-sign-in processes on one database on purpose, as the browser suite's two-process mode does:
 `DISPATCH_DEV_SIGNIN_SHARED_KEY` gives them one key, derived from the value under a dev-only label, so their cookies are each other's and never a production server's.
 
+## The caller header
+
+Every answer to a request whose credential resolved carries `Dispatch-Caller`, the caller that credential resolved as: on both versions' routes, on `GET /auth/whoami`, `POST /auth/logout`, the RUM forward, the GitHub link's start and completion and `/api/github/rest/...`, and in the upgrade answer of `/ws/live` and `/ws/doc/{room}`; a `2xx`, a `304`, a refusal after the credential resolved and a keyed write's replay alike, each naming that request's own credential.
+Its value is an RFC 9651 Dictionary whose members are the identity and cut `GET /api/v2/me` answers for the same credential, in that answer's order: `kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and `sign_in_required`.
+`member_kind`, the membership of the person the credential acts for, which `GET /api/v2/me` reads from that person's member row (the request's viewer), is not among them, so the header costs no read of its own.
+A member `GET /api/v2/me` answers null is left out.
+A text is an sf-string (`"…"`), or a Display String (`%"…"`) where it is not printable ASCII; `cut` is the text `GET /api/v2/me` answers.
+`scopes` is an Inner List of sf-strings, `()` for none, and `sign_in_required` a Boolean, which RFC 9651 writes as the key alone where it is true and `sign_in_required=?0` where it is false.
+A personal token of `alice@example.com` holding `person` is answered `Dispatch-Caller: kind="agent", person="alice@example.com", scopes=("person"), sign_in_required=?0`.
+A request that presents no credential, or whose credential is refused, gets no `Dispatch-Caller`, and neither does an answer of the sign-in routes (`/auth/start`, `/auth/callback`, `/auth/_dev/signin`), the GitHub link's callback and relay and the CSP reports, which read no credential the request presents, of the dashboard's files, or of an unknown path.
+A route whose handler reads no caller carries it where the request's credential resolved all the same: a personal token and a broker-issued token resolve on every route of the table, before its handler.
+The header is set on each request's own answer and never kept with one, so a comment list answered from what the server kept and a keyed write's replay each name the caller of the request they answer.
+It is read from the request's one resolution of its caller, so it costs no lookup and no database read of its own.
+Each operation of both OpenAPI documents declares it on each of its answers.
+A server of a release that predates the header answers without it.

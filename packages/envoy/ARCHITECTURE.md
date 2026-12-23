@@ -58,6 +58,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- The kept values that the agent, mark and comment lists read (`agent_activity`, `agent_roster`, `user_agent_unread`, `comment_anchor_artifacts`) are written only by their triggers and their fills, which run as release passes, so they always equal the live reads they replace.
+  Every commit that settles them takes their locks in one order, which `kept_values_settle` defines.
+
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.

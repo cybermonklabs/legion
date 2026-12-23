@@ -137,6 +137,10 @@ var Allowed = []Exception{
 // TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
 // (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
 var WritingSQLFunctions = []string{
+	"agent_activity_asks_owed", "agent_activity_asks_truncated", "agent_activity_events_owed",
+	"agent_activity_events_truncated", "agent_activity_fill_batch", "agent_activity_issue_closed_owed",
+	"agent_activity_owe", "agent_activity_refresh", "agent_roster_cleared", "agent_roster_fill",
+	"agent_roster_keep", "agent_roster_kept",
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
@@ -144,7 +148,8 @@ var WritingSQLFunctions = []string{
 	"check_states_owe_check_block", "check_states_owe_external_link", "check_states_owe_former_head",
 	"check_states_owe_head", "check_states_owe_issue_tree", "check_states_owe_project",
 	"check_states_owe_pull_request", "check_states_owe_result", "check_states_owe_retraction",
-	"check_states_rekey_former_heads", "comment_side_table_watermark", "comment_watermark_bump",
+	"check_states_rekey_former_heads", "comment_anchor_artifacts_fill_batch",
+	"comment_anchor_artifacts_keep", "comment_side_table_watermark", "comment_watermark_bump",
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
 	"delivery_changes_drain", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
@@ -162,7 +167,8 @@ var WritingSQLFunctions = []string{
 	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
 	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-	"item_blocks_owe", "legion_observations_current", "merge_bot_index_staging_prefixes",
+	"item_blocks_owe", "kept_values_settle", "legion_observations_current",
+	"merge_bot_index_staging_prefixes",
 	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
@@ -183,7 +189,12 @@ var WritingSQLFunctions = []string{
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
 	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
-	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
+	"user_agent_thread_dismissed_clear", "user_agent_unread_fill_batch", "user_agent_unread_guard",
+	"user_agent_unread_messages_owed", "user_agent_unread_messages_truncated", "user_agent_unread_owe",
+	"user_agent_unread_owe_seed", "user_agent_unread_read_owed", "user_agent_unread_refresh",
+	"user_agent_unread_refresh_every_pair",
+	"user_agent_unread_reply_read_owed", "user_agent_unread_state_owed", "user_threads_ask",
+	"user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
 

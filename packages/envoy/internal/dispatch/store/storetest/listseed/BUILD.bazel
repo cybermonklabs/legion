@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "listseed",
+    srcs = ["listseed.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/listenerwire",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

@@ -1,0 +1,42 @@
+kind: Changed
+body: |-
+  Dispatch's `/api/v2` agents (`GET /api/v2/agents`), marks (`GET /api/v2/me/marks`) and comment
+  (`GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments`) lists each read
+  at most one page in SQL through indexes rather than reading the whole list into Go, backed by
+  trigger-maintained tables filled in short committed batches before a release serves, by the
+  release passes `agent-projection-fill`, `user-agent-unread-fill` and
+  `comment-anchor-artifacts-fill`, which `envoy-dispatch migrate` runs (a process that takes no
+  migrate step runs them before it listens) and each of which records a receipt for its build that
+  readiness waits for (a batch that a deadlock with a serving writer ends runs again, logged at
+  INFO):
+  `agent_activity`, `agent_roster` and `agent_roster_state` (`20261218171501` through
+  `20261218171505`, `store.FillAgentProjection`); `user_agent_unread` (`20261218171506` through
+  `20261218171510`, `store.FillUserAgentUnread`); `comment_anchor_artifacts`, each anchored comment
+  of an issue with its issue, its anchor's document and its time, indexed in the list's order
+  (`20261218171513`, `20261218171514`, `store.FillCommentAnchorArtifacts`), which adds no column to
+  `comments`; and the concurrent indexes `user_agent_thread_dismissed_login_message`
+  (`20261218171511`) and `comments_artifact_created` (`20261218171512`). `GET
+  /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` if the listener answer
+  accepted by the request could not be stored rather than paging an older roster. It pages by
+  position, `after=<last_seen>,<session_id>` and `before`, a row's `last_seen` as an RFC3339 time
+  and its session id, in its own order (newest heartbeat first, then session id), and refuses an
+  `offset` above 0 with `400 INVALID_OFFSET` naming `after`, since every roster store updates the
+  indexed `last_seen` and an offset read past the first page then checks the heap for every row it
+  passes. `GET /api/v1/agents` and `GET /api/v1/me/agents/state` read `agent_activity` and
+  `user_agent_unread` while keeping their `/api/v1` response bytes unchanged, and `/api/v1`
+  comment lists stay unchanged. `GET /api/v1/agents` orders each roster and encodes each row up to
+  its counts once, on the roster's first list, and each list reads only the counts and writes its
+  body through a pooled buffer, with the same bytes. The shared listener roster starts its next
+  fetch ahead of the stored answer's expiry, by twice the process's last fetch and at most half the
+  5 s TTL, so the next answer is usually stored before the reads need it; no read gets an answer
+  older than the TTL, and a listener silence never replaces a stored answer still inside its TTL:
+  an early fetch whose listener fails, times out or is refilling stores nothing, and the first read
+  after the answer's expiry fetches again. A commit that inserts a reply, changes a message's
+  `in_reply_to`, `target`, `author` or `issue_key`, deletes a message or writes a read-by-id row
+  settles `user_agent_unread` under transaction advisory locks of a class of its own, at most 256
+  per transaction, one for each stripe of the thread roots its writes reach, so a concurrent change
+  of a thread's ancestry never leaves a kept count stale; such a commit at an isolation level other
+  than READ COMMITTED is refused with SQLSTATE 55000.
+time: 2026-12-03T18:45:01Z
+custom:
+  Issue: pr6945

@@ -271,9 +271,9 @@ func (s *server) loadOwnerComments(ctx context.Context, q queryer, who model.Act
 	return s.hydrateCommentSideTables(ctx, q, who, comments)
 }
 
-// readOwnerComments is every comment of owner, oldest first, its rows alone: a /api/v2 list
-// hydrates the page it answers (hydrateCommentSideTables reads the side tables of only the
-// comments it is given), and none of the rows before or after it.
+// readOwnerComments is every comment of owner, oldest first, its rows alone, which
+// loadOwnerComments hydrates for /api/v1's lists; a /api/v2 list reads one page of them in SQL
+// (commentPageV2).
 func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter string) ([]model.Comment, error) {
 	return queryOwnerComments(ctx, q, owner, artifactFilter, "")
 }

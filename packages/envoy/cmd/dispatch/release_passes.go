@@ -49,6 +49,9 @@ const (
 	sessionTitlesReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
+	agentProjectionReleasePass
+	userAgentUnreadReleasePass
+	commentAnchorArtifactsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -135,6 +138,67 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled issue_sessions", "rows", filled)
 			}
 			return err
+		},
+	},
+	// agent_activity and agent_roster (migrations 20261218171501 and 20261218171505) hold each
+	// session's open asks and newest activity and the stored roster's sessions, the agents lists'
+	// reads; their triggers keep them in step from the deploy on, and this fills them for the
+	// events, asks and roster row stored before, in committed batches, for document_search's reason
+	// above. A failure fails the release, which leaves the release before serving: it reads the live
+	// counts, while with the tables unfilled both versions of the agents list would answer every
+	// earlier session with no open ask and no activity. The pass records its end for this release
+	// build (release_pass_receipts), which readiness reads.
+	agentProjectionReleasePass: {
+		Name: readiness.PassAgentProjectionFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillAgentProjection(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled agent_activity for the sessions stored before this release", "sessions", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassAgentProjectionFill, env.Build)
+		},
+	},
+	// user_agent_unread (migration 20261218171506) holds each person's kept count of each session's
+	// unread direct replies, read by GET /api/v1/me/agents/state and GET /api/v2/me/marks; its
+	// triggers keep it in step from the deploy on, and this fills it for the direct conversations
+	// stored before, in committed batches, for document_search's reason above. A failure fails the
+	// release, which leaves the release before serving: it runs the live walk, while with the table
+	// unfilled both endpoints would answer zero unread replies for every earlier conversation. The
+	// pass records its end for this release build (release_pass_receipts), which readiness reads.
+	userAgentUnreadReleasePass: {
+		Name: readiness.PassUserAgentUnreadFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillUserAgentUnread(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled user_agent_unread for the direct conversations stored before this release", "pairs", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassUserAgentUnreadFill, env.Build)
+		},
+	},
+	// comment_anchor_artifacts (migration 20261218171513) holds the document each anchored comment of
+	// an issue is anchored in, read by GET /api/v2/issues/{key}/comments?artifact= through its index;
+	// its triggers keep it on every write of a comment from the deploy on, and this fills it for the
+	// comments stored before, in committed batches, for document_search's reason above. A failure
+	// fails the release, which leaves the release before serving: it reads the anchor itself, while
+	// with the table unfilled the list would answer none of the earlier comments. The pass records
+	// its end for this release build (release_pass_receipts), which readiness reads.
+	commentAnchorArtifactsReleasePass: {
+		Name: readiness.PassCommentAnchorArtifactsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			passed, err := env.Database.FillCommentAnchorArtifacts(ctx)
+			if err != nil {
+				return err
+			}
+			if passed > 0 {
+				slog.Info("dispatch: filled comment_anchor_artifacts for the comments stored before this release", "comments", passed)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassCommentAnchorArtifactsFill, env.Build)
 		},
 	},
 	// The decisions step's first phase (docs.DecisionStep.Boot): every asks and ask_followers row

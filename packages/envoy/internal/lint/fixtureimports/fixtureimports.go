@@ -6,8 +6,8 @@
 // package of the module its non-test files import, directly or through another (package
 // program's summary of each package's own imports), and the tests import the fixtures by design.
 // Each import, by a package of that program, of a package in the directory of such a writer's
-// file or below it that declares a function is reported at the import. Counting both fixtures
-// prevents the check from passing without examining either.
+// file or below it that declares a function is reported at the import. The exemption is held to
+// the fixtures it names (exemptFixtures), so a rule that judged no writer cannot pass unseen.
 package fixtureimports
 
 import (
@@ -26,6 +26,11 @@ import (
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
 const serverPackage = report.ModulePath + "/cmd/dispatch"
+
+// exemptFixtures is how many writers issuecolumns.Writers exempts as imported by no package of the
+// server: the delivery history fixture, the lists' corpus fixture and the command bar evaluation
+// seed.
+const exemptFixtures = 3
 
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
@@ -48,9 +53,9 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 			fixtures = append(fixtures, exempt{writer: writer.Path, pkg: program.PackageOf(writer.Path)})
 		}
 	}
-	if len(fixtures) != 2 {
-		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want 2 offline fixtures",
-			len(fixtures))
+	if len(fixtures) != exemptFixtures {
+		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want the %d fixtures the rule holds to that exemption",
+			len(fixtures), exemptFixtures)
 	}
 	p := result.Program()
 	server := p.Package(serverPackage)

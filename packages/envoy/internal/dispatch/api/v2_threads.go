@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -704,19 +705,95 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
-// commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter
-// keeping one document's where it names one: every comment's row read, and the side tables of
-// the page's alone (hydrateCommentSideTables), which reads each comment by itself.
+// commentPageQuery is the one statement of a page of a /api/v2 comment list: $1 of the comments
+// ids lists, from $2, each row inboxsql.CommentColumns with the count of every comment ids lists
+// in one last column. ids is a select of the list's comment ids, oldest first and then by id, as /api/v1
+// lists them whole (readOwnerComments), naming the owner from $3. An empty page answers one row,
+// whose comment columns are null, with the count. One statement reads the page and its total in
+// one snapshot.
+//
+// The page's ids come from an index in the list's order (comments_issue_created, the migration
+// 20261218171512_comments_artifact_created, or comment_anchor_artifacts' index of migration
+// 20261218171513), with the page's limit and offset, and only those ids' rows are read, bound as
+// an array to comments_pkey (`= any(array(...))`), which keeps the planner off a join that reads
+// the table whole, on the plan made for the binds and on the generic one. The total counts the
+// same select over the same index, its order named so the planner reads the index rather than the
+// table. Every column ids filters and orders by is a key column of its index, so the ids and the
+// total read index entries and no comment's row, however deep the offset.
+func commentPageQuery(ids string) string {
+	return `
+	select ` + inboxsql.CommentColumns + `,
+	       (select count(*) from (` + ids + `) counted)
+	from (values (true)) as one (present)
+	left join lateral (
+		select ` + inboxsql.CommentThreadColumns + `
+		from comments c
+		where c.id = any(array(` + ids + ` limit $1 offset $2))
+	) listed on true
+	order by listed.created_at, listed.id`
+}
+
+// The statements of commentPageV2, one for each shape of list, so none holds an arm another
+// leaves out (`($n is null or ...)`), which would make the generic plan read every comment of the
+// owner: an issue's comments, an issue's comments anchored in one of its documents (artifact=),
+// and a project document's comments. The artifact= list keeps the comments whose
+// anchor->>'artifact_id' is the document's id, as /api/v1's does, through comment_anchor_artifacts,
+// the table triggers keep with one row for each anchored comment of an issue (migration
+// 20261218171513): an index over the expression would read each anchored comment's row (that
+// migration's comment).
+var (
+	issueCommentPageQuery    = commentPageQuery(`select id from comments where issue_key = $3 order by created_at, id`)
+	anchorCommentPageQuery   = commentPageQuery(`select comment_id from comment_anchor_artifacts where issue_key = $3 and artifact_id = $4 order by created_at, comment_id`)
+	documentCommentPageQuery = commentPageQuery(`select id from comments where artifact_id = $3 order by created_at, id`)
+)
+
+// commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter, which
+// only an issue's list takes, keeping the comments anchored in one of its documents where it names
+// one: one statement reads the page's rows and the list's total (commentPageQuery), and the side
+// tables of the page's comments alone are read after it (hydrateCommentSideTables).
 func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
-	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, artifactFilter)
+	var statement string
+	arguments := []any{query.Limit, query.Offset}
+	switch {
+	case owner.IssueKey != nil && artifactFilter == "":
+		statement, arguments = issueCommentPageQuery, append(arguments, *owner.IssueKey)
+	case owner.IssueKey != nil:
+		statement, arguments = anchorCommentPageQuery, append(arguments, *owner.IssueKey, artifactFilter)
+	case owner.ArtifactID != nil:
+		statement, arguments = documentCommentPageQuery, append(arguments, *owner.ArtifactID)
+	default:
+		return page[model.Comment]{}, ownerInvalid()
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
 	if err != nil {
+		return page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+	}
+	defer rows.Close()
+	var total int
+	comments := make([]model.Comment, 0, query.Limit)
+	for rows.Next() {
+		if rows.RawValues()[0] == nil {
+			// The one row an empty page answers: no comment, and the total in its last column.
+			skipped := make([]any, len(rows.FieldDescriptions()))
+			skipped[len(skipped)-1] = &total
+			if err := rows.Scan(skipped...); err != nil {
+				return page[model.Comment]{}, fmt.Errorf("scan an empty page of comments: %w", err)
+			}
+			continue
+		}
+		comment, err := scanComment(rows, &total)
+		if err != nil {
+			return page[model.Comment]{}, fmt.Errorf("scan a page of comments: %w", err)
+		}
+		comments = append(comments, comment)
+	}
+	if err := rows.Err(); err != nil {
+		return page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+	}
+	if comments, err = s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, comments); err != nil {
 		return page[model.Comment]{}, err
 	}
-	listed := pageOf(comments, query)
-	if listed.Items, err = s.hydrateCommentSideTables(ctx, s.deps.Store.Pool, who, listed.Items); err != nil {
-		return page[model.Comment]{}, err
-	}
-	return listed, nil
+	return newPage(comments, total, query), nil
 }
 
 // createIssueCommentV2 answers POST /api/v2/issues/{key}/comments: the comment POST
