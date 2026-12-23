@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// servers maps the relay address of every Server start made, the host and port its URL names, to
-// that Server, from start until the cleanup start registers removes it, so AwaitConsumerStored,
-// AwaitNoSubscription and ServerAt can find the server a connection or a URL reaches.
 var (
 	serversMu sync.Mutex
 	servers   = map[string]*Server{}
@@ -54,8 +51,6 @@ func ServerAt(uri string) *Server {
 	return servers[parsed.Host]
 }
 
-// storedConsumer is a consumer's position: its ack floor and its last delivery, each as a consumer
-// and a stream sequence, and how many of its deliveries await an ack.
 type storedConsumer struct {
 	AckFloorConsumer, AckFloorStream   uint64
 	DeliveredConsumer, DeliveredStream uint64
@@ -123,9 +118,6 @@ func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer strin
 	end := boundOf(t)
 	last := "no read of the consumer answered"
 	until(t, end, fmt.Sprintf("%s to hold the position the server reports for consumer %s", path, consumer), func() (string, bool) {
-		// Each read waits for what is left of the wait (end.left), measured again as it is sent,
-		// as main's measured MaxWait for each read: a MaxWait set once on the JetStream context
-		// would let a read sent late in the wait wait past end by as long as the wait had run.
 		info, err := js.ConsumerInfo(stream, consumer, natsgo.MaxWait(end.left()))
 		if errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, natsgo.ErrStreamNotFound) {
 			return "the server holds no such consumer", true
@@ -145,11 +137,6 @@ func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer strin
 	})
 }
 
-// stateFileHolds is one read of AwaitConsumerStored's wait: whether the state file of consumer on
-// stream, at path, holds want, the position the server reports, and what the read found. A file
-// that a write in place has cut short (errStateFileCut) holds no position yet, and what the read
-// found is its error, which names the path, so a wait that gives up on such a file says why. Any
-// other error fails t.
 func stateFileHolds(t testing.TB, path, stream, consumer string, want storedConsumer) (string, bool) {
 	t.Helper()
 	stored, err := readStoredConsumer(path)
@@ -162,7 +149,6 @@ func stateFileHolds(t testing.TB, path, stream, consumer string, want storedCons
 	return fmt.Sprintf("the file held %+v, the server reports %+v", stored, want), stored == want
 }
 
-// positionOf is the position a consumer's info reports, as its state file holds it.
 func positionOf(ackFloorConsumer, ackFloorStream, deliveredConsumer, deliveredStream uint64, pending int) storedConsumer {
 	return storedConsumer{
 		AckFloorConsumer:  ackFloorConsumer,
@@ -173,27 +159,6 @@ func positionOf(ackFloorConsumer, ackFloorStream, deliveredConsumer, deliveredSt
 	}
 }
 
-// awaitConsumersStored waits until the state file of every consumer of stream in the global account
-// that keeps its state in a file holds the position the server reports for it: CutStream's wait
-// before it stops the server. A consumer's state must be on disk at the stop, or the server
-// restarted after the cut recovers the consumer from an older position than the one the test read.
-//
-// nats-server v2.15.1's stop of a consumer writes its state only while the store marks it dirty
-// (consumerFileStore.Stop, server/filestore.go:14524-14565), and waits at most 100 ms for a write of
-// the flusher's under way. The flusher encodes the state, releases the store's lock, and only then
-// clears that mark as it writes (flushLoop and writeState, filestore.go:13764-13777 and 14179), and
-// it writes again at the soonest 100 ms after its last write. So a delivery or an ack that lands
-// between that encode and that clear is in neither the write nor, for a stop in the next 100 ms,
-// the stop's own: the file keeps the earlier position. A machine that runs the flusher's goroutine
-// late widens the first window and a stop that follows the test's last ack closely lands in the
-// second: in a run at a load of 900 to 5,000, the server restarted after the cut reconciled a
-// consumer that had delivered sequence 24 as one that had delivered 21. The file is current once
-// it holds what the server reports; the flusher writes again only when the state changes.
-//
-// It reads each consumer from the server itself (Jsz), so it needs no connection, and it skips a
-// consumer in memory storage, which keeps no state file. It fails the test at the end of a wait on
-// a server's own fact (until, testDeadline), whose failure names the files that had not caught up,
-// or the error that kept the consumers from being read.
 func (s *Server) awaitConsumersStored(t testing.TB, stream string) {
 	t.Helper()
 	srv := s.natsServer()
@@ -212,8 +177,6 @@ func (s *Server) awaitConsumersStored(t testing.TB, stream string) {
 	})
 }
 
-// consumersNotStored names each consumer of stream in the global account whose state file does not
-// hold the position srv reports for it, with both (awaitConsumersStored).
 func (s *Server) consumersNotStored(srv *natsserver.Server, stream string) ([]string, error) {
 	jsz, err := srv.Jsz(&natsserver.JSzOptions{Account: "$G", Streams: true, Consumer: true, Config: true})
 	if err != nil {
@@ -246,8 +209,6 @@ func (s *Server) consumersNotStored(srv *natsserver.Server, stream string) ([]st
 	return behind, nil
 }
 
-// consumerStatePath is the path of consumer's state file on the server conn is connected to, in
-// the account conn belongs to (AwaitConsumerStored).
 func consumerStatePath(t testing.TB, conn *natsgo.Conn, stream, consumer string) string {
 	t.Helper()
 	server, _, account := connectedServer(t, conn)
@@ -314,9 +275,6 @@ func listSubscriptions(t testing.TB, srv *natsserver.Server, account, subject st
 	return held
 }
 
-// connectedServer is the Server this package started that conn is connected to, its running
-// nats-server, and the account conn belongs to, as that server's Connz names it for conn's client
-// id ($G when it names none). It fails the test when there is none of them.
 func connectedServer(t testing.TB, conn *natsgo.Conn) (*Server, *natsserver.Server, string) {
 	t.Helper()
 	connected := conn.ConnectedUrlRedacted()
@@ -345,7 +303,6 @@ func connectedServer(t testing.TB, conn *natsgo.Conn) (*Server, *natsserver.Serv
 	if len(connz.Conns) != 1 {
 		t.Fatalf("testnats: the server at %s holds %d open connections with client id %d, want the connection's one", parsed.Host, len(connz.Conns), cid)
 	}
-	// Connz leaves the account out for a client of the global account.
 	account := connz.Conns[0].Account
 	if account == "" {
 		account = "$G"
@@ -353,15 +310,8 @@ func connectedServer(t testing.TB, conn *natsgo.Conn) (*Server, *natsserver.Serv
 	return server, srv, account
 }
 
-// errStateFileCut is a consumer state file that ends inside its header or inside one of its five
-// fields, as a read during nats-server v2.10.29's write of the file in place can find it
-// (AwaitConsumerStored).
 var errStateFileCut = errors.New("the file is not whole yet")
 
-// readStoredConsumer reads the position in the consumer state file at path (AwaitConsumerStored).
-// A file that is not there, or that does not read as that format, is an error naming it. The error
-// wraps errStateFileCut where the bytes the file holds start that format and end before its fifth
-// field does.
 func readStoredConsumer(path string) (storedConsumer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -376,8 +326,6 @@ func readStoredConsumer(path string) (storedConsumer, error) {
 	var fields [5]uint64
 	rest := data[2:]
 	for i := range fields {
-		// Uvarint reports 0 bytes read where rest ends before the varint does, an empty rest
-		// included, and a negative count where the varint runs past 64 bits.
 		value, n := binary.Uvarint(rest)
 		if n == 0 {
 			return storedConsumer{}, fmt.Errorf("%s ends before field %d of 5 does: %w", path, i+1, errStateFileCut)

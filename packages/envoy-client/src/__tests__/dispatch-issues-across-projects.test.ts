@@ -4,15 +4,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch issues` with no --project reads every project's issues in the one board order
-// (`order=rank`) and names each line's project; with --project it reads that project as before.
-// One stub Dispatch records each listing request and answers rows of two projects.
-
 const makeDirectory = temporaryDirectories("dispatch-issues-across-projects");
 const TOKEN = fixtureSecret("dsp");
 const AT = "2026-12-17T00:00:00Z";
 
-/** The listing in the one board order: two projects interleaved. */
 const ROWS = [
   { key: "ACME-2", title: "Wire the importer", status: "todo" },
   { key: "BETA-1", title: "Draw the board", status: "todo" },

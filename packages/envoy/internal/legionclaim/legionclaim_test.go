@@ -24,7 +24,7 @@ func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {
 	}
 }
 
-// Roles are ordered Legion's six in the order of Roles, then every role a deployment defines by
+// Roles are ordered Legion's six in the order of Roles, then every role an issue's plan defines by
 // name: a defined role comes after the merger, the last of the six, though its name sorts before.
 func TestCompareRolesListsTheSixThenEveryOtherRoleByName(t *testing.T) {
 	t.Parallel()
