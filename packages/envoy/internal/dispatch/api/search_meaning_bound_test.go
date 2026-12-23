@@ -1335,13 +1335,14 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 // two is less depends on how long the transaction ran before the setting, so each meaning row pins
 // it with bounds a server of its own takes: a whole bound past any run, of which the keyword budget
 // leaves the meaning statement 9 s, keeps the share in force however long the begin took; and a
-// keyword budget of 100 ms, which the row waits out twice over before the setting, leaves less than
-// the share, so what is left is in force however fast the machine is. At a cut the store refuses
-// the list of statements beginSearchScan sends the settings in at the present (asof.Bind), so they
-// go in one pipeline there (setSearchScanAtACut): a scan whose settings went in one Exec would fail
-// to begin here. Each scan is begun on a context that carries a cut, and its settings are read
-// inside it, the meaning scan's two index settings with them, and the server's own defaults on the
-// pool after it: every setting is local to the transaction.
+// keyword budget of 100 ms, which Postgres's clock in the transaction, the clock the setting reads
+// what is left on, has run past twice over before the setting, leaves less than the share, so what
+// is left is in force however fast the machine is. At a cut the store refuses the list of
+// statements beginSearchScan sends the settings in at the present (asof.Bind), so they go in one
+// pipeline there (setSearchScanAtACut): a scan whose settings went in one Exec would fail to begin
+// here. Each scan is begun on a context that carries a cut, and its settings are read inside it,
+// the meaning scan's two index settings with them, and the server's own defaults on the pool after
+// it: every setting is local to the transaction.
 func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1361,7 +1362,8 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		// production's.
 		whole, keyword time.Duration
 		meaning        bool
-		// wait is how long the row waits between the begin and the statement's own setting.
+		// wait is how far Postgres's clock in the transaction has run past its begin before the
+		// statement's own setting runs.
 		wait time.Duration
 		// bound is the statement_timeout Postgres shows once that setting ran, empty where that is
 		// what was left of the deadline, below the share for a meaning statement.
@@ -1400,7 +1402,13 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 				t.Fatalf("client_connection_check_interval = %q once the %s scan at a cut has begun, want 1s", check, scan.name)
 			}
 			if scan.wait > 0 {
-				testwait.Pause(scan.wait)
+				testwait.Until(t, fmt.Sprintf("Postgres's clock in the %s scan at a cut to run %s past its begin", scan.name, scan.wait), func() (float64, bool) {
+					var ran float64
+					if err := tx.QueryRow(context.Background(), `select extract(epoch from clock_timestamp() - transaction_timestamp()) * 1000`).Scan(&ran); err != nil {
+						t.Fatalf("read how long the %s scan at a cut has run on Postgres's clock: %v", scan.name, err)
+					}
+					return ran, ran >= float64(scan.wait.Milliseconds())
+				})
 			}
 			if _, err := tx.Exec(context.Background(), setting); err != nil {
 				t.Fatalf("set the %s statement's bound at a cut: %v", scan.name, err)

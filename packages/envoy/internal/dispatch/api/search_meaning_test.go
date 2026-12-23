@@ -24,6 +24,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -2048,15 +2050,17 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 
 	// The fallback's row: a search at a cut on a server that gives its keyword fallback 14 s of
 	// production's 15 s, so its meaning statement has a 1 s share. The meaning statement waits on
-	// embeddings until its share ends it, and the tracer holds the answer of the meaning
-	// transaction's deadline record 1 s before that. The fallback's transaction records its own
-	// deadline from the bound it takes: what the one deadline left it, at most 13 s less the
-	// search's setup, where a fresh budget records 13,999 or 14,000 ms. The row rests on a margin:
-	// a hold, a share, a setup and a cleanup that took the whole 15 s would leave no fallback.
+	// embeddings until its share ends it, and before that, once the meaning transaction's deadline
+	// record has answered, the server's clock, which the search's one deadline runs on
+	// (searchDeadline), reads a second ahead of the wall clock (deadlineRecords). The fallback's
+	// transaction records its own deadline from the bound it takes: what the one deadline left it,
+	// at most 13 s less the search's setup, where a fresh budget records 13,999 or 14,000 ms. The row
+	// rests on a margin: a share, a setup and a cleanup that took the 14 s the move leaves would
+	// leave no fallback.
 	t.Run("at a cut, the fallback's transaction", func(t *testing.T) {
 		began := time.Now()
-		records := &deadlineRecords{hold: searchDeadlineSetting(SearchStatementBound)}
-		w := newSearchAtCutWorldWith(t, testServerOptions{tracer: records, searchCutKeywordBudget: 14 * time.Second},
+		records := &deadlineRecords{moveAt: searchDeadlineSetting(SearchStatementBound)}
+		w := newSearchAtCutWorldWith(t, testServerOptions{tracer: records, clock: records.clock(), searchCutKeywordBudget: 14 * time.Second},
 			"CUTLEFT", "Tend the herb garden", "The gardener's notes.")
 		comment := w.comment(t, "The marigold bed needs water.")
 		cut := w.cut(t)
@@ -2075,9 +2079,9 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 		if at := (searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answered)}); at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
 			t.Fatalf("the search at the cut answered %+v (degraded %q), want the comment %s marked %q", at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
 		}
-		held, fallback, found := records.read()
-		if !held || !found {
-			t.Fatalf("the meaning transaction's deadline record was held: %t, and the fallback's transaction recorded a deadline: %t; want both", held, found)
+		moved, fallback, found := records.read()
+		if !moved || !found {
+			t.Fatalf("the server's clock moved ahead at the meaning transaction's deadline record: %t, and the fallback's transaction recorded a deadline: %t; want both", moved, found)
 		}
 		if fallback >= 13*time.Second {
 			t.Errorf("the fallback's transaction recorded its deadline %s past its begin, want under 13s: it takes what the one deadline left, not a fresh %s",
@@ -2181,22 +2185,31 @@ type statementEnded struct {
 // the statement at its bound, and the sleep only bounds a cancel that never came.
 const statementCancellingItself = `select case when pg_cancel_backend(pg_backend_pid()) then pg_sleep(5) end`
 
-// deadlineRecords is a tracer that holds, once, the answer of the deadline record hold names (its
-// batch's statement, TraceBatchQuery) for a second, and keeps the bound of the last deadline record
-// of another bound that a batch answered: the fallback's, after the meaning transaction's. It also
-// keeps when that record answered, and how long the keyword statement after it took, from the start
-// of the lone setting before it (queryWithin) to the end of its pipeline on the same connection.
+// deadlineRecords is a tracer whose clock, the server's, reads a second ahead of the wall clock once
+// the deadline record moveAt names has answered (its batch's statement, TraceBatchQuery), and that
+// keeps the bound of the last deadline record of another bound that a batch answered: the
+// fallback's, after the meaning transaction's. The clock keeps the real clock's waits, so nothing
+// in the search waits on it, and no wall-clock time passes for the move. It also keeps when that
+// record answered, and how long the keyword statement after it took, from the start of the lone
+// setting before it (queryWithin) to the end of its pipeline on the same connection.
 type deadlineRecords struct {
-	hold string
+	moveAt string
+	ahead  atomic.Int64
 
 	mu         sync.Mutex
-	held       bool
+	moved      bool
 	fallback   time.Duration
 	found      bool
 	fallbackAt time.Time
 	statement  *pgx.Conn
 	started    time.Time
 	took       time.Duration
+}
+
+// clock is the server's clock for the move: the real clock, read a second ahead once the record
+// moveAt names has answered.
+func (d *deadlineRecords) clock() clock.Clock {
+	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) })
 }
 
 func (d *deadlineRecords) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -2220,15 +2233,13 @@ func (d *deadlineRecords) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 		return
 	}
 	d.mu.Lock()
-	hold := data.SQL == d.hold && !d.held
-	if hold {
-		d.held = true
-	} else if data.SQL != d.hold {
+	defer d.mu.Unlock()
+	switch {
+	case data.SQL != d.moveAt:
 		d.fallback, d.found, d.fallbackAt = recorded, true, time.Now()
-	}
-	d.mu.Unlock()
-	if hold {
-		time.Sleep(time.Second)
+	case !d.moved:
+		d.moved = true
+		d.ahead.Store(int64(time.Second))
 	}
 }
 
@@ -2240,11 +2251,11 @@ func (d *deadlineRecords) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx
 	}
 }
 
-// read answers whether the hold was made and the bound of the last other deadline record.
-func (d *deadlineRecords) read() (held bool, fallback time.Duration, found bool) {
+// read answers whether the clock moved and the bound of the last other deadline record.
+func (d *deadlineRecords) read() (moved bool, fallback time.Duration, found bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.held, d.fallback, d.found
+	return d.moved, d.fallback, d.found
 }
 
 // times answers when the fallback's deadline record answered and how long its keyword statement
