@@ -3,6 +3,8 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -439,6 +441,69 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 	h.wantCalls("Resume", 0)
 	if n := recorded.reads(); n != 0 {
 		t.Fatalf("the implementer's turns read the head %d times, want none", n)
+	}
+}
+
+// A reviewer's read of the head its record holds that failed holds the task, or raises nothing at
+// the end of a turn, and the next send asks again. Its line names the record's failure at Warn, or,
+// where the daemon's own stop cut the read short (cutByStop), the stop's cut at Info
+// (storeFailureLine): the read of a task's send (reviewTaskHeadUnread) and of a turn's end
+// (reviewTurnHeadUnread). The stop, where there is one, comes while the read runs.
+func TestAReviewersHeadReadThatFailedSaysWhy(t *testing.T) {
+	for _, path := range []struct {
+		name string
+		// before brings the reviewer, idle, to where the path reads its head; nil reads it from
+		// idle.
+		before func(h *harness)
+		read   func(t *testing.T, h *harness)
+		lines  storeFailureLines
+	}{
+		{
+			name: "a task's send",
+			read: func(t *testing.T, h *harness) {
+				_ = h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "review round two"})
+			},
+			lines: reviewTaskHeadUnread,
+		},
+		{
+			name: "a turn's end",
+			before: func(h *harness) {
+				h.must(StreamTurnStart{Claim: h.token})
+				h.reportActivity()
+			},
+			read: func(t *testing.T, h *harness) {
+				_ = h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token})
+			},
+			lines: reviewTurnHeadUnread,
+		},
+	} {
+		for _, stopped := range []bool{false, true} {
+			name := path.name + ", the record down"
+			if stopped {
+				name = path.name + ", the daemon's stop"
+			}
+			t.Run(name, func(t *testing.T) {
+				h, recorded := newReviewerHarness(t, "head-1")
+				h.reach(StateIdle)
+				if path.before != nil {
+					path.before(h)
+				}
+				h.m.Wait()
+				if stopped {
+					h.m.deps.ReviewHead = func(ctx context.Context, _ string, _ claim.Role, _ claim.Token) (string, error) {
+						h.shutdown()
+						return "", fmt.Errorf("read the head: %w", ctx.Err())
+					}
+				} else {
+					recorded.fail(errBoom)
+				}
+				path.read(t, h)
+				h.m.Wait()
+				h.wantPrompts(1)
+				h.wantCalls("Resume", 0)
+				wantStoreFailureLine(t, h, path.lines, slog.LevelWarn, stopped)
+			})
+		}
 	}
 }
 

@@ -5421,11 +5421,11 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 
 // requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
 // per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step
-// and plan events as its emits, and an empty emits_fields, not null. The rows are the ones the
-// server's own main wrote through the announcer it wires, so a main that passes the announcer
-// another list, or none, fails here where a test that builds its own announcer cannot. The emits
-// are held to the two kinds by name, not to model.RecordEventTypes, so a build whose list loses
-// one fails too.
+// and plan events as its emits, and handoff.recorded's waits_for as its emits_fields. The rows are
+// the ones the server's own main wrote through the announcer it wires, so a main that passes the
+// announcer another list, or none, fails here where a test that builds its own announcer cannot.
+// Both lists are held by name, not to model.RecordEventTypes and model.RecordEventFields, so a
+// build whose list loses one fails too.
 func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
@@ -5453,6 +5453,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded"}
+	fields := []string{"handoff.recorded:waits_for"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -5465,9 +5466,9 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
 				i, row.commit, row.emits, emits)
 		}
-		if row.fields == nil || len(row.fields) != 0 {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want an empty list, not null: this build adds no field to an existing event, and says so",
-				i, row.commit, row.fields)
+		if !slices.Equal(row.fields, fields) {
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
+				i, row.commit, row.fields, fields)
 		}
 	}
 }

@@ -7614,9 +7614,11 @@ notification stream's info request, its stored-message get
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the read `legion state` makes of each durable
 consumer's oldest waiting message, whose time is that consumer's lag; it reads one stored message
 at a time and can create, change or delete nothing), the info, create and next-message requests of
-any consumer of that stream, and their acknowledgements. It subscribes to the daemon's role-lane
-delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the daemon's
-own three,
+any consumer of that stream, and their acknowledgements. It also publishes the daemon's GitHub API
+use, `notifications.envoy.github_rate.>`, and no other notification subject; the notification
+stream stores each such message and acknowledges it on a reply inbox. It subscribes to the daemon's
+role-lane delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the
+daemon's own three,
 so its seed can read, recreate and drain every consumer of the stream, each host's listener
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
 one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
