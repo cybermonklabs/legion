@@ -145,9 +145,6 @@ func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	}
 }
 
-// unreadRepositories serves every repository testRepositories serves, and zeta/tools at main
-// unless unread is set, while it answers zeta/tools as the daemon does a repository whose GitHub
-// App installation read failed: left out for now (workflow.Resolution.Unread).
 type unreadRepositories struct{ unread *atomic.Bool }
 
 func (r unreadRepositories) ResolveRepository(resolved string) (workflow.Resolution, error) {
@@ -160,11 +157,6 @@ func (r unreadRepositories) ResolveRepository(resolved string) (workflow.Resolut
 	return workflow.Resolution{Repo: resolved, DefaultBranch: "main", GitHubRepo: resolved}, nil
 }
 
-// unreadRelease is a harness whose release_children runs over a live tree LEGION-208 on
-// acme/widgets, with zeta/tools left out while unread is set, and every child it leaves to a
-// recovery (Options.AwaitRecovery) in awaited. While refuse is set the recovery refuses every
-// wait, as the daemon does once its recovery has stopped holding the repository unread between
-// the route's read of RepositoryUnread and its call of AwaitRecovery.
 type unreadRelease struct {
 	h        *harness
 	records  record.Store
@@ -213,8 +205,6 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 	return u
 }
 
-// release releases wave and answers the release's answer, failing unless it is 200 with every
-// child of wave released and none held on a link.
 func (u *unreadRelease) release(t *testing.T, wave ...string) {
 	t.Helper()
 	recorder := u.h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": u.grant(), "issues": wave}, nil)
@@ -230,7 +220,6 @@ func (u *unreadRelease) release(t *testing.T, wave ...string) {
 	}
 }
 
-// notices is the reason of every notice queued to the root's architect.
 func (u *unreadRelease) notices(t *testing.T) []string {
 	t.Helper()
 	var reasons []string
@@ -336,7 +325,6 @@ func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *test
 	if recordedChild(t, u.h, child) != nil || u.retryRow(t, child) {
 		t.Fatalf("%s has a record or a release-retry record while zeta/tools is unread, want neither", child)
 	}
-	// The parent's own event arrives; then GitHub answers and the recovery applies the child.
 	if _, err := intake.ApplyFact(context.Background(), u.h.store.Pool(), "dispatch", "event-"+parent, intake.ObservedIssue(u.statuses.issues[parent]), u.engine); err != nil {
 		t.Fatal(err)
 	}
@@ -362,10 +350,7 @@ func TestWaveReleaseSendsNoNoticeForAChildUnderATodoParentNotRecordedYet(t *test
 func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// issues is what Dispatch shows: the child, and its parent where that is not the
-		// recorded root; recorded is whether the retry records the child once the daemon reads
-		// zeta/tools, which it does only under a recorded parent.
+		name     string
 		issues   []dispatch.Issue
 		recorded bool
 	}{
@@ -397,7 +382,6 @@ func TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread(t 
 			if !tc.recorded {
 				return
 			}
-			// The daemon reads zeta/tools now, and the architect's retry records the child.
 			u.unread.Store(false)
 			u.refuse.Store(false)
 			u.release(t, child)
@@ -438,8 +422,6 @@ func TestWaveReleaseAnswersAChildOnAnUnreadRepositoryByWhatItsRecoveryWillDo(t *
 		}
 	}
 
-	// GitHub answers: the recovery records the parent, as its listing does; the release records the
-	// grandchild.
 	u.unread.Store(false)
 	if _, err := intake.ApplyFact(context.Background(), u.h.store.Pool(), "daemon", "recovery-"+middle, intake.ObservedIssue(u.statuses.issues[middle]), u.engine); err != nil {
 		t.Fatal(err)

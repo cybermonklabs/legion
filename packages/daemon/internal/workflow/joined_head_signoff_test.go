@@ -45,13 +45,8 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 		name  string
 		first claim.Role
 		agent claim.Agent
-		// pull is B's own pull request: "joined" at the head B's join read, "forward" moved to
-		// forward by a merge of its base, "" none.
-		pull string
-		// named is the head the sign-off passes where that is not B's joined head; "" where it is,
-		// named by the step (the tester's commit) or, with nothing named, as the last fallback.
+		pull  string
 		named string
-		// later moves B's pull request on past the approved head after the approval.
 		later bool
 	}{
 		{name: "the tester attests at the joined head", first: claim.RoleTester, agent: "tester-b", pull: "joined"},
@@ -143,10 +138,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 	}
 }
 
-// approvedAt approves task's review at head as the engine takes a reviewer's approval: the
-// decision on the reviewer's row, the ancestry read of head finding input at its passed head
-// (the read's evidence at this entry and join attempt), the approval's attestation, and the move
-// to the next step.
 func approvedAt(t *testing.T, f *attestationFixture, task, input, head string) {
 	t.Helper()
 	records := record.NewStore()

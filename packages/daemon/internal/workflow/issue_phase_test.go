@@ -9,14 +9,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// issuePhaseLine is the line each walk of these tests walks: the steps `planner implementer
-// tester reviewer acceptance:owner`, then Legion's retro and merge, so step 1 runs as planning,
-// step 2 as implementing, step 3 as testing, step 4 as reviewing and step 5 as accepting.
 var issuePhaseLine = plan.Line([]plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"},
 	{Role: "acceptance", Key: "owner"}}, true)
 
-// standsAt is a stored walk of task id on issuePhaseLine, in state at place, held for reason where
-// it is held.
 func standsAt(id string, state record.TaskState, place record.TaskPlace, reason record.HoldReason) Walk {
 	return Walk{Stored: true, Task: id, Line: issuePhaseLine, Merges: true, State: state, Place: place, HoldReason: reason}
 }

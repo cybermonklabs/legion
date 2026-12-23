@@ -161,8 +161,6 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		mustTake(t, "a sign-off naming its one task", apply("sign-off-named", signOff))
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(3))
 
-		// Outside accepting: no task named is refused SIGNOFF_OUTSIDE_ACCEPTING as on the base;
-		// naming the task itself is refused TASK_NOT_AT_PHASE.
 		outside := rootsSignOff(t, pool, engine, root.Key)
 		mustRefuse(t, "a sign-off outside accepting naming no task", apply("sign-off-outside-none", outside),
 			"SIGNOFF_OUTSIDE_ACCEPTING", "LEGION-208 is in phase testing, not accepting; this sign-off changed nothing")

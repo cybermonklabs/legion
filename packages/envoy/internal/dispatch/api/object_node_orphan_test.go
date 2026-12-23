@@ -68,9 +68,6 @@ func TestTheSweepStatesAnEarlierBuildsOrphanGoneAndLeavesADeletedDocumentsNode(t
 	requireProjectsComplete(t, database)
 }
 
-// removeAsTheReleaseBefore removes the untouched document as a release before this one does, in
-// a transaction of its own (deleteAsTheReleaseBefore), with no node written or stated gone. It
-// answers the event's id.
 func removeAsTheReleaseBefore(t *testing.T, database *store.Store, artifact model.Artifact) int64 {
 	t.Helper()
 	var removal int64
@@ -83,10 +80,6 @@ func removeAsTheReleaseBefore(t *testing.T, database *store.Store, artifact mode
 	return removal
 }
 
-// deleteAsTheReleaseBefore is, in tx, the removal of the untouched document by a release before
-// this one: the document's owner lock first, then the rows that removal took away
-// (deleteArtifactRows) and an artifact.removed event naming it, as that release appends one
-// (appendIssueEventDirectly). It answers the event's id.
 func deleteAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, artifact model.Artifact) (int64, error) {
 	owners := events.OwnerRows{}
 	owners.Add(*artifact.IssueKey, artifact.ID)
@@ -99,7 +92,6 @@ func deleteAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, artifact model.Art
 	return appendIssueEventDirectly(ctx, tx, *artifact.IssueKey, "artifact.removed", artifact)
 }
 
-// readDocumentNode reads the document node at ref, which has to be there.
 func readDocumentNode(t *testing.T, database *store.Store, ref string) graphstore.Node {
 	t.Helper()
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindArtifact, ref)

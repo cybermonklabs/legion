@@ -33,7 +33,6 @@ import (
 // A test that needs another size names it in the DSN or sets MaxConns itself.
 const PoolConns = 4
 
-// poolMaxConns is the DSN setting pgxpool reads as a pool's size.
 const poolMaxConns = "pool_max_conns"
 
 // Size applies the rule to config: it keeps the pool_max_conns config's DSN names, which pgxpool
@@ -58,9 +57,6 @@ func ParseConfig(dsn string) (*pgxpool.Config, error) {
 	return parseConfig(pgxpool.ParseConfig, dsn)
 }
 
-// parseConfig is ParseConfig over parse. A test passes a parse that answers as pgxpool.ParseConfig
-// does on a machine of more CPUs than PoolConns, so its row fails on a 4-CPU runner too when the
-// rule is gone: pgx's own default there is max(4, NumCPU), which is PoolConns.
 func parseConfig(parse func(string) (*pgxpool.Config, error), dsn string) (*pgxpool.Config, error) {
 	config, err := parse(dsn)
 	if err != nil {

@@ -60,20 +60,6 @@ func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil, nil
 }
 
-// releasedToFirstStep says whether a release by tree would take issue, which the record holds in
-// another tree, into a run there that starts at a first step, the step that takes the newest plan
-// an owner of the issue gave (planFirstStep, record.OwnersNewestPlan). An architect of tree gives
-// such an issue its plan before that release (register_plan, at generation 0, intake.PlanGiven's
-// Adopting), as it gives one to an issue the daemon has not recorded. Each adoption writes the
-// issue at its next generation (moveIntoTree), so no plan of the generation the record holds now
-// is the one that run keeps. It decides as the release does. The release adopts the issue
-// (AdoptionRefusal), and the issue is no next change of its own. A record of status todo enters
-// the tree admitted (enterChild), and its first step is the line's. Every other record is parked
-// at done, and the release's todo is a request for new work on it, which RouteRequest routes: it
-// runs it again at a first step (ReenterChild) only where that request runs as today
-// (record.RequestRunsToday), and starts a next change, whose first step takes no earlier generation's
-// plan (ownersPlanForFirstStep), or waits for the read of its merge otherwise. It is false for
-// tree "" and for an issue the record holds in tree already.
 func (e *Engine) releasedToFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (bool, error) {
 	if tree == "" || issue.Tree == tree || record.OnNextChange(issue) {
 		return false, nil
@@ -88,39 +74,10 @@ func (e *Engine) releasedToFirstStep(ctx context.Context, tx pgx.Tx, issue recor
 	return record.RequestRunsToday(ctx, e.store, tx, issue)
 }
 
-// closedTreesMember says whether member is the member C4 of dispatch://INFRA-3107 lets another
-// tree take: it stands at phase.Admitted, so it never started a phase, and its own tree's root is
-// recorded, finished (record.DoneStatus) and has no linger left to run (record.Lingering, read
-// against the engine's clock). Those are the records the held list reads tree_closed over
-// (record.HeldReasonOf), read in the same words, so a release is accepted for an issue the tick
-// says is held for a closed tree and never for one it says anything else of. The two lists are
-// not the same list: the word covers a root whose linger is still running as well, where no
-// release is accepted yet, and a member past admitted, which no release takes. A member that
-// holds a slot reads no word at all, since it stands in admission.active. So the members a
-// release may take are the members reading tree_closed that stand at admitted, whose root's
-// linger has ended and that hold no slot, which the caller reads (below).
-//
-// The linger is the one still running, never Issue.Lingers, which answers whether a deadline was
-// ever armed: every close arms one (beginLinger) and nothing but a re-admission or a request on
-// the root clears it (admit's readmit and continueChange), so the broader reading would refuse
-// every member of every tree the daemon has ever closed, which is the whole of what C4 opens.
-//
-// Status is the daemon's own status field, never DispatchStatus: it is what record.OutOfWorkflow
-// reads and what the linger's own hand-over of a closed tree's members reads, so the word, the
-// hand-over and this agree about one root. The phase is read before the root, because a member in
-// a later phase is refused whatever its root says and needs no read of its own.
-//
-// Whether the member holds an admission slot is the caller's to read, once for every issue it
-// asks about, as the liveness of the tree that takes it is: C4 covers a member that holds none,
-// and a release of children refuses one that does by name (admit's adoptChildren).
 func (e *Engine) closedTreesMember(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
 	if member.Phase != phase.Admitted {
 		return false, nil
 	}
-	// A member whose generation is a next change is work the daemon started after its own merge
-	// (record.OnNextChange, D10): another tree's release would clear that change with the whole
-	// new record it writes (moveIntoTree), so no release takes it, and it waits at admitted until
-	// its own tree runs again.
 	if record.OnNextChange(member) {
 		return false, nil
 	}
@@ -131,17 +88,6 @@ func (e *Engine) closedTreesMember(ctx context.Context, tx pgx.Tx, member record
 	return root.Status == record.DoneStatus && !record.Lingering(*root, e.now()), nil
 }
 
-// parkedTreesMember says whether member stands in a parked tree, which a release takes it out of
-// with its subtree: its own tree's root is recorded and parked (record.ParkedPastLinger: in
-// backlog or icebox with no linger left to run, read against the engine's clock). Those are the
-// records the held list reads tree_parked over (record.HeldReasonOf), read by the same rule, so a
-// release takes a member the tick says is held for a parked tree, and never one of a tree still in
-// its linger, whose root a reopen inside the linger brings back with every member where it stood.
-//
-// Neither its phase nor a next change of its own is read. The park ended every run of the tree, and
-// only the root's re-admission would resume one where it stands. The adoption parks a member that is
-// not todo at done (moveIntoTree), and the todo of the release that takes it runs it again in the
-// tree that takes it, a run that carries every open request of the issue (ReenterChild).
 func (e *Engine) parkedTreesMember(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
 	root, err := e.store.Issue(ctx, tx, member.Tree)
 	if err != nil || root == nil {
@@ -168,9 +114,6 @@ func (e *Engine) Moving(ctx context.Context, tx pgx.Tx, member record.Issue) (mo
 	return subtreeOf(member, members), true, nil
 }
 
-// subtreeOf is member and every record of members beneath it by each record's own parent
-// (record.Issue.Parent), member first and each parent before its children. The tree's root stands
-// beneath no member, and a record already taken is not taken again, so a cycle of parents ends.
 func subtreeOf(member record.Issue, members []record.Issue) []record.Issue {
 	children := make(map[string][]record.Issue, len(members))
 	for _, other := range members {
@@ -180,7 +123,6 @@ func subtreeOf(member record.Issue, members []record.Issue) []record.Issue {
 	}
 	moving := []record.Issue{member}
 	taken := map[string]bool{member.Key: true}
-	// The list grows as the walk reads it, so its length is read on every turn.
 	for next := 0; next < len(moving); next++ {
 		for _, child := range children[moving[next].Key] {
 			if !taken[child.Key] {
@@ -253,24 +195,6 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return chain, nil
 }
 
-// tellReparented tells a root that ran as a tree of its own, and that a person has since made a
-// child of a live tree, that it stays its own tree: one message on the issue and one notice to the
-// architect of that tree's root. Neither a release of children nor the admission sweep can take
-// such a root in (AdoptionRefusal), so without this the person who moved it is told nothing at
-// all. The architect of a child that owns the new parent is not told: it learns of the refusal
-// only when its release is refused by name.
-//
-// It is told once per parent value: the parent it was told under is kept on the record
-// (record.Issue.ToldParent), so every later event of the issue under that same parent repeats
-// nothing — an issue's events are many, and a message per rank or title edit would be noise — and
-// a move under another live tree is told anew. Nothing else is told: a root that never ran is
-// adopted rather than refused, a parent inside the root's own tree is no move out of it, and a
-// parent whose tree is not live has no architect to tell.
-//
-// The words depend on the parent's Dispatch state: where R1's path is open on the parent
-// (dispatch://INFRA-3320, R1 and R2), they name that path. The engine does no I/O, so this queues
-// the re-parent seed (record.ReparentSeed), whose read of the parent comes back as a fact
-// (intake.ReparentRead) that posts the message and the notice (reparentRead).
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
 	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
@@ -300,12 +224,6 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 	return e.enqueue(ctx, tx, issue.Key, record.ReparentSeed{Parent: fact.Parent, Tree: root.Key, Ran: ran})
 }
 
-// reparentRead tells what the re-parent seed read of a re-parented root's new parent
-// (intake.ReparentRead): one message on the root and the same words to the architect of the
-// parent's tree, as a child-status notice. Only a root still told under that parent is told: a
-// move under another parent since queued a seed of its own. The words name R1's path where the
-// read found it open on the parent and the record does not show the parent accepted
-// (record.Accepted), and are today's words otherwise (reparentedWords).
 func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
@@ -328,13 +246,6 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 	return intake.Result{}, e.notice(ctx, tx, fact.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
 }
 
-// reparentedWords is what a root that ran is told when a person makes it a child of parent, in
-// the live tree of tree, and what that tree's architect is told: it stays a tree of its own, for
-// the reason ran. Where version is set, R1's path is open on parent at that version of its
-// primary document, its latest, which a person's approval stands for (dispatch.Approval.Stands,
-// whatever version the person approved, dispatch://INFRA-6065 R5), and the words name that path:
-// the root can be written as a view on parent and register its design gate on that approval.
-// Otherwise the root's work reaches the tree only through that tree's own issues.
 func reparentedWords(issue, parent, tree, ran string, version int) string {
 	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
 		issue, parent, ran, tree)
@@ -386,31 +297,6 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 	return nil
 }
 
-// moveIntoTree writes one member into root's tree, which is the whole of what either adoption
-// route does to a record: the queued root's, for each member of the tree it brings with it
-// (Adopt), and a released member's, for each record its release moves (AdoptMember). It is
-// written once here, so that the two routes cannot come to record one issue differently.
-//
-// The record takes its next generation, with its hand-over fence deleted and its generation's facts
-// cleared. That generation fences each row of the old tree that compares the issue's generation,
-// but for the old tree's suspend and tree-close rows, which still stop a claim standing in that tree
-// (the daemon outbox's stopInLeftTree); the old tree's workspace removal is fenced by its tree and
-// linger instead (record.WorkspaceRemove). Before
-// that generation is written, StopLeftTree queues the old tree's suspend for every role. A prior
-// old-tree stop can finish without acting, and the new generation can fence an old issue close.
-// A todo record enters the tree admitted on the repository it was first recorded with (enterChild,
-// RecordedFact, recordedResolution), as an unrecorded todo child does. It starts its first phase at
-// the slot the waiting line gives it, or is held at admitted while an unfinished Dispatch issue
-// holds it. Any other status is written as a parked
-// child at done, which a todo runs again (ReenterChild), with no linger, hold or Dispatch chain
-// (record.Issue.Ancestry: a member waits in no line).
-//
-// child is the release's own read of the issue it names (intake.AdoptedChild). The member it
-// names takes that Dispatch parent. The blockers that read found hold it through the mirror,
-// which the release's intake.ChildAdoption fact wrote before this ran (blockers' Mirror), and
-// not through enterChild, which reads no blocker. Every other member keeps the parent its own
-// record carries and the mirror's row alone. Everything is written in the caller's transaction;
-// the notice, the catch-up and the log line are each route's own.
 func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root record.Issue, child intake.AdoptedChild) error {
 	if member.Generation == ^uint64(0) {
 		return fmt.Errorf("adopt %s into %s: generation overflows", member.Key, root.Tree)
@@ -426,8 +312,6 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 			return err
 		}
 	}
-	// Each branch below writes the member's next generation with no hold, and moves no task of the
-	// run it leaves, so a task held with the member runs again where it stands (ReleaseHeldTasks).
 	if err := e.ReleaseHeldTasks(ctx, tx, member); err != nil {
 		return err
 	}
@@ -440,14 +324,6 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	if member.Status == "todo" {
 		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
 	}
-	// The member is parked at done at its next run, and no task moves (moveTask): the write takes it
-	// out of the workflow without ending a task, its own state done (record.IssueDone), which the
-	// one function reads over the admitted of a generation with no task run (derivedStanding). The
-	// run it leaves keeps its task where it stood, with that run's step ended above, and the run it
-	// enters has started none. A todo runs it again at a run of its own (ReenterChild). A wait on its
-	// open children goes with the generation it held a task's start in, owner and all
-	// (record.Issue.SetChildrenWait), as a todo member's fresh record holds none (enterChild): no
-	// task of the next run takes it.
 	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
 	member.LingerUntil, member.Ancestry = nil, nil
 	member.SetChildrenWait(nil)
@@ -463,27 +339,11 @@ func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue)
 	return e.everyClaim(ctx, tx, left, "suspend", fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
-// joinedTheTree is the child-status notice an adoption sends about an issue a tree takes: the owner
-// walk starts at that issue's parent, so the architect that owns the parent reads that the issue
-// joined and where it came from. Both routes send it, each naming its own from: a queued root with
-// its own tree's members (Adopt) comes from the admission queue, and a member of a closed or a
-// parked tree that a release takes (AdoptMember) comes from that tree of its old root.
 func joinedTheTree(issue, root, from string) record.Notice {
 	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s joined the tree of %s from %s", issue, root, from)}
 }
 
-// catchUpOnWhatTheTreeIsOwed writes root's architect a catch-up when a person's decision is kept
-// for the tree and nobody in it has heard it. What a person decided on an adopted issue while it
-// waited is kept under that issue, so the tree it now stands in owes it (Store.UnclaimedKept
-// reads by the issue's tree now). The tree's architect already runs and no ready is coming, so
-// it is written a catch-up now, as a release's hand-over does (CatchUpTheTreesOwed); an
-// architect that does not hear yet is written nothing, and its next start or ready names them.
-//
-// Both adoption routes call it, the queued root's (Adopt) and a released member's (AdoptMember):
-// the issue each takes can carry a decision a person made on it while its own tree ran nothing,
-// and a tree that hears it only at its architect's next launch hears it hours later or not at
-// all.
 func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	decisions, approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
 	if err != nil {

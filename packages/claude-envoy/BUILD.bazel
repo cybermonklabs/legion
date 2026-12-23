@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -393,6 +394,15 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "owner_client",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The package's changelog configuration and the fragments it has not released, for the check that
 # renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(
@@ -406,6 +416,8 @@ filegroup(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
+
+workspace_sources(name = "tree")
 
 # The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
 # architecture.

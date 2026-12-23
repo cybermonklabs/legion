@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// pgTestDatabase is an empty database of this test's own, holding the intake_consumers table as
-// the families' migrations create it, on the Postgres server DISPATCH_TEST_DATABASE_URL names: the
-// variable the envoy module's Postgres-backed tests read (internal/dispatch/store,
-// internal/pgmigrate), which pgstore_test's postgres service sets (services, BUILD.bazel). A test
-// that calls it skips when the variable is unset, and fails so on GitHub Actions (testdb.SkipOutsideCI).
 func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -41,7 +36,6 @@ func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// tableKeys is every key of the intake_consumers table, in order.
 func tableKeys(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select logical from `+table)
@@ -52,7 +46,6 @@ func tableKeys(t *testing.T, pool *pgxpool.Pool) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Go's string order: the server's collation may order '_' otherwise.
 	slices.Sort(keys)
 	return keys
 }
@@ -83,7 +76,6 @@ func TestPGStoresOfSeveralFamiliesShareARealPostgresDatabase(t *testing.T) {
 				t.Fatalf("write %s in the %s store = %v", logicals[family], family, err)
 			}
 		}
-		// p's convert marks p's store converted.
 		if _, err := stores[p].WriteSentinel(ctx, consumernames.StoreState{Family: p, Cutover: consumernames.CutoverDone}, 1); err != nil {
 			t.Fatalf("p's convert writing done to p's sentinel = %v", err)
 		}
@@ -120,8 +112,6 @@ func TestPGStoresOfSeveralFamiliesShareARealPostgresDatabase(t *testing.T) {
 	t.Run("control: the single sentinel row before", func(t *testing.T) {
 		pool := pgTestDatabase(t)
 		const sentinel = "envoy.sentinel"
-		// The statements the store ran before each family had keys of its own: its write at
-		// revision 0, its sentinel read, and its list.
 		insert := func(key string, value any) error {
 			data, err := json.Marshal(value)
 			if err != nil {

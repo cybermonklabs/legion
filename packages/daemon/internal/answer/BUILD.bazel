@@ -36,7 +36,7 @@ go_library(
 
 go_test(
     name = "answer_test",
-    size = "medium",
+    size = "medium",  # keep
     srcs = [
         "bounds_test.go",
         "command_test.go",

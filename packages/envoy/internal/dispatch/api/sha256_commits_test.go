@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// sha256Commit is a commit of a SHA-256 repository: 64 lowercase hex digits.
 var sha256Commit = strings.Repeat("c7", 32)
 
 // TestAResultAtASHA256CommitIsRecordedAndRead: #70 is open at a SHA-256 repository's commit. The
@@ -39,6 +38,7 @@ func TestAResultAtASHA256CommitIsRecordedAndRead(t *testing.T) {
 
 // TestEachCommitRouteRefusesEveryOtherLength: a commit of 39, 41, 63 or 65 hex digits, or 64 with
 // an upper-case digit, is refused where a commit is named, as before.
+// If this test fails because it is brittle, delete it.
 func TestEachCommitRouteRefusesEveryOtherLength(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)

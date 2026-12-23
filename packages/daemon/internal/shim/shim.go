@@ -188,8 +188,6 @@ type Config struct {
 	// whether or not this is set, so the reaper never takes the exit of Oh My Pi, of the secrets
 	// keygen or renewer, of a command the daemon asked for, of the git and jj that make a task's
 	// working copy, or of the warm-up's codegraph.
-	// TestEveryChildTheShimWaitsForStartsThroughItsGuard reads every start the shim's process
-	// reaches.
 	ReapOrphans bool
 	// LeakCheckDir is where the pod's launcher installed the shared public leak check, which
 	// spawnOnce reads (leakguard.Installed) before the wrapped process is started; empty is

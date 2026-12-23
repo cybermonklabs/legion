@@ -2,6 +2,8 @@ package telemetrytest
 
 import (
 	"cmp"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -56,6 +59,7 @@ type readerSetup struct {
 // SIGKILL, no shutdown at all, and waits until it has.
 type runningReader struct {
 	stop, kill func(t testing.TB)
+	address    string
 }
 
 // StartReader starts the store's reader: Redpanda Connect on the configuration the schema ships
@@ -67,7 +71,7 @@ type runningReader struct {
 // store logs to one file, ReaderLog.
 func (s *Store) StartReader(t testing.TB) {
 	t.Helper()
-	s.StartReaderOn(t, telemetry.ReaderConfig)
+	s.StartReaderOn(t, append([]byte("metrics:\n  json_api: {}\n"), telemetry.ReaderConfig...))
 }
 
 // StartReaderOn is StartReader on config in place of the configuration the schema ships, for a
@@ -90,13 +94,9 @@ func (s *Store) StartReaderAt(t testing.TB, name string) {
 	s.startReader(t, telemetry.ReaderConfig, address)
 }
 
-// startReader starts the store's reader on config, inserting through the ClickHouse native
-// address clickHouse as the reader reaches it.
-func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
+// grantWriter gives the ClickHouse reader login the role that inserts into events.bus_in.
+func (s *Store) grantWriter(t testing.TB) {
 	t.Helper()
-	if s.running != nil {
-		t.Fatal("start the store's reader: it already runs")
-	}
 	admin := s.Client(Admin)
 	for _, statement := range []string{
 		"CREATE USER IF NOT EXISTS " + Connect.User + " IDENTIFIED WITH sha256_password BY '" + Connect.Password + "'",
@@ -106,6 +106,16 @@ func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 			t.Fatalf("make the reader's login: %s: %v", statement, err)
 		}
 	}
+}
+
+// startReader starts the store's reader on config, inserting through the ClickHouse native
+// address clickHouse as the reader reaches it.
+func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
+	t.Helper()
+	if s.running != nil {
+		t.Fatal("start the store's reader: it already runs")
+	}
+	s.grantWriter(t)
 	path := filepath.Join(t.TempDir(), "redpanda-connect.yaml")
 	if err := os.WriteFile(path, config, 0o644); err != nil {
 		t.Fatal(err)
@@ -124,6 +134,9 @@ func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	t.Cleanup(func() {
 		if s.running == reader {
 			s.StopReader(t)
+			if t.Failed() {
+				t.Log(s.readerLogSummary(t))
+			}
 		}
 	})
 }
@@ -161,6 +174,13 @@ func (s *Store) ReaderLog(t testing.TB) string {
 		t.Fatal(err)
 	}
 	return string(text)
+}
+
+func (s *Store) readerLogSummary(t testing.TB) string {
+	t.Helper()
+	const tail = 40
+	lines := strings.Split(strings.TrimRight(s.ReaderLog(t), "\n"), "\n")
+	return fmt.Sprintf("the reader's last %d log lines:\n%s", min(len(lines), tail), strings.Join(lines[max(0, len(lines)-tail):], "\n"))
 }
 
 // readerEnv is the reader's environment, its HTTP server at address and ClickHouse's native
@@ -223,7 +243,7 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}
-	return &runningReader{stop: stop, kill: kill}
+	return &runningReader{stop: stop, kill: kill, address: address}
 }
 
 // startReaderContainer has the store image helper run the reader image on config, inserting
@@ -257,7 +277,48 @@ func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *r
 		stop(t)
 		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", image, err, s.ReaderLog(t))
 	}
-	return &runningReader{stop: stop, kill: kill}
+	return &runningReader{stop: stop, kill: kill, address: address}
+}
+
+func (s *Store) inputCounts(t testing.TB) map[string]uint64 {
+	t.Helper()
+	if s.running == nil {
+		t.Fatal("read delivery counters: the reader is not running")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.running.address+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("read reader delivery counters: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read reader delivery counters: HTTP %s", resp.Status)
+	}
+	var metrics map[string]json.RawMessage
+	if err := json.NewDecoder(resp.Body).Decode(&metrics); err != nil {
+		t.Fatalf("decode reader metrics: %v", err)
+	}
+	counts := map[string]uint64{}
+	for key, value := range metrics {
+		if !strings.HasPrefix(key, "input_received{") {
+			continue
+		}
+		for _, label := range []string{"clickhouse_notifications", "clickhouse_ci"} {
+			if strings.Contains(key, `label="`+label+`"`) {
+				var count uint64
+				if err := json.Unmarshal(value, &count); err != nil {
+					t.Fatalf("read %s: %v", key, err)
+				}
+				counts[label] += count
+			}
+		}
+	}
+	return counts
 }
 
 // awaitReader waits until the reader's HTTP server at address answers /ping, for at most

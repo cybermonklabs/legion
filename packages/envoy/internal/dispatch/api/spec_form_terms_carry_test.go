@@ -8,24 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// The carry of an approval writes an approval in the person's name, so the form gate that it asks
-// (carryBreaksForm) judges the terms of the version too (R50): a version that defines a term of
-// the list again, or that defines one term twice, takes no carried approval. Both kinds of carry
-// go through the gate: the person's answer to an ask block, whose version changes only the
-// block's server-owned attributes (R5's case), and a version whose text is the approved text
-// again (the restore carry). A definition is a term line under Terms, an option of a decision
-// block under Terms among them. Under Terms, the question of a decision block is a line that is
-// no term line (rule term-line), so the gate refuses such a version whatever its options say.
-// Under another heading, an option in the form of a term line is no definition, and only the terms
-// rule refuses it, when it names a defined term, which is what the rows under "## Wind" show.
-//
-// R5's case carries the approval of a version that holds the agent's decision block. Under a root,
-// the gate refuses the person's own approval of that version when its block breaks the form, so
-// she approves it outside every root, where no root's form gate judges it, and the issue then moves
-// under the root, where she answers the block. Each row of R5's case takes these steps, its
-// controls among them.
-
-// carriedTermsBlock is a decision block whose options are the lines options.
 func carriedTermsBlock(question string, options ...string) string {
 	block := ":::ask{#wind urgency=\"med\" multiple=\"false\"}\n" + question + "\n\n"
 	for _, option := range options {
@@ -34,9 +16,6 @@ func carriedTermsBlock(question string, options ...string) string {
 	return block + ":::\n"
 }
 
-// carriedSpec is a spec whose Terms define term as definition. With wind, a heading "## Wind"
-// follows Terms, and a decision block that the agent adds at the end stands under it; without, the
-// block stands under Terms.
 func carriedSpec(term, definition string, wind bool) string {
 	spec := specWithTerms(termLine(term, definition))
 	if wind {
@@ -45,9 +24,6 @@ func carriedSpec(term, definition string, wind bool) string {
 	return spec
 }
 
-// approvedWithABlock is the issue of spec, made outside every root, to which the agent adds a
-// decision block of options at the end, version 2, which the person approves there. It answers the
-// issue and the ask id of the block.
 func approvedWithABlock(t *testing.T, tree specFormTree, spec string, options ...string) (formIssue, string) {
 	t.Helper()
 	const question = "Which wind does this spec use?"
@@ -58,18 +34,12 @@ func approvedWithABlock(t *testing.T, tree specFormTree, spec string, options ..
 	return issue, asks["wind"]
 }
 
-// answerTheBlock is the person's answer of the option chosen to the block whose ask is askID, once
-// issue stands under the root: the version that the answer writes, version 3, changes only the
-// block's server-owned attributes, so the carry would approve it (R5's case).
 func answerTheBlock(t *testing.T, tree specFormTree, issue formIssue, askID, chosen string) {
 	t.Helper()
 	answerDecisionBlock(t, tree.handler, askID, "alice", []string{chosen}, "", nil)
 	waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 3)
 }
 
-// requireNoCarryOverATerm fails t unless the only approved version of the document is version 2,
-// which the person approved outside every root, and the read of version 3 names a second
-// definition of a term.
 func requireNoCarryOverATerm(t *testing.T, tree specFormTree, issue formIssue, why string) {
 	t.Helper()
 	if got := approvedVersions(t, tree, issue.PrimaryArtifactID); len(got) != 1 || got[0] != 2 {
