@@ -30,25 +30,18 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// startReplica runs one auth service replica against cluster's members with keys' seeds, admitting
-// services, deciding with decide, stopped when the test ends, and returns once every running
-// member holds interest in the auth subject. Ready flushes the replica's subscription to the one
-// member it is connected to, and the others hear of it over the cluster's routes a moment later:
-// an authorization request one of them sends before then reaches no replica, and the hub refuses
-// its client at its own timeout. Right after Ready, 25 of 40 rigs had a member without it, for 1 to
-// 3 ms, so the wait reads each member's interest (testnats.Cluster.WithoutInterest).
-func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide DecideFunc) *Service {
+// Ready flushes the auth subscription to the replica's own member. Clients on
+// other members can authenticate only after the subscription reaches their routes.
+func startReplica(t *testing.T, urls []string, withoutInterest func(string) []string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) {
 	t.Helper()
-	urls := cluster.URLs()
 	settings := serviceSettings(t, urls[0], keys)
 	settings.URLs = urls
-	settings.Services = services
-	service := startServiceWith(t, settings, deps, decide)
+	settings.Services = holdServices
+	startServiceWith(t, settings, deps, decide)
 	testwait.Until(t, "every running member to hold interest in "+authSubject, func() ([]string, bool) {
-		without := cluster.WithoutInterest(authSubject)
+		without := withoutInterest(authSubject)
 		return without, len(without) == 0
 	})
-	return service
 }
 
 // readUnsignedToken is a stub ServiceToken: the account, issue and expiry an unsigned platform
@@ -196,30 +189,37 @@ func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPh
 
 var operatorName = "operator/" + operatorAccount
 
-// operatorRig is the clustered hub each phase's grant is exercised on: three members of
-// testnats.StartClusterWithCallout, one auth service replica deciding with Decide and keeping its
-// decisions, the operator's hold signing key and a hold view whose read the test sets, and an
-// admin static user that makes the streams the deployment's programs make.
+type operatorAdmission struct {
+	urls      []string
+	url       string
+	decisions *decisionLog
+	registry  *metrics.Registry
+	listens   atomic.Int64
+}
+
+// operatorRig adds JetStream and an admin user for the operator's stream operations.
 type operatorRig struct {
+	*operatorAdmission
 	cluster   *testnats.Cluster
-	keys      testnats.CalloutKeys
 	adminSeed string
 	signer    holdSigner
 	hold      *holdStub
 	gen       uint64
-	decisions *decisionLog
-	registry  *metrics.Registry
-	service   *Service
-	// listens counts listen's connects, which go to each member in turn.
-	listens atomic.Int64
 }
 
-// newOperatorRig starts the rig with a hold signing key of its own. read is the replica's hold
-// view's read; nil is the rig's own stub, whose row setPhase writes. sessions are the sessions the
-// broker's introspection answers live.
+// newOperatorRig starts the auth callout on a JetStream cluster with a test-controlled hold row.
 func newOperatorRig(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), sessions ...*session) *operatorRig {
 	t.Helper()
-	return newOperatorRigSigned(t, read, newHoldSigner(t), sessions...)
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	cluster := startCalloutCluster(t, keys, adminKey)
+	signer := newHoldSigner(t)
+	hold := &holdStub{}
+	if read == nil {
+		read = hold.read
+	}
+	admission := startOperatorAdmission(t, cluster.URLs(), cluster.WithoutInterest, keys, read, signer, sessions...)
+	return &operatorRig{operatorAdmission: admission, cluster: cluster, adminSeed: adminSeed, signer: signer, hold: hold}
 }
 
 // setPhase writes the rig's stub row: phase at the next gen, signed by the operator's key.
@@ -234,9 +234,9 @@ func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
 // member in turn, and one connect is one decision: a connect to the cluster's whole list would try
 // each member in turn on a refusal, one decision each. It answers the server's refusal, or nil once
 // admitted.
-func (r *operatorRig) listen() error {
-	member := r.cluster.Servers[int(r.listens.Add(1))%len(r.cluster.Servers)]
-	nc, err := nats.Connect(member.URL(), nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
+func (r *operatorAdmission) listen() error {
+	member := r.urls[int(r.listens.Add(1))%len(r.urls)]
+	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
 		nats.NoReconnect(), nats.Timeout(5*time.Second))
 	if err == nil {
 		nc.Close()
@@ -388,9 +388,9 @@ type operatorConn struct {
 }
 
 // connectOperator connects the operator through reader to the cluster.
-func (r *operatorRig) connectOperator(t *testing.T, reader natscred.TokenReader) *operatorConn {
+func (r *operatorAdmission) connectOperator(t *testing.T, reader natscred.TokenReader) *operatorConn {
 	t.Helper()
-	return connectService(t, r.cluster.URL(), reader, natsgrant.OperatorInbox)
+	return connectService(t, r.url, reader, natsgrant.OperatorInbox)
 }
 
 // connectService connects a service to url through reader as the user service (natscred.Service),
@@ -737,19 +737,12 @@ func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey strin
 	return cluster
 }
 
-// newOperatorRigSigned is newOperatorRig with signer the operator's key its rows are signed with.
-func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorRig {
+func startOperatorAdmission(t *testing.T, urls []string, withoutInterest func(string) []string, keys testnats.CalloutKeys, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorAdmission {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	r := &operatorRig{keys: keys, adminSeed: adminSeed, signer: signer, hold: &holdStub{}, decisions: newDecisionLog(), registry: metrics.New()}
-	r.cluster = startCalloutCluster(t, keys, adminKey)
-	if read == nil {
-		read = r.hold.read
-	}
+	r := &operatorAdmission{urls: urls, url: strings.Join(urls, ","), decisions: newDecisionLog(), registry: metrics.New()}
 	metrics := NewMetrics(r.registry)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
 		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
-	r.service = startReplica(t, r.cluster, keys, holdServices, deps, r.decisions.wrap(Decide))
+	startReplica(t, urls, withoutInterest, keys, deps, r.decisions.wrap(Decide))
 	return r
 }

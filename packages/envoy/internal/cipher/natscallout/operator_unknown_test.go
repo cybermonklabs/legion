@@ -5,6 +5,9 @@ package natscallout
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,11 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -50,7 +55,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 		}
 		return reading, found, err
 	}
-	r := newOperatorRigSigned(t, read, table.signer, a)
+	r := startHoldAdmission(t, read, table.signer, a)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
 	testwait.Eventually(t, "the hold's pool reaching Postgres before the storm", func() bool {
 		return holdPoolAnswers(pool, schema)
@@ -81,7 +86,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 					err = r.listen()
 				} else {
 					var nc *nats.Conn
-					nc, err = connectSessionOnce(r.cluster.URL(), a)
+					nc, err = connectSessionOnce(r.url, a)
 					if err == nil {
 						nc.Close()
 					}
@@ -221,7 +226,7 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	pool, schema := holdPool(t)
 	table := holdTable{pool: pool, signer: newHoldSigner(t)}
 	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
-	r := newOperatorRigSigned(t, read, table.signer)
+	r := startHoldAdmission(t, read, table.signer)
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
 	table.write(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")
@@ -247,4 +252,58 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	table.write(t, 5, natsgrant.OperatorPhaseReleased, "hold-1")
 	require.NoError(t, listen(), "the listener was refused after the operator wrote released; the replica counted: %s", decisionCounts(t, r.registry))
 	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown), "the replica counted: %s", decisionCounts(t, r.registry))
+}
+
+// The hold admission tests use NATS routes but do not use JetStream. Start three
+// members without waiting for a JetStream leader, peer placement, or reply routes.
+func startHoldAdmission(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), signer holdSigner, sessions ...*session) *operatorAdmission {
+	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	path := filepath.Join(t.TempDir(), "nats.conf")
+	require.NoError(t, os.WriteFile(path, []byte(testnats.CalloutAuthorization(keys)), 0o600))
+
+	var members [3]*natsserver.Server
+	urls := make([]string, 0, len(members))
+	var routes []*url.URL
+	for i := range members {
+		name := fmt.Sprintf("n%d", i+1)
+		var opts natsserver.Options
+		require.NoError(t, opts.ProcessConfigFile(path))
+		opts.ServerName = name
+		opts.Host, opts.Port = "127.0.0.1", -1
+		opts.Cluster.Name, opts.Cluster.Host, opts.Cluster.Port = "envoy-test", opts.Host, -1
+		opts.Cluster.NoAdvertise = true
+		opts.Routes = append(opts.Routes, routes...)
+		opts.NoSigs = true
+		opts.DisableShortFirstPing = true
+		member, err := natsserver.NewServer(&opts)
+		require.NoError(t, err, "create member %s", name)
+		t.Cleanup(func() {
+			member.Shutdown()
+			member.WaitForShutdown()
+		})
+		testwait.Returns(t, "NATS member "+name+" to start", member.Start)
+		route := testwait.Until(t, "NATS member "+name+" to listen for clients and routes", func() (string, bool) {
+			addr := member.ClusterAddr()
+			if addr == nil || member.Addr() == nil {
+				return "", false
+			}
+			return addr.String(), true
+		})
+		nc, err := testnats.ConnectSeed(t, member.ClientURL(), keys.ServiceSeed)
+		require.NoError(t, err, "member %s did not admit the auth service's user", name)
+		nc.Close()
+		members[i] = member
+		urls = append(urls, member.ClientURL())
+		routes = append(routes, &url.URL{Scheme: "nats-route", Host: route})
+	}
+	return startOperatorAdmission(t, urls, func(subject string) []string {
+		var without []string
+		for i, member := range members {
+			if !member.GlobalAccount().SubscriptionInterest(subject) {
+				without = append(without, fmt.Sprintf("n%d", i+1))
+			}
+		}
+		return without
+	}, keys, read, signer, sessions...)
 }
