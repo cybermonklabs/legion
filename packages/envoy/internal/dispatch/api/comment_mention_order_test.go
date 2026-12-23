@@ -50,6 +50,16 @@ func (v *sessionView) ConnectionChanged() <-chan struct{} { return nil }
 
 func (v *sessionView) WindowUntil(func() time.Time) bus.Sender { return v }
 
+func (*sessionView) BatchRefusals(items []bus.BatchItem) []error {
+	return make([]error, len(items))
+}
+
+func (*sessionView) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+	answer := make(chan bus.BatchOutcome, 1)
+	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
+	return answer
+}
+
 func (v *sessionView) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return v.PublishAsync(item)
 }

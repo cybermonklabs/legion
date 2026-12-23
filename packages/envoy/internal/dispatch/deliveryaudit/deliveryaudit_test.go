@@ -64,6 +64,16 @@ type recorder struct {
 
 func (r *recorder) WindowUntil(func() time.Time) bus.Sender { return r }
 
+func (*recorder) BatchRefusals(items []bus.BatchItem) []error {
+	return make([]error, len(items))
+}
+
+func (*recorder) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+	answer := make(chan bus.BatchOutcome, 1)
+	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
+	return answer
+}
+
 func (r *recorder) Connected() bool { return true }
 
 func (r *recorder) ConnectionChanged() <-chan struct{} { return nil }

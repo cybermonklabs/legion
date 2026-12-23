@@ -496,6 +496,16 @@ func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ 
 	return p.record(subject, item)
 }
 
+func (*recipientPublisher) BatchRefusals(items []bus.BatchItem) []error {
+	return make([]error, len(items))
+}
+
+func (*recipientPublisher) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+	answer := make(chan bus.BatchOutcome, 1)
+	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
+	return answer
+}
+
 func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRecipients, stable ...bool) {
 	t.Helper()
 	pool, err := f.db.Pool.Outbox()

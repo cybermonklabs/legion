@@ -470,6 +470,10 @@ type outstandingWindow struct {
 	sends *outstandingSends
 }
 
+func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+	return (publishOnly{}).PublishBatchAsync(ctx, items)
+}
+
 func (s outstandingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.count(s.Sender.PublishAsync(item))
 }

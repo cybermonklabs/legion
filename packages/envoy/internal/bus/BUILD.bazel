@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "bus",
     srcs = [
+        "acknowledged_sends.go",
         "adoption.go",
         "async.go",
         "bucket_grant.go",
@@ -71,6 +72,7 @@ go_library(
         "subject_guard.go",
         "takeover.go",
         "testhooks.go",
+        "window_batch.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -92,6 +94,7 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nuid//:nuid",
+        "@com_github_synadia_io_orbit_go_jetstreamext//:jetstreamext",
         "@org_golang_x_crypto//chacha20poly1305",
         "@org_golang_x_net//proxy",
     ],
@@ -101,6 +104,7 @@ go_test(
     name = "bus_test",
     size = "small",  # keep
     srcs = [
+        "acknowledged_sends_test.go",
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
@@ -329,6 +333,8 @@ go_test(
         "takeover_records_test.go",
         "takeover_resend_test.go",
         "update_stream_loss_test.go",
+        "window_batch_internal_test.go",
+        "window_batch_test.go",
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
         "window_request_test.go",

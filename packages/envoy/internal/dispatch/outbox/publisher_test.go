@@ -47,6 +47,16 @@ func answered(err error) <-chan error {
 // connection never changes. A test publisher that takes role forwards serves Request itself.
 type publishOnly struct{}
 
+func (publishOnly) BatchRefusals(items []bus.BatchItem) []error {
+	return make([]error, len(items))
+}
+
+func (publishOnly) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+	answer := make(chan bus.BatchOutcome, 1)
+	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: errors.New("test publisher serves one-at-a-time sends")}}
+	return answer
+}
+
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
 }

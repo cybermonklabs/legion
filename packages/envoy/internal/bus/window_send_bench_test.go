@@ -38,8 +38,9 @@ const windowBenchPayload = `{"id":4711,"type":"comment.created","issue_key":"INF
 // BenchmarkAWindowSendBesideConcurrentPublishes is the work a send of a pinned window does on the
 // goroutine that issues it, to the call's return and not to the stream's answer, while
 // publishersBeside other windows of the same client publish without pause. Its rows split that
-// work: the whole send (window.send), the send without its one read of the connection's max
-// payload (sendWithoutSizeCheck), and that read alone (Client.PayloadLimit).
+// work: the whole send (window.send), the send without its size check against the limit the window
+// keeps (sendWithoutSizeCheck), and the read of the connection's max payload a window makes once
+// (Client.PayloadLimit).
 //
 // A row's ns/op is the time spent inside the timed call alone, read around each call: the
 // envelope's making, the wait for room among the unanswered sends and the hand-off of the answer
@@ -162,7 +163,7 @@ func reportTimed(b *testing.B, spent time.Duration) {
 	b.ReportMetric(float64(spent.Nanoseconds())/float64(b.N), "ns/op")
 }
 
-// sendWithoutSizeCheck is window.send with its size check (Client.checkSend) left out, the rest of
+// sendWithoutSizeCheck is window.send with its size check (window.checkSend) left out, the rest of
 // its steps in its order, so a row that times it and one that times window.send differ by that
 // check alone.
 func sendWithoutSizeCheck(w *window, subject string, item contracts.Envelope, msgID string) (func() error, error) {

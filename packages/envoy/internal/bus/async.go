@@ -61,6 +61,8 @@ var ErrWindowDeadline = errors.New("the window's deadline has passed")
 
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
 type Sender interface {
+	BatchRefusals(items []BatchItem) []error
+	PublishBatchAsync(ctx context.Context, items []BatchItem) <-chan BatchOutcome
 	PublishAsync(item contracts.Envelope) <-chan error
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
@@ -89,6 +91,11 @@ type RequestOptions struct {
 // is in (internal/dispatch/outbox, planChains and sendChains), so no two sends of one (owner,
 // destination) are ever in flight on a window, and lets everything else proceed side by side.
 //
+// PublishBatchAsync sends one fast batch: the stream stores its envelopes in order and never
+// past a missing message. Its outcome names the prefix covered by the stream's answers.
+// The caller keeps only one batch of a lane in flight, including any resend of its uncovered
+// suffix, so a later batch cannot overtake it.
+//
 // The pin's check comes before the write, and a reconnect can land between the two. That breaks no
 // order: the envelope is then written on the reconnected connection, and its answer - the
 // stream's acknowledgement of the copy it stored, of a publish or of a Request alike - comes on
@@ -115,8 +122,9 @@ type RequestOptions struct {
 // on which a caller stops its batch and counts nothing, not a refusal it counts once per event
 // (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before the wait
 // for a connection: a Request with no message id, a subject NATS does not take, a topic the stream
-// does not capture (PublishAsync, PublishStoredAsync), and last a message past the server's max
-// payload, headers included (Client.checkSend). Its first send waits for a connection no later
+// does not capture (PublishAsync, PublishStoredAsync), and last a message past the max payload,
+// headers included, that the window read at its first size check and holds each later send to
+// (window.checkSend). Its first send waits for a connection no later
 // than the deadline, and every send checks it again once pinned, the last act before the write; a
 // send that finds it passed at any of these answers ErrWindowDeadline, in the channel when the send
 // returns, and sends nothing. A nil deadline is none. A Probe sends no envelope and does not check
@@ -139,6 +147,12 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
+	payloadMu             sync.Mutex
+	payloadKnown          bool
+	payloadMax            int64
+	batchGateMu           sync.Mutex
+	batchGateSet          bool
+	batchAllowed          bool
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
@@ -176,7 +190,7 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
@@ -371,7 +385,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(opts.MsgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.checkSend(msg); err != nil {
 		return nil, err
 	}
 	if err := w.pinToSend(); err != nil {
@@ -634,12 +648,14 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 	for {
 		select {
 		case <-ok:
+			w.client.observeAcknowledgedSend(time.Since(sentAt))
 			return nil
 		case err := <-failed:
 			return failure(err)
 		case <-expired:
 			select {
 			case <-ok:
+				w.client.observeAcknowledgedSend(time.Since(sentAt))
 				return nil
 			case err := <-failed:
 				return failure(err)

@@ -758,6 +758,10 @@ type Client struct {
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
+	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	batchVersionMu          sync.Mutex
+	batchVersionLife        <-chan struct{}
+	batchVersion            string
 
 	recovering int32
 	stopCh     chan struct{}

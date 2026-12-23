@@ -299,7 +299,7 @@ func TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt(t *testing.T)
 	t.Parallel()
 	url, conn, js := ownServer(t)
 	createThisGenerationsStream(t, js)
-	older := withConnectedVersion(func(context.Context, *nats.Conn) (string, error) { return "2.10.29", nil })
+	older := WithConnectedVersion(func(context.Context, *nats.Conn) (string, error) { return "2.10.29", nil })
 	for _, row := range []struct {
 		allowed  bool
 		maxBytes int64

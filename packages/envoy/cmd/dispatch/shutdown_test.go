@@ -707,6 +707,16 @@ func (p *stallingPublisher) ConnectionChanged() <-chan struct{} { return nil }
 
 func (p *stallingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
 
+func (*stallingPublisher) BatchRefusals(items []bus.BatchItem) []error {
+	return make([]error, len(items))
+}
+
+func (*stallingPublisher) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+	answer := make(chan bus.BatchOutcome, 1)
+	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
+	return answer
+}
+
 func (p *stallingPublisher) PublishAsync(contracts.Envelope) <-chan error {
 	p.once.Do(func() { close(p.entered) })
 	<-p.release

@@ -401,6 +401,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 	freshWindow := func() *window {
 		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) }).(*window)
 	}
+	setStreamAllowsBatches(t, rig.client.Conn, true)
 	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
 	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
 	if err != nil {
@@ -446,6 +447,27 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		{"a publish window's send", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+		}, sent, pinned},
+		{"a publish window's batch refusal", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+			lastWindow = freshWindow()
+			item := sizeEnvelope(stored, payload)
+			if err := lastWindow.BatchRefusals([]BatchItem{{Item: item}})[0]; err != nil {
+				return err
+			}
+			return <-lastWindow.PublishAsync(item)
+		}, sent, pinned},
+		{"a publish window's batch", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+			lastWindow = freshWindow()
+			items := []BatchItem{{Item: sizeEnvelope(stored, payload)}, {Item: sizeEnvelope(stored, "control")}}
+			outcome := <-lastWindow.PublishBatchAsync(context.Background(), items)
+			var stopped *BatchStopError
+			if errors.As(outcome.Err, &stopped) {
+				if errors.Is(outcome.Err, ErrRefused) || errors.Is(outcome.Err, ErrTooLarge) || outcome.Sent != 0 {
+					t.Errorf("batch refusal = %+v, want an unsent stop without an envelope refusal", outcome)
+				}
+				return stopped.Cause
+			}
+			return outcome.Err
 		}, sent, pinned},
 		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
 			lastWindow = freshWindow()

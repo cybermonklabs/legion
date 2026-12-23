@@ -59,6 +59,16 @@ type censusStream struct{}
 
 func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
 
+func (censusStream) BatchRefusals(items []bus.BatchItem) []error {
+	return make([]error, len(items))
+}
+
+func (censusStream) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+	answer := make(chan bus.BatchOutcome, 1)
+	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
+	return answer
+}
+
 func (censusStream) Connected() bool { return true }
 
 func (censusStream) ConnectionChanged() <-chan struct{} { return nil }

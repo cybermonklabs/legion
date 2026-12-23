@@ -196,6 +196,16 @@ func (p *recordingOutboxPublisher) ConnectionChanged() <-chan struct{} { return 
 
 func (p *recordingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
 
+func (*recordingOutboxPublisher) BatchRefusals(items []bus.BatchItem) []error {
+	return make([]error, len(items))
+}
+
+func (*recordingOutboxPublisher) PublishBatchAsync(context.Context, []bus.BatchItem) <-chan bus.BatchOutcome {
+	answer := make(chan bus.BatchOutcome, 1)
+	answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrBatchStopped}}
+	return answer
+}
+
 func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return p.PublishAsync(item)
 }
