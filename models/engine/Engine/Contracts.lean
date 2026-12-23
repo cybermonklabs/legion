@@ -225,7 +225,8 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ attempt since, Services r .dispatch (fun e => ∃ owed, e = .workerDueSource (.commit attempt since owed))) ∧
   (∀ key outcome, Services r .dispatch (fun e => ∃ owed, e = .duties (.finalized key outcome owed))) ∧
   (∀ key outcome, Services r .dispatch (· = .finalization (.publish key outcome))) ∧
-  (∀ issue, Services r .dispatch (· = .drain (.boot issue)))
+  (∀ issue, Services r .dispatch (· = .drain (.boot issue))) ∧
+  (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot))
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
