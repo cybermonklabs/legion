@@ -58,9 +58,6 @@ func (g *GoogleStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request"})
 		return true
 	}
-	// A fresh token for each refresh, numbered, so a caller can tell one mint from the next:
-	// Google answers a new access token every time, and a check that a value was minted again
-	// cannot read a stand-in that answers one fixed string.
 	token := fmt.Sprintf("the-stand-in-google-access-token-%d", g.refreshes.Add(1))
 	lifetime := g.options.Lifetime
 	if lifetime <= 0 {
@@ -190,13 +187,11 @@ func configuration(w http.ResponseWriter, seen Request, tenant string) {
 		"request_uri_parameter_supported": false,
 		"http_logout_supported":           true,
 		"frontchannel_logout_supported":   true,
-		// The three a cloud's own metadata is read from, each this stand's own: the CLI reads
-		// them to tell which cloud it is speaking to.
-		"tenant_region_scope":   "NA",
-		"cloud_instance_name":   seen.Host,
-		"cloud_graph_host_name": seen.Host,
-		"msgraph_host":          seen.Host,
-		"rbac_url":              "https://" + seen.Host,
+		"tenant_region_scope":             "NA",
+		"cloud_instance_name":             seen.Host,
+		"cloud_graph_host_name":           seen.Host,
+		"msgraph_host":                    seen.Host,
+		"rbac_url":                        "https://" + seen.Host,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(doc)
@@ -318,8 +313,6 @@ func (a *AzureResourceStand) Answer(w http.ResponseWriter, _ *http.Request, seen
 			"state":          "Enabled",
 		}}}
 	case strings.HasPrefix(seen.Path, "/subscriptions/"):
-		// Everything under one subscription - its resource groups, its providers - is empty:
-		// what a check drives here is the call and the token it carried, never a resource.
 		doc = map[string]any{"value": []any{}}
 	default:
 		return false

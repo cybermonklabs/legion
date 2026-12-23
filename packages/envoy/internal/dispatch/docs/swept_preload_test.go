@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	gws "github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -11,6 +10,8 @@ import (
 	"time"
 	"weak"
 
+	gws "github.com/gorilla/websocket"
+
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -18,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// offeredRendering takes weak pointers to what the preload stored for room on service holds of its
-// admission's reading (preloadedDocument.rendered) - the tree the admission read and the rendering
-// it made of it - and answers, for each, whether it is still held. It fails t where no preload is
-// stored or the preload holds either as nil, since a weak pointer to nothing proves nothing. It
-// keeps no strong reference past its return: the weak pointers are typed by inference, so this
-// file names no type the head renames.
 func offeredRendering(t *testing.T, service *Service, room string) (treeHeld, renderingHeld func() bool) {
 	t.Helper()
 	value, stored := service.preloads.Load(room)
@@ -38,10 +33,6 @@ func offeredRendering(t *testing.T, service *Service, room string) (treeHeld, re
 	return func() bool { return tree.Value() != nil }, func() bool { return rendering.Value() != nil }
 }
 
-// heldLoadWithOfferedPreload starts a room load held inside its store read (after takePreload has
-// found nothing), dials a cold socket until that socket has offered its preload, and returns the
-// service, room id, and a finish function that releases the load, waits for the room to load and
-// the cold socket to sync, and returns the open socket connection.
 func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID string, finish func() *gws.Conn) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -50,8 +41,6 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	var releaseOnce sync.Once
 	letLoad := func() { releaseOnce.Do(func() { close(release) }) }
 	testcleanup.Add(t, letLoad)
-	// The load holds inside its own read of the store, once that read has returned and before
-	// Load hands it back, which is where LoadDoc makes it: after takePreload has found nothing.
 	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID, during: func() {
 		close(reading)
 		<-release
@@ -139,6 +128,5 @@ func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
 	if renderingHeld() {
 		t.Error("the rendering the swept socket's admission made is still held while the socket stays open, want it released at the sweep")
 	}
-	// The socket stays open through the collections: what it holds is what is measured.
 	runtime.KeepAlive(conn)
 }

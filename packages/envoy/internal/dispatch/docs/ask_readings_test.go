@@ -21,13 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// shipAsk is seedIndexedShipAsk's ask under blockID, closing with no reading.
 func shipAsk(blockID string) string {
 	return ":::ask{#" + blockID + " urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n" +
 		"- Ship: Release it\n- Hold: Wait for review\n:::\n"
 }
 
-// readingNode is the reading r1, as a browser edit appends it to an ask (appendToAsk).
 func readingNode() *pmdoc.Node {
 	return &pmdoc.Node{
 		Type:     "reading",
@@ -36,7 +34,6 @@ func readingNode() *pmdoc.Node {
 	}
 }
 
-// shipAskWithReading is seedIndexedShipAsk's ask closing with one reading, r1.
 func shipAskWithReading(blockID string) string {
 	return "::::ask{#" + blockID + " urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n" +
 		"- Ship: Release it\n- Hold: Wait for review\n\n" +
@@ -255,8 +252,6 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 						}
 						beforeMove := liveTree(t, service, artifactID)
 						requireMoveUnchanged := unchangedAskDocument(t, service, artifactID, "a2")
-						// The earlier insert puts a reading in a2, so every place the move could take
-						// still introduces that reading, which only an answered a2 admits.
 						moveOps := append(slices.Clone(ops[:index]),
 							model.EditOp{Op: "insert", Into: "block:a2", Markdown: ":::reading{#r5}\nThe agent reads it as Monday.\n:::"},
 							model.EditOp{Op: "move", Block: blockIDOfText(t, beforeMove, "Tail."), After: "block:r6"})
@@ -799,8 +794,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 			if path.table {
 				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 			}
-			// The hook appends its tree while no room holds the document, so the seeding
-			// service stops first.
 			seeder := New(testServiceDeps(database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
@@ -811,7 +804,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 			service := newTestServiceOnTo(t, database, nil)
-			// A settlement stamps the callout's id, which repairs the document.
 			service.settle = time.Hour
 			if _, err := service.Text(ctx, document); !errors.Is(err, ErrDocOutsideSchema) {
 				t.Fatalf("a read of the fixture = %v, want the renderer's refusal", err)
@@ -830,7 +822,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 			ops = append(ops, model.EditOp{Op: "insert", After: "block:r1", Markdown: "More context."})
 			var precondition *model.EditPrecondition
 			if path.guarded {
-				// No read answers this document's token; a stale guard's refusal names it.
 				_, err := joinedApplyOps(service, document, nil, actor, &model.EditPrecondition{Document: "sha256:" + strings.Repeat("0", 64)})
 				var stale *ErrPreconditionFailed
 				if !errors.As(err, &stale) || stale.CurrentDocument == "" {
@@ -867,8 +858,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	if _, err := database.Pool.Exec(ctx, `update artifacts set slug = 'spec', is_primary = true where id = $1`, document); err != nil {
 		t.Fatal(err)
 	}
-	// The check's pointer is written while its requirement stands, and stays once the requirement
-	// goes, since a removal introduces no pointer.
 	seeder := New(testServiceDeps(database))
 	seeder.SetFormGate(formKept)
 	seedServiceText(t, seeder, document, ":::requirement{#r13}\nThe read succeeds.\n:::\n\n"+
@@ -885,7 +874,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 		t.Fatal(err)
 	}
 	service := newTestServiceOnTo(t, database, nil)
-	// A settlement stamps the callout's id, which repairs the document.
 	service.settle = time.Hour
 	prior := liveTree(t, service, document)
 	if blockByID(prior, "k9") == nil || blockByID(prior, "r13") != nil {
@@ -1054,8 +1042,6 @@ func TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree(t *testing.T) {
 	list := func(tree *pmdoc.Node) *pmdoc.Node {
 		return tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return block.Type == "bullet_list" })]
 	}
-	// The nested list arrives from a client that does not stamp block ids, and the closer stamps
-	// them at settlement.
 	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(list(tree).Children[0].Children[1], func(node *pmdoc.Node) bool {
 			node.Attrs.BlockID = pmdoc.Attr[string]{}
@@ -1268,7 +1254,6 @@ func TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead(t *testing.T)
 		return tree
 	})
 	prior := liveTree(t, service, document)
-	// A read lists the id at its last holder's token, Beta's, which the guard names as read.
 	read, others := tokenOf(alpha)
 	if read == "" || read == own || len(others) != 2 {
 		t.Fatalf("the read lists %s at %q (Alpha's own token %q) and %d other guarded blocks, want Beta's token and 2", alpha, read, own, len(others))
@@ -1406,7 +1391,6 @@ func TestPlacementAdviceNamesOnlyAnchorsOfTheRefusedOperation(t *testing.T) {
 		}
 		named[anchor[1]] = true
 	}
-	// The anchors the refusal does not name first, so each is retried on the document as it was.
 	for _, offered := range []bool{false, true} {
 		for _, anchor := range []struct{ field, id string }{{field: "before", id: "r1"}, {field: "after", id: "d1"}} {
 			if named[anchor.field] != offered {
@@ -1524,12 +1508,6 @@ func TestAReadingInACopyOfAnAnsweredAskIsKept(t *testing.T) {
 	requireCopyKeptWithReading(t, service, written, source.ID, "the copy written with its reading")
 }
 
-// requireCopyKeptWithReading holds document, a copy, to its settlement having kept its ask block
-// ship as a copy of source: no ask of its own, the block's entry in the asks member an agent reads
-// beside the text (TextWithAsks) showing the source's answer and naming it, while the block in the
-// document holds only what a version keeps of it on a fleet of one build - the source's state and
-// its provenance (keptAskState) - and none of the answer's words or selection, its reading r1 still
-// in it, and no block.invalid written.
 func requireCopyKeptWithReading(t *testing.T, service *Service, document, source, what string) {
 	t.Helper()
 	if count := asksOn(t, service, document); count != 0 {
@@ -1561,7 +1539,6 @@ func requireCopyKeptWithReading(t *testing.T, service *Service, document, source
 	requireNoBlockInvalid(t, service, what)
 }
 
-// requireNoBlockInvalid fails the test where any settlement wrote a block.invalid.
 func requireNoBlockInvalid(t *testing.T, service *Service, what string) {
 	t.Helper()
 	var reasons []string
@@ -1587,16 +1564,13 @@ func requireNoBlockInvalid(t *testing.T, service *Service, what string) {
 func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// state is the state the copy's block shows once its source changed, "" for none.
+		name   string
 		state  string
 		change func(t *testing.T, service *Service, original, source string)
 	}{
 		{"its source reopened", "", func(t *testing.T, service *Service, original, _ string) {
 			reopenBlockAsk(t, service, original)
 		}},
-		// The asks table holds a resolved row to no answer (asks_answer_state_check), so the
-		// source's answer is taken back before the person declines it.
 		{"its source declined", asks.StateResolved, func(t *testing.T, service *Service, original, source string) {
 			reopenBlockAsk(t, service, original)
 			resolveAskOnItsNode(t, service, source, model.AskResolution{Kind: model.AskResolutionDeclined, Reason: "Not now.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC()})
@@ -1704,11 +1678,6 @@ func TestARetractedAnsweredAskReturningWithAReadingIsRestored(t *testing.T) {
 	}
 }
 
-// answerAsRecorded answers the ask of blockID on artifactID as alice the way the answer route
-// records an answer: through the one writer of an ask's answer state (asks.Settle), with the
-// ask.answered event that records it - the event a restoration reads the state back from
-// (stateBeforeRetraction) - and the block kept in step with it (KeepAskBlockInStep, which on a
-// fleet of one build writes the ones a version keeps, R3), in one joined transaction.
 func answerAsRecorded(t *testing.T, service *Service, artifactID, blockID string, selected []string) {
 	t.Helper()
 	ask := blockAskOn(t, service, artifactID, blockID)
@@ -1739,13 +1708,6 @@ func answerAsRecorded(t *testing.T, service *Service, artifactID, blockID string
 	})
 }
 
-// retractAnswered writes onto the answered ask of blockID on artifactID the retraction settlement
-// writes when an ask's block leaves its document (nameVersion: by SettlementActor, its reason
-// naming the document's latest version), with the ask.resolved that records it. The answer goes
-// with it, since the asks table holds a resolved row to no answer (asks_answer_state_check). No
-// writer of this release retracts an answered ask - settlement retracts an open one alone - so the
-// test writes the store as such a retraction leaves it; the restoration of one reads the answer
-// back from its ask.answered (stateBeforeRetraction).
 func retractAnswered(t *testing.T, service *Service, artifactID, blockID string) {
 	t.Helper()
 	ask := blockAskOn(t, service, artifactID, blockID)

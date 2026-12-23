@@ -13,15 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// uploadAnchor is one open anchor a test places before an upload: a comment, or the one ask a
-// document may hold in these tests (insertAnchoredAsk's fixed id).
 type uploadAnchor struct {
 	kind  MarkKind
 	quote string
 }
 
-// placedAnchor is an open anchor as the room held it before the upload: its row, its mark's range
-// and its mark's attributes.
 type placedAnchor struct {
 	uploadAnchor
 	id     string
@@ -34,8 +30,6 @@ func uploadCommentID(index int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+index)
 }
 
-// placeUploadAnchors marks each of anchors in the room with an open row behind it, as a comment or
-// an ask anchors itself, and returns them as the room then holds them.
 func placeUploadAnchors(t *testing.T, service *Service, artifactID string, anchors []uploadAnchor) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(anchors))
@@ -56,7 +50,6 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 	return placed
 }
 
-// readPlacedUploadAnchors checks the marks and records their ranges and attributes before any upload.
 func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, placed []placedAnchor) {
 	t.Helper()
 	before := liveTree(t, service, artifactID)
@@ -74,8 +67,6 @@ func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// placeUploadComments places the size test's disjoint comment marks through MarkQuote
-// and inserts their rows in the same transaction. The size test takes its baseline after this.
 func placeUploadComments(t *testing.T, service *Service, artifactID string, quotes []string) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(quotes))
@@ -114,7 +105,6 @@ func placeUploadComments(t *testing.T, service *Service, artifactID string, quot
 	return placed
 }
 
-// treeMarkdown is tree rendered for a failure message, or why it does not render.
 func treeMarkdown(tree *pmdoc.Node) string {
 	markdown, err := pmdoc.Render(tree)
 	if err != nil {
@@ -442,8 +432,6 @@ func TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed(t *testing.T) {
 	}
 }
 
-// durableHistory is the document's stored history once every update its room applied is durable:
-// its rows and their bytes, each update kept as the room applied it until a fold.
 func durableHistory(t *testing.T, service *Service, artifactID string) (rows, bytes int) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)

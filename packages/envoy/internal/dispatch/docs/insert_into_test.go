@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// childrenOf is each child of the block of tree that carries id, of type nodeType, written
-// type#id (an untyped paragraph's id included), failing where the tree holds no such block.
 func childrenOf(t *testing.T, tree *pmdoc.Node, id, nodeType string) []string {
 	t.Helper()
 	block := blockWithID(tree, id, nodeType)
@@ -26,8 +24,6 @@ func childrenOf(t *testing.T, tree *pmdoc.Node, id, nodeType string) []string {
 	return held
 }
 
-// refusalCode is the code the edit route answers err with where it is an operation the route
-// refuses as INVALID_OP (api/handler_errors.go), for a failure to print.
 func refusalCode(err error) string {
 	if invalid := (*ErrInvalidOp)(nil); errors.As(err, &invalid) {
 		return "INVALID_OP"
@@ -65,7 +61,6 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	}
 	const answerReading = ":::reading{#r1}\nThe agent reads the answer as shipping this week.\n:::\n"
 
-	// Into the person's answered ask: after its options, the ask's last child.
 	if err := insert(model.EditOp{Op: "insert", Into: "block:a1", Markdown: answerReading}); err != nil {
 		t.Fatalf("a reading inserted into the answered ask a1 is refused with %s: %v; want it standing last inside the ask", refusalCode(err), err)
 	}
@@ -75,7 +70,6 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 		t.Fatalf("the answered ask a1 holds %v after the insert, want its question, its options and then the reading r1", held)
 	}
 
-	// Into the agent's decision: after its second paragraph, the decision's last child.
 	if err := insert(model.EditOp{Op: "insert", Into: "block:d1", Markdown: ":::reading{#r2}\nThe agent reads it as Friday for every service.\n:::\n"}); err != nil {
 		t.Fatalf("a reading inserted into the decision d1 is refused with %s: %v; want it standing last inside the decision", refusalCode(err), err)
 	}
@@ -91,7 +85,6 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 		t.Fatalf("the document renders as\n%s\nwant each reading closing its block", markdown)
 	}
 
-	// Refusals, each of which leaves the document as it was.
 	paragraph := tree.Children[0].ID()
 	refused := func(what string, op model.EditOp, wantField string, names ...string) {
 		t.Helper()
@@ -124,7 +117,6 @@ func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	refused("a paragraph inserted into d1 after its reading", model.EditOp{Op: "insert", Into: "block:d1", Markdown: "And we say so.\n"},
 		"markdown", `typed block "reading" "r2" stands only at the end of a decision or an ask`)
 
-	// Into the ask that holds no answer: refused naming the reading and the ask.
 	open := blockAskOn(t, service, artifactID, "a2")
 	before := liveMarkdownOf(t, service, artifactID)
 	err := insert(model.EditOp{Op: "insert", Into: "block:a2", Markdown: ":::reading{#r4}\nThe agent reads it as East first.\n:::\n"})
