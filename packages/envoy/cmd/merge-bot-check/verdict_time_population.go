@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,33 @@ type verdictManifestEvent struct {
 	Number   int       `json:"number"`
 	Head     string    `json:"head"`
 	At       time.Time `json:"at"`
+}
+
+type verdictSourceManifest struct {
+	Repo   string                 `json:"repo"`
+	Day    string                 `json:"day"`
+	Events []verdictManifestEvent `json:"events"`
+}
+
+func readVerdictSourceManifest(path, repo, day string) ([]verdictManifestEvent, error) {
+	if path == "" {
+		return nil, errors.New("an independent source manifest is required for a live verdict; use --source-manifest")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read independent source manifest: %w", err)
+	}
+	var manifest verdictSourceManifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return nil, fmt.Errorf("decode independent source manifest: %w", err)
+	}
+	if !strings.EqualFold(manifest.Repo, repo) || manifest.Day != day {
+		return nil, fmt.Errorf("independent source manifest is for repository %q on %q, want %s on %s", manifest.Repo, manifest.Day, repo, day)
+	}
+	if len(manifest.Events) == 0 {
+		return nil, errors.New("independent source manifest holds no events")
+	}
+	return manifest.Events, nil
 }
 
 func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Time, out *result) {
@@ -41,10 +69,11 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 	for _, e := range events {
 		observed[key{e.source, e.kind, e.sourceID, e.head, e.number, e.at.UnixNano()}]++
 	}
+	unmatched := len(events)
 	for _, e := range r.SourceManifest {
 		mainPush := e.Source == "github" && e.Kind == "main_push"
 		if (mainPush && e.Number != 0 || !mainPush && e.Number <= 0) ||
-			e.Source == "" || e.Kind == "" || e.Head == "" || !within(e.At, day, end) {
+			(e.Source != "github" && e.Source != "dispatch") || e.Kind == "" || e.Head == "" || !within(e.At, day, end) {
 			out.unread("source manifest contains an incomplete or out-of-day event for #%d", e.Number)
 			continue
 		}
@@ -54,6 +83,17 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 			continue
 		}
 		observed[k]--
+		unmatched--
+	}
+	if unmatched == 0 {
+		return
+	}
+	for _, e := range events {
+		k := key{e.source, e.kind, e.sourceID, e.head, e.number, e.at.UnixNano()}
+		if observed[k] > 0 {
+			out.unread("independent source manifest is missing %s", e)
+			break
+		}
 	}
 }
 
@@ -104,9 +144,11 @@ func (c *apiClient) verdictIssuePulls(ctx context.Context, issue string) ([]issu
 	pulls := []issuePull{}
 	seen := map[string]bool{}
 	total := -1
+	var revision string
 	for offset := 0; ; {
 		var page struct {
 			Items                []issuePull `json:"items"`
+			Revision             string      `json:"revision"`
 			Total, Limit, Offset *int
 		}
 		q := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
@@ -118,6 +160,10 @@ func (c *apiClient) verdictIssuePulls(ctx context.Context, issue string) ([]issu
 			//nolint:staticcheck // Dispatch is the service's proper name.
 			return nil, fmt.Errorf("Dispatch %s: incomplete or moving association list at offset %d", path, offset)
 		}
+		if strings.TrimSpace(page.Revision) == "" || revision != "" && page.Revision != revision {
+			return nil, fmt.Errorf("missing or changed list revision in Dispatch %s at offset %d", path, offset)
+		}
+		revision = page.Revision
 		total = *page.Total
 		for _, p := range page.Items {
 			key := strings.ToLower(p.Repo) + "#" + strconv.Itoa(p.Number)
