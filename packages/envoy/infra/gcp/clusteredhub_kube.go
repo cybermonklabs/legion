@@ -23,55 +23,18 @@ import (
 )
 
 const (
-	// clusteredHubClusterPort is the chart's route port (config.cluster.port), on which the hub's
-	// servers reach one another.
-	clusteredHubClusterPort   = 6222
-	clusteredHubWebsocketPort = 8080
-	// clusteredHubExporterPort and clusteredHubExporterPortName are the chart's Prometheus exporter
-	// port (promExporter.port) and the name its container gives it
-	// (files/stateful-set/prom-exporter-container.yaml).
-	clusteredHubExporterPort     = 7777
-	clusteredHubExporterPortName = "prom-metrics"
-	// clusteredHubKeptConsumerMark is the label the scrape's metricRelabeling sets on each series
-	// of a consumer it keeps, drops every consumer series without, and then removes
-	// (clusteredHubMetricRelabeling).
-	clusteredHubKeptConsumerMark = "__tmp_kept_consumer"
-	// clusteredHubNoAuthUserAnnotation, on the hub's pod template, holds the session user's public
-	// key. nats-server refuses a reload that changes no_auth_user, so a session-user change must
-	// restart each server: the annotation changes the template, and the StatefulSet rolls its pods
-	// one at a time. Without authCallout any other users change rewrites only auth.conf, which the
-	// reloader applies; with it, a user added or removed also changes auth_users, which rolls the
-	// pods (clusteredHubAuthCalloutAnnotation).
-	clusteredHubNoAuthUserAnnotation = "envoy-infra.sjawhar.dev/no-auth-user"
-	// clusteredHubMaxFileStoreAnnotation, on the hub's pod template, holds JetStream's
-	// max_file_store (maxFileStoreGb). nats-server v2.15.1 refuses a reload that lowers it
-	// (server/reload.go:1845-1885), and a reload is all or nothing against the options the server
-	// runs with, so after one lower limit in nats.conf every later reload is refused too, a users
-	// change in auth.conf among them. A store change therefore rolls the pods, each starting on the
-	// new nats.conf (the StatefulSet is applied after the ConfigMap), as a session-user change does;
-	// a raise rolls them as well, which costs a restart and keeps one rule.
+	clusteredHubClusterPort            = 6222
+	clusteredHubWebsocketPort          = 8080
+	clusteredHubExporterPort           = 7777
+	clusteredHubExporterPortName       = "prom-metrics"
+	clusteredHubKeptConsumerMark       = "__tmp_kept_consumer"
+	clusteredHubNoAuthUserAnnotation   = "envoy-infra.sjawhar.dev/no-auth-user"
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
-	// clusteredHubAuthCalloutAnnotation, on the hub's pod template, holds the SHA-256 of auth.conf's
-	// callout lines, the auth_callout block, the ping lines and, beside privateProjects, the server
-	// tag (core.Authorization.CalloutLines), and is absent without authCallout. A change of any of
-	// them, a user added to or removed from auth_users or privateProjects set or removed among
-	// them, rolls the pods as a session-user change does; a change of a grant
-	// alone leaves the lines as they were. CalloutLines' doc comment says why a change rolls the
-	// pods rather than reloads, and why the routes' ping pin (clusteredHubCluster) arrives with that
-	// roll; clusteredhub_callout_live_test.go measures the refused reload.
-	clusteredHubAuthCalloutAnnotation = "envoy-infra.sjawhar.dev/auth-callout"
-	// nats-server refuses to reload a changed websocket block, so the SHA-256 of the rendered
-	// block rolls the pods; the static users' connection types arrive with the same roll.
-	clusteredHubWebsocketAnnotation = "envoy-infra.sjawhar.dev/websocket"
-	// clusteredHubAuthConf is the file of the chart's ConfigMap holding the users' authorization,
-	// which nats.conf includes and the reloader watches.
-	clusteredHubAuthConf = "auth.conf"
-	// statefulSetType is the type of the chart's StatefulSet, the one child the hub protects.
-	statefulSetType = "kubernetes:apps/v1:StatefulSet"
-	// clusteredHubDependsOnAnnotation orders one object of a helm v4 Chart after others of the
-	// same chart: pulumi-kubernetes reads it as a comma-separated list of references,
-	// <group>/namespaces/<namespace>/<kind>/<name>, the core group's empty.
-	clusteredHubDependsOnAnnotation = "config.kubernetes.io/depends-on"
+	clusteredHubAuthCalloutAnnotation  = "envoy-infra.sjawhar.dev/auth-callout"
+	clusteredHubWebsocketAnnotation    = "envoy-infra.sjawhar.dev/websocket"
+	clusteredHubAuthConf               = "auth.conf"
+	statefulSetType                    = "kubernetes:apps/v1:StatefulSet"
+	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
 // clusteredHubMargin is what of the hub's render catch-up's margin M rests on: the nats container's
@@ -148,19 +111,10 @@ func checkHubMargin(m clusteredHubMargin) error {
 	}
 	return nil
 }
-
-// clusteredHubConfigMapRef is the depends-on reference of the chart's ConfigMap, which holds
-// nats.conf and auth.conf: the chart names it <fullname>-config (values.yaml configMap.name), and
-// the hub's fullname is its release name.
 func clusteredHubConfigMapRef(namespace, release string) string {
 	return "/namespaces/" + namespace + "/ConfigMap/" + release + "-config"
 }
 
-// clusteredHubTailnetSelector is the selector labels of the hub's tailnet hosts, the pods that
-// forward the tailnet's NATS port to the hub's client Service: what their workload selects and
-// what the hub's NetworkPolicy admits to NATS's client port. They share no value of
-// app.kubernetes.io/name or app.kubernetes.io/component with clusteredHubSelector, so neither
-// selector matches the other's pods.
 func clusteredHubTailnetSelector(release string) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/name":      "nats-tailnet",
@@ -169,28 +123,15 @@ func clusteredHubTailnetSelector(release string) map[string]string {
 	}
 }
 
-// clusteredHubTailnetName is the name of the hub's tailnet hosts' Deployment, ConfigMap,
-// ServiceAccount and PodDisruptionBudget, and the stem of their auth key Secret's.
 func clusteredHubTailnetName(release string) string {
 	return release + "-tailnet"
 }
 
-// refuseClusteredHubSecret is value, gcp:ClusteredNatsHub's secret Input input (kubeconfig or
-// tailnetAuthKey), as the hub named name reads it once it resolves: blank and seed refused by the
-// rule gcp:Dispatch's credentials run, refuseDispatchSeedInSecret.
 func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulumi.StringOutput {
 	return refuseDispatchSeedInSecret(value, clusteredHubType+" "+name, input)
 }
 
-// newClusteredHubKubernetes registers the hub's Kubernetes children, each the component's child
-// on the Kubernetes provider it builds from kubeconfig: the priority class read, the hub pods'
-// NetworkPolicy, the nats chart and the pods' PodMonitoring, with tailnet the tailnet hosts
-// (newClusteredHubTailnetHosts), with a session listener that listener
-// (newClusteredHubListener), and with catchup the catch-up service (registerClusteredHubCatchup).
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
-	// Without mutable ConfigMaps and Secrets, a data change deletes the object before
-	// recreating it. Pods starting in that gap cannot mount the chart's configuration or
-	// read the tailnet auth key.
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
 		Kubeconfig:             refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig"),
 		EnableServerSideApply:  pulumi.Bool(true),
@@ -205,9 +146,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		pulumi.Parent(comp), pulumi.Providers(provider),
 		pulumi.Transforms([]pulumi.ResourceTransform{protectClusteredHubStatefulSet}),
 	}
-	// Kubernetes refuses every pod naming a class that does not exist, so the class is read first
-	// and the chart, the tailnet hosts and the session listener wait on the read: a missing class
-	// fails the preview rather than the rollout.
 	var classRead []pulumi.Resource
 	if s.priorityClassName != "" {
 		class, err := schedulingv1.GetPriorityClass(ctx, s.name+"-priority-class", pulumi.ID(s.priorityClassName), nil, child...)
@@ -217,15 +155,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		classRead = []pulumi.Resource{class}
 		chartOpts = append(chartOpts, pulumi.DependsOn(classRead))
 	}
-	// With privateProjects the chart also waits on the hub pods' NetworkPolicy: it is registered,
-	// and so renders and applies its ConfigMap and StatefulSet, only once the policy's own update
-	// has completed, and not at all when that update fails. Setting privateProjects closes the
-	// monitoring port, 8222, to every namespace (monitorBesidePrivateProjects refuses
-	// monitorNamespaces beside it) and adds the server tag to auth.conf, which a pod takes from the
-	// ConfigMap by its reloader or at its restart. So no server takes the tag before the policy
-	// that closes 8222 is applied. Without privateProjects nothing orders the two, as before (R9):
-	// the hub's docs (The auth service) turn privateProjects off only after every project is
-	// public, and give monitorNamespaces back only in a later apply.
 	hubPods := clusteredHubSelector(s.name)
 	policy, err := networkPolicy(ctx, s.name, s.namespace, hubPods, clusteredHubIngress(s), child...)
 	if err != nil {
@@ -277,18 +206,6 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	return registerClusteredHubCatchup(ctx, s, classRead, child...)
 }
 
-// clusteredHubIngress is what the hub pods' NetworkPolicy admits, by TCP port: NATS's client port
-// from every pod of each client namespace, with tailnet from the component's tailnet hosts, which
-// forward the tailnet's NATS port to it, with a session listener from that listener, which is
-// a pod of neither kind: it carried the tailnet hosts' labels while it was a container of their
-// pods, and without a rule of its own it would reach NATS only while clientNamespaces happened to
-// name the hub's namespace, and with catchup from the catch-up pods, for the same reason; with
-// websocket, its port from any source, including a load balancer; the route port from the hub pods
-// alone, which is
-// all that keeps anything else from joining the cluster, since routes carry no credential unless
-// routeAuthorization has reached authorization; the
-// monitoring port from each monitor namespace, and from none without one, as an empty from would
-// admit every pod; and the exporter's port from each metrics namespace.
 func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngressRuleArray {
 	ingress := networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(natsPort, namespacePeers(s.clientNamespaces))}
 	if s.tailnet != nil {
@@ -310,48 +227,6 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	return append(ingress, ingressFrom(clusteredHubExporterPort, namespacePeers(s.metricsNamespaces)))
 }
 
-// clusteredHubMetricRelabeling is the metricRelabeling of the hub's PodMonitoring, on its one
-// endpoint, the exporter's port.
-//
-// The scrape keeps the consumer series of the OSS Verify find-index runner's one durable
-// (natsgrant.OSSVFindDurable), whose nats_consumer_num_pending and nats_consumer_num_ack_pending
-// an alert reads, and drops every other consumer series. The exporter runs the chart's -jsz=all,
-// which serves a series of each JetStream consumer labelled with its consumer_name and
-// consumer_desc (prometheus-nats-exporter 0.20.2, collector/jsz.go:111-115, :430-431), either of
-// which can hold a private project's text, and Managed Prometheus would keep each one for every
-// holder of monitoring.timeSeries.list in its project. -jsz=streams would serve none of them, but
-// it reads /jsz?streams=true, which carries no stream configuration (:432-433; nats-server v2.15.1
-// server/monitor.go:3187), so the exporter would serve no nats_stream_limit_bytes or
-// nats_stream_limit_messages either (:540-543), the divisor of a stream's byte-limit alert.
-//
-// A rule's regex is RE2, which has no negative lookahead, so no one drop can name every consumer
-// but one, and the metricRelabeling is three rules, applied in order, each matching the values of
-// its source labels, joined by the default separator ";", with its regex anchored at both ends
-// (Google's Prometheus fork, v2.53.5-gmp.7, model/relabel/relabel.go:34, :173-175, :232-251):
-//   - The replace sets __tmp_kept_consumer to "kept" on each series whose name and consumer_name
-//     match nats_consumer_[^;]+;ossv-find-builder (:270-285), the name quoted from
-//     natsgrant.OSSVFindDurable, so it has one source. It marks a consumer_name that is the
-//     durable's whole, and none that only begins or ends with it. The name's part takes no ";", as
-//     no metric name holds one: nats-server takes a ";" in a consumer name
-//     (server/jetstream.go:2879-2884), so nats_consumer_.+ would also mark a consumer named
-//     <anything>;ossv-find-builder.
-//   - The drop removes each series whose name and __tmp_kept_consumer match nats_consumer_.+;
-//     (:254-257), each consumer series without the mark, an absent label's value being empty
-//     (:249).
-//   - The labeldrop removes the mark, and consumer_desc from each kept series (:302-307): a
-//     description is the one free-text label left on a kept series, which the creator of a
-//     consumer of that name chooses, so no kept series carries text the durable's name does not.
-//     Only nats_consumer_ series carry consumer_desc (collector/jsz.go:111-115), and the drop
-//     removed every other one, so it leaves every other series as the exporter served it.
-//
-// Managed Prometheus's PodMonitoring takes the actions replace, keep, drop and labeldrop
-// (GoogleCloudPlatform/prometheus-engine, pkg/operator/apis/monitoring/v1/pod_types.go,
-// RelabelingRule's Action enum), and refuses a replace onto a protected label (project_id,
-// location, cluster, namespace, job, instance, __address__) and a labeldrop whose regex matches
-// one (pod_config.go, convertRelabelingRule): __tmp_kept_consumer and consumer_desc are none of
-// them. Prometheus's labeldrop takes regex alone and no other field (model/relabel/relabel.go,
-// Config.Validate, :153-161). clusteredhub_relabel_test.go applies the rules to written series,
-// and clusteredhub_exporter_live_test.go to what the exporter serves.
 func clusteredHubMetricRelabeling() pulumi.Array {
 	return pulumi.Array{
 		pulumi.Map{
@@ -373,10 +248,6 @@ func clusteredHubMetricRelabeling() pulumi.Array {
 	}
 }
 
-// protectClusteredHubStatefulSet is the chart's transform: it protects the chart's StatefulSet and
-// leaves every other child as the chart renders it. A change to the StatefulSet's volume claim
-// templates, selector, service name or pod management policy replaces it, which stops all three
-// servers at once; protected, such a change fails the preview instead.
 func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 	if args.Type != statefulSetType {
 		return nil
@@ -386,16 +257,6 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 
-// clusteredHubChartValues is the nats chart's values for the hub (chart 2.15.1's values.yaml and
-// templates). The reloader and the exporter take no resources value in this chart version, so
-// their fixed sizes are merged into their containers (reloader.merge, promExporter.merge).
-// nats-server's GOMEMLIMIT is a container.env entry, which the chart renders as a plain env var
-// of the nats container (files/stateful-set/nats-container.yaml, templates/_helpers.tpl nats.env);
-// with routeAuthorization, so are the route password, from its Secret, and the route URLs
-// (clusteredHubRoute.env), which roll the pods when they first appear. The terms catch-up's
-// margin rests on (s.margin) are rendered rather than left to the chart's defaults, so a chart
-// whose defaults change moves none of them; the chart merges each liveness field over its own
-// probe, which keeps the probe's port and initial delay.
 func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	jetstreamPVC := pulumi.Map{"size": gibibytes(s.size.diskSizeGb)}
 	if s.storageClassName != "" {
@@ -404,8 +265,6 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	podTemplate := pulumi.Map{
 		"configChecksumAnnotation":      pulumi.Bool(false),
 		"terminationGracePeriodSeconds": pulumi.Int(s.margin.terminationGracePeriodSeconds),
-		// One server per zone, held hard: minDomains keeps two servers from sharing a zone when
-		// only two zones have nodes.
 		"topologySpreadConstraints": pulumi.Map{"topology.kubernetes.io/zone": pulumi.Map{
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
@@ -482,23 +341,12 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"service":             pulumi.Map{"enabled": pulumi.Bool(true), "name": pulumi.String(s.serviceName), "ports": servicePorts},
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
-		// The StatefulSet is applied only once the chart's ConfigMap, holding nats.conf and
-		// auth.conf, is. Pod annotations roll the pods for values nats-server cannot reload:
-		// no-auth-user, max-file-store, auth-callout, and websocket. Each pod they roll must start
-		// on the new ConfigMap: a pod restarted on the old
-		// files keeps the old value, the reload that later brings the new one is refused, and so is
-		// every reload after it. Applied in parallel, a pod could restart on the old files, and a
-		// failed ConfigMap update could leave the pods rolled on the old values with nothing left to
-		// roll them again. So the order holds always, with or without a session user or a callout.
-		// pulumi-kubernetes orders a helm v4 Chart's objects by this annotation (references within
-		// the chart only).
 		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
 			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
 		}}}},
 	}
 }
 
-// clusteredHubWebsocketValues is the chart's config.websocket for s, nil without websocket.
 func clusteredHubWebsocketValues(s clusteredHubSettings) pulumi.Map {
 	if s.websocket == nil {
 		return nil
@@ -517,8 +365,6 @@ func clusteredHubWebsocketValues(s clusteredHubSettings) pulumi.Map {
 	}
 }
 
-// chartValuesDigest is the hex SHA-256 of values as JSON with sorted keys. Taken over the whole
-// rendered block, a change to any of its values, constants included, rolls the pods.
 func chartValuesDigest(values pulumi.Map) string {
 	encoded, err := json.Marshal(plainChartValue(values))
 	if err != nil {
@@ -547,21 +393,6 @@ func plainChartValue(value pulumi.Input) any {
 	}
 }
 
-// clusteredHubCluster is the chart's cluster values: three servers that advertise no pod address
-// and, beside a callout, whose routes keep their own ping, and with routeAuthorization, the route
-// credential its stage has reached (clusteredHubRoute.merge). The settings carry a callout exactly
-// when calloutDigest is set.
-//
-// The merge pins the routes' own ping_interval and ping_max at what routes used before the
-// callout. A route reads cluster.ping_interval first and the top-level ping_interval otherwise
-// (server/client.go:5957-5964, :6042-6049, :7124), so the callout's top-level 20 s would govern
-// routes too. A route is pinged on every tick whether or not it carries traffic (:5968-5970), and a
-// PING queues behind pending data, so a route whose queue takes longer than 2 to 3 intervals to
-// drain is closed as stale and loses what was in transit. Without a callout, the 2-minute default
-// (server/const.go:120) is capped for routes at routeMaxPingInterval, 30 s (server/route.go:144,
-// :152; client.go:6005-6010), and a route takes the top-level ping_max, 2 (const.go:123;
-// client.go:5983-5986). Pinned, only client connections get the 20 s ping. Without a callout or a
-// routeAuthorization past env, the cluster block is as it was (R9).
 func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	cluster := pulumi.Map{"enabled": pulumi.Bool(true), "replicas": pulumi.Int(clusteredHubServers), "noAdvertise": pulumi.Bool(true)}
 	merge := pulumi.Map{}
@@ -577,13 +408,11 @@ func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	return cluster
 }
 
-// chartResources is a container's resources as chart values: the request and the limit equal.
 func chartResources(cpu, memory string) pulumi.Map {
 	size := pulumi.Map{"cpu": pulumi.String(cpu), "memory": pulumi.String(memory)}
 	return pulumi.Map{"requests": size, "limits": size}
 }
 
-// gibibytes is n GiB as a Kubernetes quantity, which nats-server also reads as a size.
 func gibibytes(n int) pulumi.String {
 	return pulumi.String(fmt.Sprintf("%dGi", n))
 }

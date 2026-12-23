@@ -124,7 +124,7 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 					result <- Run(parent, limit, func(ctx context.Context) error {
 						entered <- ctx
 						if row == "a drain that never returns" {
-							<-release // Deliberately ignores ctx.Done().
+							<-release
 						}
 						if row == "failed drain" {
 							return wantErr
@@ -141,8 +141,6 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 				started := time.Now()
 				cancel()
 				ctx := <-entered
-				// A completed drain cancels its context on return, so read freshness in
-				// the held row, before Run has returned or its deadline has passed.
 				if row == "a drain that never returns" && ctx.Err() != nil {
 					t.Fatalf("the drain inherited cancellation: %v", ctx.Err())
 				}
@@ -172,7 +170,6 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 	}
 }
 
-// The named child test cannot start another copy even if other test files are excluded.
 const signalChild = "LEGION_SERVICEBOOT_SIGNAL_CHILD"
 
 //nolint:paralleltest // this process's SignalContext owns SIGINT and SIGTERM.
@@ -187,7 +184,6 @@ func TestServiceBootSignalChild(t *testing.T) {
 	if mode == "boot" {
 		<-ctx.Done()
 		fmt.Println("boot cancelled")
-		// Boot work that ignores cancellation must still end on the second signal.
 		<-make(chan struct{})
 	}
 	_ = Run(ctx, time.Hour, func(context.Context) error {
@@ -240,14 +236,18 @@ func TestASecondSignalEndsTheProcessAtOnce(t *testing.T) {
 			if line := testwait.Receive(t, "the first signal to cancel boot or start draining", lines); line != want {
 				t.Fatalf("child said %q, want %q", line, want)
 			}
-			started := time.Now()
 			if err := child.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
 			}
 			err = testwait.Receive(t, "the second signal to terminate the child", waited)
-			waited <- err // Cleanup also joins an already reaped child.
-			if err == nil || time.Since(started) > time.Second {
-				t.Fatalf("second signal: exit %v after %s; want a nonzero exit within 1s; stderr: %s", err, time.Since(started), &stderr)
+			waited <- err
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Fatalf("second signal: exit %v, want termination by SIGINT; stderr: %s", err, &stderr)
+			}
+			status, ok := exit.Sys().(syscall.WaitStatus)
+			if !ok || !status.Signaled() || status.Signal() != syscall.SIGINT {
+				t.Fatalf("second signal: wait status %v, want termination by SIGINT; stderr: %s", exit.Sys(), &stderr)
 			}
 		})
 	}
@@ -255,17 +255,23 @@ func TestASecondSignalEndsTheProcessAtOnce(t *testing.T) {
 
 //nolint:paralleltest // this process's SignalContext owns SIGINT and SIGTERM.
 func TestSignalContextReleasesOnParentCancellationAndCleanup(t *testing.T) {
-	for _, byParent := range []bool{false, true} {
-		parent, cancel := context.WithCancel(context.Background())
-		ctx, stop := SignalContext(parent)
-		if byParent {
-			cancel()
-		}
-		stop()
-		stop()
-		cancel()
-		if !errors.Is(ctx.Err(), context.Canceled) {
-			t.Fatalf("after parent=%t and cleanup, context error = %v", byParent, ctx.Err())
-		}
+	for _, row := range []struct {
+		name     string
+		byParent bool
+	}{{"parent cancellation", true}, {"cleanup", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx, stop := SignalContext(parent)
+			defer stop()
+			if row.byParent {
+				cancel()
+			} else {
+				stop()
+			}
+			if err := ctx.Err(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("context error = %v, want canceled", err)
+			}
+		})
 	}
 }

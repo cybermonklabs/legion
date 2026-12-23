@@ -10,63 +10,32 @@ import (
 	"unicode/utf8"
 )
 
-// A session's transfer key, <sid> in the envoy_transfers bucket, which only the move tool writes,
-// the topic keys t.<tkey>.<topic> of its followed subjects, and the reason of the Cipher transition
-// a move appends: the twins of packages/contracts' decodeEnvoyTransfer, encodeEnvoyTransfer,
-// envoyTransferTopicKey, envoyTransitionReason and parseEnvoyTransitionReason, which
-// fixtures/envoy-native/transfer.json holds both to. A transfer state is JSON in the context
-// records' rules: v first, no white space, digests of 64 lowercase hexadecimal characters, ids of
-// 32, whole numbers in decimal, times in their canonical text (canonicalTime), and every other
-// string a word of this package.
-
-// Transfer is a session's transfer key. Every state holds the transfer id (128 random bits as 32
-// lowercase hexadecimal characters), the session, the SHA-256 of the source stream's identity and
-// the target profile. Commit is set exactly for TransferCommitted, TransferOpen and
-// TransferActivated, and RoleCut exactly for TransferOpen and TransferActivated.
 type Transfer struct {
-	State      TransferState
-	TransferID string
-	SessionID  string
-	// SourceStream is the SHA-256 of the source stream's identity (TransferDigest), since no rule
-	// bounds a stream identity's length.
+	State        TransferState
+	TransferID   string
+	SessionID    string
 	SourceStream string
 	Profile      TransferProfile
 	Commit       *TransferCommit
-	// RoleCut is the identity of the role-side cut for the session's cohort, as the role side
-	// names it.
-	RoleCut string
+	RoleCut      string
 }
 
-// TransferProfile is a transfer's target profile: its name (TransferProfileLegacy or
-// TransferProfileNative) and the SHA-256 of its version (TransferDigest), since no rule bounds a
-// profile version's length.
 type TransferProfile struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 }
 
-// TransferCommit is what a committed transfer adds: its start, the topic digest of each of the
-// session's followed subjects and the Cipher transition's identity. Each followed subject has one
-// eligibility interval, the sources after Start, and its own topic key (TransferTopicKey).
 type TransferCommit struct {
-	// Start is the legacy consumer's acknowledgement floor, or, where Reason is set, the source
-	// stream's retained start.
-	Start uint64
-	// Reason says why no floor is known (FloorUnknownConsumerMissing, FloorUnknownExpired or
-	// FloorUnknownStreamReplaced); empty when Start is the floor.
-	Reason FloorUnknownReason
-	// Topics are the topic digests (TopicDigest) of the session's followed subjects, each once.
+	Start      uint64
+	Reason     FloorUnknownReason
 	Topics     []string
 	Transition TransitionIdentity
 }
 
-// FloorUnknown reports whether the start is the retained start of an unknown floor.
 func (c TransferCommit) FloorUnknown() bool {
 	return c.Reason != ""
 }
 
-// TransitionIdentity is the identity of the Cipher transition a forward move appended: its place
-// in the chain, its link digest (64 lowercase hexadecimal characters) and its commit time.
 type TransitionIdentity struct {
 	Place uint64
 	Link  string
@@ -79,7 +48,6 @@ type transitionWire struct {
 	At    string `json:"at"`
 }
 
-// transferWire is a transfer as the bucket stores it, in its one field order.
 type transferWire struct {
 	V            int                `json:"v"`
 	State        TransferState      `json:"state"`
@@ -95,10 +63,6 @@ type transferWire struct {
 	RoleCut      string             `json:"role_cut,omitempty"`
 }
 
-// TransferDigest is the SHA-256 of value's bytes in lowercase hexadecimal: how a transfer state
-// names its source stream's identity (Transfer.SourceStream) and its target profile's version
-// (TransferProfile.Version). A value that is not UTF-8 is refused, as the TypeScript twin,
-// envoyTransferDigest, refuses a lone surrogate.
 func TransferDigest(value string) (string, error) {
 	if !utf8.ValidString(value) {
 		return "", fmt.Errorf("native: %q is not UTF-8", value)
@@ -106,7 +70,6 @@ func TransferDigest(value string) (string, error) {
 	return plainDigest(value), nil
 }
 
-// TransferKey is the key of a session's transfer: the session id alone, never a project token.
 func TransferKey(sid string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -114,8 +77,6 @@ func TransferKey(sid string) (string, error) {
 	return sid, nil
 }
 
-// checkTransferID refuses transferID unless it is 128 random bits as 32 lowercase hexadecimal
-// characters.
 func checkTransferID(transferID string) error {
 	if !isRandomID(transferID) {
 		return fmt.Errorf("native: %q is not a transfer id", transferID)
@@ -123,8 +84,6 @@ func checkTransferID(transferID string) error {
 	return nil
 }
 
-// TransferTkey is a transfer's tkey: TextDigest of TransferKeyTag over the session id and the
-// transfer id, which every topic key of the transfer holds.
 func TransferTkey(sid, transferID string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -135,10 +94,6 @@ func TransferTkey(sid, transferID string) (string, error) {
 	return TextDigest(TransferKeyTag, sid, transferID)
 }
 
-// TransferTopicKey is the topic key of one followed subject of a transfer, t.<tkey>.<topic>, where
-// topic is the subject's topic digest (TopicDigest): 131 bytes, and 151 as a subject
-// (TransferTopicKeySubject), whatever the session id's length. Its value is the subject
-// (DecodeTransferTopic).
 func TransferTopicKey(sid, transferID, topic string) (string, error) {
 	if !isDigestHex(topic) {
 		return "", fmt.Errorf("native: %q is not a topic digest", topic)
@@ -150,16 +105,11 @@ func TransferTopicKey(sid, transferID, topic string) (string, error) {
 	return TransferTopicKeyToken + "." + tkey + "." + topic, nil
 }
 
-// TransferTopicKeySubject is the subject of a transfer's topic key in the envoy_transfers bucket,
-// $KV.envoy_transfers.t.<tkey>.<topic>, 151 bytes.
 func TransferTopicKeySubject(sid, transferID, topic string) (string, error) {
 	key, err := TransferTopicKey(sid, transferID, topic)
 	return keySubject(TransfersBucket, key, err)
 }
 
-// DecodeTransferTopic reads the value of a transfer's topic key of topic: the followed subject,
-// refused unless it is a subject under notifications. of at most SubjectMaxBytes whose topic
-// digest is topic.
 func DecodeTransferTopic(value []byte, topic string) (string, error) {
 	subject := string(value)
 	if !ValidFollowedSubject(subject) {
@@ -171,7 +121,6 @@ func DecodeTransferTopic(value []byte, topic string) (string, error) {
 	return subject, nil
 }
 
-// TransitionReason is the reason of the Cipher transition a move appends for transferID.
 func TransitionReason(transferID string) (string, error) {
 	if err := checkTransferID(transferID); err != nil {
 		return "", err
@@ -179,8 +128,6 @@ func TransitionReason(transferID string) (string, error) {
 	return TransferReasonPrefix + transferID, nil
 }
 
-// ParseTransitionReason is the transfer id a transition's reason names, and false for a reason of
-// any other form, which names no transfer.
 func ParseTransitionReason(reason string) (string, bool) {
 	transferID, found := strings.CutPrefix(reason, TransferReasonPrefix)
 	if !found || !isRandomID(transferID) {
@@ -189,8 +136,6 @@ func ParseTransitionReason(reason string) (string, bool) {
 	return transferID, true
 }
 
-// committed reports whether a transfer in state carries a commit, and opened whether it carries a
-// role-side cut too.
 func committed(state TransferState) bool {
 	return state == TransferCommitted || state == TransferOpen || state == TransferActivated
 }
@@ -199,11 +144,6 @@ func opened(state TransferState) bool {
 	return state == TransferOpen || state == TransferActivated
 }
 
-// EncodeTransfer writes t as the bucket stores it, its fields in the order v, state, transfer,
-// session, source_stream, profile (name, version), start, floor_unknown, reason, topics,
-// transition (place, link, at) and role_cut, each one its state carries. It refuses what
-// DecodeTransfer refuses, a commit or a role-side cut its state does not carry among them, so the
-// move tool stores no value a reader cannot read.
 func EncodeTransfer(t Transfer) ([]byte, error) {
 	wire := transferWire{
 		V:            TransferVersion,
@@ -236,10 +176,6 @@ func EncodeTransfer(t Transfer) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeTransfer reads a session's transfer key. A prepared or aborted state carries no start,
-// transition or role-side cut; a committed state carries the start and the transition and no
-// role-side cut; an open or activated state carries all three; floor_unknown true carries its
-// reason, and a reason comes with nothing else. An encoding past TransferMaxBytes is refused.
 func DecodeTransfer(raw []byte) (Transfer, error) {
 	r := readRecord("transfer", raw, TransferMaxBytes)
 	r.version(TransferVersion)
@@ -318,8 +254,6 @@ func decodeTransferCommit(r *recordReader) *TransferCommit {
 	return c
 }
 
-// decodeTransferTopics reads a committed transfer's topic digests: each once, at most
-// TransferMaxTopics.
 func decodeTransferTopics(r *recordReader) []string {
 	values := r.array("topics")
 	if r.failed() == nil && len(values) > TransferMaxTopics {
@@ -346,10 +280,6 @@ func decodeTransferTopics(r *recordReader) []string {
 	return topics
 }
 
-// ValidFollowedSubject reports whether subject is a followed subject: a NATS subject under
-// notifications. of at most the bus's longest, whose tokens are non-empty, with '*' and '>' only as
-// whole tokens and '>' only last, and with no white space or control character. The TypeScript twin
-// is isFollowedSubject in packages/contracts' src/envoy-native-records.ts.
 func ValidFollowedSubject(subject string) bool {
 	if !strings.HasPrefix(subject, "notifications.") || len(subject) > SubjectMaxBytes || !utf8.ValidString(subject) {
 		return false

@@ -8,11 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// callColumns are the columns scanCall reads, in its order.
 const callColumns = `repo, run_id, delivery_guid, state, attempt_owner, attempted_at, http_status, answered_at`
 
-// scanCall reads prefix, then one row of callColumns, each of which may be null: a row a left join
-// found none for reads as the zero Call.
 func scanCall(row pgx.Row, prefix ...any) (Call, error) {
 	var (
 		repo, guid, state, owner *string
@@ -29,18 +26,6 @@ func scanCall(row pgx.Row, prefix ...any) (Call, error) {
 	}, nil
 }
 
-// recordAttempt writes, at $4, run $3 of event $1's repository as attempting under owner token $2
-// and the event's delivery GUID, while $2 holds the event with a claim and a request deadline that
-// have not passed at $4, only where the run's row stands as the caller observed it: no row where
-// $5 is null, and otherwise a row whose state, delivery GUID, attempt owner, attempt time, status
-// and answer time are $5-$10, and which is neither attempting nor a 202 or 409 GitHub answered. It
-// answers the event's repository (null where $2 does not hold it), whether it wrote, and the row
-// it wrote, or else the run's row as the statement found it (nulls where there was none): every
-// CTE but the writes reads the table as it stood before them. held locks the event's row until the
-// statement ends (for update), waiting for a write in flight on it and reading it as that write
-// left it. Each write joins held, so that lock is taken before a write can wait on the run's row,
-// and a claim, which skips a locked row (claimEvent), cannot take the event over while this
-// statement may still commit.
 const recordAttempt = `
 	with held as (
 		select repo, source_guid from merge_group_cancel_events
@@ -75,27 +60,6 @@ const recordAttempt = `
 		stands.http_status, stands.answered_at
 	from (select 1) one left join held on true left join stands on true`
 
-// RecordAttempt records, at now, that token's pass is about to ask GitHub to force-cancel run runID
-// of event id's repository: the run's row attempting, under token and the event's delivery GUID,
-// in place of observed, the row as the pass last read it (ReadCalls, or an earlier RecordAttempt's
-// answer), the zero Call where it read none. Make the request only where it answers recorded.
-//
-// It is a compare-and-set on observed: it records nothing where the row does not stand as
-// observed in every column, its attempt owner and times among them, so a row another pass
-// inserted, attempted, answered, marked unknown or deleted since the pass read it is never
-// overwritten into a new attempt on that read. It refuses too, whatever was observed, a run GitHub
-// accepted the force-cancel of already (Call.Accepted: 202 or 409), whoever asked, and a run whose
-// row is attempting, a request not answered yet; a row answered with another status, or unknown,
-// is attempted again where it stands as observed. A refusal answers recorded false and the run's
-// row as the statement found it (the zero Call for none), which the pass acts on as it stands
-// before it records again: a row another pass changed while the statement ran is found as it was
-// before, and a record on that is refused in turn. A record answers the row it wrote. It answers
-// ErrNotOwner where token no longer holds the event, or where its claim or its request deadline
-// has passed by now.
-//
-// It holds the event's row locked until it ends, so no claim takes the event over while it runs.
-// Any attempt it records commits before takeover, so that takeover's MarkUnknown finds it.
-// A record using the previous owner's token after takeover answers ErrNotOwner.
 func RecordAttempt(ctx context.Context, db DB, id int64, token string, runID int64, observed Call, now time.Time) (call Call, recorded bool, err error) {
 	args := []any{id, token, runID, now, nil, nil, nil, nil, nil, nil}
 	if observed.State != "" {
@@ -118,11 +82,6 @@ func RecordAttempt(ctx context.Context, db DB, id int64, token string, runID int
 	return call, recorded, nil
 }
 
-// RecordAnswer records, at now, the answer GitHub gave token's request to force-cancel run runID of
-// repo: answered with status, or, for a status of 0, no answer read (a request that failed before
-// GitHub answered, or that its deadline ended), unknown. It records over the row token attempted,
-// or that a pass taking the event over has marked unknown since, and answers whether it did: false
-// where another pass has attempted the run since, whose row it leaves as it stands.
 func RecordAnswer(ctx context.Context, db DB, repo string, runID int64, token string, status int, now time.Time) (bool, error) {
 	if status < 0 {
 		return false, fmt.Errorf("record the answer to the force-cancel of %s run %d: %d is no status", repo, runID, status)
@@ -137,11 +96,6 @@ func RecordAnswer(ctx context.Context, db DB, repo string, runID int64, token st
 	return tag.RowsAffected() > 0, nil
 }
 
-// markUnknown marks unknown each row of event $1's delivery GUID that is attempting under an owner
-// token no event holds any longer, while $2 holds event $1, and answers the rows it marked by run;
-// where $2 does not hold the event it answers one row whose first column is false. A takeover
-// replaced the token of the pass that was attempting, so its rows are those; a pass that still
-// holds an event, $2 among them, keeps its own.
 const markUnknown = `
 	with held as (
 		select source_guid from merge_group_cancel_events where id = $1 and owner_token = $2
@@ -157,10 +111,6 @@ const markUnknown = `
 	select false, null, null, null, null, null, null, null, null where not exists (select 1 from held)
 	order by run_id`
 
-// MarkUnknown marks unknown, for the pass token that has just taken event id over, each call row of
-// the event's delivery that an earlier pass left attempting: whether GitHub took that request is
-// not known, so the pass reads the run before it asks again. It answers the rows it marked, by
-// run, and ErrNotOwner where token does not hold the event.
 func MarkUnknown(ctx context.Context, db DB, id int64, token string) ([]Call, error) {
 	rows, err := db.Query(ctx, markUnknown, id, token)
 	if err != nil {
@@ -182,7 +132,6 @@ func MarkUnknown(ctx context.Context, db DB, id int64, token string) ([]Call, er
 	return calls, nil
 }
 
-// ReadCalls answers the call rows of repo's runs among runIDs, by run.
 func ReadCalls(ctx context.Context, db DB, repo string, runIDs []int64) ([]Call, error) {
 	rows, err := db.Query(ctx, `select `+callColumns+` from merge_group_cancel_calls
 		where repo = $1 and run_id = any($2) order by run_id`, repo, runIDs)

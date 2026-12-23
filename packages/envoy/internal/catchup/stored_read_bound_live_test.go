@@ -3,41 +3,39 @@
 package catchup_test
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedReadBound is the stored read's service bound of 30 seconds, after a read's wait.
 const storedReadBound = 30 * time.Second
 
-// The stored read's bound runs from the moment the endpoint takes the request, so the reads that
-// decide the caller's scope count within it: a read of the context's head key that takes longer
-// than the bound leaves the read no time for its page, and it answers unavailable.
+// Scope classification must consume the stored read's bound rather than starting an unbounded
+// prelude before its page reads.
 func TestAStoredReadsScopeReadsCountWithinItsBound(t *testing.T) {
-	rc := newReadCase(t, catchup.Hooks{})
-	c := rc.reader(catchuptest.CopyProject)
-	rc.r.writer.Notification(alphaTopic, []byte(`{"first":1}`))
-	headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
 	var once sync.Once
 	var slowed atomic.Bool
-	answerPinnedReads(t, rc.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-		if read.Subject == headKey {
+	rc := newReadCase(t, catchup.Hooks{
+		Classified: func(ctx context.Context, _, _ string, _ uint64, _ catchup.Class) {
 			once.Do(func() {
 				slowed.Store(true)
-				time.Sleep(storedReadBound + time.Second)
+				// A context with no scope bound must still return so the answer assertion catches it.
+				testwait.Within(ctx.Done(), storedReadBound+time.Second)
 			})
-		}
-		return leader()
+		},
 	})
+	c := rc.reader(catchuptest.CopyProject)
+	rc.r.writer.Notification(alphaTopic, []byte(`{"first":1}`))
 	answer := c.storedRead(readAfter(alphaTopic, rc.identity, 0, 10))
 	if !slowed.Load() {
-		t.Fatal("the stored read did not read the context's head key, so nothing slowed its scope")
+		t.Fatal("the stored read did not classify its context, so nothing slowed its scope")
 	}
 	readRefused(t, "the stored read whose scope took longer than its bound", answer.Refusal, unavailableRead())
 	if answer.Result != nil {

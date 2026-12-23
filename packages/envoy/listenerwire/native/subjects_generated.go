@@ -5,10 +5,12 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
-// sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
-// ENVOY_CATCHUP_WITNESS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// The prefixes and literal subjects of the native families, the pass subject of ENVOY_CONTROL, the
+// broker's wake lane and the listener's notice to a session, the catch-up, role service and reply
+// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CONTROL_PASS_SUBJECT,
+// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
@@ -17,18 +19,24 @@ const (
 	SessionLivePrefix        = "envoy.live.session."
 	AuthorityRecordPrefix    = "notifications.envoy.authority.repository."
 	AuthorityPassSubject     = "notifications.envoy.authority.pass"
-	CatchupVisibilitySubject = "notifications.envoy.catchup.visibility"
-	CatchupWitnessSubject    = "notifications.envoy.catchup.witness"
+	ControlPassSubject       = "notifications.envoy.control.fanout.pass"
+	AuthorityIndexSubject    = "notifications.envoy.authority.index"
 	ContextPrefix            = "notifications.envoy.context."
 	ContextSyncToken         = "sync"
 	ContextSyncSubject       = "notifications.envoy.context.sync"
 	RetirePrefix             = "notifications.envoy.retire."
 	CopyFencePrefix          = "notifications.envoy.fanout.owner."
 	DeadLetterPrefix         = "notifications.envoy.deadletter."
+	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."
+	RoleServicePrefix        = "envoy.roles.v1."
 	SessionInboxPrefix       = "_INBOX_envoy.session."
 	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
 	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
+	CatchupVisibilitySubject = "notifications.envoy.control.catchup.visibility"
+	CatchupWitnessSubject    = "notifications.envoy.control.catchup.witness"
+	BrokerWakePrefix         = "notifications.envoy.brokerwake."
+	NoticePrefix             = "notifications.envoy.notice."
 	PresenceBucket           = "envoy_presence"
 	PositionsBucket          = "envoy_session_positions"
 	TransfersBucket          = "envoy_transfers"
@@ -42,6 +50,12 @@ const (
 	kvStreamPrefix           = "KV_"
 	jetStreamDirectGetPrefix = "$JS.API.DIRECT.GET."
 )
+
+// GithubMergeStatePrefix begins every merge-state copy, the copy of a pull request's merge state
+// that names one session: GitHub's prefix, owner and name tokens that are each _, so no follow of a
+// repository's events holds it, and its kind, then <sid>.<owner>.<repo>.<n>. Generated from
+// GITHUB_MERGE_STATE_PREFIX.
+const GithubMergeStatePrefix = "notifications.github._._.merge_state."
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
 // session id for which every session subject and every reply subject of a session's request fits
@@ -76,11 +90,6 @@ var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
 const CatchupVerbMaxBytes = 15
 
 var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
-
-// RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
-// service subject of the context that sends it (RoleCatchupSubject). Generated from
-// ENVOY_ROLE_CATCHUP_VERB.
-const RoleCatchupVerb = "role"
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

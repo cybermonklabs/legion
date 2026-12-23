@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The context-id vectors, packages/contracts/fixtures/envoy-native/context.json, which
-// src/envoy-native-context.test.ts runs too.
-
 package native_test
 
 import (
@@ -15,8 +12,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// contextVector is one row of context.json. binding_generation is read as a json.Number, since a
-// refused row's -1 is no uint64.
+// BindingGeneration is a json.Number because a refused row's -1 is no uint64.
 type contextVector struct {
 	Name              string      `json:"name"`
 	SID               string      `json:"sid"`
@@ -29,7 +25,6 @@ type contextVector struct {
 	Ctx               string      `json:"ctx"`
 }
 
-// contextID is ContextID of the row's authority, refused where its generation is no uint64.
 func (row contextVector) contextID() (string, error) {
 	generation, err := strconv.ParseUint(row.BindingGeneration.String(), 10, 64)
 	if err != nil {
@@ -38,11 +33,6 @@ func (row contextVector) contextID() (string, error) {
 	return native.ContextID(row.SID, native.NewContextAuthority(row.Scope, row.ReadOnly, row.Projects, row.Owner, generation))
 }
 
-// Each context id is its vector's, whatever the projects' order or duplicates, and changes with
-// read_only, the session, the owner and the generation; the mixed-case and code-point lists sort
-// by UTF-8 bytes, never by locale or UTF-16 units; each vector's id is the SHA-256 of the JSON text
-// it names; and each refused row's owner or generation is refused, as an authority that
-// NewContextAuthority did not make is.
 func TestContextIDVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

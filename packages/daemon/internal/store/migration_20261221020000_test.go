@@ -10,21 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// retroEndCausesVersion is the version of 20261221020000_retro_end_causes.
 const retroEndCausesVersion = 20261221020000
 
-// insertEndedRetro is a run_retros row of issue's run 1, opened and ended stopped by cause, as the
-// workflow's end of a retro beside the merge writes it.
 const insertEndedRetro = `insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by)
 	values ($1, 1, $1, now(), now(), now(), now(), 'legion-legion-legion-208-implementer', now(), 'stopped', $2)`
 
-// run_retros takes the two ends of a retro beside the merge that 20261221020000_retro_end_causes
-// adds, 'restart' and 'merge_moved', beside the causes before it, and refuses a cause no release
-// writes (the control that the check reads the cause at all). Its way back, run after each newer
-// one for the project LEGION on that seeded database, reads each row ended by one of the two as
-// ended by the merger's return, keeps every other row as it was, and leaves the schema of the
-// release before; the roll forward after it applies the migration again, which takes both causes
-// again and keeps the rows the way back wrote.
 func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,6 +42,9 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, retroEndCausesVersion-1)
+	applyVersion(t, before, projectReleaseVersion)
+	applyVersion(t, before, DismissedReviewsVersion)
+	applyVersion(t, before, terminalCapabilityHashVersion)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)
@@ -70,8 +63,6 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	}
 }
 
-// Each new cause and its end remain visible through RunRetro and NewestRunRetro, while
-// OpenRetroOfIssue excludes the ended retro.
 func TestTheRunRetroReadsKeepEachNewEndCause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

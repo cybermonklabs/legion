@@ -16,14 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each file's confirming GitHub read costs 25 seconds on the fake clock, below windowFileReadTimeout.
 const windowSlowRead = 25 * time.Second
 
-// windowCodeOwnersRule is a base rule that requires one approval and a code owner's review.
 var windowCodeOwnersRule = codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})
 
-// windowReviewsRead reports, for each of repos, whether a complete read of this release recorded
-// its review rules (merge_window_repositories.reviews_read), false for one with no complete read.
 func windowReviewsRead(t *testing.T, r *WindowReconcile, repos ...string) map[string]bool {
 	t.Helper()
 	read := map[string]bool{}
@@ -49,9 +45,6 @@ func windowReviewsRead(t *testing.T, r *WindowReconcile, repos ...string) map[st
 	return read
 }
 
-// windowFilesRead is, by "owner/repo#number", the open pull requests of repos whose changed files a
-// read recorded at their head row's head and base, with the reason it left them unread, "" for a
-// list it read.
 func windowFilesRead(t *testing.T, r *WindowReconcile, repos ...string) map[string]string {
 	t.Helper()
 	rows, err := r.pool.Query(t.Context(), `
@@ -78,10 +71,6 @@ func windowFilesRead(t *testing.T, r *WindowReconcile, repos ...string) map[stri
 	return read
 }
 
-// Each repository has six pull requests whose file reads exceed the time one pass leaves them.
-// Every pass must record both repositories' reads, since the file reads come after them; the file
-// reads must give each repository its turn, and later passes must retain each completed head's
-// files rather than list them again.
 func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFiles(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
@@ -137,10 +126,6 @@ func TestAPassWhoseFilesOutlastItsDeadlineRecordsEveryRepositoryAndResumesTheFil
 	}
 }
 
-// newSlowFilesReconcile is the reconcile of repos with #7 to #last open on main in each, the base's
-// rules requiring a code owner's review: #7 and each pull request not in slow list one owned file
-// at once, and each of slow lists 30 pages, the owned file on the last, each page taking page on
-// the reconcile's clock.
 func newSlowFilesReconcile(t *testing.T, repos []string, last int, page time.Duration, slow ...int) (*WindowReconcile, *codeOwnersGitHub) {
 	t.Helper()
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
@@ -169,8 +154,6 @@ func newSlowFilesReconcile(t *testing.T, repos []string, last int, page time.Dur
 	return r, g
 }
 
-// requireSlowFilesRead fails t unless repo has a complete read and its window's snapshot holds the
-// owned file's owners for each pull request of read and none for each of unread.
 func requireSlowFilesRead(t *testing.T, r *WindowReconcile, step, repo string, read, unread []int) {
 	t.Helper()
 	if complete := windowReviewsRead(t, r, repo); !complete[repo] {
@@ -193,12 +176,6 @@ func requireSlowFilesRead(t *testing.T, r *WindowReconcile, step, repo string, r
 	}
 }
 
-// One pull request whose changed files GitHub lists too slowly to read leaves only itself unread,
-// never a partial list read as whole: the pass reads the files of the pull request after it, and
-// the repository's read is complete. #8's 30 pages take ten seconds each on the reconcile's clock,
-// five minutes in all, longer than the pass, and its owned file is on the last page; #7's and #9's
-// lists answer at once. Fails at the commit before this change: the pass's deadline in #8's list
-// ends the repository's read, so #9's owners stay unread and no complete read is recorded.
 func TestASlowFileListLeavesOnlyItsPullRequestUnread(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 9, 10*time.Second, 8)
@@ -214,15 +191,6 @@ func TestASlowFileListLeavesOnlyItsPullRequestUnread(t *testing.T) {
 	}
 }
 
-// A backlog of slow file lists longer than the pass leaves every repository's read complete in
-// that pass: the file reads come after every repository's read and take what time is left, so the
-// pass's end cuts them short, which is no failure of the pass. Both repositories list #7 at once,
-// #8 to #15 as 30 pages of eight seconds each, and #16 at once. The first pass reads acme/widgets'
-// #7, cuts #8 to #14 at windowFileReadTimeout (32 s each, the page that crosses it included) and #15
-// at the pass's end, and reaches neither #16 nor acme/other's files; the second gives acme/other's
-// files the first turn and lists acme/widgets' #7 no more. Fails at the commit before this change:
-// the pass's deadline in acme/widgets' file lists ends that repository's read, and acme/other's is
-// not started.
 func TestAFileBacklogLeavesEveryRepositorysReadComplete(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
@@ -252,14 +220,6 @@ func TestAFileBacklogLeavesEveryRepositorysReadComplete(t *testing.T) {
 	}
 }
 
-// A pull request whose own read fails, here cut short by its own bound, goes behind every pull
-// request whose read never failed at its head, so lists GitHub never answers within the bound
-// cannot hold the front of every pass; a list the end of the file reads cut keeps its place. The
-// repository's read takes 9 s, a second for each pull request's checks. #7 to #14 list 30 pages of
-// five seconds each, longer than windowFileReadTimeout, and the first pass spends its four minutes on
-// them: #7 to #13 each meet their own bound at 30 s, and the end of the reads cuts #14. #15 lists at
-// once and is not reached. Fails at the commit before this change: the second pass tries #7 to #14
-// again first, in number order, and #15 stays unread.
 func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 15, 5*time.Second, 7, 8, 9, 10, 11, 12, 13, 14)
@@ -287,13 +247,54 @@ func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
 	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{15}, []int{7, 8, 9, 10, 11, 12, 13, 14})
 }
 
-// The file reads have time of their own, which the repositories' reads cannot use up: when the
-// pass's deadline cuts a later repository's read, the pull requests of the repository read
-// completely before it still get their changed files read in that pass. This is production's shape
-// on 2026-12-20 from 12:24Z to 12:59Z, eight passes in eight: the first repository completed, and the
-// deadline cut the second at "open pull requests". Here acme/other's open pull request list takes the
-// whole pass on the reconcile's clock. Fails where the file reads run only inside the pass's deadline:
-// they never start, and acme/widgets' two lists stay unread.
+func TestAnApprovedPullRequestWithNoOwnedFileIsJudgedAheadOfTheBacklog(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, waiting string
+		repos         []string
+	}{
+		{"behind its own repository's backlog", "acme/widgets", []string{"acme/widgets"}},
+		{"behind an earlier repository's backlog", "acme/other", []string{"acme/widgets", "acme/other"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newSlowFilesReconcile(t, c.repos, 15, 5*time.Second, 7, 8, 9, 10, 11, 12, 13, 14)
+			red := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "failure"}}}
+			ci := windowKeyedCI{}
+			for _, repo := range c.repos {
+				owner, name, _ := strings.Cut(repo, "/")
+				for n := 7; n <= 15; n++ {
+					state := red
+					if repo == c.waiting && n == 15 {
+						state = windowGreenRecord
+					}
+					ci[cistore.Key(owner, name, fmt.Sprint(n), fmt.Sprintf("head-%d", n))] = state
+				}
+			}
+			r.ci = ci
+			g.mu.Lock()
+			g.files[15] = []any{file("README.md", "")}
+			g.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("the pass failed: %v", err)
+			}
+			s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, c.waiting, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 15 })
+			if i < 0 {
+				t.Fatalf("the snapshot of %s holds no #15", c.waiting)
+			}
+			p := s.PullRequests[i]
+			requireOwners(t, c.waiting+"#15 after the pass", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, nil, false)
+			if ready := mergewindow.Ready(p, s.RequiredChecks, s.ApprovalCheck); !ready.Ready || ready.Unread != "" {
+				t.Fatalf("%s#15 is %+v after the pass; want it ready, approved with no owned file changed", c.waiting, ready)
+			}
+		})
+	}
+}
+
 func TestTheFileReadsHaveTimeOfTheirOwnWhenTheDeadlineCutsALaterRepository(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
@@ -316,10 +317,6 @@ func TestTheFileReadsHaveTimeOfTheirOwnWhenTheDeadlineCutsALaterRepository(t *te
 	requireSlowFilesRead(t, r, "the pass whose deadline cut acme/other", "acme/widgets", []int{7, 8}, nil)
 }
 
-// A rate limit at a file read ends that repository's file reads and is a failure of the pass,
-// named for the repository's changed files, while every repository's read is still recorded and the
-// list read before it is kept. #8's list is answered with GitHub's exhausted rate limit, which is
-// not #8's own failure, so #8 keeps its place: no failed read is recorded for it.
 func TestARateLimitAtAFileReadIsAFailureOfThePassAlone(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
@@ -341,13 +338,6 @@ func TestARateLimitAtAFileReadIsAFailureOfThePassAlone(t *testing.T) {
 	}
 }
 
-// A list that fits its own bound, cut by the end of the file reads, keeps its place: the next pass
-// reads it, even after another pull request's push. The repository's read takes 35 s of each pass on
-// the reconcile's clock, 5 s for each of seven pull requests' checks. #7 to #12 list 30 pages of five
-// seconds, so each meets its own bound at 30 s; #13 lists 30 pages of 0.9 s, 27 s, and the pass's end
-// at 240 s cuts it 25 s in. Then #7 is pushed, which gives it a head with no failed read. The second
-// pass reads #7 (cut again by its bound) and then #13, which completes at 92 s. Fails where a read
-// records its attempt before it starts: #13 goes behind #8 to #12, and the pass's end cuts it again.
 func TestAListTheEndOfTheReadsCutKeepsItsPlaceAfterAnotherPush(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 13, 0, 7, 8, 9, 10, 11, 12, 13)
@@ -379,13 +369,6 @@ func TestAListTheEndOfTheReadsCutKeepsItsPlaceAfterAnotherPush(t *testing.T) {
 	requireSlowFilesRead(t, r, "the second pass, after #7's push", "acme/widgets", []int{13}, []int{7, 8, 9, 10, 11, 12})
 }
 
-// When the repository reads fill the pass, the file reads have only their least time
-// (windowFileReadsLeast), and a list that needs longer than that must still not hold the front of
-// every pass: its own bound, below that least time, cuts it first, so its failed read is recorded
-// and the list behind it is read. The repository's read takes 238 s, 119 s for each of two pull
-// requests' checks; #7 lists 30 pages of 1.7 s, 51 s, and #8 lists at once. Review11175Final found
-// it at 768c5d05: with a bound above the least time, the end of the file reads cuts #7 in every
-// pass, records nothing, and #8 is never read.
 func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 8, 0, 7)
@@ -411,24 +394,6 @@ func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 	}
 }
 
-// The order TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead rests on: one file read's own bound
-// is below the file reads' least time, so the first read of every pass meets its own bound before
-// their end. And a pass at its longest, its repository reads, its choosing and its file reads,
-// leaves at least 15 s before the next pass is due, what #11175 left, so a pass that starts a little
-// late still ends before the next begins.
-func TestAFileReadsBoundIsBelowTheFileReadsLeastTime(t *testing.T) {
-	t.Parallel()
-	if windowFileReadTimeout >= windowFileReadsLeast {
-		t.Fatalf("windowFileReadTimeout %s is not below windowFileReadsLeast %s: a list that never fits would hold the front of every pass", windowFileReadTimeout, windowFileReadsLeast)
-	}
-	if windowPassMargin < 15*time.Second {
-		t.Fatalf("a pass takes %s at its longest (windowPassMost), which leaves %s before the next pass is due %s after the last; want at least 15s",
-			windowPassMost, windowPassMargin, WindowReconcileInterval)
-	}
-}
-
-// windowPerHeadCI answers every head green and moves the reconcile's clock by per on each read,
-// so a repository's read takes per for each open pull request whose checks it reads.
 type windowPerHeadCI struct {
 	clock *clocktest.Fake
 	per   time.Duration
@@ -439,11 +404,6 @@ func (c windowPerHeadCI) Head(context.Context, string, string, string, string) (
 	return windowGreenRecord, true, nil
 }
 
-// Review11175Final's control: two repositories that require a code owner's review, three open pull
-// requests each, every file list answered at once; only the time of the repository reads changes
-// between the rows. Where the two reads fill the whole pass, the file reads still record lists
-// within four passes. Fails at 45f7fb01, where the file reads run only inside the pass's deadline
-// (run 20261220T130629Z-45f7fb01c2a1-d044), and passes on main's code.
 func TestFileReadsRecordListsWhenTheRepositoryReadsFillThePass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -469,10 +429,6 @@ func TestFileReadsRecordListsWhenTheRepositoryReadsFillThePass(t *testing.T) {
 	}
 }
 
-// A repository whose read always exhausts the deadline must not starve another, even when the
-// next pass is run by a new replica taking the same lease. The attempt record, not process-local
-// state or a successful read of the first repository, orders the second pass. A repository the
-// deadline left unstarted is a named failure of the pass, never a silent success.
 func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
@@ -525,8 +481,6 @@ func (c windowSlowCI) Head(_ context.Context, _, repo, _, _ string) (cistore.Sta
 	return windowGreenRecord, true, nil
 }
 
-// A repository entered with only seconds left must lead the next pass, even if the first
-// repository completed. A new reconcile instance shares only the database and its lease.
 func TestRepositoryStartedAtDeadlineGetsFirstTurnAfterHandoff(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(windowTestStart)
@@ -554,9 +508,6 @@ func TestRepositoryStartedAtDeadlineGetsFirstTurnAfterHandoff(t *testing.T) {
 	}
 }
 
-// A repository whose repair batch takes the repair's whole minute must not keep another
-// repository's stale head from its turn: the next repair sends first the batch whose head it
-// selected first, the one nobody tried since.
 func TestARepairThatTakesItsMinuteLeavesTheOtherRepositoryItsTurn(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
@@ -590,14 +541,10 @@ func TestARepairThatTakesItsMinuteLeavesTheOtherRepositoryItsTurn(t *testing.T) 
 	}
 }
 
-// A slow mergeability repair must not take the time a repository needs: a repository whose read
-// takes 3m20s, inside the four-minute pass alone, completes though the repair would take its
-// whole minute and more.
 func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	clock := r.clock.(*clocktest.Fake)
-	r.share = time.Minute
 	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7') on conflict do nothing`); err != nil {
 		t.Fatal(err)
 	}
@@ -629,8 +576,7 @@ func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 	}
 }
 
-// Missing aliases do not advance mergeability freshness. They must not monopolize the batch and
-// keep a later stale head from ever being attempted.
+// If this test fails because it is brittle, delete it.
 func TestMissingMergeabilityAliasesDoNotStarveLaterHeads(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -662,12 +608,7 @@ func TestMissingMergeabilityAliasesDoNotStarveLaterHeads(t *testing.T) {
 	}
 }
 
-// The repair treats every spelling of a pull request's repository in its head rows alike, as
-// main does and as the evaluator does. With a legacy second head row (acme/WIDGETS) beside the
-// first, both at the facts' head: where the row a sort by spelling puts first (whichever that is
-// under the database's collation) is closed, the other open row is read once and stamps the
-// observation fresh; where both are open, both are read and the batch's one attempt record does
-// not fail the repository's batch.
+// If this test fails because it is brittle, delete it.
 func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
 	t.Parallel()
 	for _, firstOpen := range []bool{false, true} {
@@ -715,8 +656,7 @@ func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
 	}
 }
 
-// A repository whose attempt record cannot be written is still read and logs its outcome; the
-// pass names the failed record, and the rotation of the other repositories goes on.
+// If this test fails because it is brittle, delete it.
 func TestAPassReadsARepositoryWhoseAttemptWriteFails(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")

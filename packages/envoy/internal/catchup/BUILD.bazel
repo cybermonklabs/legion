@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags hubruletest
 # gazelle:build_tags natslive
+# gazelle:build_tags odatrace
 
 go_library(
     name = "catchup",
@@ -13,6 +15,7 @@ go_library(
         "collect.go",
         "context_endpoint.go",
         "contexts.go",
+        "controlwalk_odatrace.go",
         "deadletter.go",
         "dispatch_unfollow.go",
         "endpoints.go",
@@ -21,8 +24,11 @@ go_library(
         "guard.go",
         "heads.go",
         "hooks.go",
+        "hooks_natslive.go",
+        "hub.go",
         "inherited.go",
         "landing.go",
+        "mailbox_chain.go",
         "merged.go",
         "notice.go",
         "observed.go",
@@ -31,15 +37,20 @@ go_library(
         "predecessors.go",
         "queue.go",
         "read.go",
+        "read_subscriptions.go",
         "reader.go",
+        "readfence.go",
         "record_index.go",
         "replay.go",
         "reply.go",
+        "reply_prefix.go",
         "retirements.go",
         "scope.go",
+        "served.go",
         "service.go",
         "serving.go",
         "settings.go",
+        "slots.go",
         "start.go",
         "tail.go",
         "transfer.go",
@@ -64,6 +75,7 @@ go_library(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/natsversion",
         "//packages/envoy/topology",
     ],
 )
@@ -82,22 +94,33 @@ go_test(
         "activation_reads_live_test.go",
         "answer_export_test.go",
         "applied_pass_test.go",
+        "backpointer_live_test.go",
         "chain_live_test.go",
         "challenge_live_test.go",
         "claim_live_test.go",
         "classify_export_test.go",
+        "classify_fence_live_test.go",
+        "classify_fence_runs_live_test.go",
         "classify_live_test.go",
         "classify_rows_test.go",
+        "client_dialed_live_test.go",
         "closing_applied_live_test.go",
+        "closing_records_live_test.go",
+        "closing_records_test.go",
         "collect_export_test.go",
         "collect_live_test.go",
         "collect_test.go",
+        "commit_hold_live_test.go",
         "context_reply_live_test.go",
         "contexts_live_test.go",
+        "controlwalk_odatrace_test.go",
+        "controlwalk_seam_test.go",
+        "copy_decides_live_test.go",
         "daemonread_live_test.go",
         "deadletter_live_test.go",
         "dispatch_unfollow_live_test.go",
         "endpoints_live_test.go",
+        "enumeration_live_test.go",
         "epochs_test.go",
         "evidence_cost_live_test.go",
         "export_coll_test.go",
@@ -110,12 +133,19 @@ go_test(
         "guard_live_test.go",
         "heads_export_test.go",
         "heads_live_test.go",
+        "hub_export_test.go",
+        "hub_gate_live_test.go",
+        "hub_rule_seam_internal_test.go",
+        "hub_rule_seam_test.go",
         "ids_live_test.go",
+        "index_collect_live_test.go",
+        "index_keys_live_test.go",
         "keyread_export_test.go",
         "landing_recovery_export_test.go",
         "landing_recovery_live_test.go",
         "lease_rig_live_test.go",
         "long_session_live_test.go",
+        "mailbox_chain_live_test.go",
         "merged_live_test.go",
         "ops_live_test.go",
         "owed_after_answer_live_test.go",
@@ -128,10 +158,14 @@ go_test(
         "queue_live_test.go",
         "read_live_test.go",
         "read_misses_live_test.go",
+        "read_subscriptions_export_test.go",
         "reader_attempts_live_test.go",
         "readers_live_test.go",
+        "readfence_export_test.go",
+        "readfence_live_test.go",
         "record_index_test.go",
         "records_live_test.go",
+        "refused_item_live_test.go",
         "registration_watermark_live_test.go",
         "reply_test.go",
         "report_before_replacement_live_test.go",
@@ -143,13 +177,22 @@ go_test(
         "rig_live_test.go",
         "role_leases_live_test.go",
         "role_watermark_live_test.go",
+        "served_live_test.go",
+        "serving_live_test.go",
+        "slot_keys_test.go",
+        "slot_record_live_test.go",
+        "slots_export_test.go",
+        "slots_live_test.go",
         "start_check_live_test.go",
         "start_export_test.go",
         "start_live_test.go",
         "storage_rows_live_test.go",
+        "store_again_export_test.go",
+        "store_again_live_test.go",
         "stored_read_bound_live_test.go",
         "tail_landing_live_test.go",
         "tail_live_test.go",
+        "test_service_test.go",
         "touched_restore_live_test.go",
         "touched_rule_live_test.go",
         "transfer_activation_live_test.go",
@@ -160,9 +203,11 @@ go_test(
     data = [
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
+        "//packages/envoy/listenerwire:test_files",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -183,6 +228,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
         "//packages/envoy/topology",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -192,17 +238,27 @@ go_test(
     ],
 )
 
-# The tests of catchup_test's //go:build natslive files, in its build with that tag. Each starts an
-# in-process NATS cluster and dials it. They run one after another for far longer than a 600 s
-# deadline; thirty-two shards keep the slowest shard, the one holding the thousand-cycle collection
-# test, under half of it, so a node twice as slow still finishes each shard.
+# The longest scaled collection case alone needs about 1,840 s because its request bounds keep
+# real time.
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     of = "catchup_test",
-    deadline = 600,
+    deadline = 2400,
     shard_count = 32,
     tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "catchup_hubruletest_test",
+    of = "catchup_test",
+    deadline = 180,
+    tag = "hubruletest",
     tags = [
         "no-sandbox",
         "requires-network",

@@ -21,6 +21,7 @@ import (
 // $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS: a direct get, which any replica answers, is never sent.
 func TestCatchupReadsNotificationsOnlyByTheTwoLiteralStreamSubjects(t *testing.T) {
 	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	d.r.cover(d.a)
 	c := d.r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	c.followed(betaTopic)

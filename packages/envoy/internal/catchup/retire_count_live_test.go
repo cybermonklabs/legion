@@ -272,10 +272,11 @@ func sameTail(a, b listenerwire.CatchupTailResult) bool {
 }
 
 // On a context of 256 topics each change stores only what its commit needs (case 6): a follow of
-// one topic stores that topic's text and its commit, and the unfollow of that topic and the context's
-// retirement each store their commit alone. The text and the staged part of a registration in parts
-// that never sent its manifest, and a text that no change stored, stay in the bucket and change
-// neither the tail check's answer nor admission's count of the session's registered contexts.
+// one topic stores that topic's text, its follower index key and its commit, and the unfollow of
+// that topic and the context's retirement each store their commit alone. The text and the staged
+// part of a registration in parts that never sent its manifest, and a text that no change stored,
+// stay in the bucket and change neither the tail check's answer nor admission's count of the
+// session's registered contexts.
 func TestEachChangeOfA256TopicContextStoresOnlyWhatItsCommitNeeds(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -327,8 +328,9 @@ func TestEachChangeOfA256TopicContextStoresOnlyWhatItsCommitNeeds(t *testing.T) 
 		t.Fatal(err)
 	}
 	head := catchuptest.HeadKey(t, c.sid, c.ctx)
-	if stores := bucketStores(t, a, func() { c.followed(followed) }); !maps.Equal(stores, map[string]int{text: 1, head: 1}) {
-		t.Errorf("the follow of one topic stored %v, want its text and its commit once each", stores)
+	follower, _ := indexKeysOf(t, c, followed, false)
+	if stores := bucketStores(t, a, func() { c.followed(followed) }); !maps.Equal(stores, map[string]int{text: 1, "$KV." + native.ContextRecordsBucket + "." + follower: 1, head: 1}) {
+		t.Errorf("the follow of one topic stored %v, want its text, its follower index key and its commit once each", stores)
 	}
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || !slices.Equal(h.Value.Follows, digests) {
 		t.Errorf("the follow left the head %+v, want it following the 256 topics and no stray one", h)

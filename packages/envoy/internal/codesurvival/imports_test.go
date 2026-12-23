@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// forbiddenImports is every package the measurement must not reach at any depth: the network, a
-// process and a database are the job's, which hands the measurement each patch.
 var forbiddenImports = []string{"net", "net/http", "os/exec", "database/sql"}
 
-// go list -deps lists the package's whole import graph, its tests' imports aside. When
-// ENVOY_TEST_GO_OVERLAY is set, go list reads the overlay too, so a probe can add an import
-// without editing the tree. A listing without this package, or with no package of the standard
-// library, read nothing this test can judge (a checkout directory of another package, say), and
-// fails as UNKNOWN.
 func TestThePackageImportsTheStandardLibraryAloneAndNoNetworkProcessOrStore(t *testing.T) {
 	t.Parallel()
 	const self = "github.com/sjawhar/envoy/internal/codesurvival"

@@ -12,25 +12,30 @@ body: |-
   whether or not the session holds a head key of that context; a position key that the read does
   not find is floor 0, which gives duplicates that the handling record answers `already-applied`.
 
-  Catch-up takes a project's visibility from the newest pass record's line for that project,
-  Dispatch's read of it, whatever that pass's Cipher read of the project gave. A line that names no
-  visibility, a pass record with no line for the project and one stored more than 60 seconds before
-  the newest message of ENVOY_NOTIFICATIONS leave the visibility unknown, and no older pass record
-  stands in for the newest.
+  Catch-up takes a project's visibility from the line for that project of the replica's applied
+  copy of the pass record in ENVOY_CONTROL, Dispatch's read of it, whatever that pass's Cipher read
+  of the project gave. The copy decides only while both identities that it names, ENVOY_CONTROL's and
+  ENVOY_NOTIFICATIONS's, are current and its covered stored time is at most 60 seconds before the
+  newest message of ENVOY_NOTIFICATIONS, never by when the copy landed. A line that names no
+  visibility, a copy with no line for the project and a copy that decides nothing leave the
+  visibility unknown, and no older copy stands in for the newest.
 
   The stored read of a GitHub subject decides each copy by the repository its own event names, read
   by `githubevent.Repository` and compared with `githubevent.Named`, as the edge relay decides one.
   The subject is visible while its key's set in force lists a repository with a project the
   context's scope permits, with that project's visibility, and fresh; the read then keeps only the
-  copies whose event names such a repository. The set in force is read by sequence: the authority
-  index at the sequence that the replica's applied pass record names, then the key's authority
-  record at the sequence that the index gives. A key that the index does not list has no set, and a
-  read by sequence that finds no record, or a message on another subject, answers `unavailable`. A
-  subject writes a dot in a name as `_`, so `acme/a.b` and `acme/a_b` share a subject and a key, and
-  an authority record of the key that lists one does not admit the other's events. A copy held back
-  is counted in `envoy_catchup_github_withheld_total`: `not_in_project` for an event that names no
-  repository or one the set does not list, and `ambiguous_key` or `prototype_key` for one that names
-  its payload or `repo` under a key readers disagree on.
+  copies whose event names such a repository. The set in force is read by sequence, only while the
+  applied copy decides: the authority index at the sequence that the copy names, then the key's
+  authority record at the sequence that the index gives. A key that the index does not list has no
+  set, nor does one whose record is at or below the `restored_through` of ENVOY_NOTIFICATIONS's
+  newest recovery record. A project is fresh while the copy, and the copy or pass record that names
+  the project's last successful read, each cover a message at most 60 seconds before the read on the
+  service's clock. A read by sequence that finds no record, or a message on another subject, answers
+  `unavailable`. A subject writes a dot in a name as `_`, so `acme/a.b` and `acme/a_b` share a
+  subject and a key, and an authority record of the key that lists one does not admit the other's
+  events. A copy held back is counted in `envoy_catchup_github_withheld_total`: `not_in_project` for
+  an event that names no repository or one the set does not list, and `ambiguous_key` or
+  `prototype_key` for one that names its payload or `repo` under a key readers disagree on.
 
   Catch-up never takes a missing message as absence: it refuses incomplete context-history and
   stored-read evidence, a replacement registration proves source progress before it writes its

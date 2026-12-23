@@ -58,12 +58,17 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 		if conn, err = s.pinned(); err != nil {
 			return native.ContextPartAnswer{}, err
 		}
-		h, err := s.readHead(ctx, conn, sid, cid)
-		if err != nil {
-			return native.ContextPartAnswer{}, err
-		}
-		if !h.registered() {
-			return native.ContextPartAnswer{}, h.unregisteredRefusal()
+		for {
+			h, err := s.readHead(ctx, conn, sid, cid)
+			if err != nil {
+				return native.ContextPartAnswer{}, err
+			}
+			if h.registered() {
+				break
+			}
+			if err := s.unregisteredAnswer(ctx, conn, h); !errors.Is(err, errHeadMoved) {
+				return native.ContextPartAnswer{}, err
+			}
 		}
 	}
 	if err := validateContextPart(sid, request); err != nil {
@@ -77,9 +82,11 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 			return native.ContextPartAnswer{}, err
 		}
 	}
+	registration := kind == native.ContextChangeRegistration
+	follows := registration || kind == native.ContextChangeFollow
 	var stored uint64
 	for _, item := range request.Items {
-		var key string
+		var store func() error
 		switch item.Kind {
 		case native.ContextPartTopicText:
 			topic, err := listenerwire.DecodeCatchupTopicText(item.Bytes)
@@ -89,26 +96,32 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 			if refusal := topicRefusal(sid, []string{topic}); refusal != nil {
 				return native.ContextPartAnswer{}, refusal
 			}
+			if follows {
+				store = func() error { return s.storeTopic(ctx, conn, sid, cid, topic, 0, false) }
+				break
+			}
 			digest, err := native.TopicDigest(topic)
 			if err != nil {
 				return native.ContextPartAnswer{}, err
 			}
-			key, err = native.ContextTopicKey(sid, cid, digest)
+			key, err := native.ContextTopicKey(sid, cid, digest)
 			if err != nil {
 				return native.ContextPartAnswer{}, err
 			}
+			store = func() error { return s.ensureKey(ctx, conn, sid, cid, key, item.Bytes, 0) }
 		case native.ContextPartStagedAuthorityPart:
 			if len(item.Bytes) == 0 || len(item.Bytes) > listenerwire.CatchupAuthorityPartMaxBytes {
 				return native.ContextPartAnswer{}, contextRule(native.ContextRefusalAuthorityMismatch)
 			}
-			key, err = native.ContextStagedKey(sid, cid, request.Change, item.Index)
+			key, err := native.ContextStagedKey(sid, cid, request.Change, item.Index)
 			if err != nil {
 				return native.ContextPartAnswer{}, err
 			}
+			store = func() error { return s.ensureKey(ctx, conn, sid, cid, key, item.Bytes, 0) }
 		default:
 			return native.ContextPartAnswer{}, fmt.Errorf("unknown context part kind %q", item.Kind)
 		}
-		if err := s.ensureChangeKey(ctx, conn, sid, cid, kind == native.ContextChangeRegistration, key, item.Bytes); err != nil {
+		if err := s.ensureChangeKey(ctx, conn, sid, cid, registration, store); err != nil {
 			return native.ContextPartAnswer{}, err
 		}
 		stored++
@@ -202,8 +215,9 @@ func (s *Service) manifestRequest(ctx context.Context, conn *bus.Client, sid, ci
 // parts. A registration's is register's, which reads its topics and authority once the class lets
 // it go on, so a manifest that meets a recovery state copies no staged part and stores no text.
 // A follow's and an unfollow's first read decides a context with no registration as unregistered
-// does, and answers a change it finds committed; a follow then reads its texts, and both commit
-// through their step 2 (changeTopics, manifestUnfollow).
+// does, and answers a change it finds committed; a read fence that a newer head refused reads the
+// head again. A follow then reads its texts, and both commit through their step 2 (changeTopics,
+// manifestUnfollow).
 func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb listenerwire.CatchupVerb, request native.ContextManifest) (native.ContextCommitAnswer, *listenerwire.CatchupRegisterResult, error) {
 	kind, err := contextKind(verb)
 	if err != nil || request.Kind != kind {
@@ -228,6 +242,9 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 		}
 		if !h.registered() {
 			commit, err := s.unregistered(ctx, conn, h, request.Change, false)
+			if errors.Is(err, errHeadMoved) {
+				continue
+			}
 			return commit, nil, err
 		}
 		landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
@@ -237,7 +254,11 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 		if landed.stale {
 			continue
 		}
-		if commit, found, err := s.committedChange(ctx, conn, h, request.Change, nil); err != nil || found {
+		commit, found, err := s.committedChange(ctx, conn, h, request.Change, nil)
+		if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
+			continue
+		}
+		if err != nil || found {
 			return commit, nil, err
 		}
 		break
@@ -282,7 +303,7 @@ func (s *Service) manifestUnfollow(ctx context.Context, sid, cid string, request
 			continue
 		}
 		h := decided.c.head
-		if err := s.refreshTexts(ctx, conn, sid, cid, digests, h.revision); errors.Is(err, errHeadMoved) {
+		if err := s.answerNoLiveHead(ctx, conn, s.refreshTexts(ctx, conn, sid, cid, digests, h.revision)); errors.Is(err, errHeadMoved) {
 			continue
 		} else if err != nil {
 			return native.ContextCommitAnswer{}, nil, err
@@ -334,7 +355,11 @@ func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) 
 		if err != nil {
 			return err
 		}
-		if _, err := s.admitTransfer(ctx, conn, sid, gate.transferID); err != nil {
+		slots, _, err := s.readSlots(ctx, conn, sid)
+		if err != nil {
+			return err
+		}
+		if _, err := s.admitTransfer(ctx, conn, sid, gate, slots); err != nil {
 			return err
 		}
 	}

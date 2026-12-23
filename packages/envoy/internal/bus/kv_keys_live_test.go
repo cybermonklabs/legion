@@ -105,131 +105,6 @@ func TestPutKeyStoresWhateverTheKeyHolds(t *testing.T) {
 	}
 }
 
-// UpdateKeyAtStreamSequence stores a value only while both of its conditions hold on the one
-// append: the key's own last revision and the bucket stream's last sequence. A write after another
-// key's write moved the stream is ErrWrongLastSequence though its own key did not move, so is one
-// at a revision of its key that a later write replaced, and neither stores anything; revision 0 is
-// refused before anything is sent, since an update names a value it replaces.
-func TestUpdateKeyAtStreamSequenceHoldsTheKeysRevisionAndTheStreamsLastSequence(t *testing.T) {
-	t.Parallel()
-	const bucket = "keys_global"
-	client, _ := keyBucket(t, bucket)
-	ctx := testwait.Context(t)
-	stream := "KV_" + bucket
-	revision, err := client.UpdateKey(ctx, bucket, "h.a", []byte("creation"), 0)
-	if err != nil {
-		t.Fatalf("the creation of h.a: %v", err)
-	}
-	last := func() uint64 {
-		t.Helper()
-		status, err := client.StreamStatus(ctx, stream, "")
-		if err != nil {
-			t.Fatalf("read %s's last sequence: %v", stream, err)
-		}
-		return status.LastSequence
-	}
-	g := last()
-	if _, err := client.UpdateKey(ctx, bucket, "h.b", []byte("another head"), 0); err != nil {
-		t.Fatalf("another key's write: %v", err)
-	}
-	if _, err := client.UpdateKeyAtStreamSequence(ctx, bucket, "h.a", []byte("stale G"), revision, g); !errors.Is(err, ErrWrongLastSequence) {
-		t.Fatalf("the write at the stream's stale last sequence %d = %v, want ErrWrongLastSequence", g, err)
-	}
-	g = last()
-	if _, err := client.UpdateKeyAtStreamSequence(ctx, bucket, "h.a", []byte("stale R"), revision+1, g); !errors.Is(err, ErrWrongLastSequence) {
-		t.Fatalf("the write at a revision %d its key does not hold = %v, want ErrWrongLastSequence", revision+1, err)
-	}
-	if got := last(); got != g {
-		t.Fatalf("the refused writes moved %s's last sequence from %d to %d", stream, g, got)
-	}
-	writes := watchSubject(t, client.Connection(), "$KV."+bucket+".>")
-	if _, err := client.UpdateKeyAtStreamSequence(ctx, bucket, "h.a", []byte("at 0"), 0, g); !errors.Is(err, ErrZeroRevision) {
-		t.Fatalf("the write at revision 0 = %v, want ErrZeroRevision", err)
-	}
-	if sent := heldBefore(t, client.Connection(), writes); len(sent) != 0 {
-		t.Errorf("the write at revision 0 sent %d messages, want none", len(sent))
-	}
-	stored, err := client.UpdateKeyAtStreamSequence(ctx, bucket, "h.a", []byte("commit"), revision, g)
-	if err != nil {
-		t.Fatalf("the write at the key's revision %d and the stream's last sequence %d: %v", revision, g, err)
-	}
-	held, err := client.LastBySubject(ctx, stream, "$KV."+bucket+".h.a")
-	if err != nil || held.Sequence != stored || string(held.Data) != "commit" {
-		t.Fatalf("h.a holds %+v, %v; want \"commit\" at %d", held, err, stored)
-	}
-	if ids, ok := held.Header[jetstream.MsgIDHeader]; ok {
-		t.Errorf("the stored value carries %s %q, want none", jetstream.MsgIDHeader, ids)
-	}
-}
-
-// CreateKeyAtStreamSequence stores a value only while its key holds no message and the bucket
-// stream's last sequence is the one it names, on the one append: a write after another key's write
-// moved the stream is ErrWrongLastSequence though its own key holds nothing, so is a create of a
-// key that holds a value or a delete marker, and none stores anything. No write carries a
-// Nats-Msg-Id, and a key outside nats.go's alphabet is refused before anything is sent.
-func TestCreateKeyAtStreamSequenceStoresOnlyAnEmptyKeyAtTheStreamsLastSequence(t *testing.T) {
-	t.Parallel()
-	const bucket = "keys_create_global"
-	client, js := keyBucket(t, bucket)
-	ctx := testwait.Context(t)
-	stream := "KV_" + bucket
-	last := func() uint64 {
-		t.Helper()
-		status, err := client.StreamStatus(ctx, stream, "")
-		if err != nil {
-			t.Fatalf("read %s's last sequence: %v", stream, err)
-		}
-		return status.LastSequence
-	}
-	if _, err := client.UpdateKey(ctx, bucket, "h.a", []byte("head"), 0); err != nil {
-		t.Fatalf("the head's creation: %v", err)
-	}
-	g := last()
-	if _, err := client.UpdateKey(ctx, bucket, "h.b", []byte("another head"), 0); err != nil {
-		t.Fatalf("another key's write: %v", err)
-	}
-	if _, err := client.CreateKeyAtStreamSequence(ctx, bucket, "c.topic.t", []byte("stale G"), g); !errors.Is(err, ErrWrongLastSequence) {
-		t.Fatalf("the create at the stream's stale last sequence %d = %v, want ErrWrongLastSequence", g, err)
-	}
-	g = last()
-	if _, err := client.CreateKeyAtStreamSequence(ctx, bucket, "h.a", []byte("over a value"), g); !errors.Is(err, ErrWrongLastSequence) {
-		t.Fatalf("the create of a key that holds a value = %v, want ErrWrongLastSequence", err)
-	}
-	marker := storeMessage(t, js, "$KV."+bucket+".h.b", map[string][]string{"KV-Operation": {"DEL"}}, "")
-	g = last()
-	if _, err := client.CreateKeyAtStreamSequence(ctx, bucket, "h.b", []byte("over a marker"), g); !errors.Is(err, ErrWrongLastSequence) {
-		t.Fatalf("the create of a key whose delete marker stands at %d = %v, want ErrWrongLastSequence", marker, err)
-	}
-	if got := last(); got != g {
-		t.Fatalf("the refused creates moved %s's last sequence from %d to %d", stream, g, got)
-	}
-
-	writes := watchSubject(t, client.Connection(), "$KV."+bucket+".>")
-	if _, err := client.CreateKeyAtStreamSequence(ctx, bucket, "ses:bad", []byte("value"), g); !errors.Is(err, ErrInvalidKey) {
-		t.Fatalf("the create of the key ses:bad = %v, want ErrInvalidKey", err)
-	}
-	if sent := heldBefore(t, client.Connection(), writes); len(sent) != 0 {
-		t.Errorf("the refused create sent %d messages, want none", len(sent))
-	}
-	stored, err := client.CreateKeyAtStreamSequence(ctx, bucket, "c.topic.t", []byte("text"), g)
-	if err != nil {
-		t.Fatalf("the create of an empty key at the stream's last sequence %d: %v", g, err)
-	}
-	held, err := client.LastBySubject(ctx, stream, "$KV."+bucket+".c.topic.t")
-	if err != nil || held.Sequence != stored || held.Sequence != g+1 || string(held.Data) != "text" {
-		t.Fatalf("c.topic.t holds %+v, %v; want \"text\" at %d", held, err, g+1)
-	}
-	if got := held.Header[jetstream.ExpectedLastSeqHeader]; len(got) != 1 || got[0] != strconv.FormatUint(g, 10) {
-		t.Errorf("the stored create carries %s %q, want %d", jetstream.ExpectedLastSeqHeader, got, g)
-	}
-	if got := held.Header[jetstream.ExpectedLastSubjSeqHeader]; len(got) != 1 || got[0] != "0" {
-		t.Errorf("the stored create carries %s %q, want 0", jetstream.ExpectedLastSubjSeqHeader, got)
-	}
-	if ids, ok := held.Header[jetstream.MsgIDHeader]; ok {
-		t.Errorf("the stored value carries %s %q, want none", jetstream.MsgIDHeader, ids)
-	}
-}
-
 // PutKeyIfSubjectAt stores a value under its key only while another subject of the bucket's
 // stream, the head its key's context lives under, holds the sequence it names: writes of other keys
 // leave it able to store, over its key's own value too; a write of the named subject refuses it
@@ -355,5 +230,55 @@ func TestAKeyWriteToAFullBucketIsErrBucketFull(t *testing.T) {
 	_, err = client.PublishIfLastSubjectSequence(ctx, Stream, SubjectWrite{Subject: "notifications.agent.ses_a", Data: []byte("at the byte limit")}, "", 0)
 	if !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrBucketFull) || errors.Is(err, ErrStreamRefused) {
 		t.Errorf("the write into the full %s = %v, want ErrStreamFull alone", Stream, err)
+	}
+}
+
+// PutKeyIfSubjectEmpty stores a key, whatever the key holds, only while the subject it names holds
+// no message: one publish carrying Nats-Expected-Last-Subject-Sequence 0 and that subject, with no
+// Nats-Msg-Id. A write of another subject refuses nothing; any message on the named subject, a value
+// or a delete marker, refuses it with ErrWrongLastSequence and it stores nothing.
+func TestPutKeyIfSubjectEmptyStoresOnlyWhileTheSubjectHoldsNothing(t *testing.T) {
+	t.Parallel()
+	const bucket = "keys_subject_empty"
+	client, js := keyBucket(t, bucket)
+	ctx := testwait.Context(t)
+	stream, head, fence := "KV_"+bucket, "$KV."+bucket+".h.a", "$KV."+bucket+".r.a"
+	if _, err := client.UpdateKey(ctx, bucket, "h.b", []byte("another head"), 0); err != nil {
+		t.Fatalf("the write of h.b: %v", err)
+	}
+	stored, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head)
+	if err != nil {
+		t.Fatalf("the store while %s holds nothing: %v", head, err)
+	}
+	again, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head)
+	if err != nil || again <= stored {
+		t.Fatalf("the store again over the key's own value = %d, %v; want a revision past %d", again, err, stored)
+	}
+	held, err := client.LastBySubject(ctx, stream, fence)
+	if err != nil || held.Sequence != again || len(held.Data) != 0 {
+		t.Fatalf("the key holds %+v, %v; want an empty value at %d", held, err, again)
+	}
+	if got := held.Header[jetstream.ExpectedLastSubjSeqHeader]; len(got) != 1 || got[0] != "0" {
+		t.Errorf("the stored value carries %s %q, want 0", jetstream.ExpectedLastSubjSeqHeader, got)
+	}
+	if got := held.Header[jetstream.ExpectedLastSubjSeqSubjHeader]; len(got) != 1 || got[0] != head {
+		t.Errorf("the stored value carries %s %q, want %s", jetstream.ExpectedLastSubjSeqSubjHeader, got, head)
+	}
+	if ids, ok := held.Header[jetstream.MsgIDHeader]; ok {
+		t.Errorf("the stored value carries %s %q, want none", jetstream.MsgIDHeader, ids)
+	}
+
+	if _, err := client.UpdateKey(ctx, bucket, "h.a", []byte("head"), 0); err != nil {
+		t.Fatalf("the head's creation: %v", err)
+	}
+	if _, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the store while %s holds a value = %v, want ErrWrongLastSequence", head, err)
+	}
+	storeMessage(t, js, head, map[string][]string{"KV-Operation": {"DEL"}}, "")
+	if _, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the store while %s holds a delete marker = %v, want ErrWrongLastSequence", head, err)
+	}
+	if held, err := client.LastBySubject(ctx, stream, fence); err != nil || held.Sequence != again {
+		t.Fatalf("the key holds %+v, %v; want its value at %d: a refused store stores nothing", held, err, again)
 	}
 }

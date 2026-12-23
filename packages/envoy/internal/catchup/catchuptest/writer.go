@@ -33,8 +33,9 @@ const CopyProject = "INFRA"
 // write it in production, as the cluster's test writer (testnats.CatchupCluster.Writer): fan-out's
 // session copies and markers and the role service's role copies in ENVOY_MAILBOXES, the stream's
 // identity, a library's position keys in envoy_session_positions, the context records, fan-out's
-// repository authority and pass records and producers' sources in ENVOY_NOTIFICATIONS, and queued
-// requests in the form the catch-up endpoint stores them. Each method fails the test on an error.
+// repository authority and pass records and producers' sources in ENVOY_NOTIFICATIONS, the pass
+// records' leading copies in ENVOY_CONTROL, and queued requests in the form the catch-up endpoint
+// stores them. Each method fails the test on an error.
 type Writer struct {
 	t  testing.TB
 	js jetstream.JetStream
@@ -72,6 +73,9 @@ type SessionCopy struct {
 	// direct subject under CopyProject. Envoy-Origin-Project is the project fan-out resolves for
 	// it (contracts.SubjectProject), none for a subject of no project.
 	OriginSubject string
+	// SecondOriginSubject is a second Envoy-Origin-Subject value, after OriginSubject's, which
+	// fan-out never writes and the frame builder refuses; empty for none.
+	SecondOriginSubject string
 	// SourceStreamID is the ENVOY_NOTIFICATIONS identity fan-out read the source under,
 	// Envoy-Source-Stream-Id; empty for NotificationsIdentity at the write.
 	SourceStreamID string
@@ -85,6 +89,12 @@ type SessionCopy struct {
 	SessionContexts []string
 	// TTL is the copy's Nats-TTL; empty for fan-out's native.FanoutCopyTTL.
 	TTL string
+	// Predecessor is the copy's Envoy-Mailbox-Predecessor, fan-out's name for the record stored
+	// before it on its mailbox subject; nil writes none, as on the first record of a chain.
+	Predecessor *native.MailboxPredecessor
+	// PredecessorValue is the copy's Envoy-Mailbox-Predecessor as written, for a value fan-out
+	// never writes; empty writes Predecessor's.
+	PredecessorValue string
 	// Data is the copy's body.
 	Data []byte
 }
@@ -145,7 +155,81 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	if c.TTL != "" {
 		header.Set(native.HeaderNatsTTL, c.TTL)
 	}
+	if value := w.predecessorValue(c.Predecessor, c.PredecessorValue); value != "" {
+		header.Set(native.HeaderMailboxPredecessor, value)
+	}
+	if c.SecondOriginSubject != "" {
+		header.Add(native.HeaderOriginSubject, c.SecondOriginSubject)
+	}
 	return w.store(&natsgo.Msg{Subject: mailbox, Header: header, Data: c.Data})
+}
+
+// predecessorValue is the Envoy-Mailbox-Predecessor value a record names: value where it is not
+// empty, else predecessor's as fan-out formats it (native.FormatMailboxPredecessor), and "" for
+// none.
+func (w *Writer) predecessorValue(predecessor *native.MailboxPredecessor, value string) string {
+	w.t.Helper()
+	if value != "" || predecessor == nil {
+		return value
+	}
+	formatted, err := native.FormatMailboxPredecessor(*predecessor)
+	if err != nil {
+		w.t.Fatalf("the predecessor %+v of a session record: %v", *predecessor, err)
+	}
+	return formatted
+}
+
+// TermMarker stores in context ctx's mailbox of session sid fan-out's term marker, the content-free
+// marker of an owner term's first write to the mailbox, with the header fan-out writes
+// (native.BuildFanoutMarkerHeader): a nonce of its own, its one condition, that predecessor is the
+// mailbox subject's last sequence, and Envoy-Mailbox-Predecessor naming predecessor. It returns the
+// sequence the stream stored it at.
+func (w *Writer) TermMarker(sid, ctx string, predecessor native.MailboxPredecessor) uint64 {
+	w.t.Helper()
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		w.t.Fatalf("the mailbox of a term marker: %v", err)
+	}
+	headers, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+		Kind:            native.MarkerTerm,
+		MailboxSubject:  mailbox,
+		MailboxStreamID: w.MailboxIdentity(),
+		ExpectedSeq:     predecessor.Seq,
+		Nonce:           id.New(),
+	})
+	if err != nil {
+		w.t.Fatalf("the header of a term marker: %v", err)
+	}
+	header := natsgo.Header(headers.Map())
+	header.Set(native.HeaderMailboxPredecessor, w.predecessorValue(&predecessor, ""))
+	msg := &natsgo.Msg{Subject: mailbox, Header: header}
+	for {
+		ack, err := w.js.PublishMsg(testnats.Context(w.t), msg)
+		if err == nil {
+			return ack.Sequence
+		}
+		// A replicated stream answers 10164 to a write conditional on a subject that a write
+		// acknowledged just before is still being applied on, while the subject's last sequence
+		// is the one named.
+		var refused *jetstream.APIError
+		if !errors.As(err, &refused) || refused.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant || w.lastOnMailbox(mailbox) != predecessor.Seq {
+			w.t.Fatalf("store a term marker on %s naming %d: %v", mailbox, predecessor.Seq, err)
+		}
+	}
+}
+
+// lastOnMailbox is the last sequence of subject in ENVOY_MAILBOXES, read at its leader, 0 where the
+// subject holds no message.
+func (w *Writer) lastOnMailbox(subject string) uint64 {
+	w.t.Helper()
+	msg, err := w.client().LastBySubject(testnats.Context(w.t), native.MailboxStream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return 0
+	}
+	if err != nil {
+		w.t.Fatalf("read the last sequence of %s: %v", subject, err)
+	}
+	return msg.Sequence
 }
 
 // Marker stores one of fan-out's markers in the context's mailbox: a registration marker, which
@@ -252,6 +336,14 @@ func (w *Writer) ContextUnknownMarker(sid, ctx, other, loss string) uint64 {
 // stays below every session copy stored after it while those expire.
 func (w *Writer) RoleCopy(project, role string, predecessor uint64) uint64 {
 	w.t.Helper()
+	return w.RoleCopyNaming(project, role, predecessor, "")
+}
+
+// RoleCopyNaming is RoleCopy whose Envoy-Role-Predecessor is value as written, for a value the
+// role service never writes, while its store still expects predecessor as the subject's last
+// sequence; empty keeps predecessor's.
+func (w *Writer) RoleCopyNaming(project, role string, predecessor uint64, value string) uint64 {
+	w.t.Helper()
 	mailbox, err := native.RoleMailboxSubject(project, role)
 	if err != nil {
 		w.t.Fatalf("the role mailbox: %v", err)
@@ -268,7 +360,23 @@ func (w *Writer) RoleCopy(project, role string, predecessor uint64) uint64 {
 	if err != nil {
 		w.t.Fatalf("the header of a role copy: %v", err)
 	}
-	return w.store(&natsgo.Msg{Subject: mailbox, Header: natsgo.Header(headers.Map()), Data: []byte(`{"role":"copy"}`)})
+	header := natsgo.Header(headers.Map())
+	if value != "" {
+		header.Set(native.HeaderRolePredecessor, value)
+	}
+	msg := &natsgo.Msg{Subject: mailbox, Header: header, Data: []byte(`{"role":"copy"}`)}
+	for {
+		ack, err := w.js.PublishMsg(testnats.Context(w.t), msg)
+		if err == nil {
+			return ack.Sequence
+		}
+		// The store expects predecessor as the subject's last sequence: a replicated stream
+		// answers 10164 while the write acknowledged just before is still being applied there.
+		var refused *jetstream.APIError
+		if !errors.As(err, &refused) || refused.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant || w.lastOnMailbox(mailbox) != predecessor {
+			w.t.Fatalf("store a role copy on %s after %d: %v", mailbox, predecessor, err)
+		}
+	}
 }
 
 func (w *Writer) store(msg *natsgo.Msg) uint64 {
@@ -329,12 +437,24 @@ func (w *Writer) SetNotificationsIdentity(identity string) {
 	w.setIdentity(w.notifications().Config, identity)
 }
 
+// SetControlIdentity is SetNotificationsIdentity for ENVOY_CONTROL.
+func (w *Writer) SetControlIdentity(identity string) {
+	w.t.Helper()
+	w.setIdentity(w.control().Config, identity)
+}
+
 // RestoreNotifications writes a test-written recovery record of the declared form into
 // ENVOY_NOTIFICATIONS' configuration metadata and gives the stream the record's new identity,
 // keeping its other metadata, settings and stored messages.
 func (w *Writer) RestoreNotifications(record listenerwire.CatchupRecoveryRecord) {
 	w.t.Helper()
 	w.restore(w.notifications().Config, record)
+}
+
+// RestoreControl is RestoreNotifications for ENVOY_CONTROL.
+func (w *Writer) RestoreControl(record listenerwire.CatchupRecoveryRecord) {
+	w.t.Helper()
+	w.restore(w.control().Config, record)
 }
 
 // RestoreMailboxes is RestoreNotifications for ENVOY_MAILBOXES.
@@ -640,6 +760,17 @@ func (w *Writer) NotificationsIdentity() string {
 	return identity
 }
 
+// ControlIdentity is ENVOY_CONTROL's identity now, from its stream metadata, which each copy that
+// PassRecord and PassCopy store names where its caller names none.
+func (w *Writer) ControlIdentity() string {
+	w.t.Helper()
+	identity := w.control().Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", native.ControlStream)
+	}
+	return identity
+}
+
 // ContextRecordsIdentity is KV_envoy_context_records' identity now, from its stream metadata: the
 // bucket's logical generation, which a commit's identity names as its origin.
 func (w *Writer) ContextRecordsIdentity() string {
@@ -668,6 +799,19 @@ func (w *Writer) notifications() *jetstream.StreamInfo {
 	info, err := stream.Info(testnats.Context(w.t))
 	if err != nil {
 		w.t.Fatalf("read %s's information: %v", bus.Stream, err)
+	}
+	return info
+}
+
+func (w *Writer) control() *jetstream.StreamInfo {
+	w.t.Helper()
+	stream, err := w.js.Stream(testnats.Context(w.t), native.ControlStream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", native.ControlStream, err)
+	}
+	info, err := stream.Info(testnats.Context(w.t))
+	if err != nil {
+		w.t.Fatalf("read %s's information: %v", native.ControlStream, err)
 	}
 	return info
 }
@@ -775,23 +919,65 @@ func (w *Writer) AuthorityIndex(x listenerwire.CatchupAuthorityIndex) uint64 {
 	return w.store(&natsgo.Msg{Subject: authorityIndexSubject, Data: data})
 }
 
-// ControlIdentity is the identity of ENVOY_CONTROL a pass record PassRecord stores names where its
-// caller names none: the rig holds no ENVOY_CONTROL, and no catch-up read weighs the identity.
-const ControlIdentity = "control-test"
-
-// PassRecord stores r on native.AuthorityPassSubject, as fan-out's owner of partition 0 stores the
-// record of one authority pass, and returns the sequence the stream stored it at, which a later
-// pass names as a project's last success. It is a test-written record of fan-out's format, as
-// AuthorityRecord's is. A record that names no authority index names the one the writer stored
-// last, and fan-out's order holds: before the first pass record, and before the first after an
-// authority record, the writer stores the index of each key whose newest record it stored lists a
-// repository. A record that names no predecessor names the pass subject's last sequence. A record
-// that names no identity of ENVOY_NOTIFICATIONS names its identity now (NotificationsIdentity), one
-// that names none of ENVOY_CONTROL names ControlIdentity, and one that names no covered sequence
-// covers ENVOY_NOTIFICATIONS' newest message just before the record's store, with that message's
-// stored time. A line with a visibility and no visibility revision names the sequence of that
-// newest message as its revision, which rises with each record stored.
+// PassRecord stores r as fan-out's owner of partition 0 stores the record of one authority pass:
+// first its leading copy on native.ControlPassSubject in ENVOY_CONTROL, then the pass record on
+// native.AuthorityPassSubject in ENVOY_NOTIFICATIONS, the two with the same decided fields
+// (passDecided). It returns the pass record's sequence, which a later pass names as a project's last
+// success. It is a test-written record of fan-out's format, as AuthorityRecord's is. The copy names
+// as its predecessor the last sequence of ENVOY_CONTROL's pass subject. The pass record names r's
+// predecessor, or, where r names none, the last sequence of ENVOY_NOTIFICATIONS' pass subject.
 func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
+	w.t.Helper()
+	r = w.passDecided(r)
+	predecessor := r.PredecessorSeq
+	r.PredecessorSeq = w.lastOn(native.ControlPassSubject)
+	w.storePass(native.ControlPassSubject, r)
+	r.PredecessorSeq = cmp.Or(predecessor, w.lastOn(native.AuthorityPassSubject))
+	return w.storePass(native.AuthorityPassSubject, r)
+}
+
+// PassCopy stores r alone as a pass's leading copy on native.ControlPassSubject in ENVOY_CONTROL, as
+// fan-out stores it while the pass record waits, as at a full ENVOY_NOTIFICATIONS, and returns the
+// copy's sequence. A copy that names no predecessor names the last sequence of ENVOY_CONTROL's pass
+// subject; the rest of r takes passDecided's defaults, so a caller names the covered pair and the
+// identities it wants.
+func (w *Writer) PassCopy(r listenerwire.CatchupPassRecord) uint64 {
+	w.t.Helper()
+	r = w.passDecided(r)
+	if r.PredecessorSeq == 0 {
+		r.PredecessorSeq = w.lastOn(native.ControlPassSubject)
+	}
+	return w.storePass(native.ControlPassSubject, r)
+}
+
+// LastCopy is the sequence of the newest message of native.ControlPassSubject in ENVOY_CONTROL,
+// read at its leader, 0 where the subject holds none: after PassRecord or PassCopy, the copy it
+// stored.
+func (w *Writer) LastCopy() uint64 {
+	w.t.Helper()
+	return w.lastOn(native.ControlPassSubject)
+}
+
+// RaceCopy stores r alone as a copy on native.ControlPassSubject in ENVOY_CONTROL that names
+// predecessor, 0 among them, whatever the subject holds: a copy whose write expecting predecessor
+// the stream's leader let land over a message it could not read (nats-io/nats-server#9072). The
+// rest of r takes passDecided's defaults. It returns the copy's sequence.
+func (w *Writer) RaceCopy(r listenerwire.CatchupPassRecord, predecessor uint64) uint64 {
+	w.t.Helper()
+	r = w.passDecided(r)
+	r.PredecessorSeq = predecessor
+	return w.storePass(native.ControlPassSubject, r)
+}
+
+// passDecided is r with each decided field it names none of filled in. A record that names no
+// authority index names the one the writer stored last, and fan-out's order holds: before the first
+// pass, and before the first after an authority record, the writer stores the index of each key
+// whose newest record it stored lists a repository. A record that names no identity of ENVOY_CONTROL
+// or of ENVOY_NOTIFICATIONS names that stream's identity now (ControlIdentity,
+// NotificationsIdentity), and one that names no covered sequence covers ENVOY_NOTIFICATIONS' newest
+// message, with that message's stored time. A line with a visibility and no visibility revision
+// names the sequence of that newest message as its revision, which rises with each record stored.
+func (w *Writer) passDecided(r listenerwire.CatchupPassRecord) listenerwire.CatchupPassRecord {
 	w.t.Helper()
 	if r.AuthorityIndexSeq == 0 {
 		w.mu.Lock()
@@ -805,7 +991,7 @@ func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 		r.AuthorityIndexSeq = w.index
 		w.mu.Unlock()
 	}
-	r.ControlStreamID = cmp.Or(r.ControlStreamID, ControlIdentity)
+	r.ControlStreamID = cmp.Or(r.ControlStreamID, w.ControlIdentity())
 	r.NotificationsStreamID = cmp.Or(r.NotificationsStreamID, w.NotificationsIdentity())
 	state := w.notifications().State
 	if r.CoveredSeq == 0 {
@@ -817,21 +1003,25 @@ func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 			r.Projects[i].VisibilityRevision = &state.LastSeq
 		}
 	}
-	if r.PredecessorSeq == 0 {
-		r.PredecessorSeq = w.lastOn(native.AuthorityPassSubject)
-	}
-	data, err := listenerwire.EncodeCatchup(r)
-	if err != nil {
-		w.t.Fatalf("encode a pass record: %v", err)
-	}
-	return w.store(&natsgo.Msg{Subject: native.AuthorityPassSubject, Data: data})
+	return r
 }
 
-// ValidationRecord stores on subject of ENVOY_NOTIFICATIONS, a repository key's authority subject or
-// the pass subject, a validation record that names names, as fan-out's owner of partition 0 stores
-// one before its first record of an owner term there: an empty body with names as its one
-// CatchupAuthorityValidationHeader value, conditional on names being the subject's last sequence. It
-// returns the sequence the stream stored it at; a refusal fails the test.
+// storePass stores r on subject, a pass subject of either stream, and returns its sequence.
+func (w *Writer) storePass(subject string, r listenerwire.CatchupPassRecord) uint64 {
+	w.t.Helper()
+	data, err := listenerwire.EncodeCatchup(r)
+	if err != nil {
+		w.t.Fatalf("encode a pass record for %s: %v", subject, err)
+	}
+	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// ValidationRecord stores on subject, a repository key's authority subject or the pass subject of
+// ENVOY_NOTIFICATIONS, or ENVOY_CONTROL's pass subject, a validation record that names names, as
+// fan-out's owner of partition 0 stores one before its first record of an owner term there: an
+// empty body with names as its one CatchupAuthorityValidationHeader value, conditional on names
+// being the subject's last sequence. It returns the sequence the stream stored it at; a refusal
+// fails the test.
 func (w *Writer) ValidationRecord(subject string, names uint64) uint64 {
 	w.t.Helper()
 	header := natsgo.Header{}
@@ -852,16 +1042,21 @@ func (w *Writer) ValidationRecord(subject string, names uint64) uint64 {
 	}
 }
 
-// lastOn is the last sequence of subject in ENVOY_NOTIFICATIONS, read at its leader, 0 where the
-// subject holds no message.
+// lastOn is the last sequence of subject, read at the leader of the stream that captures it,
+// ENVOY_CONTROL for a subject under notifications.envoy.control. and ENVOY_NOTIFICATIONS for any
+// other, 0 where the subject holds no message.
 func (w *Writer) lastOn(subject string) uint64 {
 	w.t.Helper()
-	msg, err := w.client().LastBySubject(testnats.Context(w.t), bus.Stream, subject)
+	stream := bus.Stream
+	if strings.HasPrefix(subject, strings.TrimSuffix(controlSubjects, ">")) {
+		stream = native.ControlStream
+	}
+	msg, err := w.client().LastBySubject(testnats.Context(w.t), stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
 	}
 	if err != nil {
-		w.t.Fatalf("read the last sequence of %s: %v", subject, err)
+		w.t.Fatalf("read the last sequence of %s in %s: %v", subject, stream, err)
 	}
 	return msg.Sequence
 }

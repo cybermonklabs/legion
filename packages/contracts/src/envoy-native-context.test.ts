@@ -4,8 +4,6 @@ import path from "node:path";
 import { contextId, type EnvoyContextAuthority } from "./envoy-native-context";
 import { sha256Hex } from "./sha256";
 
-// The context-id vectors, fixtures/envoy-native/context.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/context_vectors_test.go).
 interface Row extends EnvoyContextAuthority {
   readonly name: string;
   readonly sid: string;

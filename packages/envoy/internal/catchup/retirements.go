@@ -16,8 +16,8 @@ import (
 
 // consumeRetirements starts the pull of catchup-retirements on the storage client, which takes
 // each owner retirement in order (ownerRetirementDelivery). Its bind is a read of the durable,
-// made again as a store's read is while it fails (awaitStore). The consumption runs until Stop
-// stops it.
+// made again as a store's read is while it fails (awaitStore). The consumption runs until the
+// replica stops serving (dropWork) or Stop stops it.
 func (s *Service) consumeRetirements(ctx context.Context) error {
 	return s.awaitStore(ctx, storeRead{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
 		consumption, err := s.store.Consume(ctx, bus.Stream, topology.CatchupRetirementsDurable, s.ownerRetirementDelivery)
@@ -31,7 +31,12 @@ func (s *Service) consumeRetirements(ctx context.Context) error {
 	}})
 }
 
+// ownerRetirementDelivery runs one owner retirement the durable delivered, and hands it back at
+// once, unrun, while the replica serves nothing or its hub check refuses (mayWork).
 func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Delivery) bus.Outcome {
+	if !s.mayWork(ctx) {
+		return bus.Retry(0)
+	}
 	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](delivery.Message.Data)
 	if err != nil {
 		s.undecodableRetirements.Inc()
@@ -135,7 +140,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			return err
 		}
 		s.hooks.recordWrites(ctx, subject)
-		revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
+		revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
 		if errors.Is(err, errHeadMoved) || errors.Is(err, bus.ErrUnacknowledged) {
 			continue
 		}

@@ -1,4 +1,5 @@
 cmd/dispatch internal/cipher/netaddr dispatch-cipher-published-only INFRA-6724
+cmd/dispatch internal/cipher/record dispatch-cipher-published-only INFRA-6724
 cmd/dispatch internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/access internal/dispatch/model dispatch-module-order-projects INFRA-7496
 internal/dispatch/accesslog internal/dispatch/auth dispatch-module-order-platform INFRA-7487
@@ -91,5 +92,4 @@ internal/dispatch/texttrees internal/dispatch/model dispatch-module-order-docume
 internal/dispatch/textversions internal/dispatch/sessionanswers dispatch-module-order-search INFRA-7510
 internal/dispatch/textversions/textversionstest internal/dispatch/model dispatch-module-order-search INFRA-7510
 internal/dispatch/workflowstore internal/dispatch/model dispatch-module-order-graph INFRA-7499
-loadtest internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 loadtest internal/dispatch/model dispatch-module-order-loadtest INFRA-7512

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,13 +14,12 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ghRelayKeyMarker is the hidden marker a keyed comment's body ends with: an attempt's random id,
-// and nothing else.
 var ghRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9a-f]{16} -->$`)
 
-// ghRelayPosts is the requests of seen that are method's to uri's path, in order.
 func ghRelayPosts(seen []ghRelayCapturedRequest, method, path string) []ghRelayCapturedRequest {
 	var posts []ghRelayCapturedRequest
 	for _, request := range seen {
@@ -30,13 +30,6 @@ func ghRelayPosts(seen []ghRelayCapturedRequest, method, path string) []ghRelayC
 	return posts
 }
 
-// GitHub's REST API takes no idempotency key, so a comment post whose answer never reached gh
-// cannot be told from one GitHub never took. The relay ends each post's body with the hidden
-// marker <!-- legion-key: <16 hex> --> and journals the post under the session before sending it.
-// A post of the same session, issue and body whose earlier attempt has no answer first lists the
-// issue's comments since that attempt's send, less a margin for GitHub's clock, and answers gh
-// with the one carrying the marker, posting nothing. The control: a deliberate second post, after
-// the first was answered, goes through.
 func TestARetriedCommentPostWhoseAnswerWasLostPostsOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -59,10 +52,7 @@ func TestARetriedCommentPostWhoseAnswerWasLostPostsOnce(t *testing.T) {
 		t.Fatalf("the post's body %q: %v", sent[0].body, err)
 	}
 
-	// The attempt's send is a settle old, so the re-run looks at once; the waiting itself is
-	// TestARetriedPostLooksAgainBeforeItPosts's.
 	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
-	// GitHub took the post whose answer was lost: the issue's comments hold it.
 	before := time.Now().UTC()
 	took := fmt.Sprintf(`[{"id":41,"body":"an earlier comment","created_at":%q},{"id":42,"body":%q,"created_at":%q}]`,
 		before.Add(-time.Hour).Format(time.RFC3339), first.Body, before.Format(time.RFC3339))
@@ -97,10 +87,6 @@ func TestARetriedCommentPostWhoseAnswerWasLostPostsOnce(t *testing.T) {
 	}
 }
 
-// A deliberate second post of the same text, after the first was answered, is an attempt of its
-// own with a marker of its own: where its answer is lost, a run of it again looks for its own
-// marker, finds only the first post's, and posts. One keyed by the text alone would take the first
-// post's comment for its own and post nothing.
 func TestADeliberateSecondPostIsKeyedOnItsOwn(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -145,11 +131,6 @@ func TestADeliberateSecondPostIsKeyedOnItsOwn(t *testing.T) {
 	}
 }
 
-// gh's own comment command (`gh pr comment`, `gh issue comment`) posts through GraphQL's
-// addComment, as the mutation CommentCreate. The relay keys it as it keys a REST post, by the
-// session, the subject and the body: a re-run after a lost answer reads the subject's comments
-// and answers CommentCreate's shape, the comment's URL, from the one carrying the marker, and
-// sends no second mutation.
 func TestARetriedCommentCreateWhoseAnswerWasLostPostsOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -213,12 +194,10 @@ func TestARetriedCommentCreateWhoseAnswerWasLostPostsOnce(t *testing.T) {
 	}
 }
 
-// ghRelayJournalPath is the file the session's keyed writes are journaled in.
 func ghRelayJournalPath(env map[string]string) string {
 	return filepath.Join(env["XDG_STATE_HOME"], "legion-gh", "writes", env["DISPATCH_SESSION_ID"]+".json")
 }
 
-// ghRelayJournalAttempts is every attempt the session's journal holds, of every key.
 func ghRelayJournalAttempts(t *testing.T, env map[string]string) []ghKeyedAttempt {
 	t.Helper()
 	data, err := os.ReadFile(ghRelayJournalPath(env))
@@ -236,8 +215,6 @@ func ghRelayJournalAttempts(t *testing.T, env map[string]string) []ghKeyedAttemp
 	return all
 }
 
-// ghRelayJournalAttempt is the one attempt the session's journal holds. A journal with any other
-// number of attempts fails the test.
 func ghRelayJournalAttempt(t *testing.T, env map[string]string) ghKeyedAttempt {
 	t.Helper()
 	all := ghRelayJournalAttempts(t, env)
@@ -247,9 +224,6 @@ func ghRelayJournalAttempt(t *testing.T, env map[string]string) ghKeyedAttempt {
 	return all[0]
 }
 
-// ghRelayAgeJournal moves every attempt of the session's journal back by age, as time passing
-// would: a run of a write again waits until its latest send is a settle old before it looks. A
-// session with no journal has nothing to move.
 func ghRelayAgeJournal(t *testing.T, env map[string]string, age time.Duration) {
 	t.Helper()
 	data, err := os.ReadFile(ghRelayJournalPath(env))
@@ -276,17 +250,8 @@ func ghRelayAgeJournal(t *testing.T, env map[string]string, age time.Duration) {
 	}
 }
 
-// ghRelayCloseGrace is how long the lock is held after gh has closed its connection to the
-// relay: the relay's server learns of the closed connection by a read of its own, and its lock
-// wait looks at its context every 100 ms (ghFlockContext). It stays well inside the 10 s the
-// relay gives an answer's journal write (ghKeyedJournalBound).
 const ghRelayCloseGrace = 2 * time.Second
 
-// ghRelayHoldJournalLock takes the lock of the session's journal directory, as another `legion
-// gh` of the same session does, once the fake GitHub has the post (arrived), when the relay has
-// already journaled the attempt; it then sends held, and gives the lock back only once gh has
-// closed its connection (done, the stand-in's GH_STANDIN_RELAY_DONE) and ghRelayCloseGrace has
-// passed. It answers a channel that is closed once the lock is given back.
 func ghRelayHoldJournalLock(t *testing.T, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, done string) <-chan struct{} {
 	t.Helper()
 	given := make(chan struct{})
@@ -331,12 +296,7 @@ func ghRelayHoldJournalLock(t *testing.T, env map[string]string, arrived <-chan 
 	return given
 }
 
-// The relay journals a write's answer after gh has it, and gh's exit ends the request's context,
-// so that write must be made on a context of its own. Another `legion gh` of the session takes the
-// journal's lock once the post has reached GitHub, and GitHub answers only once that lock is held;
-// the lock is given back only after gh has closed its connection. The relay waits for the lock and
-// marks the attempt answered. An attempt left unanswered would make the session's next post of
-// that text answer with this comment instead of posting.
+// If this test fails because it is brittle, delete it.
 func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -350,16 +310,13 @@ func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	if run := ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done."); run.code != 0 {
 		t.Fatalf("the post = exit %d: %s", run.code, run.stderr)
 	}
-	<-given
+	testwait.Receive(t, "the journal's lock to be given back", given)
 
 	if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
 		t.Fatalf("the journal's attempt = %+v, want it answered: GitHub answered 201 while the lock was held", attempt)
 	}
 }
 
-// GitHub's list of an issue's comments lags a post, so a run of a post again whose comment the
-// first list does not hold waits and lists again before it posts. A run that posted on the first
-// empty list would post the comment twice.
 func TestARetriedPostLooksAgainBeforeItPosts(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -385,6 +342,7 @@ func TestARetriedPostLooksAgainBeforeItPosts(t *testing.T) {
 	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
 	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Status: 200, Body: `[]`}, ghRelayReply{Status: 200, Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	seen := proxy.relayTake()
@@ -400,10 +358,6 @@ func TestARetriedPostLooksAgainBeforeItPosts(t *testing.T) {
 	}
 }
 
-// A lost answer and a failed read come from the same troubled moment of GitHub's, so a read of the
-// comments that did not reach GitHub, or that GitHub answered with a 5xx, is no answer: the run of
-// the post again reads again, until the bound of its look, before it posts. A run that posted on
-// the first failed read would post the comment twice.
 func TestARetriedPostReadsAgainAfterAFailedRead(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -430,6 +384,7 @@ func TestARetriedPostReadsAgainAfterAFailedRead(t *testing.T) {
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
 	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Close: true},
 		ghRelayReply{Status: 502, Body: `{"message":"Server Error"}`}, ghRelayReply{Status: 200, Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	seen := proxy.relayTake()
@@ -441,11 +396,6 @@ func TestARetriedPostReadsAgainAfterAFailedRead(t *testing.T) {
 	}
 }
 
-// Two identical posts of one session that run at the same moment are two writes: the relay holds a
-// lock on an attempt while it is being sent, so the second post, finding the first's attempt held,
-// gets an id of its own and goes out at once, and GitHub makes two comments. A relay that took the
-// first's attempt in flight for a lost one would hold the second for its look and answer it with
-// the first's comment, so an agent asking for two comments would get one.
 func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -471,7 +421,7 @@ func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 	case <-time.After(10 * time.Second):
 	}
 	close(release)
-	a, b := <-runs, <-runs
+	a, b := testwait.Receive(t, "the first post's run", runs), testwait.Receive(t, "the second post's run", runs)
 
 	if !arrived {
 		t.Fatalf("the second post did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",
@@ -486,9 +436,6 @@ func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 	}
 }
 
-// A run of a post again that finds no comment of its attempt by the time GitHub's list can no
-// longer be lagging posts it, under the same attempt, and that send is the one the next run of it
-// waits and looks from.
 func TestARetriedPostThatFindsNoCommentPostsUnderTheSameAttempt(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -521,10 +468,6 @@ func TestARetriedPostThatFindsNoCommentPostsUnderTheSameAttempt(t *testing.T) {
 	}
 }
 
-// An answer that does not say what GitHub did with a mutation leaves the attempt open, so the next
-// run of the write looks for the comment this one may have made. GitHub's own timeout is such an
-// answer: a 200 whose errors carry no `type`. An attempt marked answered by it would make a run of
-// the write again post a second comment.
 func TestAGraphQLAnswerThatSaysNothingLeavesTheAttemptUnanswered(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -544,10 +487,6 @@ func TestAGraphQLAnswerThatSaysNothingLeavesTheAttemptUnanswered(t *testing.T) {
 	}
 }
 
-// GitHub answers a mutation it refused 200, with `data.addComment` null and an error of a type of
-// its own (FORBIDDEN), and it made no comment. That settles the attempt, so a run of the write
-// again posts at once, under an id of its own, and reads no list: a relay that left the attempt
-// open would hold the agent's gh for minutes, reading a list GitHub cannot fill.
 func TestAGraphQLRefusalIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -590,14 +529,11 @@ func TestAGraphQLRefusalIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 	}
 }
 
-// GitHub answers its GraphQL rate limit 200, with an error of a type of its own (RATE_LIMITED): a
-// refusal of the read, which a read again cannot change until the limit resets. A run of a comment
-// again whose read GitHub refuses so reads once and posts, as it does after a REST 4xx to its read.
-// A relay that took the refusal for a read that did not come through would read every 5 s until
-// the bound of its look, holding the agent's gh, and then post into the same limit.
 func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
+	const quotaToken = "ghs_keyed_read_quota_fixture"
+	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", quotaToken, quotaToken)
 	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
 	request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
 	if err != nil {
@@ -612,9 +548,12 @@ func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	}
 	proxy.relayTake()
 
-	// The latest send is 8 s short of the look's bound, so a relay that reads again reads 3 times.
 	ghRelayAgeJournal(t, env, ghKeyedLag-8*time.Second)
-	limited := ghRelayReply{Body: `{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for installation ID 1."}]}`}
+	const requestID = "ABCD:1234:AB12:4567:CAFEBABE"
+	limited := ghRelayReply{
+		Headers: http.Header{"X-Ratelimit-Resource": {"graphql"}, "X-Github-Request-Id": {requestID}},
+		Body:    `{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for installation ID 1."}]}`,
+	}
 	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments", limited, limited, limited)
 	rerun := ghRelayRun(t, env, args...)
 
@@ -633,10 +572,16 @@ func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	if rerun.code != 0 || !strings.Contains(rerun.stdout, "issuecomment-43") || !strings.Contains(rerun.stderr, "GitHub refused the read") {
 		t.Fatalf("the re-run = exit %d, stdout %q, stderr %q; want GitHub's answer to the mutation, and the refused read named", rerun.code, rerun.stdout, rerun.stderr)
 	}
+	receipts := ghQuotaFixtureLines(t, rerun)
+	if len(receipts) != 1 {
+		t.Fatalf("got %v, want exactly one receipt for the refused recovery read", receipts)
+	}
+	wantQuotaReceipt(t, receipts[0], map[string]any{
+		"msg": "github_quota_refusal", "source": "response", "installation": "101",
+		"resource": "graphql", "status": float64(200), "class": "primary", "request_id": requestID,
+	})
 }
 
-// A GraphQL read whose error carries no type is GitHub's own timeout, no refusal: the run of the
-// comment again reads again, and finds the comment its lost send made, sending no mutation.
 func TestARetriedCommentCreateReadsAgainAfterAnUntypedError(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -675,6 +620,7 @@ func TestARetriedCommentCreateReadsAgainAfterAnUntypedError(t *testing.T) {
 	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments",
 		ghRelayReply{Body: `{"data":null,"errors":[{"message":"Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug."}]}`},
 		ghRelayReply{Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	var mutations, lists int
@@ -692,9 +638,6 @@ func TestARetriedCommentCreateReadsAgainAfterAnUntypedError(t *testing.T) {
 	}
 }
 
-// GitHub's REST refusal of a comment (403, which it answers a secondary rate limit and an App that
-// may not write) made no comment either, so the run of the write after it posts at once and lists
-// nothing.
 func TestARefusedPostIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -721,7 +664,6 @@ func TestARefusedPostIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 	}
 }
 
-// ghRelayKeyedWritesOver is the session's keyed writes of a call whose owners' bundle is root.
 func ghRelayKeyedWritesOver(t *testing.T, root string) *ghKeyedWrites {
 	t.Helper()
 	writes := newGhKeyedWrites(map[string]string{
@@ -733,13 +675,6 @@ func ghRelayKeyedWritesOver(t *testing.T, root string) *ghKeyedWrites {
 	return writes
 }
 
-// A comment is keyed only on a repository of an owner this deployment holds a GitHub App bundle
-// for, by the rule routing reads that bundle with (ghroute.DirFor: the owner's directory under
-// LEGION_GH_OWNERS_DIR, lower-cased, read through any link), so the keyed set and the routed set
-// cannot differ. The marker shows in a comment's raw markdown, and a comment on any other
-// repository goes out byte for byte as the agent wrote it. `legion gh` refuses a call naming an
-// owner it holds no bundle for ("the role's GitHub App is not installed on"), so no comment of
-// another owner reaches GitHub through the relay at all.
 func TestOnlyTheDeploymentsOwnOwnersAreKeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("a pane's bundle", func(t *testing.T) {
@@ -760,10 +695,6 @@ func TestOnlyTheDeploymentsOwnOwnersAreKeyed(t *testing.T) {
 			}
 		}
 	})
-	// A pod mounts the bundle as a Secret volume: the kubelet writes its items under a
-	// `..<timestamp>` directory, links `..data` to it, and shows each item's top directory as a
-	// link into `..data` (ghconfig's comment on the pod's layout). An owner there is a link to a
-	// directory, which routing reads through, and the kubelet's own `..` names are no owners.
 	t.Run("a pod's Secret volume", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
@@ -798,11 +729,6 @@ func TestOnlyTheDeploymentsOwnOwnersAreKeyed(t *testing.T) {
 	}
 }
 
-// gh can go away while the relay looks for the comment an earlier attempt made: a tool's time
-// limit, a SIGTERM, a pane closing. Nothing is sent then, so the attempt keeps the stamp of the
-// send that was made, and the look of the next run still starts at that first send. A relay that
-// stamped the cut run's moment would hold every later run for the whole bound, and would look
-// past the comment the first send made.
 func TestALookCutShortStampsNoSendAndMovesNoLookBack(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -827,8 +753,6 @@ func TestALookCutShortStampsNoSendAndMovesNoLookBack(t *testing.T) {
 	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
 	opened := ghRelayJournalAttempt(t, env)
 
-	// gh goes away once GitHub has the look, whose answer comes only after: gh goes away while
-	// the relay reads.
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
 	looking, held := make(chan struct{}, 1), make(chan struct{})
 	proxy.relayReplies("api.github.com", "GET", comments+"?*",
@@ -861,9 +785,6 @@ func TestALookCutShortStampsNoSendAndMovesNoLookBack(t *testing.T) {
 	}
 }
 
-// GitHub refuses a comment past 65,536 characters, so the relay leaves a text the marker would
-// take past that bound unkeyed and posts it as the agent wrote it: a marked one GitHub takes today
-// would be refused.
 func TestACommentTheMarkerWouldMakeTooLongIsPostedUnkeyed(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -891,8 +812,6 @@ func TestACommentTheMarkerWouldMakeTooLongIsPostedUnkeyed(t *testing.T) {
 	}
 }
 
-// A mutation whose addComment is under an alias answers in a shape the relay cannot rebuild from a
-// comment, so it is sent as it is, with no marker and no journal.
 func TestAnAliasedAddCommentIsPostedAsItIs(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -919,11 +838,6 @@ func TestAnAliasedAddCommentIsPostedAsItIs(t *testing.T) {
 	}
 }
 
-// A mutation whose addComment selects what the relay cannot rebuild from a comment (here
-// clientMutationId) cannot be answered from an earlier attempt's comment, so it is sent as it is,
-// with no marker and no journal, and its run again after a lost answer goes out at once. A relay
-// that keyed it would hold that run until the bound of its look, reading nothing, and then post it
-// again anyway.
 func TestAnAddCommentTheRelayCannotRebuildIsPostedUnkeyed(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

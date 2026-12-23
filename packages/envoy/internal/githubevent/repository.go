@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Repository is the owner and name of the repository a GitHub event on subject names, data being
@@ -93,15 +94,20 @@ func ciRepository(payload []byte) (string, bool, error) {
 }
 
 // SubjectRepository is the owner and name a GitHub subject or topic names, its third and fourth
-// tokens, and false for one that names no single repository: fewer tokens, or a wildcard or an
-// empty token in either place.
+// tokens, or for a merge-state copy, whose third and fourth tokens are _, the owner and name tokens
+// after its session (native.ParseMergeStateSubject); and false for one that names no single
+// repository: fewer tokens, a wildcard or an empty token in either place, or _ in both of a subject
+// that is no merge-state copy.
 func SubjectRepository(subject string) (owner, name string, ok bool) {
+	if owner, name, _, _, ok := native.ParseMergeStateSubject(subject); ok {
+		return owner, name, true
+	}
 	rest, found := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
 	if !found {
 		return "", "", false
 	}
 	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) {
+	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) || (tokens[0] == "_" && tokens[1] == "_") {
 		return "", "", false
 	}
 	return tokens[0], tokens[1], true

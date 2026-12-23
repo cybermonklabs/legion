@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -35,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -116,10 +119,14 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		)
 	}
 	rows = append(rows,
+		row{catchup.IdentitySetting + " unset", func(environ map[string]string) { delete(environ, catchup.IdentitySetting) }, []string{catchup.IdentitySetting}},
+		row{catchup.IdentitySetting + "=", set(catchup.IdentitySetting, ""), []string{catchup.IdentitySetting}},
+		row{catchup.IdentitySetting + "=a.b", set(catchup.IdentitySetting, "a.b"), []string{catchup.IdentitySetting}},
+		row{catchup.IdentitySetting + "=a>", set(catchup.IdentitySetting, "a>"), []string{catchup.IdentitySetting}},
 		row{catchup.ContextCapSetting + " unset", func(environ map[string]string) { delete(environ, catchup.ContextCapSetting) }, []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=0", set(catchup.ContextCapSetting, "0"), []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=1", set(catchup.ContextCapSetting, "1"), []string{catchup.ContextCapSetting}},
-		row{catchup.ContextCapSetting + " above the header bound", set(catchup.ContextCapSetting, strconv.Itoa(native.SessionContextsMaxIDs+1)), []string{catchup.ContextCapSetting}},
+		row{catchup.ContextCapSetting + "=65", set(catchup.ContextCapSetting, "65"), []string{catchup.ContextCapSetting}},
 		row{bus.SenderMessagesPerMinuteEnvVar + "=60001", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(bus.MaxSenderMessagesPerMinute+1)), []string{bus.SenderMessagesPerMinuteEnvVar}},
 		row{bus.SenderMessageBurstEnvVar + "=2001", func(environ map[string]string) {
 			environ[bus.SenderMessagesPerMinuteEnvVar] = "60"
@@ -308,6 +315,147 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 	}
 }
 
+// testHubRuleEnv is the variable a build with natsversion's test seam, the tag hubruletest, takes
+// its hub rule from. natsversion names it (TestHubRuleEnv) only in that build, which the program's
+// is not.
+const testHubRuleEnv = "ENVOY_TEST_HUB_RULE"
+
+// hubCheckLine is the message of the line the program logs at each run of its hub check, and
+// hubCheckPasses the verdict that line holds for a check that passes.
+const (
+	hubCheckLine   = "catch-up's hub check"
+	hubCheckPasses = "passes"
+)
+
+// The built program has no code that reads ENVOY_TEST_HUB_RULE, so it runs under its compiled hub
+// rule whatever that variable holds. Started with valid settings and the variable set to a rule no
+// release may carry, a hold that names catch-up with no patched build, on which a build with the
+// test seam stops at its start, it boots: /healthz answers 200. Started again on the cluster's
+// servers, which its compiled rule passes, with the variable set to a rule a release may carry
+// that refuses each of those servers, a hold that names catch-up and fan-out on a patched build no
+// server announces, the first run of its hub check logs the verdict that it passes and, for each of
+// its three connections, the version and git_commit a server of the cluster announces; once it is
+// healthy, /readyz answers 200. The test waits for that first run, so a build that applies the
+// rule fails at the verdict it logs there.
+func TestTheProgramReadsNoTestHubRule(t *testing.T) {
+	binary := cmdtest.Build(t, name)
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	catchuptest.CreateStores(t, cluster)
+
+	invalid := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp}}
+	if invalid.Invalid() == nil {
+		t.Fatalf("the hub rule %+v is one a release may carry, want one a build with the test seam stops on", invalid)
+	}
+	booted := startProgram(t, binary, catchuptest.Environ(t, cluster, hubRuleSetting(t, invalid)))
+	if code, health := booted.health(t, "/healthz"); code != http.StatusOK {
+		t.Fatalf("%s under %s answered /healthz %d %+v, logging:\n%s\nwant 200", name, hubRuleSetting(t, invalid), code, health, booted.Output.String())
+	}
+	booted.signal(t, syscall.SIGTERM)
+	booted.exited(t, "its SIGTERM")
+
+	refusing := natsversion.HubRule{
+		Hold:    []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut},
+		Patched: []natsversion.HubBuild{{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}},
+	}
+	if err := refusing.Invalid(); err != nil {
+		t.Fatalf("the hub rule %+v is none a release may carry (%v), want one a build with the test seam takes", refusing, err)
+	}
+	builds := announcedBuilds(t, cluster)
+	for _, build := range builds {
+		announced := func(context.Context) (natsversion.HubBuild, error) { return build, nil }
+		if err := refusing.Refusal(testwait.Context(t), natsversion.ServiceCatchUp, announced); !errors.Is(err, natsversion.ErrHubNotFixed) {
+			t.Fatalf("the hub rule %+v answers %v for %+v, the build a server of the cluster announces, want it refused", refusing, err, build)
+		}
+	}
+	served := startProgram(t, binary, catchuptest.Environ(t, cluster, hubRuleSetting(t, refusing)))
+	check := testwait.Until(t, name+" to log the first run of its hub check, or to end", func() (map[string]any, bool) {
+		ended := false
+		select {
+		case <-served.Exited:
+			ended = true
+		default:
+		}
+		logged := served.Output.String()
+		// A line the program is still writing waits for the next reading.
+		whole := logged[:strings.LastIndexByte(logged, '\n')+1]
+		if line, ok := logtest.LineWhere(logtest.JSONLines(t, whole), func(line map[string]any) bool { return line["msg"] == hubCheckLine }); ok {
+			return line, true
+		}
+		return nil, ended
+	})
+	if check == nil {
+		t.Fatalf("%s under %s ended before it logged a run of its hub check, logging:\n%s", name, hubRuleSetting(t, refusing), served.Output.String())
+	}
+	if verdict := check["verdict"]; verdict != hubCheckPasses {
+		t.Errorf("%s under %s logged the hub check verdict %v, want %q under its compiled rule: %v", name, hubRuleSetting(t, refusing), verdict, hubCheckPasses, check)
+	}
+	for _, kind := range []string{"pinned", "storage", "answering"} {
+		connection, _ := check[kind].(map[string]any)
+		version, _ := connection["version"].(string)
+		commit, _ := connection["git_commit"].(string)
+		if connection == nil || !slices.Contains(builds, natsversion.HubBuild{Version: version, GitCommit: commit}) {
+			t.Errorf("the hub check logged, of the %s connection, %v, want the version and git_commit a server of the cluster announces, one of %+v", kind, check[kind], builds)
+		}
+	}
+	healthy, running := served.waitHealth(t, name+" to report it is healthy, or that it refused to start", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
+	})
+	if !running || healthy.Status != listenerwire.HealthHealthy {
+		t.Fatalf("%s under %s ended or reports %+v, logging:\n%s\nwant it healthy", name, hubRuleSetting(t, refusing), healthy, served.Output.String())
+	}
+	served.requireHealth(t, listenerwire.HealthHealthy, http.StatusOK, http.StatusOK)
+}
+
+// hubRuleSetting is ENVOY_TEST_HUB_RULE set to rule, in the JSON a build with the test seam reads.
+func hubRuleSetting(t *testing.T, rule natsversion.HubRule) string {
+	t.Helper()
+	text, err := json.Marshal(rule)
+	if err != nil {
+		t.Fatalf("encode the hub rule %+v: %v", rule, err)
+	}
+	return testHubRuleEnv + "=" + string(text)
+}
+
+// announcedBuilds is the build each server of cluster announces in the INFO it sends first on a
+// client's connection, the INFO the program's hub check reads the build of its server from.
+func announcedBuilds(t *testing.T, cluster *testnats.CatchupCluster) []natsversion.HubBuild {
+	t.Helper()
+	ctx := testwait.Context(t)
+	builds := make([]natsversion.HubBuild, 0, len(cluster.URLs()))
+	for _, member := range cluster.URLs() {
+		address, err := url.Parse(member)
+		if err != nil {
+			t.Fatalf("read the server URL %q: %v", member, err)
+		}
+		line, err := func() (string, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address.Host)
+			if err != nil {
+				return "", err
+			}
+			defer func() { _ = conn.Close() }()
+			if deadline, ok := ctx.Deadline(); ok {
+				if err := conn.SetReadDeadline(deadline); err != nil {
+					return "", err
+				}
+			}
+			return bufio.NewReader(conn).ReadString('\n')
+		}()
+		if err != nil {
+			t.Fatalf("read the first line of the server at %s: %v", address.Host, err)
+		}
+		info, found := strings.CutPrefix(line, "INFO ")
+		var build struct {
+			Version   string `json:"version"`
+			GitCommit string `json:"git_commit"`
+		}
+		if !found || json.Unmarshal([]byte(info), &build) != nil {
+			t.Fatalf("the server at %s sent first %q, want its INFO", address.Host, line)
+		}
+		builds = append(builds, natsversion.HubBuild{Version: build.Version, GitCommit: build.GitCommit})
+	}
+	return builds
+}
+
 // With active readers, the first SIGTERM or SIGINT drains the built program within the table's
 // drain limit, ENVOY_CATCHUP_DRAIN_LIMIT, and a second ends it at once. Each row's program reaches
 // NATS through a proxy that holds back every pull of a reader (readerPull), so each request it
@@ -316,8 +464,9 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 //   - The first drains within the limit: the drain hands each request a reader holds back to the
 //     queue at once, so the replica beside it, which pulls nothing until then, answers each with its
 //     frames' result before the queue's own redelivery could (redeliveryFloor); it ends the stored
-//     read in flight, whose wait of 30 seconds has barely begun, with a page that says its bound
-//     ended and keeps its cursor; and the program exits 0 before the limit.
+//     read in flight, sent once the program covers its rate slots so that a stored read reaches it,
+//     and whose wait of 30 seconds has barely begun, with a page that says its bound ended and keeps
+//     its cursor; and the program exits 0 before the limit.
 //   - A drain held past the limit ends at the limit: the proxy also holds back the delete of each
 //     run's reader, which the run waits five seconds for before it hands its request back, and the
 //     program exits 1 within exitMargin of the limit, naming the setting.
@@ -343,6 +492,7 @@ func TestTheFirstSignalDrainsWithinTheLimitAndASecondEndsAtOnce(t *testing.T) {
 			t.Run("the first drains within the limit", func(t *testing.T) {
 				row := r.row(t)
 				p := row.start(drainedLimit)
+				row.awaitStoredReads()
 				held := row.hold(heldRuns)
 				read := row.storedReadInFlight()
 				catchuptest.Start(t, r.cluster)
@@ -677,7 +827,7 @@ func (r *drainRig) row(t *testing.T) *drainRow {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
 	row := &drainRow{t: t, rig: r, writer: catchuptest.NewWriter(t, r.cluster), operator: operator, js: js,
-		proxy: testnats.StartProxy(t, r.cluster.Servers[0].URL())}
+		proxy: testnats.StartProxy(t, r.cluster.URLs()[0])}
 	row.proxy.Withhold("", readerPull)
 	return row
 }
@@ -818,6 +968,17 @@ type readersRead struct {
 func (row *drainRow) holdDeletes(held heldRequests) {
 	for _, reader := range held.readers {
 		row.proxy.Withhold("$JS.API.CONSUMER.DELETE."+native.MailboxStream+"."+reader, "")
+	}
+}
+
+// awaitStoredReads waits until every member holds the interest of each stored-read subject: the
+// program serves the stored reads only on the subscriptions its rate slots give it, which its
+// monotonic clock lets it take some 40 seconds after it serves.
+func (row *drainRow) awaitStoredReads() {
+	row.t.Helper()
+	interest := strings.NewReplacer("*", "interest", ">", "interest")
+	for _, subject := range catchuptest.StoredReadSubjects() {
+		row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, interest.Replace(subject))
 	}
 }
 

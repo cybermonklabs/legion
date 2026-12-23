@@ -1,5 +1,5 @@
 # Forward the lookup without logging its installation and HTTP status.
-# must fail: TestAnOwnerLookupWritesItsOwnCallLine
+# must fail: TestNodeIDOnlyMutationGoesToTheNodesInstallation
 --- a/packages/envoy/internal/cipher/proxy/github_owner.go
 +++ b/packages/envoy/internal/cipher/proxy/github_owner.go
 @@ -154,3 +154,3 @@

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `envoy-catchup` takes visibility from the leading copies of the pass record in ENVOY_CONTROL,
+  `native.ControlPassSubject`, in order and under ENVOY_CONTROL's identity, and no longer reads
+  ENVOY_NOTIFICATIONS's pass subject; a restore of ENVOY_NOTIFICATIONS restarts no walk.
+time: 2026-12-23T13:30:00Z
+custom:
+    Issue: INFRA-8632

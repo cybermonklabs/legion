@@ -32,21 +32,6 @@ type answering[Req, Ans listenerwire.CatchupWireType] struct {
 	refused   func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
 }
 
-// endpoints is every endpoint of the service: one for each verb of listenerwire.AllCatchupVerbs on
-// envoy.catchup.v1.<verb>.session.<sid>.<ctx>, which the session account imports, the Legion
-// daemon's trusted read on envoy.catchup.v1.read.daemon.<token>, the read of any other caller kind
-// on envoy.catchup.v1.read.>, which no account imports, the operator's replay on
-// envoy.catchup.v1.replay.operator.<identity>, and Dispatch's removal of a session's follow on
-// envoy.catchup.v1.unfollow.dispatch.<identity>; the session account imports none of the last four.
-//
-// The tail check (serveTail), the catch-up request's and the inherited read's store in the work
-// queue (serveCatchup, serveInherited), the contexts' registration, follow, unfollow and
-// retirement (contextEndpoint), the dead letter (serveDeadLetter), the sender budget's reserve and
-// settle (serveReserve, serveSettle), the stored read (serveStoredRead), the daemon's read
-// (serveDaemonRead), the operator's replay (serveReplay) and Dispatch's removal
-// (serveDispatchUnfollow) are served. The three read endpoints share one handler (reads), so a read
-// that matches two of their subjects is answered alike by either, and a read of a kind the closed
-// list does not hold is refused bad_request.
 func (s *Service) endpoints() []endpoint {
 	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
 		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
@@ -85,18 +70,6 @@ func (s *Service) endpoints() []endpoint {
 			return listenerwire.CatchupSettleAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
-	storedRead := answering[listenerwire.CatchupStoredReadRequest, listenerwire.CatchupStoredReadAnswer]{
-		requestID: func(r listenerwire.CatchupStoredReadRequest) string { return r.RequestID },
-		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupStoredReadAnswer {
-			return listenerwire.CatchupStoredReadAnswer{RequestID: id, Refusal: refusal}
-		},
-	}
-	daemonRead := answering[listenerwire.CatchupDaemonReadRequest, listenerwire.CatchupDaemonReadAnswer]{
-		requestID: func(r listenerwire.CatchupDaemonReadRequest) string { return r.RequestID },
-		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDaemonReadAnswer {
-			return listenerwire.CatchupDaemonReadAnswer{RequestID: id, Refusal: refusal}
-		},
-	}
 	replay := answering[listenerwire.CatchupReplayRequest, listenerwire.CatchupReplayAnswer]{
 		requestID: func(r listenerwire.CatchupReplayRequest) string { return r.RequestID },
 		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupReplayAnswer {
@@ -109,10 +82,15 @@ func (s *Service) endpoints() []endpoint {
 			return listenerwire.CatchupDispatchUnfollowAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
+	dispatchFollows := answering[listenerwire.CatchupDispatchFollowsRequest, listenerwire.CatchupDispatchFollowsAnswer]{
+		requestID: func(r listenerwire.CatchupDispatchFollowsRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDispatchFollowsAnswer {
+			return listenerwire.CatchupDispatchFollowsAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
 	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, *bus.ServiceRequest) error) endpoint {
 		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
 	}
-	read := reads(handler(storedRead, s.serveStoredRead), handler(daemonRead, s.serveDaemonRead))
 	return []endpoint{
 		session(listenerwire.CatchupVerbTail, handler(tail, s.serveTail)),
 		session(listenerwire.CatchupVerbCatchup, handler(catchup, s.serveCatchup)),
@@ -124,17 +102,6 @@ func (s *Service) endpoints() []endpoint {
 		session(listenerwire.CatchupVerbDeadLetter, handler(deadLetter, s.serveDeadLetter)),
 		session(listenerwire.CatchupVerbReserve, handler(reserve, s.serveReserve)),
 		session(listenerwire.CatchupVerbSettle, handler(settle, s.serveSettle)),
-		session(listenerwire.CatchupVerbRead, read),
-		{
-			name:    "daemon-read",
-			subject: daemonReadPrefix + "*",
-			handle:  read,
-		},
-		{
-			name:    "read-other-kinds",
-			subject: readPrefix + ">",
-			handle:  read,
-		},
 		{
 			name:    listenerwire.CatchupReplayVerb,
 			subject: native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
@@ -145,7 +112,30 @@ func (s *Service) endpoints() []endpoint {
 			subject: listenerwire.CatchupDispatchUnfollowPattern,
 			handle:  handler(dispatchUnfollow, s.serveDispatchUnfollow),
 		},
+		{
+			name:    "dispatch-follows",
+			subject: listenerwire.CatchupDispatchFollowsPattern,
+			handle:  handler(dispatchFollows, s.serveDispatchFollows),
+		},
 	}
+}
+
+// storedReads is the handler of every stored-read subscription (readSubscriptions): the stored read
+// (serveStoredRead) and the daemon's trusted read (serveDaemonRead), told apart by subject (reads).
+func (s *Service) storedReads() func(context.Context, *bus.ServiceRequest) error {
+	storedRead := answering[listenerwire.CatchupStoredReadRequest, listenerwire.CatchupStoredReadAnswer]{
+		requestID: func(r listenerwire.CatchupStoredReadRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupStoredReadAnswer {
+			return listenerwire.CatchupStoredReadAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	daemonRead := answering[listenerwire.CatchupDaemonReadRequest, listenerwire.CatchupDaemonReadAnswer]{
+		requestID: func(r listenerwire.CatchupDaemonReadRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDaemonReadAnswer {
+			return listenerwire.CatchupDaemonReadAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	return reads(handler(storedRead, s.serveStoredRead), handler(daemonRead, s.serveDaemonRead))
 }
 
 // handler is the handler of an endpoint that answers as a says: it reads a request's body as Req,
@@ -192,21 +182,26 @@ func refuseBody[Req, Ans listenerwire.CatchupWireType](req *bus.ServiceRequest, 
 	return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
 }
 
-// serve is the NATS Services handler of e (bus.Service.AddEndpoint). A request whose caller kind the
-// service serves and whose reply is outside that kind's reply family (outsideReplyFamily), no reply
-// and a JetStream acknowledgement subject among them, is dropped before e's handler, with no answer,
-// no read and no write, and logged: a store-account identity that delivers a stored body onto an
-// endpoint's subject, by a consumer or with a reply it chose, so gets nothing done. serve runs e's
+// serve is the handler of e's requests, on its NATS Services endpoint (bus.Service.AddEndpoint) or
+// on a stored-read subscription (readSubscriptions). A request whose caller kind the service serves
+// and whose reply is outside that kind's reply family (outsideReplyFamily), no reply and a JetStream
+// acknowledgement subject among them, is dropped before e's handler, with no answer, no read and no
+// write, and logged: a store-account identity that delivers a stored body onto e's subject, by a
+// consumer or with a reply it chose, so gets nothing done. serve runs e's
 // handler on a goroutine of its own for each other request (goTracked), so the endpoint's requests
 // are answered beside each other rather than one after another, each under a context that also ends
 // as the stop channel closes (serviceboot.FromStop). Once Stop has begun, a request still delivered
-// runs on the subscription's goroutine instead, under a context already ended. A failed publish of
-// an answer is logged, unless the request named no reply subject, as one of a kind the service does
-// not serve may: no answer is owed to it.
+// runs on the subscription's goroutine instead, under a context already ended. A request that
+// reaches a replica that serves nothing, or whose hub check refuses (mayWork), is not answered. A
+// failed publish of an answer is logged, unless the request named no reply subject, as one of a
+// kind the service does not serve may: no answer is owed to it.
 func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 	run := func(ctx context.Context, req *bus.ServiceRequest) {
 		ctx, cancel := serviceboot.FromStop(ctx, s.stop)
 		defer cancel()
+		if !s.mayWork(ctx) {
+			return
+		}
 		s.inFlight.Add(1)
 		defer s.inFlight.Add(-1)
 		if err := e.handle(ctx, req); err != nil && req.Reply() != "" {

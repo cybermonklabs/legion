@@ -101,13 +101,20 @@ func PutFanoutReadiness(t testing.TB, cluster *testnats.CatchupCluster, body lis
 	if err != nil {
 		t.Fatalf("encode fan-out's readiness body: %v", err)
 	}
-	js, err := jetstream.New(cluster.Connect(t, 0, cluster.Writer), testnats.RequestTimeout(t))
+	writer := cluster.Connect(t, 0, cluster.Writer)
+	js, err := jetstream.New(writer, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the writer's JetStream: %v", err)
 	}
 	if _, err := js.Publish(testnats.Context(t), "$KV."+fanoutready.Bucket+"."+fanoutready.Key, data); err != nil {
 		t.Fatalf("store fan-out's readiness entry: %v", err)
 	}
+	legacy, err := writer.JetStream()
+	if err != nil {
+		t.Fatalf("open the writer's stream info reader: %v", err)
+	}
+	// Any replica may answer a direct get, so each must hold this row's entry before it starts.
+	testnats.AwaitSettledStream(t, legacy, "KV_"+fanoutready.Bucket)
 }
 
 var (

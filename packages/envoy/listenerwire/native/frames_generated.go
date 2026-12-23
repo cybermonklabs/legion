@@ -51,6 +51,10 @@ const (
 // mailboxes.
 const MailboxStream = "ENVOY_MAILBOXES"
 
+// ControlStream is the control stream: the leading copies of fan-out's pass records, and
+// catch-up's witnesses and confirmation records beside them.
+const ControlStream = "ENVOY_CONTROL"
+
 // The headers of native mailbox copies and of the frames a client takes them in (header.go,
 // frame.go).
 const (
@@ -124,6 +128,7 @@ const (
 	RefusalForbiddenHeader    = "forbidden_header"
 	RefusalDuplicateHeader    = "duplicate_header"
 	RefusalInvalidHeader      = "invalid_header"
+	RefusalForbiddenBody      = "forbidden_body"
 )
 
 var (
@@ -150,6 +155,8 @@ var (
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
 // 83,154 bytes under its 4,608-byte header block, its subject not counted.
+// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
+// byte bound of an ordered role catch-up request.
 const (
 	SubjectMaxBytes                    = 4032
 	NatsMaxControlLineBytes            = 4096
@@ -165,6 +172,7 @@ const (
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
+	RoleServiceFrameMaxBytes           = 102386
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
@@ -183,13 +191,15 @@ const (
 	ReceiptRefusalOtherPair   = "other_pair"
 )
 
-// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey,
-// of the topic digest and of a binding's history, and the version every form of the context
-// operation carries (context_records.go).
+// The keys of a context's records in envoy_context_records and of a session's slot and read
+// fence there, the domain tags of a context's ckey, of the topic digest and of a binding's
+// history, and the version every form of the context operation carries (context_records.go).
 const (
 	ContextHeadKeyToken      = "h"
 	ContextSyncKey           = "h.sync"
 	ContextSyncKeySubject    = "$KV.envoy_context_records.h.sync"
+	ContextSlotKeyToken      = "s"
+	ContextReadFenceKeyToken = "r"
 	ContextTopicKeyToken     = "topic"
 	ContextAuthorityKeyToken = "authority"
 	ContextStagedKeyToken    = "staged"

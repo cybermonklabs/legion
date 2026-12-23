@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch command help describes the plan task `attests` references and the read-only rollout of `attests` and `pull_request`.
+time: 2026-12-21T09:00:29Z
+custom:
+    Issue: INFRA-3570

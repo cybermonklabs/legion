@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -87,13 +88,7 @@ func writerHold(t *testing.T, r *rig, c *contextClient, mark listenerwire.Catchu
 		for ; next < msg.Sequence; next++ {
 			storeBelowHead(t, r, &natsgo.Msg{Subject: holdFiller}, next)
 		}
-		header := natsgo.Header{}
-		for name, values := range msg.Header {
-			if !strings.HasPrefix(name, "Nats-Expected") && name != jetstream.MsgIDHeader {
-				header[name] = values
-			}
-		}
-		storeBelowHead(t, r, &natsgo.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, next)
+		storeBelowHead(t, r, &natsgo.Msg{Subject: msg.Subject, Header: restorableHeader(msg.Header), Data: msg.Data}, next)
 		next++
 	}
 	for ; next < h.Revision; next++ {
@@ -121,6 +116,19 @@ func storeBelowHead(t *testing.T, r *rig, msg *natsgo.Msg, seq uint64) {
 	if err != nil || ack.Sequence != seq {
 		t.Fatalf("writer hold: store %s again at %d: %+v, %v", msg.Subject, seq, ack, err)
 	}
+}
+
+// restorableHeader is header without what binds a message to the stream that first stored it, as a
+// restore of the bucket drops it (kvrecords): every Nats-Expected- header, Nats-Msg-Id and every
+// Nats-Batch- header, which would make the copy a message of an atomic batch.
+func restorableHeader(header map[string][]string) natsgo.Header {
+	kept := natsgo.Header{}
+	for name, values := range header {
+		if !strings.HasPrefix(name, "Nats-Expected") && !strings.HasPrefix(name, "Nats-Batch-") && name != jetstream.MsgIDHeader {
+			kept[name] = values
+		}
+	}
+	return kept
 }
 
 // nextHeadEpoch is the epoch after the newest whose consumer ENVOY_NOTIFICATIONS sources the bucket
@@ -318,12 +326,16 @@ func heldWriteEnded(records []slog.Record) bool {
 }
 
 // awaitServing waits until replica a holds all three of its connections again and every member of
-// the cluster holds the interest of each of its endpoints, so the next request reaches it.
+// the cluster holds the interest of each of its endpoints, so the next request reaches it. Health
+// reads only the storage and answering connections, since a closed pinned connection leaves
+// readiness, so the pinned one is read from the replica's standing pinned client.
 func awaitServing(t *testing.T, r *rig, a *replica) {
 	t.Helper()
-	testwait.Until(t, "the replica to hold its three connections again", func() (listenerwire.Health, bool) {
+	testwait.Until(t, "the replica to hold its three connections again", func() (string, bool) {
 		health := a.service.Health()
-		return health, health.Status == listenerwire.HealthHealthy
+		pinned, err := catchup.PinnedForTest(a.service)
+		standing := err == nil && pinned != nil && pinned.Connected()
+		return fmt.Sprintf("health %+v, pinned client standing %t (%v)", health, standing, err), health.Status == listenerwire.HealthHealthy && standing
 	})
 	for _, subject := range catchuptest.EndpointSubjects() {
 		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
@@ -511,6 +523,7 @@ func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)
 	parked := parkFollower(t, &hooks)
 	a := r.start("a", 0, replicaConfig{hooks: hooks, logger: slog.New(logs)})
 	parked()
+	r.cover(a)
 	t.Cleanup(hold.end)
 	c := r.contextOf(1, rigSession, 0)
 	build(t, r, c)

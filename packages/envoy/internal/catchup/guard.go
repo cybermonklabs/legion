@@ -28,6 +28,7 @@ const (
 	kindNotice       writeKind = "notice"
 	kindRateSlot     writeKind = "rate-slot"
 	kindWitness      writeKind = "witness"
+	kindServed       writeKind = "served"
 )
 
 // expectEmptyKinds is every expect-empty write of catch-up. A transfer's binding is none of its
@@ -35,7 +36,7 @@ const (
 // revision.
 var expectEmptyKinds = []writeKind{
 	kindCreation, kindSlotFirst, kindBudget, kindProgress, kindGeneration, kindFallbackSync,
-	kindStagedPart, kindReadFence, kindDeadLetter, kindNotice, kindRateSlot, kindWitness,
+	kindStagedPart, kindReadFence, kindDeadLetter, kindNotice, kindRateSlot, kindWitness, kindServed,
 }
 
 // guardedStreams are the streams whose series of envoy_unreadable_subject_total the start declares

@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_create_test.go
-//
-// secret create on GCP, against the fake Secret Manager of secret_gcp_test.go: the secret is made,
-// empty and with its tags, before the value is read, so the store's refusal of the create asks for
-// no value; a create that then stores no value deletes the secret it made, and names that secret
-// and the command that clears it when the store refuses the delete too.
 package main
 
 import (
@@ -29,14 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newTestID is the store's whole name of NEW_TEST, the secret these tests create.
 const newTestID = testGCPPrefix + "new-test"
 
-// clearEmptySecret is the command a refused delete names for clearing NEW_TEST's empty secret.
 const clearEmptySecret = "gcloud secrets delete agent-secrets-new-test --project " + testGCPProject
 
-// onFirstRead answers r's bytes to the form's read of standard input, and runs first once, before
-// the first of them reaches the form: at the moment the form reads the value.
 type onFirstRead struct {
 	r     io.Reader
 	first func()
@@ -51,8 +41,6 @@ func (o *onFirstRead) Read(p []byte) (int, error) {
 	return o.r.Read(p)
 }
 
-// useStdinThen makes value the secret forms' standard input for the rest of t, running first at
-// the form's first read of it.
 func useStdinThen(t *testing.T, value string, first func()) {
 	t.Helper()
 	restore := secretStdin
@@ -60,7 +48,6 @@ func useStdinThen(t *testing.T, value string, first func()) {
 	t.Cleanup(func() { secretStdin = restore })
 }
 
-// count is how many times calls names method.
 func count(calls []string, method string) int {
 	n := 0
 	for _, call := range calls {
@@ -88,7 +75,7 @@ func TestGCPSecretCreateTheStoreRefusesAsksForNoValue(t *testing.T) {
 			gcptest.UseIdentity(t, &stores.gcp, "", machineEmail)
 			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
 			if terminal {
-				useTerminal(t) // types nothing: a read at the prompt fails t
+				useTerminal(t)
 			} else {
 				refuseValueReads(t)
 			}
@@ -120,7 +107,7 @@ func TestGCPSecretCreateThatStoresNoValueLeavesNoSecret(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		stdin  string
-		refuse string // the one method the store refuses, or none
+		refuse string
 		args   []string
 		code   int
 		want   string
@@ -157,8 +144,6 @@ func TestGCPSecretCreateThatStoresNoValueLeavesNoSecret(t *testing.T) {
 	}
 }
 
-// requireNothingLeft fails t unless Secret Manager holds no secret and the broker was asked to
-// reread name once, answering it absent: what a create that discarded its empty secret leaves.
 func requireNothingLeft(t *testing.T, fake *gcptest.FakeSecretManager, broker *secretBroker, name string) {
 	t.Helper()
 	if n := fake.Written(); n != 0 {
@@ -182,7 +167,7 @@ func TestGCPSecretCreateWhoseStoreAnswerIsAmbiguousNeverDeletesTheValue(t *testi
 	for _, row := range []struct {
 		name          string
 		refuse, after map[string]codes.Code
-		versions      int // the versions the secret holds once the create ends
+		versions      int
 		want          []string
 		rereads       []string
 	}{
@@ -369,12 +354,12 @@ func TestGCPSecretCreateWhoseCreateAnswerIsAmbiguousSettlesWhatItMade(t *testing
 	for _, row := range []struct {
 		name           string
 		refuse, after  map[string]codes.Code
-		existed        bool              // NEW_TEST, empty and unlabelled, is in the store before the create
-		raced          map[string]string // labels another create of NEW_TEST makes it with just before this one's CreateSecret
-		addVersion     bool              // another writer adds a version before the create lists them
-		lists, deletes bool              // the create lists the secret's versions; it asks to delete the secret
-		held           int               // the secrets the store holds once the create ends
-		facts          []string          // what the refusal must say
+		existed        bool
+		raced          map[string]string
+		addVersion     bool
+		lists, deletes bool
+		held           int
+		facts          []string
 		rereads        []string
 	}{
 		{name: "made and empty, so deleted", after: map[string]codes.Code{"CreateSecret": codes.Unavailable},
@@ -445,8 +430,6 @@ func TestGCPSecretCreateWhoseCreateAnswerIsAmbiguousSettlesWhatItMade(t *testing
 					t.Fatalf("NEW_TEST is %v; want the other write's secret left as it was", entry.Secret)
 				}
 			case held == 1:
-				// The secret is this create's: it carries a label of the create's own, which a
-				// read that fails names, so a person can tell it from another's.
 				label := entry.Secret.GetLabels()[secretstore.CreateLabel]
 				if !createLabelValue.MatchString(label) || (row.refuse["GetSecret"] != codes.OK && !strings.Contains(stderr, label)) {
 					t.Fatalf("NEW_TEST's %s label is %q, stderr %q; want a random value of the create's own, named by a read that failed", secretstore.CreateLabel, label, stderr)
@@ -459,8 +442,6 @@ func TestGCPSecretCreateWhoseCreateAnswerIsAmbiguousSettlesWhatItMade(t *testing
 	}
 }
 
-// createLabelValue is the shape of the value create labels its secret with: 32 lowercase hex
-// digits, 128 random bits, which a Secret Manager label value admits.
 var createLabelValue = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // TestGCPSecretCreateEndedBySignalWhileReadingDeletesTheEmptySecret: while a create reads the
@@ -625,11 +606,11 @@ func TestGCPSecretCreateDiscardRejectsReplacementDuringDelete(t *testing.T) {
 	}
 }
 
-// blockedStdin is a standard input that never answers a read, as a pipe whose writer never writes.
 type blockedStdin struct{}
 
 func (blockedStdin) Read([]byte) (int, error) { select {} }
 
+// If this test fails because it is brittle, delete it.
 // TestGCPSecretCreateValueReadEndsAtItsWindow: a create reads its value for valueReadWindow at
 // most, policy.PendingValueWindow (ten minutes), the time the broker holds the empty secret as
 // pending, and here shortened: a value that has not come by then ends the read, the empty secret
@@ -763,9 +744,7 @@ func TestGCPSecretCreateRecoveryCommandsSignInAsTheCreateDid(t *testing.T) {
 	for _, mode := range []struct {
 		name   string
 		signIn func(t *testing.T, o *gcp.Options)
-		// pins is the sign-in prefix of the agent-secrets lines and the pin of the gcloud line,
-		// read once signIn has run.
-		pins func() (agentPrefix, gcloudPin string)
+		pins   func() (agentPrefix, gcloudPin string)
 	}{
 		{"a key file", func(t *testing.T, o *gcp.Options) {
 			gcptest.UseIdentity(t, o, "service_account", "robot@acme.iam.gserviceaccount.com")
@@ -861,10 +840,6 @@ func TestCreateSignalAfterAFailedBeginPrintsItsFailure(t *testing.T) {
 	}
 }
 
-// signalAtFirstWrite is a standard error that runs onSignalDeath, as a signal would, at the form's
-// first write to it after the line naming the credential it signs in with (afterUsing), while that
-// is set. That line comes before the first store call, when no cleanup can be set yet, so a signal
-// at it would prove nothing about the writes the create's cleanup could race.
 type signalAtFirstWrite struct {
 	strings.Builder
 	fired bool
@@ -932,7 +907,7 @@ func TestGCPSecretCreateWhoseDeleteAnswerIsLostReadsTheSecretBack(t *testing.T) 
 	for _, row := range []struct {
 		name          string
 		refuse, after map[string]codes.Code
-		atDelete      string // what happens as the delete is asked for, or nothing
+		atDelete      string
 		code, held    int
 		facts, not    []string
 		rereads       []string

@@ -1,0 +1,345 @@
+package catchup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const FollowsRefusalsSeries = "envoy_catchup_follows_refusals_total"
+
+type followsAdmission struct {
+	mu       sync.Mutex
+	clock    func() time.Duration
+	at       time.Duration
+	tokens   float64
+	active   map[string]bool
+	refusals *metrics.Counter
+}
+
+func (s *Service) initFollows() {
+	start := time.Now()
+	s.follows.clock = func() time.Duration { return time.Since(start) }
+	s.follows.tokens = float64(s.settings.FollowsRate)
+	s.follows.active = map[string]bool{}
+	s.follows.refusals = s.registry.NewCounter(FollowsRefusalsSeries, "Followers page requests refused unavailable, by reason: rate, in_flight or bad_value.")
+	for _, reason := range []string{"rate", "in_flight", "bad_value"} {
+		s.follows.refusals.Declare([2]string{"reason", reason})
+	}
+}
+
+func (s *Service) admitFollows(forms []string) (string, string) {
+	// The old and project spellings share one in-flight allowance.
+	keyForms := contracts.TopicForms(forms[0])
+	slices.Sort(keyForms)
+	key := strings.Join(keyForms, "\n")
+	f := &s.follows
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.active[key] {
+		return key, "in_flight"
+	}
+	now := f.clock()
+	rate := float64(s.settings.FollowsRate)
+	f.tokens = min(rate, f.tokens+float64(now-f.at)/float64(time.Second)*rate)
+	f.at = now
+	if f.tokens < 1 {
+		return key, "rate"
+	}
+	f.tokens--
+	f.active[key] = true
+	return key, ""
+}
+
+func (s *Service) serveDispatchFollows(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDispatchFollowsRequest) (listenerwire.CatchupDispatchFollowsAnswer, bool) {
+	answer := listenerwire.CatchupDispatchFollowsAnswer{RequestID: request.RequestID}
+	key, reason := s.admitFollows(request.Forms)
+	if reason != "" {
+		s.follows.refusals.Inc([2]string{"reason", reason})
+		answer.Refusal = unavailableRefusal()
+		return answer, true
+	}
+	defer func() {
+		s.follows.mu.Lock()
+		delete(s.follows.active, key)
+		s.follows.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
+	defer cancel()
+	conn, err := s.pinned()
+	if err == nil {
+		answer.Result, err = s.dispatchFollowers(ctx, conn, request)
+	}
+	if err != nil {
+		s.logger.Warn("catch-up answers Dispatch's followers read unavailable", "subject", req.Subject(), "request_id", request.RequestID, "error", err)
+		answer.Result, answer.Refusal = nil, unavailableRefusal()
+	}
+	return answer, true
+}
+
+type followsCandidate struct {
+	sid, cid string
+	topics   map[string]string
+}
+
+func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, request listenerwire.CatchupDispatchFollowsRequest) (*listenerwire.CatchupDispatchFollowsPage, error) {
+	filters := map[string]string{}
+	for _, form := range request.Forms {
+		for at := strings.IndexByte(form, '.'); at >= 0; {
+			topic := form[:at] + ".>"
+			digest, err := native.TopicDigest(topic)
+			if err != nil {
+				return nil, err
+			}
+			filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
+			next := strings.IndexByte(form[at+1:], '.')
+			if next < 0 {
+				break
+			}
+			at += next + 1
+		}
+		topic := form + ".>"
+		digest, err := native.TopicDigest(topic)
+		if err != nil {
+			return nil, err
+		}
+		filters[keyPrefix()+listenerwire.CatchupFollowerIndexKeyToken+"."+digest+".*"] = topic
+	}
+	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
+	candidates := map[string]*followsCandidate{}
+	for filter, topic := range filters {
+		list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
+		var listing bus.StreamStatus
+		var err error
+		if hook := s.hooks.followsListing; hook != nil {
+			listing, err = hook(ctx, filter, list)
+		} else {
+			listing, err = list()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list %s: %w", filter, err)
+		}
+		for subject := range listing.Subjects {
+			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissEnumeration)
+			if err != nil {
+				return nil, err
+			}
+			if read != keyFound {
+				continue
+			}
+			key := strings.TrimPrefix(subject, keyPrefix())
+			var sid, cid, matched string
+			if topic == "" {
+				sid, cid, matched, err = listenerwire.DecodeCatchupPatternIndex(key, msg.Data)
+			} else {
+				sid, cid, err = listenerwire.DecodeCatchupFollowerIndex(key, msg.Data)
+				matched = topic
+			}
+			if err != nil {
+				s.follows.refusals.Inc([2]string{"reason", "bad_value"})
+				return nil, fmt.Errorf("decode follower index %s: %w", subject, err)
+			}
+			matches := false
+			for _, form := range request.Forms {
+				if routing.Match(matched, form+".marker") {
+					matches = true
+					break
+				}
+			}
+			if !matches {
+				continue
+			}
+			ckey, _ := native.ContextCkey(sid, cid)
+			candidate := candidates[ckey]
+			if candidate == nil {
+				candidate = &followsCandidate{sid: sid, cid: cid, topics: map[string]string{}}
+				candidates[ckey] = candidate
+			}
+			digest, _ := native.TopicDigest(matched)
+			candidate.topics[digest] = matched
+		}
+	}
+	sessions := map[string]map[string]bool{}
+	for _, candidate := range candidates {
+		h, follows, err := s.followingHead(ctx, conn, candidate.sid, candidate.cid)
+		if err != nil {
+			return nil, err
+		}
+		if !follows {
+			continue
+		}
+		for digest, topic := range candidate.topics {
+			if !slices.Contains(h.value.Follows, digest) {
+				continue
+			}
+			if sessions[h.sid] == nil {
+				sessions[h.sid] = map[string]bool{}
+			}
+			sessions[h.sid][topic] = true
+		}
+	}
+	entries := make([]listenerwire.CatchupDispatchFollower, 0, len(sessions))
+	own := func(topic string) bool {
+		for _, form := range request.Forms {
+			if topic == form+".>" {
+				return true
+			}
+		}
+		return false
+	}
+	for sid, topics := range sessions {
+		if sid <= request.Cursor {
+			continue
+		}
+		entry := listenerwire.CatchupDispatchFollower{SessionID: sid, Topics: make([]string, 0, len(topics))}
+		for topic := range topics {
+			entry.Topics = append(entry.Topics, topic)
+			entry.Removable = entry.Removable || own(topic)
+		}
+		slices.SortFunc(entry.Topics, func(a, b string) int {
+			if own(a) != own(b) {
+				if own(a) {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a, b)
+		})
+		if len(entry.Topics) > listenerwire.CatchupDispatchFollowsTopicsMax {
+			entry.More = uint64(len(entry.Topics) - listenerwire.CatchupDispatchFollowsTopicsMax)
+			entry.Topics = entry.Topics[:listenerwire.CatchupDispatchFollowsTopicsMax]
+		}
+		entries = append(entries, entry)
+	}
+	slices.SortFunc(entries, func(a, b listenerwire.CatchupDispatchFollower) int { return strings.Compare(a.SessionID, b.SessionID) })
+	return followsPage(request.RequestID, entries)
+}
+
+func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, bool, error) {
+	for {
+		h, err := s.readHead(ctx, conn, sid, cid)
+		if err != nil {
+			return head{}, false, err
+		}
+		if h.value == nil {
+			return h, false, nil
+		}
+		epoch, err := s.currentHeadEpoch(ctx, conn)
+		if err != nil {
+			return head{}, false, err
+		}
+		_, subject, _ := headSubjects(sid, cid)
+		landed, _, err := s.headLanded(ctx, conn, h, subject, epoch)
+		if err != nil {
+			return head{}, false, err
+		}
+		if !landed {
+			through, anchor, err := s.sourcedRevision(ctx, conn, epoch)
+			if err != nil {
+				return head{}, false, err
+			}
+			if anchor.seq != 0 {
+				if through >= h.revision {
+					continue
+				}
+				return h, h.registered(), nil
+			}
+			_, err = s.landedByReads(ctx, conn, h, epoch, landingFollows)
+			if err == nil {
+				err = errLandingUnproved
+			}
+			return head{}, false, err
+		}
+		c, stale, err := s.classifyHead(ctx, conn, h, s.now(), "")
+		if err != nil {
+			return head{}, false, err
+		}
+		if stale {
+			continue
+		}
+		if c.class.Kind == ClassUnavailable {
+			return head{}, false, fmt.Errorf("classify follower %s.%s: %s: %w", sid, cid, c.class.Resolution.Cause, c.failure)
+		}
+		if c.class.Kind != ClassRegistered {
+			return h, false, nil
+		}
+		if !c.class.Confirms() {
+			return h, true, nil
+		}
+		var witnessed head
+		if h.confirmed() {
+			witnessed, err = s.writeWitness(ctx, conn, h, c.class.Pair)
+		} else {
+			witnessed, err = s.confirmAt(ctx, conn, h, c.class.Pair)
+		}
+		if errors.Is(err, errHeadMoved) {
+			continue
+		}
+		if err != nil {
+			return head{}, false, err
+		}
+		if _, err = s.landedByReads(ctx, conn, witnessed, epoch, landingFollows); err != nil {
+			return head{}, false, err
+		}
+		return witnessed, true, nil
+	}
+}
+
+func followsPage(requestID string, entries []listenerwire.CatchupDispatchFollower) (*listenerwire.CatchupDispatchFollowsPage, error) {
+	size := len(`{"request_id":"","result":{"followers":[]}}`) + len(requestID)
+	var scratch []byte
+	quoted := func(text string) int {
+		scratch = native.AppendJSONString(scratch[:0], text)
+		return len(scratch)
+	}
+	count := 0
+	for n, entry := range entries {
+		size += len(`{"sid":,"removable":,"topics":[],"more":}`) + quoted(entry.SessionID)
+		if entry.Removable {
+			size += len("true")
+		} else {
+			size += len("false")
+		}
+		for i, topic := range entry.Topics {
+			size += quoted(topic)
+			if i > 0 {
+				size++
+			}
+		}
+		digits := [20]byte{}
+		size += len(strconv.AppendUint(digits[:0], entry.More, 10))
+		if n > 0 {
+			size++
+		}
+		if size > listenerwire.CatchupDispatchFollowsAnswerMaxBytes {
+			break
+		}
+		withCursor := size
+		if n+1 < len(entries) {
+			withCursor += len(`,"cursor":`) + quoted(entry.SessionID)
+		}
+		if withCursor <= listenerwire.CatchupDispatchFollowsAnswerMaxBytes {
+			count = n + 1
+		}
+	}
+	if len(entries) != 0 && count == 0 {
+		return nil, fmt.Errorf("one follower exceeds the page byte bound")
+	}
+	page := &listenerwire.CatchupDispatchFollowsPage{Followers: entries[:count]}
+	if count < len(entries) {
+		page.Cursor = entries[count-1].SessionID
+	}
+	return page, nil
+}
