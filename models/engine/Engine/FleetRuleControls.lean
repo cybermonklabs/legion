@@ -23,6 +23,7 @@ inductive Variant where
   | dropsDutyReceipt
   | acceptsSelfPass
   | releasesSlotOnRegisteredWait
+  | skipsReleaseDrain
   deriving DecidableEq, Repr
 
 inductive CloseEvidenceWith : Variant → CloseBasis → CloseBasis → Prop where
@@ -152,6 +153,10 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       (unique : ∀ other ∈ s.fleet.occupied, other.key.issue = reservation.key.issue → other = reservation) :
       MoveWith variant s .daemon (.base (.admission (.release reservation.id)))
         (releaseRegisteredSlot s reservation)
+  | skipsReleaseDrain (s : State) (episode : Nat) (actor : ReleaseActor) (next : Fleet.State)
+      (mutant : variant = .skipsReleaseDrain)
+      (move : Fleet.Step s.fleet .daemon (.releaseBegan episode) next) :
+      MoveWith variant s .daemon (.beginRelease episode) { s with fleet := next, releaseActor := some actor }
   | staleReleaseCompletion (s : State) (old current : Nat) (actor : ReleaseActor)
       (mutant : variant = .staleReleaseCompletion) (release : s.fleet.release = .active current)
       (recorded : s.releaseActor = some actor) (stale : old < current) :

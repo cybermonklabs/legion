@@ -46,6 +46,7 @@ structure NativeState where
   lastVerdict : Table IssueId Nat := fun _ => none
   releaseDebt : ReleaseDebt := {}
   choice : NativeChoice.State := {}
+  pendingRelease : Option (Nat × ReleaseActor) := none
 
 def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
   if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
@@ -121,6 +122,7 @@ def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (even
   { s.afterFleet before after with
     drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
     duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
+    pendingRelease := match event with | .beginRelease _ => none | _ => s.pendingRelease
     releasePending := s.captureReleasePending before event
     releaseDebt := s.captureReleaseDebt before event
     choice := if s.limits.isSome && NativeChoice.observesFleet event then s.choice.capture before after else s.choice }
@@ -182,6 +184,13 @@ def Rules.allowsNormal (rules : Rules) (native : NativeState) : Prop :=
   | some (.ready _) => rules.fleet = .ignoresReadyPriority
   | some (.stopFeed _) => rules.fleet = .delaysStopIntake
 
+def Rules.permitsCompetingStart (rules : Rules) (s : State) : Prop :=
+  if rules.fleet = .skipsReleaseDrain then s.native.pendingRelease = none else True
+
+def Rules.permitsReleaseBegin (rules : Rules) (s : State) (episode : Nat) (t : TimedFleet.State) : Prop :=
+  (s.native.pendingRelease = none ∧ (rules.fleet ≠ .skipsReleaseDrain ∨ s.fleet.canPauseForRelease)) ∨
+  ∃ actor, s.native.pendingRelease = some (episode, actor) ∧ t.releaseActor = some actor
+
 def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
   | none => True
@@ -190,6 +199,8 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     match e with
     | .connected _ => False
     | .timeout id => s.fleet.sent id = some ()
+    | .start .. | .worker .. | .send _ => rules.permitsCompetingStart s
+    | .beginRelease ep => rules.permitsReleaseBegin s ep t
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
     | .finishRelease episode => s.native.releaseEnds episode = some ()
     | .base (.engine (.engine (.authorAsk id attempt))) =>
@@ -502,6 +513,7 @@ inductive Event where
   | releaseEndInput (episode : Nat)
   | eligibility (verdict : EligibilityVerdict)
   | openChoice (key : EscalationKey) (owed : Nat)
+  | queueRelease (episode : Nat) (actor : ReleaseActor)
 
 def Event.capturedFleet : Event → Option TimedFleet.Event
   | .fleet event | .gap (.fleet event) => some event
@@ -664,6 +676,11 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s .daemon (.applyStop stop) { s with
         fleet := NativeTiming.applyStop s.fleet stop
         native := { s.native with pendingInput := none } }
+  | queueRelease (s : State) (last episode : Nat) (actor : ReleaseActor)
+      (active : s.fleet.fleet.release = .active last) (newer : last < episode)
+      (empty : s.native.pendingRelease = none) :
+      Step rules s .daemon (.queueRelease episode actor) { s with
+        native := { s.native with pendingRelease := some (episode, actor) } }
   | expireQueue (s : State) (id : SessionId) (ticket : StartClock)
       (priority : rules.allowsNormal s.native) (openRelease : s.fleet.fleet.startsOpen)
       (pending : s.fleet.pending id ticket) (unsent : s.fleet.sent id = none)
