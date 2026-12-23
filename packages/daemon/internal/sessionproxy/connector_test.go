@@ -123,15 +123,15 @@ func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
 // Credentials once the one it holds has expired: a source that keeps its first token (a static
 // one, or one given a fixed Lifetime, which the library never refreshes) hands the connector an
 // expired token at its first refresh after that hour, and every connection the generation opens
-// after it is refused. The fake's tokens expire within seconds, so each dial after the first one
+// after it is refused. The fake's tokens are expired once minted, so each dial after the first one
 // finds both tokens expired; every Admin API call must still carry the impersonated tokens, never
 // the pod's own.
 func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 	usePodCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
-	// The library takes a token as expired ten seconds before its expiry (oauth2's expiryDelta),
-	// and IAM's expireTime has whole seconds, so each token lasts between one and two seconds.
-	iam := &iamCredentialsFake{t: t, lifetime: 12 * time.Second}
+	// The library takes a token as expired ten seconds before its expiry (oauth2's expiryDelta), so
+	// a token that lasts one second is expired once minted.
+	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account}, googleEndpoints{iam: handlerTransport{iam}}, nil)
 	if err != nil {
@@ -165,7 +165,6 @@ func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 			t.Fatal("Dial returned neither a connection nor an error")
 		}
 		cancel()
-		time.Sleep(time.Second)
 	}
 
 	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, " after its token expired")
@@ -206,8 +205,8 @@ func TestTheConnectorImpersonatesWithTheWriterTokenAndNeverThePodsCredentials(t 
 // The kubelet rewrites the writer token before it expires, and a proxy serves its generation for
 // days, so each exchange reads the token file again: a source that kept what it read first would
 // send an expired token once that one ran out, and every connection after it would be refused.
-// Here the federated token and the impersonated ones each last two seconds at most, so dials a
-// second apart exchange again. Once the file is rewritten, the exchanges send its new contents,
+// Here the federated token and the impersonated ones are each expired once minted, so each dial
+// exchanges again. Once the file is rewritten, the exchanges send its new contents,
 // and none sends the old contents again.
 func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	neverAskThePodsCredentials(t)
@@ -215,11 +214,11 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWriterToken(t, tokenFile, "writer-token-1")
 	// The proxy exchanges again writerTokenEarlyRefresh before the federated token's expiry, so a
-	// token with two seconds more than that lasts two seconds.
-	sts := newSTSFake(t, int((writerTokenEarlyRefresh+2*time.Second)/time.Second))
-	// As in TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire, each impersonated token lasts
-	// between one and two seconds.
-	iam := &iamCredentialsFake{t: t, lifetime: 12 * time.Second}
+	// token that lasts one second is expired once given.
+	sts := newSTSFake(t, 1)
+	// As in TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire, each impersonated token is
+	// expired once minted.
+	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
 		googleEndpoints{iam: handlerTransport{iam}, stsURL: sts.url}, nil)
@@ -252,7 +251,6 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("after 20 s of dials, the exchanges sent the subject tokens %q, want the token file's new contents: a source that keeps what it read first sends an expired token", sts.exchanged())
 		}
-		time.Sleep(time.Second)
 		dial()
 	}
 
