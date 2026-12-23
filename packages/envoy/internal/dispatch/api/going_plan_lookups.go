@@ -249,10 +249,11 @@ func planClaimRule(credential *model.Credential, release bool) personRule {
 // claims. It reads an issue through the build's own read (planBackend.issue), so it asks nothing
 // about an issue the person cannot see, and only for a proposal whose count of changes and
 // arguments Build accepts (goingplan.CheckProposal), so a call makes no more reads than a plan
-// holds changes. It stops at the first read that fails; a claim it did not reach, like a holder
+// holds changes. A failed listener read stops it, and each claim it did not reach, like a holder
 // that moves after its read, costs the call its one redo, whose read asks about every holder the
-// build left unjudged. A reference the build refuses is left for it to refuse; a closed issue is
-// still read, and the build refuses a claim, not a release, of it before it uses the read.
+// build left unjudged; a failed issue read fails the call. A reference the build refuses is left
+// for it to refuse; a closed issue is still read, and the build refuses a claim, not a release, of
+// it before it uses the read.
 func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, proposal agentwire.PlanProposal, holders map[string]planHolder) error {
 	if goingplan.CheckProposal(proposal) != nil {
 		return nil

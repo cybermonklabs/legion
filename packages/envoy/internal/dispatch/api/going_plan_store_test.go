@@ -762,8 +762,8 @@ func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
 
 // The holders a plan call reads before its first build are those of issues the person can see,
 // once an issue, and only for a proposal Build's count and argument checks accept: a private,
-// session-held issue beside a missing one, and a proposal of more changes than a plan holds, make
-// no request of the listener, and two changes naming one issue make one.
+// session-held issue, a proposal of more changes than a plan holds, and one with an argument Build
+// refuses make no request of the listener, and two changes naming one issue make one.
 func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -771,9 +771,9 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 		asked         []string
 		changes       func(t *testing.T, visible, private string) []agentwire.PlanChange
 	}{
-		{"a private issue beside a missing one", planTargetRefusal().Reason, nil,
+		{"a private issue", planTargetRefusal().Reason, nil,
 			func(t *testing.T, _, private string) []agentwire.PlanChange {
-				return []agentwire.PlanChange{e4Claim(t, private), e4Claim(t, "TAKE-999")}
+				return []agentwire.PlanChange{e4Claim(t, private)}
 			}},
 		{"more changes than a plan holds", "a plan needs 1 to 50 changes; got 51", nil,
 			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
@@ -782,6 +782,14 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 					changes[index] = e4Claim(t, visible)
 				}
 				return changes
+			}},
+		{"an argument Build refuses", `unknown argument "bogus"`, nil,
+			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
+				args, err := json.Marshal(map[string]any{"issue": visible, "bogus": true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return []agentwire.PlanChange{e4Claim(t, visible), {Tool: "dispatch_claim", Arguments: args}}
 			}},
 		{"two changes naming one issue", "the issue's claim is held by someone else", []string{"/v1/registry/s-live"},
 			func(t *testing.T, visible, _ string) []agentwire.PlanChange {

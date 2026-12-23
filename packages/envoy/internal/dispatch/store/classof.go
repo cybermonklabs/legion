@@ -63,8 +63,8 @@ const (
 // of ConnClosed, which the merge of the merge train's group sg3 adds, sends and no census ran,
 // the 1 text that ImportSnapshot sends for the inbox read the merge of group sg6 adds (one
 // record for every snapshot id), and the 1 text of the people store's membership read that
-// measures the confirmation's age with clock_timestamp() (a census at 172aa18b95c8), counted
-// 24,903 distinct texts sent by the server's tests (testdata/classof_sent.tsv.gz).
+// measures the confirmation's age with clock_timestamp(), counted 24,903 distinct texts sent by
+// the server's tests (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
 const classCacheBound = max(4096, 2*24903)
 
