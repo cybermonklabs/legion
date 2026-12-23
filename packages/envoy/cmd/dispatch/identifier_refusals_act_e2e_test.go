@@ -182,7 +182,7 @@ func actRowEnsureApproveBrokerToken(t *testing.T, stack *identifierRoleStack) {
 	if st.approveBrokerRegistered {
 		return
 	}
-	stack.Rig.broker.Says(actRowApproveBrokerToken, ciphertoken.Introspection{
+	identifierBrokerSays(stack.Rig.broker, actRowApproveBrokerToken, ciphertoken.Introspection{
 		Active:       true,
 		Session:      actRowApproveBrokerSession,
 		Person:       idRefPersonEmail,

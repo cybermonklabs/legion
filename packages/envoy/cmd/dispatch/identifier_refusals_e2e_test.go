@@ -1944,14 +1944,16 @@ func identifierFreshBrokerAnswer(delta *identifierRequestEffectDelta, token stri
 }
 
 // identifierOwnRequestTablesOf is each table of identifierOwnRequestTables that req's own credential
-// writes: the proof a broker token presents spends a dpop_proofs row, and a personal token stamps
-// its last use on its own row (agent_tokens, or agent_read_tokens for a read token). A cookie's
-// sign-in refresh of people is left out: it happens where each side's own confirmation has lapsed,
-// so the guard judges it on each side alone (identifierJudgedViolations).
+// writes: the proof a broker token presents spends a dpop_proofs row, and its verification ties the
+// session it proves to the person it names, once, in session_owners (identifierSessionTieChanges),
+// which the B-to-H comparison then compares; a personal token stamps its last use on its own row
+// (agent_tokens, or agent_read_tokens for a read token). A cookie's sign-in refresh of people is
+// left out: it happens where each side's own confirmation has lapsed, so the guard judges it on each
+// side alone (identifierJudgedViolations).
 func identifierOwnRequestTablesOf(req identifierBuiltRequest) []string {
 	var tables []string
 	if identifierPresentsBrokerToken(req) {
-		tables = append(tables, "dpop_proofs")
+		tables = append(tables, "dpop_proofs", "session_owners")
 	}
 	switch req.Credential {
 	case credPersonalPerson:
@@ -2494,7 +2496,7 @@ type identifierSharedRig struct {
 // the token (ciphertoken's Verifier.known), so each process meets it new in its own window.
 func (rig *identifierSharedRig) freshBrokerPersonToken(name string) string {
 	token := rig.brokerPersonToken + "-" + name
-	rig.broker.Says(token, rig.brokerAnswer)
+	identifierBrokerSays(rig.broker, token, rig.brokerAnswer)
 	return token
 }
 
@@ -2727,7 +2729,7 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	}
-	broker.Says(brokerToken, brokerAnswer)
+	identifierBrokerSays(broker, brokerToken, brokerAnswer)
 	githubKey, githubPEM := githubtest.Key(t)
 
 	return &identifierSharedRig{

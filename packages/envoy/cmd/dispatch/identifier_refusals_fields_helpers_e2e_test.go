@@ -450,7 +450,7 @@ func fieldRowEnsureDaemonToken(t *testing.T, stack *identifierRoleStack, project
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.daemonTokens[project] {
-		stack.Rig.broker.Says(token, ciphertoken.Introspection{
+		identifierBrokerSays(stack.Rig.broker, token, ciphertoken.Introspection{
 			Active:       true,
 			Session:      "legion-daemon:" + project,
 			Person:       idRefPersonEmail,
