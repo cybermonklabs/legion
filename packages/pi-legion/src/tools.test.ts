@@ -28,6 +28,7 @@ import {
   type HandoffReporter,
   type JjRunner,
 } from "@legion/pi-shared/handoff-record";
+import { phaseOpParameters } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -246,6 +247,14 @@ const toolFor = (active: LegionToolSession) =>
     dispatch: noDispatch,
     session: () => active,
   });
+
+test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
+  const schema = z.toJSONSchema(toolFor(claimSession("implementer")).parameters as z.ZodType);
+  const fields = Object.keys(schema.properties ?? {});
+  expect(fields).toContain("wake_at");
+  expect(fields).toContain("look_id");
+  for (const field of Object.keys(phaseOpParameters(z))) expect(fields).toContain(field);
+});
 
 test("pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form", async () => {
   const parameters = toolFor(claimSession("architect")).parameters as z.ZodType;

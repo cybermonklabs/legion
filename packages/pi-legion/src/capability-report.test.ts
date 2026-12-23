@@ -791,6 +791,18 @@ describe("dispatch-envoy-tools", () => {
     }
   );
 
+  test("names every missing Envoy tool before running dispatch", async () => {
+    const missing = ["envoy_whoami", "envoy_sessions", "slack_post"];
+    const host = fakeHost();
+    const present = registeredTools.filter((name) => !missing.includes(name));
+    const rows = await measure(host, {
+      activeTools: ["task", "web_search", ...present],
+    });
+    expect(rows["dispatch-envoy-tools"].ok).toBe(false);
+    for (const name of missing) expect(rows["dispatch-envoy-tools"].detail).toContain(name);
+    expect(host.runs.map((run) => run.command)).toEqual(["gh"]);
+  });
+
   // If this test fails because it is brittle, delete it.
   test("fails with dispatch's first stderr line, else its exit code", async () => {
     const withStderr = await measure(
