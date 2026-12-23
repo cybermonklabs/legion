@@ -4,19 +4,7 @@ import type { Subprocess } from "bun";
 
 import { fakeBrokerAnswer, jwkThumbprint } from "../fake-broker-token";
 
-// The fake broker's pane sessions (e2e/fake-broker-pane.ts), as a Legion daemon under the tmux
-// runtime and dispatch_token_broker drives them: it registers an Oh My Pi pane's session and key at
-// POST /v1/oauth/exchange/pane-sessions under the box's machine subject token as its bearer, and
-// releases it at .../release; the pane trades at POST /v1/oauth/token naming the machine the
-// registration answered as its subject, under the pane-session type, beside a DPoP proof of its
-// key. The fake runs on a port the OS chooses, with one scratch project configured for pane trades.
-// Each case pairs the answer the route gives with a planted control the
-// route must refuse. Every test names sessions and bearers of its own: the run's order is random,
-// and a session name stays bound to the bearer that first registered it.
-
 const paneSessionType = "urn:envoy:params:oauth:token-type:pane-session";
-/** The subject_token_type the daemon's placeholder identity presents under (lib/dispatch-broker.sh's
- *  AGENT_SECRETS_MACHINE_IDENTITY=kubernetes). */
 const machineTokenType = "urn:envoy:params:oauth:token-type:kubernetes-service-account";
 
 let server: Subprocess<"ignore", "pipe", "inherit"> | undefined;
@@ -53,12 +41,10 @@ afterAll(() => {
   server?.kill();
 });
 
-/** A bearer of its own: the box's machine subject token, which the fake reads nothing of. */
 function machineToken(): string {
   return `dispatch-broker-subject-${crypto.randomUUID()}`;
 }
 
-/** A pane's key and a DPoP proof of it, as the pane's broker client signs one. */
 async function paneKey(): Promise<{ dpop: string; jkt: string }> {
   const { privateKey, publicKey } = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
@@ -87,8 +73,6 @@ async function paneKey(): Promise<{ dpop: string; jkt: string }> {
 
 type Answer = { status: number; body: Record<string, unknown> };
 
-/** A daemon's call to a pane-session route: bearer "" sends no Authorization, and tokenType ""
- *  no X-Subject-Token-Type. */
 async function call(path: string, bearer: string, body: unknown, tokenType = machineTokenType) {
   const response = await fetch(`${base}${path}`, {
     method: "POST",
@@ -110,15 +94,12 @@ function release(bearer: string, body: unknown, tokenType?: string): Promise<Ans
   return call("/v1/oauth/exchange/pane-sessions/release", bearer, body, tokenType);
 }
 
-/** A registration the test needs to stand, answering the machine the fake named for bearer. */
 async function registered(bearer: string, body: Record<string, unknown>): Promise<string> {
   const answer = await register(bearer, body);
   expect(answer.status).toBe(200);
   return String(answer.body.machine);
 }
 
-/** A pane's trade: machine, as the registration answered it, as the subject, the session and a
- *  DPoP proof, and nothing of the machine token. */
 async function paneTrade(
   machine: string,
   session: string,
@@ -140,7 +121,6 @@ async function paneTrade(
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
-/** The refusal every pane trade the registrations do not admit gets, and no token. */
 function expectRefused(answer: Answer) {
   expect({ status: answer.status, error: answer.body.error }).toEqual({
     status: 400,
@@ -175,11 +155,9 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
     const expires = Date.parse(String(body.expires_at));
     expect(expires - before).toBeGreaterThan(23 * 3600 * 1000);
     expect(expires - before).toBeLessThanOrEqual(24 * 3600 * 1000 + 60_000);
-    // The same bearer is the same machine, and generation 0 is answered, not left out.
     const again = await register(bearer, { session: "pane-reg-2", thumbprint: jkt, generation: 0 });
     expect(again.status).toBe(200);
     expect(again.body).toMatchObject({ machine, session: "pane-reg-2", generation: 0 });
-    // Control: another bearer is another machine.
     const other = await register(machineToken(), {
       session: "pane-reg-3",
       thumbprint: jkt,
@@ -207,7 +185,6 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
     expect(lower.body).toMatchObject({ machine, thumbprint: first.jkt, generation: 3 });
     expect((await paneTrade(machine, "pane-gen-1", first.dpop)).status).toBe(200);
     expectRefused(await paneTrade(machine, "pane-gen-1", second.dpop));
-    // Control: a write at a higher generation sets the row whole, so the old key trades no more.
     const higher = await register(bearer, {
       session: "pane-gen-1",
       thumbprint: second.jkt,
@@ -238,9 +215,7 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
     });
     expect(String(held.body.error)).toContain(machine);
     expect(String(held.body.error)).not.toContain(holder);
-    // The holder's row stands as it was written.
     expect((await paneTrade(machine, "pane-held-1", key.dpop)).status).toBe(200);
-    // Released, the name is still the holder's.
     expect((await release(holder, { session: "pane-held-1", generation: 1 })).body.released).toBe(
       1
     );
@@ -367,7 +342,6 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
         code,
       });
     }
-    // Control: the same bearer, key and name register once the body is the route's.
     const machine = await registered(bearer, {
       session: "pane-ref-1",
       thumbprint: jkt,
@@ -382,14 +356,11 @@ describe("a pane's trade at POST /v1/oauth/token", () => {
     const bearer = machineToken();
     const key = await paneKey();
     const other = await paneKey();
-    // The machine is the one the fake names for the bearer; a registration of another session
-    // reads it before this session is registered.
     const machine = await registered(bearer, {
       session: "pane-trade-0",
       thumbprint: other.jkt,
       generation: 1,
     });
-    // Control: before the registration the trade is refused.
     expectRefused(await paneTrade(machine, "pane-trade-1", key.dpop));
     expect(
       await registered(bearer, { session: "pane-trade-1", thumbprint: key.jkt, generation: 1 })
@@ -419,8 +390,6 @@ describe("a pane's trade at POST /v1/oauth/token", () => {
     });
     expect(ordinary.status).toBe(200);
     expect(fakeBrokerAnswer(String(ordinary.body.access_token)).projects).toBeUndefined();
-    // Control: another key, an unregistered session, another machine and the bearer itself as
-    // the subject are each refused.
     expectRefused(await paneTrade(machine, "pane-trade-1", other.dpop));
     expectRefused(await paneTrade(machine, "pane-trade-2", key.dpop));
     const stranger = await registered(machineToken(), {
@@ -440,8 +409,6 @@ describe("a pane's trade at POST /v1/oauth/token", () => {
       generation: 1,
     });
     expectRefused(await paneTrade(machine, "legion-daemon:ACME", key.dpop));
-    // Control: the same proof's trade of the daemon's own session, under the daemon's own type, is
-    // the token that holds legion-status.
     const daemon = await fetch(`${base}/v1/oauth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", DPoP: key.dpop },
@@ -480,7 +447,6 @@ describe("a pane's trade at POST /v1/oauth/token", () => {
       });
       expect(refused.body.access_token).toBeUndefined();
     }
-    // Control: the same trade with neither is admitted.
     expect((await paneTrade(machine, "pane-actor-1", key.dpop)).status).toBe(200);
   });
 });
@@ -495,11 +461,9 @@ describe("POST /v1/oauth/exchange/pane-sessions/release", () => {
       generation: 5,
     });
     expect((await paneTrade(machine, "pane-rel-1", key.dpop)).status).toBe(200);
-    // An older launch's release leaves a later launch's registration live.
     const older = await release(bearer, { session: "pane-rel-1", generation: 4 });
     expect(older).toEqual({ status: 200, body: { session: "pane-rel-1", released: 0 } });
     expect((await paneTrade(machine, "pane-rel-1", key.dpop)).status).toBe(200);
-    // Control: another bearer's release touches no registration of this one's.
     expect((await release(machineToken(), { session: "pane-rel-1", generation: 9 })).body).toEqual({
       session: "pane-rel-1",
       released: 0,
@@ -508,9 +472,7 @@ describe("POST /v1/oauth/exchange/pane-sessions/release", () => {
     const ended = await release(bearer, { session: "pane-rel-1", generation: 5 });
     expect(ended).toEqual({ status: 200, body: { session: "pane-rel-1", released: 1 } });
     expectRefused(await paneTrade(machine, "pane-rel-1", key.dpop));
-    // A repeat answers the same.
     expect((await release(bearer, { session: "pane-rel-1", generation: 5 })).body.released).toBe(1);
-    // The machine's next registration of the name makes it live again.
     await registered(bearer, { session: "pane-rel-1", thumbprint: key.jkt, generation: 5 });
     expect((await paneTrade(machine, "pane-rel-1", key.dpop)).status).toBe(200);
   });
@@ -549,7 +511,6 @@ describe("POST /v1/oauth/exchange/pane-sessions/release", () => {
         code,
       });
     }
-    // Control: a name nobody registered is released with nothing to release.
     expect(await release(bearer, { session: "pane-rel-2", generation: 1 })).toEqual({
       status: 200,
       body: { session: "pane-rel-2", released: 0 },
@@ -581,7 +542,6 @@ describe("the fake broker's metadata and reset", () => {
     expect((await paneTrade(machine, "pane-reset-1", key.dpop)).status).toBe(200);
     expect((await fetch(`${base}/__fixture/reset`, { method: "PUT" })).status).toBe(200);
     expectRefused(await paneTrade(machine, "pane-reset-1", key.dpop));
-    // Control: the name is free for another bearer.
     await registered(machineToken(), {
       session: "pane-reset-1",
       thumbprint: key.jkt,

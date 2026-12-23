@@ -143,7 +143,6 @@ architect_a2_check_still_pending() {
   architect_a2_records &&
     jq -e 'any(.finalized[]; .outcome == "merged" and .protected_base and .in_delivery_set)' \
       "$run_dir/work-record.json" >/dev/null &&
-    # The issue audience sees close refusals; the daemon's engine feed does not.
     architect_a2_issue_events >"$run_dir/issue-events-before-check.jsonl.new" &&
     jq -es -L "$root/scripts/e2e/lib" '
       include "architect-a2-close";
