@@ -494,17 +494,18 @@ private theorem completesNativeRow (rules : Rules) {s : RuleRunner.State} {addr 
     (unattached : s.modeIssue = none) (inDrain : NativeDrain.InDrain s.native.drain s.fleet 0)
     (openRow : NativeDrain.Open s.native.drain 0 addr effect)
     (receipt : (s.native.drain.rows 0).receipts addr = some stamp)
-    (old : stamp < (s.native.drain.ledger s.fleet 0).epoch) :
+    (old : stamp < (s.native.drain.ledger s.fleet 0).epoch)
+    (settled : s.native.drain.mayCompleteStart s.fleet 0 effect stamp) :
     RuleRunner.Step rules s .dispatch (.drain (.complete 0 addr)) (disposeNativeRow s addr .completed) := by
   have step : NativeDrain.Step s.native.drain s.fleet .dispatch (.complete 0 addr)
       (disposeNativeRow s addr .completed).native.drain s.fleet :=
-    .complete _ _ 0 addr effect stamp inDrain openRow receipt old
+    .complete _ _ 0 addr effect stamp inDrain openRow receipt old settled
   exact .drain s rfl step (by intro _ no; rw [unattached] at no; cases no) (Or.inr (Or.inl rfl))
 
 private theorem cancelsNativeRow (rules : Rules) {s : RuleRunner.State} {addr effect}
     (unattached : s.modeIssue = none) (inDrain : NativeDrain.InDrain s.native.drain s.fleet 0)
     (openRow : NativeDrain.Uncommitted s.native.drain 0 addr effect)
-    (noStart : addr.1 = .start → ∀ t, s.fleet.pending addr.2 t → t.key.issue ≠ 0)
+    (noStart : NativeDrain.NoLiveStart s.fleet 0 addr)
     (noGrant : ∀ gen, addr.1 = .admissionGrant gen → ¬ NativeDrain.HeldPendingGrant s.fleet 0 addr.2) :
     RuleRunner.Step rules s .dispatch (.drain (.cancel 0 addr)) (disposeNativeRow s addr .cancelled) := by
   have step : NativeDrain.Step s.native.drain s.fleet .dispatch (.cancel 0 addr)
@@ -545,16 +546,27 @@ theorem nativeStaleBothArmsDispose (merge : OpaqueMerge.State) :
   · exact completesNativeRow unchecked (effect := intent) (stamp := 0) rfl
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
+      (by
+        intro _
+        exact ⟨rfl, ticket, .runtimeRefused (applied merge).fleet.now, .ended,
+          rfl, rfl, rfl, rfl, (by intro h; cases h), rfl⟩)
   · exact cancelsNativeRow unchecked (effect := { intent with kind := .executionGrant }) rfl
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
-      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro impossible; cases impossible)
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+      (by
+        intro _ t pending _
+        have recorded : ticket = t := Option.some.inj pending.1
+        subst t
+        cases pending.2.2)
       (by intro _ impossible; cases impossible)
   · exact completesNativeRow unchecked (effect := grantEffect) (stamp := 0) rfl
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
+      (by intro impossible; cases impossible)
   · exact completesNativeRow Original (effect := grantEffect) (stamp := 0) rfl
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
+      (by intro impossible; cases impossible)
 
 #print axioms nativeStaleBothArmsDispose
 

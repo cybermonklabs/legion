@@ -301,7 +301,7 @@ private theorem cancelNativeStep (merge : OpaqueMerge.State) :
       (cancelledNative s).native.drain s.fleet :=
     .cancel _ _ 0 nativeAddress nativeEffect
       ⟨(by decide : Process.recovered ≠ .crashed), .a2, .a1, rfl⟩
-      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro no; cases no) (by intro gen no; cases no)
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by rintro (no | no) <;> cases no) (by intro gen no; cases no)
   exact .drain s rfl underlying (by intro i h; have same := Option.some.inj h; subst i; exact ⟨_, rfl, rfl, rfl⟩)
     (Or.inr (Or.inl rfl))
 
