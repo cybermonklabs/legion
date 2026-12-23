@@ -161,11 +161,13 @@ func factorFields(reference time.Duration, f float64, bound time.Duration) strin
 	return fmt.Sprintf("%s f=%.3f bound_ms=%d", referenceFields(reference), f, bound.Milliseconds())
 }
 
-// jobSpelling is one spelling a write's run kept (SpellingsForTest).
+// jobSpelling is one spelling a write's run kept (SpellingsForTest), with the goroutine that ran
+// the run (goroutineID), which names the settlement it belongs to.
 type jobSpelling struct {
 	artifactID, path string
 	spelling         pmdoc.DocumentSpelling
 	at               time.Time
+	goroutine        uint64
 }
 
 // jobHold is one owner-lock hold of a write under a spelling run (OwnerLockHoldsForTest).
@@ -190,7 +192,7 @@ func recordJob(t *testing.T) *jobRecord {
 	})
 	restoreSpellings := SpellingsForTest(func(artifactID, path string, spelling pmdoc.DocumentSpelling) {
 		record.mu.Lock()
-		record.spellings = append(record.spellings, jobSpelling{artifactID, path, spelling, time.Now()})
+		record.spellings = append(record.spellings, jobSpelling{artifactID, path, spelling, time.Now(), goroutineID()})
 		record.mu.Unlock()
 	})
 	testcleanup.Add(t, func() {

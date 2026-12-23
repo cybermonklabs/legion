@@ -107,6 +107,7 @@ func steadyDocument(t *testing.T, target, crafted int) *pmdoc.Node {
 type steadyRun struct {
 	start, read, end, versioned time.Time
 	tries, readKey, head        int
+	goroutine                   uint64
 }
 
 // keystroke is a keystroke the steady-edit row types, " k<n>.", whose n counts up from 1.
@@ -244,9 +245,9 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			<-*gate
 		}
 		mu.Lock()
-		run := &steadyRun{start: time.Now(), head: -1}
+		run := &steadyRun{start: time.Now(), head: -1, goroutine: goroutineID()}
 		runs = append(runs, run)
-		active[goroutineID()] = run
+		active[run.goroutine] = run
 		mu.Unlock()
 	}
 	service.afterSettleReadBeforeLock = func(string) {
@@ -381,16 +382,16 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		}
 	}
 	defer func() {
-		within := func(start, end time.Time) ([]jobHold, []jobSpelling) {
+		within := func(run *steadyRun, end time.Time) ([]jobHold, []jobSpelling) {
 			var inHolds []jobHold
 			var inSpellings []jobSpelling
 			for _, hold := range holds {
-				if !hold.start.Before(start) && !hold.end.After(end) {
+				if !hold.start.Before(run.start) && !hold.end.After(end) {
 					inHolds = append(inHolds, hold)
 				}
 			}
 			for _, s := range spellings {
-				if s.path == pathSettlement && !s.at.Before(start) && !s.at.After(end) {
+				if s.path == pathSettlement && s.goroutine == run.goroutine {
 					inSpellings = append(inSpellings, s)
 				}
 			}
@@ -407,7 +408,7 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			if end.IsZero() {
 				end = time.Now()
 			}
-			runHolds, runSpellings := within(run.start, end)
+			runHolds, runSpellings := within(run, end)
 			printRow("steady-edits", jobWrite{path: "room", took: end.Sub(run.start), holds: runHolds, spellings: runSpellings},
 				fmt.Sprintf("run=%d tries=%d versioned=%t repair=%t ended=%t at_ms=%d read_ms=%d read_key=%d head=%d first_choice=%d half_budget=%d", index, run.tries, !run.versioned.IsZero(), index == repair, !run.end.IsZero(), run.start.Sub(began).Milliseconds(), sinceBegan(run.read), run.readKey, run.head, first, half))
 		}
@@ -493,18 +494,16 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			t.Fatalf("a settlement deferred after the repair, run %d: %s\n%s", deferring, line, timeline())
 		}
 	}
-	var settled []jobSpelling
+	// A settlement that overlaps the repairing one keeps spellings of its own between the repairing
+	// settlement's tries, so its tries are the spellings kept on its goroutine.
+	var tries []uint64
 	for _, s := range spellings {
-		if s.path == pathSettlement {
-			settled = append(settled, s)
+		if s.path == pathSettlement && s.goroutine == runs[repair].goroutine {
+			tries = append(tries, s.spelling.Work)
 		}
 	}
-	if len(settled) < 2 || settled[0].spelling.Work <= half || settled[1].spelling.Work <= half {
-		var works []uint64
-		for _, s := range settled {
-			works = append(works, s.spelling.Work)
-		}
-		t.Fatalf("the first settlement tries worked %v, want the first two each past half the budget, %d", works, half)
+	if len(tries) < 2 || tries[0] <= half || tries[1] <= half {
+		t.Fatalf("the repairing settlement's tries worked %v, want its first two each past half the budget, %d", tries, half)
 	}
 	if counts[spellingEventUnderLock] != 1 || strings.Count(under, "\n") != 1 || durationErr != nil || duration >= 2000 {
 		t.Fatalf("the series counts %v and the under-lock lines are %q, want the API edit spelling once under the lock for under 2 s", counts, under)
