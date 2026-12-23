@@ -309,6 +309,7 @@ type sessionRegistryOpts struct {
 	// WithSessionRereadDelay).
 	scanIdle    time.Duration
 	rereadDelay time.Duration
+	staleBound  time.Duration
 	log         *slog.Logger
 	now         func() time.Time
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
@@ -436,6 +437,17 @@ func WithSessionRereadDelay(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {
 		if d > 0 {
 			o.rereadDelay = d
+		}
+	}
+}
+
+// WithSessionStaleBound sets the longest stale episode the session registry's copy is served
+// (kvwatch.WithStaleBound), in place of kvwatch's 2 minutes. A d of zero or less keeps that
+// default. No deployment sets it.
+func WithSessionStaleBound(d time.Duration) SessionRegistryOption {
+	return func(o *sessionRegistryOpts) {
+		if d > 0 {
+			o.staleBound = d
 		}
 	}
 }
@@ -775,6 +787,9 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	}
 	if opts.rereadDelay > 0 {
 		watchOptions = append(watchOptions, kvwatch.WithRereadDelay(opts.rereadDelay))
+	}
+	if opts.staleBound > 0 {
+		watchOptions = append(watchOptions, kvwatch.WithStaleBound(opts.staleBound))
 	}
 	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, watchOptions...)
 	// The watcher populates the cache asynchronously. A synchronous Keys()+per-key Get() loop

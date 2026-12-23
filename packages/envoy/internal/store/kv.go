@@ -218,6 +218,7 @@ type openOpts struct {
 	// requestWait is the JetStream MaxWait of the registry's handles, registryRequestWait unless a
 	// test sets it (WithRequestWait).
 	requestWait time.Duration
+	staleBound  time.Duration
 }
 
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
@@ -333,6 +334,17 @@ func WithRequestWait(d time.Duration) OpenOption {
 	}
 }
 
+// WithInterestStaleBound sets the longest stale episode the interest registry's copy is served
+// (kvwatch.WithStaleBound), in place of kvwatch's 2 minutes. A d of zero or less keeps that
+// default. No deployment sets it.
+func WithInterestStaleBound(d time.Duration) OpenOption {
+	return func(o *openOpts) {
+		if d > 0 {
+			o.staleBound = d
+		}
+	}
+}
+
 // LegacySubjectCounter counts each name a caller gave in its old form, under a kind label: an
 // interest a registration names (LegacyTopicWarnings) or a stored row holds when it is read into a
 // session's consumer filter (CountStoredLegacyTopics), a role a claim names (ClaimedRole), or a
@@ -400,7 +412,11 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
-	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
+	interestWatch := []kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait)}
+	if opts.staleBound > 0 {
+		interestWatch = append(interestWatch, kvwatch.WithStaleBound(opts.staleBound))
+	}
+	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	// No eager load: the watchers populate the caches asynchronously. A synchronous load of N
 	// individual kv.Get() calls blocks indefinitely when the KV stream leader is on a remote node.

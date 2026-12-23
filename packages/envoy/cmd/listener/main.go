@@ -1410,14 +1410,13 @@ var listenerSelfHealthInterval = listenerBuildDuration("selfHealthIntervalBuild"
 var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string
+	listStaleBoundBuild     string
 )
 
-// listenerSessionScanIdle and listenerSessionRereadDelay are those build variables when a build set
-// them, and zero otherwise, which keeps the session registry's defaults
-// (session.WithSessionScanIdleTimeout, session.WithSessionRereadDelay).
 var (
 	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
 	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
+	listenerListStaleBound     = listenerBuildDuration("listStaleBoundBuild", listStaleBoundBuild, 0)
 )
 
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
@@ -2034,7 +2033,7 @@ func main() {
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -2125,6 +2124,7 @@ func main() {
 			session.WithSessionRequestWait(storeRequestWait()),
 			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
 			session.WithSessionRereadDelay(listenerSessionRereadDelay),
+			session.WithSessionStaleBound(listenerListStaleBound),
 		)
 	})
 	if err != nil {

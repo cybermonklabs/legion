@@ -9,6 +9,21 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/callout-check.XXXXXX")"
 STACK_PID=""
 FOREIGN_PID=""
 
+if [ -n "${POSTGRES:-}" ]; then
+  psql_dir=
+  for candidate in "${RUNFILES_DIR:-}/$POSTGRES" "${TEST_SRCDIR:-}/$POSTGRES"; do
+    if [ -x "$(dirname -- "$candidate")/psql" ]; then
+      psql_dir=$(dirname -- "$candidate")
+      break
+    fi
+  done
+  [ -n "$psql_dir" ] || {
+    echo "callout-check: POSTGRES is $POSTGRES, beside which the runfiles hold no psql" >&2
+    exit 2
+  }
+  export PATH="$psql_dir:$PATH"
+fi
+
 stop() {
   local rc="$1"
   trap - EXIT
