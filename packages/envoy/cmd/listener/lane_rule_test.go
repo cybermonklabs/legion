@@ -767,7 +767,8 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				}
 				publisher := testnats.Connect(t, srv.admin)
 				reply := relayFrameReceipt(session)
-				answers, err := publisher.SubscribeSync(reply)
+				answers := make(chan *natsgo.Msg, 1)
+				_, err = publisher.ChanSubscribe(reply, answers)
 				if err != nil {
 					t.Fatalf("watch the notice's receipt: %v", err)
 				}
@@ -777,9 +778,15 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {
 					t.Fatalf("publish the notice of %s on %s's relay subject: %v", answer.what, session, err)
 				}
-				withheld, err := answers.NextMsg(listenerWaitBound(t))
-				if err != nil {
-					t.Fatalf("read the socket's answer to the notice: %v", err)
+				var withheld *natsgo.Msg
+				select {
+				case withheld = <-answers:
+				case frame := <-client.frames:
+					t.Fatalf("the socket delivered the refused lane notice to its session: %s", frame.raw)
+				case err := <-client.closed:
+					t.Fatalf("the socket closed before refusing the lane notice: %v", err)
+				case <-time.After(listenerWaitBound(t)):
+					t.Fatal("the socket neither refused the lane notice nor delivered a frame")
 				}
 				if string(withheld.Data) != relayReplyDone || withheld.Header.Get(relayHeaderWithheld) != "true" {
 					t.Fatalf("the socket answered the notice of %s %q with %s %q, want done, withheld", answer.what, withheld.Data, relayHeaderWithheld, withheld.Header.Get(relayHeaderWithheld))
