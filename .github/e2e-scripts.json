@@ -135,7 +135,9 @@
     {
       "script": "dispatch-claimant-delivery.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -146,7 +148,9 @@
     {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -157,7 +161,10 @@
     {
       "script": "broker-boot-recovery.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client", "jq"],
+      "apt": [
+        "postgresql-client",
+        "jq"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "BROKER_BOOT_RECOVERY_EVIDENCE_DIR",
@@ -169,7 +176,10 @@
     {
       "script": "pod-airlock.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["git", "postgresql-client"],
+      "apt": [
+        "git",
+        "postgresql-client"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "POD_AIRLOCK_EVIDENCE",
@@ -180,7 +190,10 @@
     {
       "script": "issue-create-receiver.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["libpq5", "patch"],
+      "apt": [
+        "libpq5",
+        "patch"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_EVIDENCE_DIR",
@@ -191,7 +204,10 @@
     {
       "script": "issue-create-clients.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["libpq5", "patch"],
+      "apt": [
+        "libpq5",
+        "patch"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR",
@@ -203,7 +219,10 @@
       "script": "dispatch-openapi-document.sh",
       "go_version_file": "packages/envoy/go.mod",
       "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",
-      "apt": ["libpq5", "jq"],
+      "apt": [
+        "libpq5",
+        "jq"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "",
@@ -326,7 +345,9 @@
     {
       "script": "nats-callout-sessions.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "NATS_CALLOUT_SESSIONS_EVIDENCE_DIR",
@@ -512,7 +533,10 @@
     {
       "script": "issue-create-scope.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["libpq5", "patch"],
+      "apt": [
+        "libpq5",
+        "patch"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_SCOPE_EVIDENCE_DIR",
@@ -591,7 +615,9 @@
     {
       "script": "plan-guidance.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": true,
       "evidence_variable": "PLAN_GUIDANCE_EVIDENCE_DIR",
@@ -635,7 +661,9 @@
     {
       "script": "delivery-rank.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "DELIVERY_RANK_EVIDENCE_DIR",
@@ -657,7 +685,9 @@
     {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "",
@@ -668,7 +698,10 @@
     {
       "script": "pane-environment-tmux.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client", "tmux"],
+      "apt": [
+        "postgresql-client",
+        "tmux"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR",
@@ -723,7 +756,9 @@
     {
       "script": "verification-results.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -734,7 +769,9 @@
     {
       "script": "check-states-publish.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -745,7 +782,9 @@
     {
       "script": "answers-cursor.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -756,7 +795,9 @@
     {
       "script": "results-many-heads.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
@@ -768,7 +809,9 @@
     {
       "script": "typed-block-parity.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "TYPED_BLOCK_PARITY_EVIDENCE_DIR",
@@ -852,7 +895,9 @@
     {
       "script": "shared-review-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": true,
       "evidence_variable": "SHARED_REVIEW_EVIDENCE_DIR",
@@ -1047,6 +1092,19 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "infra-8446-tester-live-bx.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "needs": "Go, Docker and a loopback PostgreSQL server (LEGION_TEST_PG_DSN)",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "RELAY_SOCKET_LIVE_EVIDENCE_DIR",
+      "timeout_minutes": 120,
+      "why_hosted": "INFRA-8446 tester live check on a never-merged scratch branch: the runner gives Docker for the deployed NATS image of the natslive tests and the PostgreSQL service. Runs only by dispatch.",
+      "jj": false,
+      "dispatch_only": true
     }
   ],
   "elsewhere": [
