@@ -10,23 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A daemon upgraded over a record whose answered ancestry read holds its digest alone, as a release
-// before the compared inputs were stored beside the digest wrote it, judges that read through its
 // loader. The older plan: a implements, and its own tester attests it; b implements and needs a;
 // c uses an externally prepared pull request to test b. So b's read finds a and its step 2
 // attestation at a's head. The walk waits until b's read is answered and none is queued, so the
 // old read cannot write its answer again. It stops the daemon, rewrites b's stored read without
 // the compared inputs, reads that row back, then boots the daemon and walks to the end.
-//   - The digest of the inputs the read found (a and its attestation at a's head): the loader takes
-//     the read as known for those inputs, which are the inputs b needs, so b finishes with no fresh
-//     read; its stored read is left as the earlier release wrote it.
-//   - The digest of other inputs (a stored digest that does not match what the read found): the
-//     loader does not take the read as known, so the daemon asks a fresh read of b's head, whose
-//     answer stores the compared inputs beside their digest, and b finishes after it.
-//
-// Control: the loader takes every digest-only read as known with the inputs it found
-// (record.ReadCompared's digest test dropped); the second case then finishes b on the stale read
-// with no fresh read, and its assertion fails.
 func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -59,7 +47,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 					found[key] = head
 				}
 			}
-			attestation := "attestation:a:a:2" // a's attestation by its own tester, at step 2
+			attestation := "attestation:a:a:2"
 			if len(found) != 2 || found["a"] == "" || found[attestation] != found["a"] || answered[digestKey] != record.ReadInputsDigest(found) {
 				t.Fatalf("b's answered read is not one of a and its attestation at a's head, under its digest: %v", answered)
 			}
@@ -67,8 +55,6 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			if c.others {
 				digest = record.ReadInputsDigest(map[string]string{"a": "0000000000000000000000000000000000000000"})
 			}
-			// The daemon is stopped while its record is rewritten, so nothing of its own reads or
-			// writes b's read between the rewrite and the boot.
 			r.d.stop()
 			rebindHeldPorts(r.t, &r.cfg)
 			r.exec(`update plan_tasks set joined_inputs = (joined_inputs - $4::text) || jsonb_build_object($5::text, $6::text)
@@ -108,7 +94,6 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 	}
 }
 
-// planGeneration is the generation of the issue's plan the store holds, the one joinedInputsOf reads.
 func (r *tasksRig) planGeneration() uint64 {
 	r.t.Helper()
 	var generation uint64
@@ -119,7 +104,6 @@ func (r *tasksRig) planGeneration() uint64 {
 	return generation
 }
 
-// joinedInputsOf is the joined inputs of task the store holds for the issue's plan of generation.
 func (r *tasksRig) joinedInputsOf(task string, generation uint64) map[string]string {
 	r.t.Helper()
 	var encoded []byte
@@ -135,9 +119,6 @@ func (r *tasksRig) joinedInputsOf(task string, generation uint64) map[string]str
 	return joined
 }
 
-// readQueued says whether the outbox holds an ancestry read of task of the issue's plan of
-// generation, whatever its attempt, position or entry: the rows record.Postgres.TaskAttestationReadQueued
-// asks about, which answer a read by writing the task's joined inputs.
 func (r *tasksRig) readQueued(task string, generation uint64) bool {
 	r.t.Helper()
 	var queued bool

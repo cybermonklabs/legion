@@ -23,8 +23,6 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	if err != nil {
 		return err
 	}
-	// AssignTaskBranch refused a task the plan does not hold, in this transaction, so a plan read
-	// after it that holds no such task is an error.
 	row, ok := stored.TaskOf(task)
 	if !ok {
 		return fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
@@ -88,9 +86,6 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)
 }
 
-// nameStartBranch names the stored task's branch on a start. A start naming no task discovers its
-// worker's stored run (startRun). The selected task must belong to this plan; an unknown branch is
-// refused instead of guessing a task from a role.
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
 	if stored == nil {
 		var err error
@@ -123,8 +118,6 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 	task, ok := stored.TaskOf(id)
 	if !ok {
 		if token == "" {
-			// A start that names no claim runs under its role's own token
-			// (record.SuperviseRequest.ClaimOf), so that is the claim the refusal names.
 			if project, err := claim.ProjectToken(claim.ProjectOfKey(key)); err == nil {
 				token, _ = start.ClaimOf(project, key)
 			}
@@ -138,13 +131,6 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 	return nil
 }
 
-// startRun is the run a start of start.Role in start.Phase that names no task works, and true: the
-// run of issue the claim it runs under runs (record.Store.RunOfClaim: its open run, else its latest
-// run at the issue's generation), the claim it names, or for a start that names no claim the role's
-// own token, the claim such a start runs under (record.SuperviseRequest.ClaimOf); only where that run
-// is the role's (record.Run.Role) and runs a step of the start's phase, its running step at the run's
-// place (record.Issue.Running). It is false where none is: a role that works no run now, whose
-// start names no task of the plan.
 func startRun(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, start record.SuperviseRequest) (record.Run, bool, error) {
 	token := start.Claim
 	if token == "" {

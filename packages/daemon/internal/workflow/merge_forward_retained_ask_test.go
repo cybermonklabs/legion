@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A stopped task keeps its pull request and ask when a later version replaces its implementation
-// with a review of a finished input. Restarting a must withdraw its ask from its previous
-// implementer, even though b has the implementer's newer row. The new line cannot make a fresh ask.
-// The child-held case starts from the state the owner migration leaves: a owns the built-in review
-// wait, b implements freely, and c still needs a and b. The held restart must tell the same old
-// worker that the ask was dropped.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -84,8 +78,6 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
-				// Apply the held-start entry's effects to the migrated owned wait. The old
-				// implementer's ended run still identifies the recipient of the dropped ask.
 				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					return engine.awaitChildren(ctx, tx, s, phase.Held, childrenHold{Start: phase.Reviewing,
 						Task: wait.Task, Cause: "the owner restarted the task", Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
@@ -162,9 +154,6 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 	}
 }
 
-// The hold and completion fence must compare the held worker with the same retained ask's
-// previous task-local worker. Matching the sibling's newer row must not make the merge its own;
-// matching a's latest previous row must not tell that agent to wait for its own merge.
 func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -261,13 +250,9 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 	}
 }
 
-// An old ask whose own task row cannot identify a worker must not be delivered to the sibling,
-// the role's unscoped row, or a made-up role token.
 func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	// A phase row without a claim supplies no run: every stored run's claim is nonempty.
-	// Keep those rows as decoys, and read the candidate workers only from the stored runs.
 	for _, tc := range []struct {
 		name string
 		rows []record.PhaseRow

@@ -1,20 +1,5 @@
 //go:build e2e
 
-// Live checks for distinct working copies, input ancestry, conflict repair and one pod per issue.
-// scripts/e2e/task-copies.sh builds this driver with the e2e tag.
-//
-// The run around the checks is tasks.sh's (liveTasksRun, tasks_live_test.go): the package's rig of
-// a plan of several tasks (tasksRig, tasks_rig_test.go) booted under the Kubernetes runtime's fake
-// over two issues of one project on the real Dispatch this checkout builds, with dispatch_url at
-// it, so register_plan reads each plan.md from Dispatch with the daemon's own client. GitHub is
-// the rig's fake API over a real git repository, so each task's branch, the join of its needs and
-// each pull request are ones git can read. Each issue's agents start in its one pod, a directory
-// of the driver's own. The fixture follows the agent's working-copy command and merges the
-// input revisions in the task before the implementer commits and pushes. Pull request review
-// arrives through the broker. The walk takes the steps in the order the daemon gives them.
-//
-// TASK_COPIES_CONTROL names one control, a change of the driver's input that one check must fail
-// on (taskCopiesControls); a run with a control never passes.
 package daemon
 
 import (
@@ -33,49 +18,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
-// taskCopiesControlEnv names the control a run of task-copies.sh makes; unset or empty, it makes
-// none.
 const taskCopiesControlEnv = "TASK_COPIES_CONTROL"
 
-// taskCopiesControls is each control of task-copies.sh, by its value of taskCopiesControlEnv, and
-// the check it must fail, as the script's header names them.
 var taskCopiesControls = map[string]string{
-	// the example issue's plan rows deleted once its plan is given: two-tasks-two-copies reads no
-	// task and ends UNKNOWN, never ok.
-	"rows-deleted": "two-tasks-two-copies",
-	// every role runs `legion working-copy` naming no branch, so it answers the issue's own working
-	// copy alone, as a pod did before each task had a working copy of its own: b's step is told a
-	// directory that no run of the command made.
+	"rows-deleted":              "two-tasks-two-copies",
 	"working-copy-drops-branch": "two-tasks-two-copies",
-	// c needs nothing, and e needs b and d: d starts from the join of a's work and c's alone,
-	// which lacks b's. c's needs taken out alone would leave b needed by no task, a second last
-	// task, which Legion refuses for the reason of one last task.
-	"no-needs": "d-starts-from-the-join",
-	// Forget the head d started its own work from. A missing head is UNKNOWN.
-	"starts-unrecorded": "d-starts-from-the-join",
-	// d ignores the input revisions in its task, so the repair never joins c's work.
-	"no-repair": "join-conflict-repaired",
-	// the last commits of the conflict issue's a and c forgotten before the check reads them: the
-	// check reads no need's commit and ends UNKNOWN, never ok.
-	"lasts-unrecorded": "join-conflict-repaired",
-	// the process of the conflict issue's implementer of d ends while it works d's first step, and
-	// the daemon launches it again with the task it held: a second launch of an agent that took a
-	// step of that issue.
-	"implementer-gone": "one-pod",
-	// the check reads no call of the runtime: it reads no launch and ends UNKNOWN, never ok.
-	"calls-unread": "one-pod",
+	"no-needs":                  "d-starts-from-the-join",
+	"starts-unrecorded":         "d-starts-from-the-join",
+	"no-repair":                 "join-conflict-repaired",
+	"lasts-unrecorded":          "join-conflict-repaired",
+	"implementer-gone":          "one-pod",
+	"calls-unread":              "one-pod",
 }
 
-// taskCopiesLive is one run of task-copies.sh's proof: the run over its two issues.
 type taskCopiesLive struct {
 	*liveTasksRun
 }
 
-// TestTaskCopiesLive drives the proof's checks against one booted daemon and one Dispatch, over two
-// issues of one project: the first walks the example plan until e's first step, a and b at one
-// time and each task in its own working copy, and the second is given the example plan with a and
-// c changing the one line of x.txt main holds, walked until d's first step has resolved the conflict.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTaskCopiesLive).
 func TestTaskCopiesLive(t *testing.T) {
 	l := newTaskCopiesLive(t)
@@ -98,11 +57,6 @@ func TestTaskCopiesLive(t *testing.T) {
 	l.check("one-pod", l.onePod)
 }
 
-// newTaskCopiesLive is the run around task-copies.sh's checks: the broker the script names (or a
-// skip naming the script), the control it names, and the run over two issues on a Dispatch the
-// script's checkout builds (testbuild.RootEnv; the checkout four directories up where it names
-// none, as a plain `go test -tags e2e` runs in the package's directory), booted with each role's
-// `legion working-copy` naming no branch for the control working-copy-drops-branch.
 func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 	t.Helper()
 	fixtureenv.Live(t)
@@ -125,12 +79,6 @@ func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 	return &taskCopiesLive{liveTasksRun: run}
 }
 
-// twoTasksTwoCopies is the check two-tasks-two-copies, on the spec's example plan (examplePlan):
-// once the gate opens, a's and b's first steps are taken by two agents, each in a turn at one
-// time; a's task names the issue's own working copy, on legion/<KEY>, and b's the one of
-// legion/<KEY>.b, which b's agent's `legion working-copy --branch legion/<KEY>.b` made (inCopy):
-// two directories. Each
-// implementer then commits in the directory its task names.
 func (l *taskCopiesLive) twoTasksTwoCopies() {
 	l.t.Helper()
 	ref := l.blockRef
@@ -175,9 +123,6 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 	l.note("a's and b's implementers each committed in the directory its task names and pushed %s and %s", l.lasts["a"], l.lasts["b"])
 }
 
-// inCopy fails the check unless the directory told names, the working copy of task's first step,
-// is one in the issue's pod on told's branch: for the issue's own branch, the working copy the
-// pod's start made, and for a task's branch the one a role's `legion working-copy` made of it.
 func (l *taskCopiesLive) inCopy(task string, told toldCopy) {
 	l.t.Helper()
 	if told.branch == claim.IssueBranch(l.key) {
@@ -197,8 +142,6 @@ func (l *taskCopiesLive) inCopy(task string, told toldCopy) {
 	}
 }
 
-// dStartsFromTheJoin compares the commit where d began its own work and e's checkout
-// against the commits pushed by their inputs.
 func (l *taskCopiesLive) dStartsFromTheJoin() {
 	l.t.Helper()
 	l.walkUntil("the first step of task e", func(step taskStep) bool { return step.task == "e" && step.place == 1 })
@@ -234,11 +177,6 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 	}
 }
 
-// joinConflictRepaired is the check join-conflict-repaired, on the second issue, given the example
-// plan, whose a and c each change the one line of x.txt main holds (the rig's conflicting walk):
-// the walk plays each step until d's first step and then follows the input revisions in d's task.
-// The repaired merge holds both inputs and precedes d's own commit. The implementer-gone control
-// ends the process before it merges and completes the same task after the daemon relaunches it.
 func (l *taskCopiesLive) joinConflictRepaired() {
 	l.t.Helper()
 	l.giveTasksPlan(examplePlan)
@@ -295,10 +233,6 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 	l.note("the repair on %s at %s holds a's and c's last commits and x.txt %q with no conflict marker; d's own work %s starts from it", branch, joined, x, lasts["d"])
 }
 
-// onePod is the check one-pod, on each issue of the run: every launch of an agent of the issue went
-// into its one pod, and each agent that took a step of the issue was launched once, and once more
-// for each time the daemon started it again as a reviewer at a new head in its session
-// (reviewerRestart), so every step it took, in every task, ran in that one session (onePodOf).
 func (l *taskCopiesLive) onePod() {
 	l.t.Helper()
 	launches, creates := l.podLaunches()
@@ -312,15 +246,6 @@ func (l *taskCopiesLive) onePod() {
 	}
 }
 
-// implementerGone is the control implementer-gone, on the conflict issue's d, whose first step c
-// took and works in its turn: c's process ends before c completes the step or does any of its work,
-// its pane's connection with it, and the runtime answers the daemon's probe that it is gone, as a
-// pane's exit is (stepClaimant.exit). The claim still holds its task, so the daemon judges a death
-// with work outstanding, takes the task back and launches the claim again on its session
-// (supervise's died, relaunchAfterFailure), and sends the new process that task again once it is
-// ready. The walk meets the new launch as the pane of the same agent in its session (ended,
-// attachOn), and answers that agent and the step sent again, which the check's walk then works.
-// one-pod then fails on the second launch of an agent that took a step of the issue.
 func (l *taskCopiesLive) implementerGone(c *stepClaimant) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	if held := l.d.claim(c.token); held.Locator == nil {
@@ -344,10 +269,6 @@ func (l *taskCopiesLive) implementerGone(c *stepClaimant) (*stepClaimant, taskSt
 	return again, step
 }
 
-// bootDroppingBranch is the rig's boot (tasksRig.boot) over a pod whose roles' `legion
-// working-copy` names no branch (tasksPod.dropsBranch), as a pod did before each task had a working
-// copy of its own: it makes no working copy beside the issue's, whatever branch the task offers
-// (the control working-copy-drops-branch).
 func (r *tasksRig) bootDroppingBranch() {
 	r.t.Helper()
 	r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}, dropsBranch: true}

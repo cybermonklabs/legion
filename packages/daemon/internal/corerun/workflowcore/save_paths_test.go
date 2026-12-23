@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Save writes the entry and its input snapshot before the carrier is allowed to start the step.
 func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Admitted, nil)
@@ -57,9 +56,6 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 	}
 }
 
-// Save writes b's finish before a's return carrier writes a running again. The stored tasks look
-// finished at that point, but the change still has work, so its architect is not told. With no
-// return in the same settle, the same finish queues one notice.
 func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -144,9 +140,6 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 	}
 }
 
-// A report whose row names no commit and no handoff record, as the pass of a step of the type
-// implementation before the implementer is, is a completed row all the same: the step it owes
-// starts on it.
 func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)
@@ -165,15 +158,6 @@ func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	}
 }
 
-// The core's settle of attestations moves a task on from its review on the reviewer's own approval,
-// before the reviewer completes (internal/core/workflow's doc.go: a step's work stands once its row
-// completed, or on that approval), so the start of the step it owes carries the reviewer's row that
-// approval wrote: the step starts on it. The control is the same row approved by a person, which
-// stands for no work, and a start on it is refused as a report the record does not hold.
-//
-// The fault it catches is a carrier that reads only a completed row as a report (handoffOf with no
-// ownApproval), under which the first case fails on "the record holds no completed row of that
-// report", as every review whose approval ended an attesting walk did in the whole daemon.
 func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 	t.Parallel()
 	moveOn := func(t *testing.T, person bool) (*rig, int64, error) {
@@ -186,8 +170,6 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 				Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Person: person}})
 		})
 		task := r.load(workflow.Event{}).Tasks[0]
-		// The step after the owner's acceptance, which follows the review on the default line: a
-		// worker's step, whose start raises an entry, as the step after an attesting walk's review is.
 		at := int64(slicesIndexPhase(task.Line, workflow.Accepting) + 2)
 		next := task.Line[at-1]
 		owe := workflow.Owe{Claim: next.Claim, Role: next.Role, Task: "default", Place: at, Phase: next.Phase, Entry: 1,
@@ -225,16 +207,6 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 	})
 }
 
-// A move out of a step's wait for its attestation into the hold for the task's children before its
-// retro, as the core's settle of attestations makes it where the issue has a child in the workflow,
-// is Save's to write: the move ends the wait (record.MoveTask), so the task stands held for its
-// children at its retro and its step waits for nothing, with no write of the wait's end after the
-// hold, which the record refuses on a task that is not running. The control is the same move with
-// no wait before it.
-//
-// The fault it catches is a Save that writes the end of the wait after the hold (saveWait with no
-// waitEnded), under which the first case fails on "the plan holds no such task that is running", as
-// the whole daemon's parent whose review approved with a child beneath it did.
 func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -266,14 +238,6 @@ func TestAHoldForChildrenOutOfAnAttestationWaitIsSavesToWrite(t *testing.T) {
 	}
 }
 
-// A move into the owner's step on the reviewer's own approval, which no carrier enters (writeMove),
-// carries the reviewer's row as its report, as the engine's settle did (its transition on the
-// reviewer's row): the move names the reviewer's trigger, review_approved. The control is the same
-// row approved by a person, whose work does not stand: the move's report is the latest completed
-// row, the tester's, and it names tester_passed.
-//
-// The fault it catches is a lastReport that reads only completed rows, under which the first case
-// carries the tester's row and names tester_passed.
 func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -304,8 +268,6 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 	}
 }
 
-// movesIntoAccepting carries r's task from its review into accepting by a move no carrier enters (writeMove), and
-// answers each line logged for a move into accepting.
 func movesIntoAccepting(t *testing.T, r *rig, logged *bytes.Buffer) []string {
 	t.Helper()
 	task := r.load(workflow.Event{}).Tasks[0]

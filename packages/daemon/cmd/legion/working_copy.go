@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// workingCopyEnv names the issue's own workspace in every role's environment: the directory a
-// role starts in, beside which each task's working copy lies.
 const workingCopyEnv = "LEGION_WORKSPACE"
 
-// newWorkingCopyCommand makes or reuses the role's workspace on the named branch and prints its
-// directory. The role uses its own credentials to prepare the branch on origin.
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
 	var start workspace.WorkingCopyStart
 	command := &cobra.Command{
@@ -106,12 +102,6 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 	return command
 }
 
-// makeTaskCopy makes the working copy of branch, a task's own branch, beside the issue's workspace
-// dir, or brings the one there up to date (workspace.ProvisionTask), and answers its directory. The
-// lock waits and the commands before the checkout share one slow-command budget; the checkout gets
-// workspace.CheckoutTimeout, since a whole checkout outlives that budget. Its commands run with the
-// role's own environment, git configuration included, which in an issue pod routes the clone's
-// origin as the operator set it.
 func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProcess, budget time.Duration, tools map[string]string, dir, branch string) (string, error) {
 	run := ws.runner(budget, tools)
 	log := func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
@@ -122,14 +112,6 @@ func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProce
 	return task.Dir, nil
 }
 
-// warmTaskCopy starts the build of the CodeGraph index of the task's working copy dir, as the
-// role's shim builds the issue workspace's, under the issue pod's guard: it runs detached (`legion
-// worker-shim host warm-codegraph-pod-run`, shimwire.OpWarmCodegraphPodRun, warmCodegraphPodRun),
-// with its log in the role's TMPDIR, so the role waits on no index; the issue pod's memory guard
-// knows it by those words as a CodeGraph warm-up (internal/launcher's codegraphBuild). The command
-// starts it where the role's shim says it builds its workspace's index (shimwire.WarmCodegraphEnv),
-// in an issue pod and never on a tmux pane. A build that cannot start is said on stderr and the
-// working copy stands, since a role with no index reads the source instead.
 func warmTaskCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
 	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"worker-shim", "host", shimwire.OpWarmCodegraphPodRun, dir}); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), dir, err)
@@ -143,7 +125,7 @@ func reportWorkingCopyStart(stderr io.Writer, dir, branch string, at workspace.S
 		fmt.Fprintf(stderr, "The working copy %s is already on %s, at commit %s.\n", dir, branch, at.At)
 	}
 	if at.BehindBase {
-		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold. Merge %s into %s before you start this task.\n",
-			at.Base, branch, at.Base, branch)
+		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold.\n",
+			at.Base, branch)
 	}
 }

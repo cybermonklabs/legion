@@ -25,15 +25,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// textEngine is stepEngine whose runtime places an issue's working copy at /work/<KEY>
-// (Config.WorkspaceDir).
 func textEngine() *Engine {
 	engine := stepEngine(nil)
 	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string { return "/work/" + key }
 	return engine
 }
 
-// lastStart is the task of the newest start of role in key's outbox.
 func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, role)
@@ -43,9 +40,6 @@ func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) st
 	return starts[len(starts)-1].Task
 }
 
-// walkAt is w with its task running at the place of p on its line (record.PlaceOn), where a start
-// of p's step finds it: the phase a stored walk's task names is the phase of its task's place
-// (Walk.workPhase), never the phase of the issue the task is composed for.
 func walkAt(t *testing.T, w Walk, p phase.Phase) Walk {
 	t.Helper()
 	place, ok := record.PlaceOn(w.Line, p)
@@ -56,8 +50,6 @@ func walkAt(t *testing.T, w Walk, p phase.Phase) Walk {
 	return w
 }
 
-// completes applies role's completion of its step of LEGION-208 with the handoff record word-n at
-// version n, through the completion route (intake.ApplyFact), which writes the role's phases row.
 func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, word string, n int) {
 	t.Helper()
 	token := wakeTokenOf(t, "LEGION-208", role)
@@ -71,7 +63,6 @@ func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role
 	}
 }
 
-// hasPrefix fails the test unless the task starts with want.
 func hasPrefix(t *testing.T, who, task, want string) {
 	t.Helper()
 	if !strings.HasPrefix(task, want) {
@@ -90,7 +81,6 @@ func taskAfterCopyOffer(t *testing.T, who, task, workspace, command string) stri
 	return rest
 }
 
-// lacks fails the test if task holds any of words.
 func lacks(t *testing.T, who, task string, words ...string) {
 	t.Helper()
 	for _, word := range words {
@@ -100,10 +90,6 @@ func lacks(t *testing.T, who, task string, words ...string) {
 	}
 }
 
-// daemonsLines fails the test unless the task ends with the owner's text: ` Task text: `, one
-// sentence that says the owner wrote it, then text between two fence lines of three backticks,
-// the closing one the task's last line, with its line end. It answers the task before that part,
-// the daemon's own lines.
 func daemonsLines(t *testing.T, who, task, text string) string {
 	t.Helper()
 	at := strings.LastIndex(task, " "+taskTextLabel+": ")
@@ -117,9 +103,6 @@ func daemonsLines(t *testing.T, who, task, text string) string {
 	return task[:at]
 }
 
-// withoutRoundsSentences is the reviewer's task without the two sentences of the review round that
-// end each task of the reviewer in reviewing, after all the task composed (queuedRow): the commit
-// its last deciding review read, none in these tests, and its entry, the reviewer's run's now.
 func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) string {
 	t.Helper()
 	tail := reviewedPartOf("none")
@@ -130,15 +113,6 @@ func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) strin
 	return cut
 }
 
-// The task each agent of an owner's plan is told opens with its working copy line, the branch
-// preparation offer when a step needs it, and its continue line. It then names its task and its
-// step, each step in order, the report of each earlier step, and the task's text
-// inside a fence. In this walk, the reviewer's two round sentences follow the fence (a review
-// step's one sentence of its commit follows its fence too), and the reviewer of the task
-// `implementer reviewer` reads the implementer's report. The retro and the merger, which run no
-// step, are told the task and its steps, and read the runs of the steps from Dispatch; the review's
-// approval, the pass of the task's last step, starts both, the retro as a task of no phase beside
-// the merge. The retro is told the task's text last too, as a step is, and the merger is told none.
 func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -162,9 +136,6 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
 
-	// A worker resumed in its step is told the working copy, the phase and the report before its
-	// step, as the start that began it was, then the pull request of its task, #42 of sjawhar/legion
-	// on the issue's own branch, right after where its work stands.
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
@@ -196,14 +167,6 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 const legion208Prepare = "`legion working-copy --branch legion/LEGION-208 --from <revision>`"
 const legion208Implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
-// seedSecondTask writes the rows of key's plan at generation as a plan of two tasks leaves them
-// once its tasks a and then b took their branches at their starts (record.Store.AssignTaskBranch)
-// and a later version removed a (record.Store.DeleteTasks): b alone, on legion/<KEY>.b, whose steps
-// are the implementer and the reviewer, waiting at no act. Each task's steps carry the names of
-// their agents as a version that holds that task alone names them (record.NameAgents): the roles
-// of its steps, which is what b's are once a is gone, so the claim each step's start names, its
-// role's own (stepClaim), is its agent's. This release takes no plan of two tasks (plan.Supported),
-// so the rows are written through the record.
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -234,13 +197,6 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 	})
 }
 
-// The step of a task whose branch is not the issue's own is told the working copy of its own
-// task: the line names the task's branch and the directory the runtime places that branch's
-// working copy at, beside the issue's, in the start of its step, in a resume of its worker and in
-// the retro of the task, which b reaches by its implementer's pass on b's own pull request on its
-// branch (the pull request of the task that merges, record.Store.MergePullRequest), and its review.
-// An implementation step starts without a daemon join and gets the command to prepare its
-// branch. A send to another repository rewrites the first line and leaves the offer intact.
 func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -454,9 +410,6 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 	}
 }
 
-// A shared report follows the working copy and its offer, whether it needs a checkout or branch
-// preparation. Without an offer, the report follows the working copy line alone.
-// A send rewrites only the working copy line for the recipient's repository.
 func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
 	const key, part = "LEGION-208", "LEGION-208.b"
@@ -493,31 +446,8 @@ func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
 	}
 }
 
-// copyFallbackLabel begins the executable fallback for an agent-prepared branch.
 const copyFallbackLabel = "If your `legion` does not support `working-copy --from`, run `"
 
-// A worker of a task on its own branch whose image's `legion` has no working-copy command, in a pod
-// the release before made, runs the plain jj its task offers (taskCopyFallback), cut from the task
-// the engine composed for b's implementer as a send to the issue's process wrote it again
-// (Engine.WorkingCopyAtSend), in a real jj layout as provisioning leaves the issue's pod
-// (fixturegit.IssueLayout), with the jj on the test's PATH. The engine that composed the task
-// placed b's working copy elsewhere; the send names the directory beside the issue's working copy,
-// where the layout places it. The line makes the task's working copy at the directory the sent
-// task's first line names, a jj workspace of the issue's shared clone, its files checked out, whose
-// parent is origin's legion/LEGION-208.b and whose local bookmark of that branch tracks origin's.
-// The issue's own working copy, holding an edit its role had not committed, is not snapshotted: its
-// jj working-copy commit, read with --ignore-working-copy, is the one before the line, and the edit
-// and its git HEAD are kept. Run again with the copy there, it changes nothing: the file b's role
-// wrote in the copy stays, and so does its parent.
-//
-// The faults it catches, each seen failing a check below with the scratch run of the same
-// commands: a line that starts the copy anywhere but origin's branch (`-r main`) fails the check of
-// its parent; one that tracks nothing leaves no local bookmark of the branch, so jj refuses its
-// `workspace add` (the revision does not exist) and no copy is made; one that adds the copy
-// whether or not it is there fails its second run, since jj refuses a second workspace of that
-// name; one that makes the copy at the directory the composition read makes none where the sent
-// first line names it; and one whose jj commands run in the issue's working copy snapshot its edit
-// into a new working-copy commit, which the check of that commit fails.
 func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -595,27 +525,15 @@ func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
 	}
 }
 
-// The twin: the task that holds the issue's own branch, and a task whose row holds no branch, as
-// each task of a release before tasks had branches of their own, are told today's line, the
-// issue's own working copy, and a send leaves it the issue's. A kept task whose key names no claim
-// can still be sent: its own branch is read as claim.IssueBranch writes it and never parsed.
 func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	t.Parallel()
 	steps := []string{"implementer", "reviewer"}
 	for _, tc := range []struct {
 		name, key string
-		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
-		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
-		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
-		// step writes the one task default on the project's default steps (defaultRows), and its
-		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
-		steps []string
-		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
-		assigned bool
-		// role is the worker that starts, and opening is the beginning of its task after the
-		// working copy and any offer.
-		role    claim.Role
-		opening string
+		steps     []string
+		assigned  bool
+		role      claim.Role
+		opening   string
 	}{
 		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer, legion208Implementing},
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer, legion208Implementing},
@@ -665,8 +583,6 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	t.Run("a kept task on the own branch of a key that names no claim", func(t *testing.T) {
 		engine := textEngine()
 		root := record.Issue{Key: "LEGION-LINGER", Title: "root", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
-		// Compose and send the kept task without starting a worker: no claim can run a step of
-		// this key, but the working-copy reader must still accept its own branch.
 		at, err := taskWorkingCopy(root, phase.Planning, claim.IssueBranch(root.Key), engine.cfg.WorkspaceDir)
 		if err != nil {
 			t.Fatalf("read the own working copy of %s: %v", root.Key, err)
@@ -680,10 +596,6 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	})
 }
 
-// A move into a phase that starts no worker composes no task, since no worker is told one: the
-// merge of an issue with plan rows stands it in verifying, as the merge of an issue with no plan
-// rows does, though verifying holds no place in its task's line, which a start's task must name
-// (standingPart).
 func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -708,10 +620,6 @@ func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
 	}
 }
 
-// Each earlier step of a task has its report line when a later step starts, in the two shapes in
-// which the row that holds the report is written again: a return to the implementer, whose next
-// run's report the reviewer reads, and a return by returnTo to the planner, whose new plan the
-// implementer and the tester read.
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("implementer reviewer, the review fails and the implementer runs again", func(t *testing.T) {
@@ -771,12 +679,6 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
-// Each earlier report is the row of its own task and step: the reviewer of task a, at a start and a
-// resume, names task a's two checker steps once each, and neither task b's newer checker report nor a
-// checker row of no step. A report is left out of a start only where that start's own standing names
-// it (Standing.reports): task a's linter fails at step 3 and returns the task to step 2, and the
-// returned start, whose standing names the reports before step 2 alone, still names the linter's
-// report.
 func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing,
@@ -825,9 +727,6 @@ func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
 	}
 }
 
-// wordsPlan is textPlan of tasks, each task's steps as words gives them, as an owner writes them in
-// `steps` (plan.ParseSteps), each step of the type its role has among Legion's own roles
-// (planSteps on record.BuiltinDeployment.Roles).
 func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record.StoredPlan {
 	t.Helper()
 	stored := textPlan(tasks...)
@@ -841,10 +740,6 @@ func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record
 	return stored
 }
 
-// exampleTextPlan is a plan of five tasks as the store holds it (wordsPlan): a and b need
-// nothing and run `implementer reviewer`, c needs b, d needs a and c, c and d run `implementer:cd
-// reviewer:r`, and e, which needs d, runs `tester` alone, so e is the one task no task needs, the
-// task that merges (record.StoredPlan.MergingTask).
 func exampleTextPlan(t *testing.T) *record.StoredPlan {
 	t.Helper()
 	return wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
@@ -853,10 +748,6 @@ func exampleTextPlan(t *testing.T) *record.StoredPlan {
 		textTask{id: "e", needs: []string{"d"}})
 }
 
-// namesOtherTasks is the ids of the tasks of stored other than task that lines holds as whole
-// words, in the order lines first holds each, nil for none: the tasks a step's text names, read by
-// their ids and not by the sentence around them. task's own id is left out, since the text names
-// its own task (` Task: <id>.`, and its join branch where it has one).
 func namesOtherTasks(stored *record.StoredPlan, task, lines string) []string {
 	type found struct {
 		id string
@@ -879,14 +770,6 @@ func namesOtherTasks(stored *record.StoredPlan, task, lines string) []string {
 	return ids
 }
 
-// The agent of the first step of a task that needs other tasks is told which tasks those are. The
-// plan has exampleTextPlan's shape, with ids that are no English word and no key, so a task's id
-// in its text is a name of that task: alpha and bravo need nothing and run `implementer reviewer`,
-// charlie needs bravo, delta needs alpha and charlie, charlie and delta run `implementer:cd
-// reviewer:r`, and echo, which needs delta, runs `tester` alone. delta's first step names alpha
-// and charlie, in the order delta's block names them; echo's and charlie's first steps each name
-// their one need. delta's second step names no other task, nor does the first step of alpha or of
-// bravo, which need nothing, nor the first step of a plan of one task.
 func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 	t.Parallel()
 	stored := wordsPlan(t, map[string]string{"alpha": "implementer reviewer", "bravo": "implementer reviewer",
@@ -919,16 +802,6 @@ func TestTheFirstStepOfATaskWithNeedsNamesThem(t *testing.T) {
 	}
 }
 
-// Only the task that merges is told that Legion's retro and merge follow its steps. Of the plan of
-// exampleTextPlan, e, the one task no task needs, is told them at its step, at its retro
-// and at its merge; each other task is done when its last step passes, and its steps line ends with
-// that step, at each of its steps. The one task of a plan of one merges, and its steps line ends
-// with Legion's retro and merge at each of its steps.
-//
-// The fault it catches is the agent of a task that does not merge told that a retro and a merge
-// follow its last step, which then waits for a merge that never comes or reads its last step as
-// one before the merge (its control: stepsLine that ends every line with the retro and the merge,
-// under which a's steps line names them).
 func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
 	t.Parallel()
 	const retro = "then Legion's retro and merge"
@@ -959,12 +832,6 @@ func TestOnlyTheTaskThatMergesIsToldLegionsRetroAndMerge(t *testing.T) {
 	}
 }
 
-// The task writes a line of each label by the label's exact text, which the prompts and the skills
-// name to a worker, so a change of one label's constant alone fails here: the working copy line
-// opens the task, on a line of its own before its continue line, and every other line stands after
-// a space. The forms of its lines, filled with a step's values, are the task's words exactly, and
-// the task of the retro and of the merger, which runs no step, ends with the task alone and its
-// steps.
 func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Title: "root", Phase: phase.Reviewing}
@@ -998,9 +865,6 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 		}
 	}
 
-	// The retro and the merge run no step of the task: their task names the task alone and its
-	// steps, with no step and no step's report after them. The retro's then ends with the task's
-	// text, as a step's does, and the merger's with its steps.
 	const noStep = "`Task: <id>.`"
 	for p, owners := range map[phase.Phase]string{phase.Retro: ownersText(w.Text), phase.Merging: ""} {
 		at, err := standingText(issue, func(string, ghrepo.Repository) string { return "/work" }, walkAt(t, w, p), rows, planTold{}, nil)
@@ -1014,17 +878,6 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	}
 }
 
-// The text of a task's block is the owner's, and whoever writes a version of the issue's plan
-// document writes it, so a step's task places it last of what the task composes, after every line
-// of the daemon's that the task writes, between two fence lines, with a sentence before them that
-// says the owner of the issue wrote it. A text that holds a line shaped like the daemon's own,
-// ` Last reviewed commit: <sha>.`, stands inside the fence, and so does every other line of the
-// text. The fence is longer than any run of backticks the text holds, so no line of the text
-// closes it. A reviewer's task then ends with the daemon's two sentences of its round, on the line
-// after the closing fence (namingTheReviewRound): a line that holds more than backticks closes no
-// fence, so the round stands outside the fence only on a line of its own. The daemon's own commit
-// is the one outside the fence, and the last sentence is the entry's. A start (task) and a resume
-// (resumeText), the two builders of a step's task, place it the same way.
 func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	t.Parallel()
 	const daemons = "1111111111111111111111111111111111111111"
@@ -1039,8 +892,6 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
-	// The reviewer's run stands on entry 3 and holds its task (roundEntry), and its row holds the
-	// commit the daemon recorded.
 	reviewer := record.Run{Role: claim.RoleReviewer, Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
 	round := reviewedPartOf(daemons)
 	for name, composed := range map[string]string{
@@ -1065,8 +916,6 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 			if len(lines) < 4 {
 				t.Fatalf("the owner's part %q is no sentence, a fenced text and the round", owners)
 			}
-			// The text's longest run of backticks is four, so a fence of five or more is one no
-			// line of the text closes.
 			fence := lines[1]
 			if strings.Trim(fence, "`") != "" || len(fence) < 5 {
 				t.Errorf("the fence %q is not a line of backticks longer than the text's own ````", fence)
@@ -1082,13 +931,6 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	}
 }
 
-// A start's task a store keeps takes a later version's text of its task in place of the owner's
-// part it ends with, and nothing else of it moves (WithTaskText): the daemon's lines before it, a
-// reason that quotes the sentence that opens the owner's part and a fence as long as the owner's,
-// and a reviewer's round after it stay as they were, so the task is the one the start would compose
-// with the later text. A start, a resume and the retro's task each take it. A task that holds the
-// later text already is answered as it is, and so is a task with no owner's part: the merger's,
-// and one of an issue with no plan rows.
 func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	t.Parallel()
 	const was = "Build the widget.\n````\nThe owner's own fence.\n````"
@@ -1102,8 +944,6 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
 	const reviewed = "1111111111111111111111111111111111111111"
 	reviewer := record.Run{Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
-	// The fence of was's text is five backticks long, and the reason quotes the opening sentence
-	// before a fence of the same length, which only the owner's own part may be read as.
 	reason := "the owner quoted" + ownersSentence + "`````\nnot the owner's part\n`````\nin its reason"
 	composed := func(p phase.Phase, text string, compose func(record.Issue, Standing) string) string {
 		t.Helper()
@@ -1142,10 +982,6 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 			}
 		})
 	}
-	// A task a release before stored opens its owner's part with other words: ownersPart reads the
-	// part by its label and its fence, so the task takes the later text as well, and the rewrite
-	// writes today's opening. The fault is a read by the words of today's opening, which parses no
-	// such task, so a later version's text never reaches it.
 	reviewing := composed(phase.Reviewing, was, start)
 	at := strings.LastIndex(reviewing, ownersSentence)
 	const earlier = " " + taskTextLabel + ": the text of the task's block, in words a release before wrote, between the two fence lines below.\n"
@@ -1153,8 +989,6 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	if got, want := WithTaskText(stored, now), composed(phase.Reviewing, now, start); !HoldsTaskText(stored) || got != want {
 		t.Fatalf("WithTaskText of a task stored with an earlier opening = %q, holding an owner's part %v,\nwant %q, true", got, HoldsTaskText(stored), want)
 	}
-	// An operator's task that ends with a fenced text of its own, with no label on the line before
-	// it, holds no owner's part: the label, not the fence alone, says where the part starts.
 	unlabelled := reviewing[:at] + " Here is the log.\n" + reviewing[at+len(ownersSentence):]
 	if got := WithTaskText(unlabelled, now); got != unlabelled || HoldsTaskText(unlabelled) {
 		t.Fatalf("WithTaskText of a task whose fenced text has no label = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(unlabelled))
@@ -1166,13 +1000,6 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	}
 }
 
-// A later version that changes only the text of a running task is taken (plan.RunningChange): the
-// task goes on at its step on its steps with its counts, the issue does not move, the one row
-// queued is the run's plan node, which sends the running agent nothing, and nothing else is
-// written for the running task: the stored start task of the implementer's entry is as it was, and
-// its send rewrites it with the new text (WithTaskText). The plan in force names step 1, the
-// implementer, as the act that runs (record.StoredPlan.Running), and the log of the version names
-// a as a task whose text alone it changed.
 func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1208,11 +1035,6 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox+1 {
 		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
 	}
-	// Nothing is written for the running task: its stored start task, on the run its entry's start
-	// opened, is the one version 1's start wrote. WithTaskText, the rewrite the send-time read of a
-	// held task makes (supervise's Deps.TaskText), gives that task version 2's text and not version
-	// 1's; the send itself is tested through the whole daemon (running_task_text_test.go, the sent
-	// stored implementer).
 	if kept := roleEntryOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry.Entry != started.Entry.Entry || kept.Entry.Task != started.Entry.Task {
 		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it",
 			kept.Entry.Entry, kept.Entry.Task, started.Entry.Entry)
@@ -1222,29 +1044,15 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	}
 }
 
-// Check c-text-parent, its table test. A start task the daemon sends ends with the owner's part
-// and, on its last line, the sentences the daemon adds after the text. Each row composes a start
-// task with the daemon's own code, with "Text one" in the block of its task: (1) an implementer's
-// of an issue with no Dispatch child; (2) a parent's testing start (withBaseMergeRun); (3) a
-// parent's resume in testing (ResumeTask); (4) a parent's held start of implementing back from
-// awaiting_children with a child that merged during the wait (returnTask); (5) a reviewer's start
-// with its round's sentences (namingTheReviewRound); and (6) a parent's held start of testing back
-// from awaiting_children after its own pull request merged during the wait (returnTask, then
-// withBaseMergeRun), whose last line holds both sentences. Of the merged-children sentence, rows
-// (4) and (6) read the child and the pull request it names alone. The rewrite at the send
-// (WithTaskText) gives each the text "Text two" in place of "Text one" and changes nothing else, so
-// each sentence after the text stays, in its order.
 func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
 	const oldText, newText = "\n" + one + "\n", "\n" + two + "\n"
 
 	for _, tc := range []struct {
-		name   string
-		role   claim.Role
-		parent bool
-		// wantAfter is the line after the closing fence, or, for a row that names, how that line
-		// ends; named is each name that line holds, in that order.
+		name      string
+		role      claim.Role
+		parent    bool
 		wantAfter string
 		named     []string
 		compose   func(*testing.T, *pgxpool.Pool, *Engine, string, string) string
@@ -1293,9 +1101,6 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					// The hold keeps the task the tester was given for its entry, before decorations
-					// (entryWork, record.Run.GivenFor), not the task sent to the tester with its
-					// base-merge sentence.
 					start, ok := run.GivenFor(issue.Generation)
 					if !ok {
 						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, run.Entry.Entry)
@@ -1324,8 +1129,6 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				mirrorChild(t, pool, cwChild, key, "done", 1)
 			}
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			// The tester and reviewer starts go through enter, which adds withBaseMergeRun
-			// and namingTheReviewRound to their stored tasks.
 			if tc.role == claim.RoleTester || tc.role == claim.RoleReviewer {
 				move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			}
@@ -1357,18 +1160,6 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 	}
 }
 
-// Rows a to f, beside the rows of TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine: the
-// task's last line after the closing fence is the daemon's, whatever its words, and the rewrite
-// keeps it as it stands. A parent's implementer start holds "Text one", composed by the daemon's
-// own code. (a) A worker stopped in its phase twice comes back on the task its first return gave
-// it, so its last line holds two merged-children sentences (returnTask twice); it takes the later
-// text. (b) A last line that holds a base-merge sentence in other words, as another release wrote
-// it, takes the later text and stays as it is. (c) Two lines after the closing fence are no owners
-// part, and the task is answered as it is. (d) A parent's testing task with no plan rows, which
-// ends with the base-merge sentence (withBaseMergeRun), holds no owners part. (e) The return's
-// task as a testing start sends it, a merged-children then a base-merge sentence on its last line,
-// given the text it holds, is the same string, no copy made. (f) The same task given a later text
-// that holds a run of three backticks takes it in a fence of four, its last line kept.
 func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	t.Parallel()
 	const one, two = "Text one", "Text two"
@@ -1411,8 +1202,6 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		unplanned, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, bareTask)
 		return err
 	})
-	// retold is task with text in place of "Text one" in its owner's part, in the fence the
-	// daemon's own writer gives it (ownersText), and every other byte as it stood.
 	retold := func(task, text string) string {
 		return strings.Replace(task, "\n```\n"+one+"\n```\n", "\n"+ownersText(text)[len(ownersSentence):], 1)
 	}
@@ -1425,8 +1214,6 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	if !strings.HasSuffix(unplanned, " "+baseMergeRun) {
 		t.Fatalf("the testing task of a parent with no plan rows = %q, want it to end with the base-merge sentence", unplanned)
 	}
-	// earlier is a base-merge sentence in other words than today's, as another release could have
-	// written it.
 	const earlier = "Test the head merged with the tip of the base branch in a checkout of your own."
 	for _, tc := range []struct {
 		name, task, text, want string
@@ -1451,7 +1238,6 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	})
 }
 
-// loggedLine is the line of logged that holds each of parts, "" where none does.
 func loggedLine(logged string, parts ...string) string {
 	for _, line := range strings.Split(logged, "\n") {
 		if !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) }) {

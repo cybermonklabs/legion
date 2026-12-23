@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// workingCopyShellArgs runs the rendered command with a shell function in place of jj. Its
-// NUL-separated output preserves every argument boundary and byte; no repository command runs.
 func workingCopyShellArgs(t *testing.T, command, workspace string) []string {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", `jj() { printf '%s\000' "$@"; }; `+command)
@@ -88,10 +86,6 @@ gh() { printf 'forbidden gh %s\n' "$*" >&2; exit 92; }
 	}
 }
 
-// A remedy's -R argument preserves a task directory as one literal argument, including spaces,
-// both kinds of quote, variable expansion and command substitution. The issue's own working copy
-// still expands LEGION_WORKSPACE intentionally. The old double-quoted concatenation either splits
-// this path or expands its bytes; neither can satisfy the exact argv assertion.
 func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`

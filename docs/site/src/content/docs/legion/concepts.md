@@ -210,10 +210,10 @@ after origin rewrote or deleted its branch may not be kept.
 | `implementing` | implementer | Writes the change, proves it works, pushes its task branch and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the task's own pull request and each open linked pull request that is not a draft on GitHub, and submits on each an approval of its head, or changes requested. | review App |
-| `step` | the role of the issue's plan the step names | Runs each step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's repository, below). Its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the implement App for the type implementation, the review App for another type or for none |
-| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+| `step` | the role of the issue's plan the step names | Runs each step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's repository, below). Its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it checked. The issue's Dispatch status is `in_progress`. | the implement App for the type implementation, the review App for another type or for none |
+| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
-| `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands at its head, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
+| `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
 
 A failed test, a request for changes on a pull request in the review round or the fail of a step of a role of the issue's plan sends the issue back to the first step of the type implementation before the step that failed (the implementer's `implementing`, unless a role of the plan of that type stands before it), or to the earlier step a fail names with `return_to`.
@@ -271,7 +271,9 @@ The task that merges and any task that joins several inputs need an `implementer
 other steps are custom pass/fail checks.
 A task with one input that does not merge the issue can run a custom check without a pull request.
 The check inspects the input in the issue's working copy. In `handoff_complete`, give `report`
-as JSON text with `head` set to the commit you checked. The tool sends only the commit.
+as JSON text with `head` set to the commit you checked. The tool sends only that commit, even if a
+pull request opens during the check. If the brief gives you a prepared task copy instead, omit
+`report`; the tool reads the commit from that copy.
 When a task needs its own pull request but makes no repository change of its own, the architect puts
 the built-in `implementer` step (type `implementation`) before the first step that needs that pull request. For example,
 a review-only task uses `steps="implementer reviewer"`. The implementer follows the workflow brief's
@@ -731,8 +733,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   linked pull request that is not a draft on GitHub. For its task's own pull request, the tool sends
   the head the pane read, from `LEGION_REVIEW_HEAD`. With `pull_request`, the optional `head`
   input is the commit read on that pull request. If omitted, the daemon uses its recorded head.
-  A supplied head the record has left is refused with `REVIEW_HEAD_MOVED`. Read the new head
-  before submitting again. The daemon records the review's id, claim, session, head and round entry.
+  A supplied head the record has left is refused with `REVIEW_HEAD_MOVED`. The daemon records the review's id, claim, session, head and round entry.
   The issue's record lists these as `submittedReviews`. The reviewer then completes with its handoff.
   The task's own pull request stays in the round even when it is a draft.
   A linked draft keeps its link, row, review decision and findings, but neither its merge state
@@ -753,8 +754,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   and clearing the older decisions it is newer than. A later review can decide the round again.
   While the step waits for attestation, a dismissed approval goes at once, so the task does not go
   on to its merge on it; a dismissed request for changes stays so the reviewer can still hand off
-  the request that sent the inputs back, and is cleared when the step leaves that wait: at its next
-  join's end, at a stop, or at a move to verifying.
+  the request that sent the inputs back, and is cleared when the step starts a new round, stops,
+  or moves to verifying.
   A review submitted while no round is open (the work is being implemented or tested) decides no
   later round if its webhook arrives before that round opens. One it first hears of later can
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
@@ -987,11 +988,10 @@ issue's task that merges into the default branch only where GitHub shows that ta
 holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
 that branch with the head of the merged pull request, whose tree the merge puts on the default
 branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
-identical. Any other answer, a failed read, or a commit the record does not hold spends the
-wait, opens no check, and tells the architect in a `pr-merged-into-base` notice that Legion cannot
-confirm the change reached the default branch. A merge into the join branch made of the pull
-request's own head leaves the wait on that head, which a later merge of it carries. A path into
-another issue's join branch made of another branch ([another issue's
+identical. If the daemon cannot confirm that the later merge carries the change, it keeps the wait,
+opens no check, and tells the architect in a `pr-merged-into-base` notice. A merge into the join
+branch made of the pull request's own head leaves the wait on that head, which a later merge of it
+carries. A path into another issue's join branch made of another branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
 no production check and records no wait. The `pr-merged-into-base` notice tells the architect
 why: the change does not reach its task's branch on its own.

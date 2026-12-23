@@ -20,7 +20,6 @@ import (
 
 const baseCommit = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// github serves repository and ref reads. Any other request fails the test.
 type github struct {
 	refs          map[string]string
 	defaultBranch string
@@ -70,7 +69,6 @@ func (g *github) reading(path string) {
 	g.read = append(g.read, path)
 }
 
-// reads is every path the fake answered a GET for, in order.
 func (g *github) reads() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -79,7 +77,6 @@ func (g *github) reads() []string {
 
 const decoyCommit = "dec0de0123456789abcdef0123456789abcdef02"
 
-// A branch name can contain URL syntax. The read must not resolve another ref.
 func TestHeadReadsARefWhoseNameContainsURLSyntax(t *testing.T) {
 	for _, tc := range []struct{ base, decoy string }{
 		{"release#stable", "release"},
@@ -103,7 +100,6 @@ func TestHeadReadsARefWhoseNameContainsURLSyntax(t *testing.T) {
 	}
 }
 
-// DefaultBranch is GitHub's default_branch for the repository, and an answer naming none is refused.
 func TestDefaultBranchReadsTheRepository(t *testing.T) {
 	g := &github{defaultBranch: "release/v7.1"}
 	got, err := DefaultBranch(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"))
@@ -116,9 +112,6 @@ func TestDefaultBranchReadsTheRepository(t *testing.T) {
 	}
 }
 
-// Read is the repository as GitHub names it, its own spelling of owner and name (`full_name`) and
-// its default branch: Dispatch may hand a name lowercased, and GitHub's events, and the subjects
-// Envoy publishes them on, carry GitHub's spelling.
 func TestReadIsTheRepositoryAsGitHubNamesIt(t *testing.T) {
 	g := &github{defaultBranch: "release/v7.1", fullName: "Acme/Widgets"}
 	got, err := Read(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"))
@@ -131,7 +124,6 @@ func TestReadIsTheRepositoryAsGitHubNamesIt(t *testing.T) {
 	}
 }
 
-// A repository GitHub does not show is refused naming it and GitHub's answer.
 func TestDefaultBranchRefusesARepositoryItCannotRead(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -144,11 +136,7 @@ func TestDefaultBranchRefusesARepositoryItCannotRead(t *testing.T) {
 	}
 }
 
-// A default-branch read GitHub refuses for its rate limit carries GitHub's answer through Read's
-// wrap: a caller tells the limit, and how long GitHub asks it to wait, from a refusal of the
-// repository such as the 404 above, and reads the limit's headers as GitHub sent them.
 func TestADefaultBranchReadGitHubRateLimitsCarriesTheLimit(t *testing.T) {
-	// Ten minutes out, so no scheduling delay can carry the clock past it before the answer is read.
 	reset := strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Limit", "15000")
@@ -174,7 +162,6 @@ func TestADefaultBranchReadGitHubRateLimitsCarriesTheLimit(t *testing.T) {
 	}
 }
 
-// widgets is acme/widgets's REST API under api, called with the installation token.
 func widgets(api string) githubrest.Client {
 	return githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
 }

@@ -36,13 +36,11 @@ func openRun(generation, place int64, role, claim string, entry int64) OpenRun {
 	return OpenRun{Generation: generation, Task: "a", Place: place, Role: role, Claim: claim, Entry: entry}
 }
 
-// stoppedEnd is the end, stopped, a settle gives the open run r.
 func stoppedEnd(id core.EffectID, r OpenRun) Effect {
 	return stepEnd(id, StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry, Result: ResultStopped,
 		Generation: r.Generation})
 }
 
-// unchanged is the step of a settle that finds nothing to settle in s.
 func unchanged(at core.Time, s State) step {
 	return step{NewSettle(at), s, nil}
 }
@@ -52,8 +50,6 @@ func settleSequences() []sequence {
 	testerLeft, reviewerStands := openRun(3, 3, Tester, cTester, 1), openRun(3, 4, Reviewer, cReviewer, 1)
 	leftAndStanding := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{testerLeft, reviewerStands} })
 
-	// standings is LEG-7 with three tasks, each with an open run at its place: a waits for
-	// attestation, b is held for its children, and h is held for its worker's failed claim.
 	stepOf := func(claim string) []LineStep {
 		return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 	}
@@ -66,8 +62,6 @@ func settleSequences() []sequence {
 			{Generation: 3, Task: "h", Place: 1, Role: Implementer, Claim: "LEG-7/impl-h", Entry: 3}}
 	})
 
-	// movedBack is the reviewer's task owed, and its run open, after a fact of the engine moved the
-	// task back to its implementation step.
 	movedBack := with(afterTesterPass(), func(s *State) {
 		s.Tasks[0].At = 2
 		s.OpenRuns = []OpenRun{reviewerStands}
@@ -81,8 +75,6 @@ func settleSequences() []sequence {
 	endedRetro := OpenRun{Generation: 3, Task: "a", Role: Implementer, Claim: cImplementer, Entry: 3}
 	retros := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetro, ownRetro, endedRetro} })
 
-	// gated is LEG-7 on an attesting plan whose task c waits for attestation at its review step, which
-	// the reviewer approved at the head c's pull request stands at, its run still open.
 	cReviewed := Row{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review",
 		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionApproved, Head: "c1"}}
 	cRun := OpenRun{Generation: 3, Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1}
@@ -94,8 +86,6 @@ func settleSequences() []sequence {
 		OpenRuns: []OpenRun{cRun},
 	}
 
-	// held is task a held before its retro for an issue beneath it, which has since left the
-	// workflow: the owner was told that hold in this run of the retro.
 	held := with(reviewing, func(s *State) {
 		s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 		s.Rows[3] = reviewedRow(DecisionApproved, "h2")
@@ -149,8 +139,6 @@ func settleSequences() []sequence {
 		s.Tasks[0].At, s.Tasks[0].Wait = 0, ""
 	})
 
-	// boundHeld is a parent held before its retro for an issue beneath it, whose tree holds a root
-	// resting on it, an open Dispatch child and a linked pull request of another issue's.
 	boundHeld := with(held, func(s *State) {
 		s.Tasks[0].RetroHeldTold = nil
 		s.Beneath = []string{"LEG-9"}
@@ -158,22 +146,16 @@ func settleSequences() []sequence {
 		s.OpenChildren = []OpenChild{{Key: "LEG-8", Status: "todo"}}
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "x1", Repo: "o/r", Number: 9, Task: "x"}}
 	})
-	// boundLingering is a member of a lingering tree with an open run its task left, an open run it
-	// stands in, and a task whose join wait a re-admission carried.
 	boundLingering := with(leftAndStanding, func(s *State) {
 		s.Lingers = true
 		s.Tasks = append(s.Tasks, carried.Tasks[0])
 	})
 
-	// twoStanding is task a at its review step and task b at its implementation step, each standing
-	// in an open run of its own.
 	bRun := OpenRun{Generation: 3, Task: "b", Place: 1, Role: Implementer, Claim: "LEG-7/impl-b", Entry: 2}
 	twoStanding := with(reviewing, func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskRunning})
 		s.OpenRuns = []OpenRun{reviewerStands, bRun}
 	})
-	// retroRestarts is task a at its review step with an open retro of no phase of an earlier
-	// generation at its retro's place, 5, and one of its own at no place of its line, 0.
 	earlierRetroAt5 := OpenRun{Generation: 2, Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 1, RetroOpen: true}
 	retroRestarts := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetroAt5, ownRetro} })
 	heldAndCarried := with(held, func(s *State) { s.Tasks = append(s.Tasks, carried.Tasks[0]) })
@@ -182,7 +164,6 @@ func settleSequences() []sequence {
 		s.Lingers = true
 		s.OpenRuns = []OpenRun{ownRetro, reviewerStands}
 	})
-	// merging is task a at its merge, place 6, standing in the merger's open run, its tree lingering.
 	mergerRun := openRun(3, 6, Merger, cMerger, 1)
 	merging := with(reviewing, func(s *State) {
 		s.Tasks[0].At = 6
@@ -191,7 +172,6 @@ func settleSequences() []sequence {
 	})
 	mergeLost := with(merging, func(s *State) { s.MergeCannotLand = true })
 	notLingering := with(mergeLost, func(s *State) { s.Lingers = false })
-	// owedStands is the reviewer's task owed, its run open and its task standing in it.
 	owedStands := with(afterTesterPass(), func(s *State) { s.OpenRuns = []OpenRun{reviewerStands} })
 	owedLingering := with(owedStands, func(s *State) { s.Lingers = true })
 	owedEnded := func(start State) State {
@@ -278,8 +258,6 @@ func settleSequences() []sequence {
 					finished(1, "c", 1, Reviewer, Reviewing, "reviewed", ""),
 					stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
 						Record: "rec-c-review", Commit: "c1"}),
-					// The settle repeats its pass until a pass changes nothing: the next pass's finish asks the
-					// ancestry read of c, which the move made passed.
 					{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Position: 1, Entry: 1}},
 				}},
 			},

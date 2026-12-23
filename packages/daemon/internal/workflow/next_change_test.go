@@ -24,29 +24,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The tests of the next change (D7 of the done-by-checks plan): a reason after the
-// merge starts one next change of the same issue, a new generation at admitted with its gate
-// kept; the moment it starts; its steps; the join of a later reason; the carry of a return; its
-// end with no pull request; the count; and the merger's completion in verifying. Each drives the
-// waitRig of close_wait_test.go.
-
-// changeGeneration is the generation the first next change of the rig's issues runs at.
 const changeGeneration = waitGeneration + 1
 
-// failing is check id failing at merge, its deciding result result-<id>.
 func failing(id, merge string) dispatch.CheckBlock {
 	return check(id, merge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)
 }
 
-// failingAt is check id failing at merge with deciding result result.
 func failingAt(id, merge, result string) dispatch.CheckBlock {
 	block := failing(id, merge)
 	block.PassStands.Results = []string{result}
 	return block
 }
 
-// blockLine is the one line of task that names block's id and its when. The id alone does not
-// find it: a look a result woke names that result's check in its first line too.
 func blockLine(t *testing.T, task string, block dispatch.CheckBlock) string {
 	t.Helper()
 	var named []string
@@ -61,18 +50,12 @@ func blockLine(t *testing.T, task string, block dispatch.CheckBlock) string {
 	return named[0]
 }
 
-// readAt is the outbox's read of issue's checks coming back, begun while the issue stood at
-// generation, a minute after the clock stood.
 func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckReadAnswer) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
 	r.fact(intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: r.now, Answer: &answer})
 }
 
-// observe applies fact, a move of an issue, then records its observation as admission does after
-// the engine (admit's recordObservation, behind the same sequence fence), which the rig's
-// admission stub leaves out: the record takes the status Dispatch shows, so a later move is read
-// against it as in the daemon.
 func (r *waitRig) observe(fact intake.DispatchIssue) {
 	r.t.Helper()
 	r.fact(fact)
@@ -88,7 +71,6 @@ func (r *waitRig) observe(fact intake.DispatchIssue) {
 	}
 }
 
-// defectSeen is one row of defects as these tests read it.
 type defectSeen struct {
 	id         int64
 	generation uint64
@@ -100,7 +82,6 @@ type defectSeen struct {
 	withdrawn  bool
 }
 
-// defectRows is every defect of issue, oldest first, whatever its state.
 func (r *waitRig) defectRows(issue string) []defectSeen {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), `select id, generation, kind, check_block, result_id, coalesce(carried_by, 0),
@@ -126,13 +107,11 @@ func (r *waitRig) defectRows(issue string) []defectSeen {
 	return seen
 }
 
-// rootArchitect is the claim of the architect of the rig's tree, which owns every issue of it.
 func (r *waitRig) rootArchitect() claim.Token {
 	r.t.Helper()
 	return claim.Token(treeRoleToken(r.t, waitRoot, claim.RoleArchitect))
 }
 
-// withdraw is the owning architect's withdraw_defect of defect id of issue.
 func (r *waitRig) withdraw(issue string, id int64, reason string) intake.Result {
 	r.t.Helper()
 	result := r.fact(intake.DefectWithdrawal{Issue: issue, Defect: id, Reason: reason, By: r.rootArchitect()})
@@ -142,7 +121,6 @@ func (r *waitRig) withdraw(issue string, id int64, reason string) intake.Result 
 	return result
 }
 
-// controllerNotices is the number of controller notices of kind queued on issue.
 func (r *waitRig) controllerNotices(issue, kind string) int {
 	r.t.Helper()
 	var count int
@@ -160,8 +138,6 @@ func assertNoIssueBranchWrite(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
-// workerStart is issue's first start of a phase worker at generation, with its outbox id: a start
-// that carries a task and names a phase.
 func (r *waitRig) workerStart(issue string, generation uint64) (int64, record.SuperviseRequest, bool) {
 	return r.workerStartOfRole(issue, generation, "")
 }
@@ -196,7 +172,6 @@ func (r *waitRig) nextChangeImplementation(issue, head string) (int64, record.Su
 	return id, start
 }
 
-// architectStarts is the number of issue's start rows of the architect.
 func (r *waitRig) architectStarts(issue string) int {
 	r.t.Helper()
 	count := 0
@@ -208,8 +183,6 @@ func (r *waitRig) architectStarts(issue string) int {
 	return count
 }
 
-// started fails the test unless issue's next change stands at generation, at admitted with the
-// record's status todo, open, and count changes started.
 func (r *waitRig) started(issue string, generation uint64, count int) record.Issue {
 	r.t.Helper()
 	got := r.issue(issue)
@@ -220,7 +193,6 @@ func (r *waitRig) started(issue string, generation uint64, count int) record.Iss
 	return got
 }
 
-// noChange fails the test unless issue still stands at generation with no change started.
 func (r *waitRig) noChange(issue string, generation uint64) {
 	r.t.Helper()
 	if got := r.issue(issue); got.Generation != generation || got.NextChange != 0 || got.NextChanges != 0 {
@@ -229,11 +201,6 @@ func (r *waitRig) noChange(issue string, generation uint64) {
 	}
 }
 
-// A next change is open only while it is of the issue's own generation (record.OnNextChange). A
-// root that stands at a later generation than the change its record names — the record a
-// re-admission during that change left before it cleared the field — merges its re-run and
-// closes on passing checks. Read as `NextChange != 0`, the stale change held the close for good:
-// the wait named an open change no merge could end, and every later change was refused.
 func TestAStaleNextChangeHoldsNoClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -246,9 +213,6 @@ func TestAStaleNextChangeHoldsNoClose(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A production reason is answered by a fresh production assessment and passing production-look
-// checks before its no-PR change ends. A later check failure starts another change without
-// carrying that answered reason again.
 func TestAProductionReasonAnEndedChangeCarriedJoinsNoLaterChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -284,12 +248,6 @@ func TestAProductionReasonAnEndedChangeCarriedJoinsNoLaterChange(t *testing.T) {
 	}
 }
 
-// A report naming a check joins that check's reason only while the reason stands: one waiting for
-// a change to start, or one the open next change carries. A change carries c-after's fail and ends
-// with no pull request once c-after passes, so that change answered the fail. The owning
-// architect's report of a defect naming c-after after that end is a defect of its own, recorded at
-// the issue's generation and waiting for the change after it. Joined to the answered reason, the
-// report recorded nothing and its answer named the ended change, so no change would ever take it.
 func TestAReportNamingACheckAnEndedChangeAnsweredIsADefectOfItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -321,8 +279,6 @@ func TestAReportNamingACheckAnEndedChangeAnsweredIsADefectOfItsOwn(t *testing.T)
 	}
 }
 
-// changeMerges stands issue's open change in merging (seedAt) on pull request number at head, its
-// merger done, and merges it at merge.
 func (r *waitRig) changeMerges(key string, number int, merge, head string) {
 	r.t.Helper()
 	issue := r.issue(key)
@@ -332,8 +288,6 @@ func (r *waitRig) changeMerges(key string, number int, merge, head string) {
 	r.pullRequestMerges(key, number, merge, head)
 }
 
-// pullRequestMerges is GitHub's merge, at merge and the rig's now, of issue's pull request number,
-// which the daemon holds open on the issue's branch at head until then.
 func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) {
 	r.t.Helper()
 	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: number, Branch: claim.IssueBranch(key),
@@ -341,7 +295,6 @@ func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) 
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: number, MergeSHA: merge, HeadSHA: head, MergedAt: r.now})
 }
 
-// standIn stands issue's record in at (seedAt) with status, everything else as it was.
 func (r *waitRig) standIn(key string, at phase.Phase, status string) {
 	r.t.Helper()
 	issue := r.issue(key)
@@ -349,8 +302,6 @@ func (r *waitRig) standIn(key string, at phase.Phase, status string) {
 	seedAt(r.t, r.pool, issue, at)
 }
 
-// mergedChild is a rig whose root works in implementing and whose child merged and waits in
-// verifying, its first read of the checks not yet applied.
 func mergedChild(t *testing.T, rig *waitRig) {
 	t.Helper()
 	rig.seedRoot(phase.Implementing, "in_progress")
@@ -358,18 +309,12 @@ func mergedChild(t *testing.T, rig *waitRig) {
 	rig.mergeChild()
 }
 
-// approvedGate seeds issue's approved spec gate and answers its rows as the store holds them.
 func approvedGate(t *testing.T, rig *waitRig, issue string) map[record.DesignStep]record.DesignGate {
 	t.Helper()
 	seedGate(t, rig.pool, record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue, LatestVersion: 2, ApprovedVersion: new(2)})
 	return gatesOf(t, rig.pool, issue)
 }
 
-// A check that Dispatch computes as a fail after a child's merge starts the child's next change:
-// a new generation at admitted with the record's status todo and its Dispatch status written todo,
-// the design gate kept, the architect told once of the fail and once of the change, and the check's
-// reason recorded with its deciding result and carried by the new generation. The first
-// worker's start names the branch and the head that merged, without a daemon branch write.
 func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -403,8 +348,6 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	rig.nextChangeImplementation(waitChild, headTwo)
 }
 
-// Retrying a worker replaces its first implementation start and preserves the instruction
-// that moves its working copy past the last merged head.
 func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -418,8 +361,6 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 		t.Fatalf("the operator's retry of %s's %s = %+v, want it applied", waitChild, start.Role, result.Refusal)
 	}
 
-	// The retry's start is the one start of a phase worker that hands the entry its row already
-	// names at a person's request (restart): marked a resend.
 	var starts []int64
 	var retry record.SuperviseRequest
 	for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise") {
@@ -440,9 +381,6 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	}
 }
 
-// The same fail after a root's merge starts the root's next change through the same function: a
-// new generation of the root alone, with its gate kept. The tree's architect is not started again,
-// at the start or at the change's first step.
 func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -473,18 +411,6 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 	}
 }
 
-// A next change of an issue whose implementer ran a step of its task and then its retro starts,
-// and its clear leaves the implementer one row. The implementer keeps a phases row for each place
-// of the task it ran, its step's and its retro's at place 0 (record.RoleRowAt), and the change's
-// clear takes the step from each row it clears (record.Store.ClearChangeGeneration), so it folds
-// the two first into its row now, the row of the step whose run raised its highest entry, the
-// retro's (entry 4, on the retro's run, record.RoleRowNowRun), and clears its report; the row keeps
-// the record it last named, which tells the two apart, and the role's entry stays 4 on its run, the
-// number its next entry rises above. A child's own architect is folded the same way, by the entry
-// its own rows hold. A tree root's architect runs on the tree's run, which the change leaves, so
-// each of its rows stands as it was, with its step and its entry's task. Without the fold the clear
-// fails on the key of phases, and the read that starts the change fails with it; a fold over every
-// row of the root folds its architect's rows too.
 func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 	t.Parallel()
 	type kept struct {
@@ -501,8 +427,6 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 3, Entry: 3, EntryTask: "Accept the first step."},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 5, Entry: 5, EntryTask: "Accept the last step."},
 	}
-	// The implementer's runs of task t: its step's raised entry 2, its retro's entry 4 (the retro's
-	// run is the implementer's at any task, record.PlaceRole).
 	runs := []struct {
 		place record.StepPlace
 		entry record.RunEntry
@@ -567,9 +491,6 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 	}
 }
 
-// memberRows is everything of key a root's next change must leave: the record, its phase rows, its
-// runs, which hold its workers' entries (record.RunEntry), its pull request, its gate and its
-// claims, each row as JSON.
 func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 	t.Helper()
 	rows := map[string][]string{}
@@ -586,9 +507,6 @@ func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 	return rows
 }
 
-// A root's next change touches no other member of its tree: a child at work in implementing, with
-// its phase rows, its implementer's entry on its run, its pull request, its gate and its claim, and
-// a child that left the tree done, each stand as they stood.
 func TestANextChangeOfARootLeavesEachOtherMemberAsItIs(t *testing.T) {
 	t.Parallel()
 	const done = "LEGION-210"
@@ -618,9 +536,6 @@ func TestANextChangeOfARootLeavesEachOtherMemberAsItIs(t *testing.T) {
 	}
 }
 
-// A root's next change reaches its first phase with no new approval: the gate's rows stand
-// approved, no read of an approval request and no publication of a cleared gate is queued, and
-// the first step starts the first phase's worker.
 func TestANextChangeOfARootAsksNoApproval(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -647,8 +562,6 @@ func TestANextChangeOfARootAsksNoApproval(t *testing.T) {
 	}
 }
 
-// ownersPlanRows records the plan the owner of the rig's tree gave issue at generation, whose
-// one task walks steps, as register_plan writes it (givenRows).
 func ownersPlanRows(t *testing.T, rig *waitRig, issue string, generation uint64, steps ...string) {
 	t.Helper()
 	fact := ownersPlan(t, issue, generation, 1, givenTask(t, "Build the widget.", steps...))
@@ -656,7 +569,6 @@ func ownersPlanRows(t *testing.T, rig *waitRig, issue string, generation uint64,
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, version, tasks, planSteps) })
 }
 
-// storedPlanOf is issue's plan of generation as the store holds it, failing where none stands.
 func storedPlanOf(t *testing.T, rig *waitRig, issue string, generation uint64) *record.StoredPlan {
 	t.Helper()
 	stored := planStandingOf(t, rig.pool, rig.engine, issue, generation).plan
@@ -666,9 +578,6 @@ func storedPlanOf(t *testing.T, rig *waitRig, issue string, generation uint64) *
 	return stored
 }
 
-// The owner gave the plan `implementer reviewer`, the newest plan in force of any generation
-// (record.OwnersNewestPlan; it is given at generation 0, outside the merged generation's own walk).
-// The next change, given no plan, runs the project's default steps and not that plan again.
 func TestANextChangeRunsTheDefaultStepsAndNotTheLastPlan(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -687,7 +596,6 @@ func TestANextChangeRunsTheDefaultStepsAndNotTheLastPlan(t *testing.T) {
 	}
 }
 
-// A plan the owner gives the change before its first step is the plan that step runs.
 func TestANextChangeRunsThePlanGivenForIt(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -706,7 +614,6 @@ func TestANextChangeRunsThePlanGivenForIt(t *testing.T) {
 	}
 }
 
-// An issue of the experiment's group that runs the default steps runs them on its next change too.
 func TestTheExperimentsSecondGroupRunsTheDefaultStepsOnItsNextChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -726,21 +633,14 @@ func TestTheExperimentsSecondGroupRunsTheDefaultStepsOnItsNextChange(t *testing.
 	}
 }
 
-// mergerClaim is the claim of the root's merger, as its start names it: the merger role's own token
-// in the root's project (the claim each seeded run of the merge names, seedAt).
 const mergerClaim claim.Token = "legion-legion-legion-208-merger"
 
-// owedMerger stands the root's merger at work on its merge: started on its entry, its completion
-// not landed. Its row holds its claim and no handoff, and its entry is its merge's run's
-// (seedEntry): the run the seed at merging opened starts again on entry 1 with its task.
 func owedMerger(t *testing.T, rig *waitRig) {
 	t.Helper()
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: mergerClaim})
 	seedEntry(t, rig.pool, waitRoot, claim.RoleMerger, record.RunEntry{Entry: 1, Task: "Merge pull request #42."}, rig.now)
 }
 
-// A defect the implementer reports in retro starts nothing there, nor at the merge, nor at the
-// first read after it while the merger's completion is owed: the change starts at that completion.
 func TestADefectReportedInTheRetroStartsNothingBeforeTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -779,11 +679,6 @@ func TestADefectReportedInTheRetroStartsNothingBeforeTheMerge(t *testing.T) {
 	}
 }
 
-// An issue holds at most maxOpenDefects open reported defects. The report past them is refused
-// 409 DEFECT_LIMIT_REACHED and records nothing, since each open defect is rendered whole into
-// close-wait.md and carried by the next change, and no bound let a role grow both without end.
-// The control is a report whose text is a standing defect's, which is that defect and is answered
-// so at the limit, recording nothing.
 func TestAnIssueHoldsAtMostItsLimitOfOpenDefects(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -808,10 +703,6 @@ func TestAnIssueHoldsAtMostItsLimitOfOpenDefects(t *testing.T) {
 	}
 }
 
-// The merger reports a defect in merging and merges. Its completion of the merged generation then
-// lands in verifying: it is recorded on the merger's row, refused neither HANDOFF_STALE_GENERATION
-// nor HANDOFF_NOT_CURRENT_PHASE, the owed completion is cleared, and the change starts at it. A
-// merger that never completes holds the change one hour after the merge, whose read starts it.
 func TestTheMergersCompletionLandsBeforeTheNextChange(t *testing.T) {
 	t.Parallel()
 	setUp := func(t *testing.T) *waitRig {
@@ -840,9 +731,6 @@ func TestTheMergersCompletionLandsBeforeTheNextChange(t *testing.T) {
 		if result.Refusal != nil {
 			t.Fatalf("the merger's completion in verifying = %+v, want it recorded", result.Refusal)
 		}
-		// The completion is recorded on the merger's row, and the change it starts clears that
-		// row's handoff in the same transaction (record.Store.ClearChangeGeneration), which keeps
-		// the moment it completed: that moment is the completion the daemon took.
 		row := rowNowOf(t, rig.pool, waitRoot, claim.RoleMerger)
 		if row.CompletedAt.IsZero() {
 			t.Fatalf("the merger's row after its completion = %+v, want the moment it completed", row)
@@ -872,13 +760,6 @@ func TestTheMergersCompletionLandsBeforeTheNextChange(t *testing.T) {
 	})
 }
 
-// The withdrawal of the last reported defect of an issue in verifying asks for a read of its
-// checks now. Its close was judged on the newest read, which a reason held, and the production
-// check opens only at a read with no reason waiting (openCheckAtRead), so in a project that runs
-// one, with no read asked, the issue waited for whatever event read its checks next — here the
-// read an hour after the merge that the merger's owed completion set. The read row stands due now
-// after the withdrawal. (A project with no production check closes at the withdrawal itself:
-// TestEachEventJudgesTheCloseAgain's "a defect is withdrawn".)
 func TestTheWithdrawalOfTheLastDefectAsksForARead(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -902,9 +783,6 @@ func TestTheWithdrawalOfTheLastDefectAsksForARead(t *testing.T) {
 	}
 }
 
-// Withdrawing an active change's last reason requests its fresh read without a result event.
-// The ask reuses an older waiting row unchanged, or queues one if the executor already finished it.
-// Neither the creation read, a later old-generation answer nor a failed current read ends it.
 func TestAnActiveChangeWithdrawalRequestsItsOwnRead(t *testing.T) {
 	t.Parallel()
 	for _, waiting := range []bool{true, false} {
@@ -973,10 +851,6 @@ func TestAnActiveChangeWithdrawalRequestsItsOwnRead(t *testing.T) {
 	}
 }
 
-// A parked change keeps its generation and tasks even when its last reported reason is withdrawn
-// with a counted current read already stored. The withdrawal is recorded without a new read,
-// status write or task. An already-queued read landing later must not restart it either.
-// A later read with a newly failed check adds no defect and queues no notice or other work.
 func TestAParkedChangeWithdrawalStartsNoWork(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox", "done"} {
@@ -1048,10 +922,6 @@ func TestAParkedChangeWithdrawalStartsNoWork(t *testing.T) {
 	}
 }
 
-// A merge fact with no merged_at, as an older listener sends it, leaves a snapshot that holds
-// none. Such a merge holds the next change for the merger's completion as any merge does: the
-// bound counts from the entry into verifying, the moment the daemon took the merge (mergedEntry),
-// and not from the zero time, which made the change due at once.
 func TestAMergeWithNoMergedAtWaitsForTheMergersCompletion(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -1080,7 +950,6 @@ func TestAMergeWithNoMergedAtWaitsForTheMergersCompletion(t *testing.T) {
 	rig.started(waitRoot, changeGeneration, 1)
 }
 
-// issuePhaseRow reads the role's current row and its per-step entries.
 func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) struct {
 	row  record.PhaseRow
 	runs map[rowStep]record.Run
@@ -1092,17 +961,6 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 	}{rowNowOf(t, rig.pool, key, role), roleEntryRuns(t, rig.pool, key, role)}
 }
 
-// A return carries each open defect reported in its generation for the task it returns, and each
-// start of that task's work names it until the generation's merge, which marks it merged. On a root
-// with no plan rows, the retro's return names the defect in the implementer's start, and the merge
-// marks it merged, so no next change starts and the issue closes when the rest of the close passes.
-// On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
-// a version that changes it restart a and name the defect again. A separate version removes a
-// never-started task that carries a defect and gives the carry back. The merge leaves the defect
-// open, and the next change carries it once the retro beside that merge ends. On the plan with a
-// stopped at its merge, the restart carries the merger's first report for a, and the return out
-// of a's next merge names that report beside the merger's second. No start of another task names
-// a defect carried for a.
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."
@@ -1141,31 +999,21 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// named is the line a start task gives defect id, which says text (reasonLines).
 	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
-	// planOfAB is the plan of task a, standing at at, which needs task b, done. a's own tester
-	// attests a's work, so a version that changes a's text is no change of a task no step attests
-	// (plan.UnattestedSince).
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
-		// seedRoot now writes today's default plan. Replace it rather than leaving a
-		// second sink beside a, which would give neither task the merge or retro.
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 			return record.NewStore().DeletePlan(t.Context(), tx, waitRoot, waitGeneration)
 		})
 		seedTasks(t, rig.pool, waitRoot, waitGeneration,
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"impl-a", "impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
-		// b took a branch of its own, so the root's pull request #42, on the issue's branch, is the
-		// merging task's (record.StoredPlan.TaskOfBranch).
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 			records := record.NewStore()
 			_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "b"))
 			return err
 		})
 	}
-	// ownPullRequest records task's own pull request number, open from the branch its start gave it
-	// into main at head-<task>: a task on a branch of its own passes its implementer only on it.
 	ownPullRequest := func(t *testing.T, rig *waitRig, task string, number int) record.PullRequest {
 		t.Helper()
 		pr := record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: number,
@@ -1173,9 +1021,6 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		seedPR(t, rig.pool, pr)
 		return pr
 	}
-	// returnedFromRetro is the root whose task a, on planOfAB, returns out of its retro carrying
-	// the defect its implementer reported there and is then stopped by its owner, with the
-	// defect's id and the entry of the return's start.
 	returnedFromRetro := func(t *testing.T) (*waitRig, int64, int64) {
 		t.Helper()
 		rig := newWaitRig(t, "")
@@ -1270,10 +1115,6 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the defects after the merge = %+v, want defect %d open and uncarried: no start named it, so the merge leaves it open", rows, id)
 		}
-		// The merger's completion is owed, which holds the change until an hour after the merge. The
-		// retro beside c's merge is still open then, and an open run holds the change too (R22): the
-		// read past the hour starts none, and the retro's report, which ends the last open run, starts
-		// it (changeAfterRunEnds).
 		rig.now = merged.Add(time.Hour)
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		rig.noChange(waitRoot, waitGeneration)
@@ -1330,8 +1171,6 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
 			Task: "a", Reason: "the head GitHub shows is not the head this merger read"}))
 
-		// The merger's move back preserves the queued retro start (RetroRun) from a's move into
-		// merging. The return queues one implementation start for a alongside that retro start.
 		all := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
 		retros := slices.DeleteFunc(slices.Clone(all), func(start record.SuperviseRequest) bool { return start.RetroRun == 0 })
 		starts = slices.DeleteFunc(all, func(start record.SuperviseRequest) bool { return start.RetroRun != 0 })
@@ -1353,10 +1192,6 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	})
 }
 
-// A carry that names no task is never given back: the next change's opening carries the failed
-// check's reason and a reported defect no change carried, naming no task, and a version of the
-// change's plan that removes task b, which waits for task a, leaves both open and carried by the
-// change.
 func TestAVersionThatRemovesATaskKeepsTheCarryOfTheChangesOpening(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -1390,9 +1225,6 @@ func TestAVersionThatRemovesATaskKeepsTheCarryOfTheChangesOpening(t *testing.T) 
 	carried("after version 2 removed b")
 }
 
-// A second fail of the check that started the open change, while that change has not passed its
-// last step, joins it: no second reason is recorded and none waits for a change after it. So once
-// the change merges, a read that still names that fail starts no change after it.
 func TestASecondFailOfTheSameCheckJoinsTheOpenChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -1456,9 +1288,6 @@ func TestANewFailedCheckJoinsTheOpenChangeInTheSameRead(t *testing.T) {
 	}
 }
 
-// A reason that comes once the open change has passed its last step waits for the change after
-// it: the implementer's defect in the change's retro is carried by no generation until the change
-// merges, and then starts the change after it.
 func TestAReasonAfterTheLastStepWaitsForTheChangeAfter(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -1485,17 +1314,6 @@ func TestAReasonAfterTheLastStepWaitsForTheChangeAfter(t *testing.T) {
 	}
 }
 
-// A reason that comes while a change is open starts no second generation: the read of an issue
-// whose change is open goes to the judge of that change (judgeOpenChange), which starts nothing,
-// so the reason waits for the change after it. And where a caller reaches StartNextChange itself
-// with such an issue, its one hard guard holds the start: the record keeps the generation and the
-// count it had, a request brought to it writes no request row, and neither call answers a record.
-//
-// The second half proves the guard alone, the control door-repeat: it calls StartNextChange and
-// StartRequestedChange with no routing in front of them, so nothing but the guard holds the start.
-// Admission's door test ("a request read twice starts one change") does not reach the guard: the
-// observation's sequence fence (record.Issue.Outdates) and the doors' scope (an issue at done or
-// verifying, a root at done or lingering) stop a second read before StartNextChange.
 func TestANextChangeNeverStartsWhileOneIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -1515,8 +1333,6 @@ func TestANextChangeNeverStartsWhileOneIsOpen(t *testing.T) {
 		t.Fatalf("the reasons = %+v, want c-other's waiting for the change after the open one", rows)
 	}
 
-	// The guard itself, which no routing stands in front of: StartNextChange called with an issue
-	// whose change is open starts nothing and raises no generation.
 	open := rig.issue(waitRoot)
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		started, err := rig.engine.StartNextChange(ctx, tx, open, nil, ChangeInPlace(open))
@@ -1560,10 +1376,6 @@ func TestANextChangeNeverStartsWhileOneIsOpen(t *testing.T) {
 	}
 }
 
-// A change at planning, a read of its generation in which its check passes: the change ends with no
-// pull request, back in verifying with the status testing, and close-wait.md says it ended. A
-// production check of the change's generation opens at the retained merge, whatever the reasons,
-// and the issue closes only at that check's pass.
 func TestAChangeWithNoPullRequestEndsWhenItsCheckPasses(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -1594,12 +1406,6 @@ func TestAChangeWithNoPullRequestEndsWhenItsCheckPasses(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A change whose own pull request a person merges in its retro, before merging, is still the change
-// that opened that pull request. The merge moves the snapshot (Issue.Merge) to #44, so the
-// snapshot cannot tell #44 from the merge the change follows: read that way, a read passing the
-// carried check ended the change with no pull request, its retro unfinished, and #44's merge never
-// marked the reason merged. The change stays open until the issue reaches merging, where the merge
-// GitHub already made ends it as merged by #44.
 func TestAChangeWhosePullRequestMergesInItsRetroEndsAtItsMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -1640,14 +1446,6 @@ func TestAChangeWhosePullRequestMergesInItsRetroEndsAtItsMerge(t *testing.T) {
 	}
 }
 
-// A change that opens no pull request of its own ends when its check passes, even after the merged
-// pull request it follows comes back. The change's start deletes #42's merged row
-// (record.Store.ClearChangeGeneration). An opened of #42 that carries no clock passes the fence of
-// the clock that clear kept, since a clock missing on either side fences nothing, and writes the
-// row open again; the merge delivered again marks it merged. The record names #42 as the merge the
-// change follows (Issue.NextChangeFollows), so a read that passes the carried check still ends the
-// change with no pull request. Read as a pull request the change opened, the merged #42 held the
-// change open with nothing of its own to merge, and only a person could close the issue.
 func TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -1680,16 +1478,6 @@ func TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack(t *testing.T
 	}
 }
 
-// A check that failed at the merge the change follows passes, in the change's own generation, at a
-// later merge of the issue's repository that contains it, which the record does not name: the read
-// carries the daemon's ancestry proof of that containing merge (record.MergeAncestry), so the pass
-// counts for the recorded merge, the carried reason resolves and the change ends with no pull
-// request. Without that proof the same pass counts for no merge: the read is unread, the carried
-// fail still holds, and the change stays open where it stood.
-//
-// The fault it catches: a change held open by the fail of an older merge while every later merge
-// passes the same check, which leaves the issue in its change's phase with nothing of its own to
-// merge and no result that can end it.
 func TestAPassAtAContainingMergeEndsTheChangeTheOlderFailStarted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1742,8 +1530,6 @@ func TestAPassAtAContainingMergeEndsTheChangeTheOlderFailStarted(t *testing.T) {
 				t.Fatalf("the stored wait after the containing merge's pass = %+v, want change %d ended with no pull request", wait, changeGeneration)
 			}
 
-			// The end stamps a new entry, so the close reads the checks again. That read's same
-			// pass answers the check's reason, and nothing of the older merge's fail is left.
 			rig.readAt(waitRoot, changeGeneration, answer)
 			closedOnChecks(t, rig, waitRoot)
 			if wait := rig.stored(waitRoot); len(wait.Checks) != 0 || len(wait.Defects) != 0 || wait.Unread != nil {
@@ -1753,9 +1539,6 @@ func TestAPassAtAContainingMergeEndsTheChangeTheOlderFailStarted(t *testing.T) {
 	}
 }
 
-// A held production repair stays open when the predecessor's merged row comes back and a fresh
-// read still has no result for its production-look check. Passing before_merge and CI-owned
-// after_merge checks cannot replace that check, so the stopped task and its hold stay in place.
 func TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -1817,11 +1600,6 @@ func TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen(t *testing.T) {
 	}
 }
 
-// A check's reason of a next change resolves only when that check passes (D7), not when it merely
-// stops failing: a read of the change's generation that answers the check no result leaves the
-// change open. Resolved on any state but fail, the change ended with no pull request on a check
-// nobody had shown to pass, and if the same deciding result failed again later the result-id rule
-// recorded no new reason, so the issue waited with a failed check and no change.
 func TestAChangeDoesNotEndOnACheckWithNoResult(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -1838,10 +1616,6 @@ func TestAChangeDoesNotEndOnACheckWithNoResult(t *testing.T) {
 	}
 }
 
-// A production reason with a fresh passed assessment still holds the change's implementing step
-// until every check its look runs passes in a read of the change's own generation. A read with no
-// such check cannot answer the reason, passes of before_merge or CI-owned checks cannot replace
-// the look's checks, and an all-pass read of the generation before the change ends nothing.
 func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1868,8 +1642,6 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 				ciDefault.BlockID, ciDefault.When = "c-ci-default", dispatch.CheckDefaultBranch
 				excluded = append(excluded, before, ciAfter, ciDefault)
 			}
-			// checksAt is the case's checks: each look check passing but the last, which answers
-			// answer for reason, and the excluded checks as they stand.
 			checksAt := func(answer, reason string) []dispatch.CheckBlock {
 				var checks []dispatch.CheckBlock
 				for i, when := range tc.whens {
@@ -1884,8 +1656,6 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 			}
 			rig := newWaitRig(t, claim.RoleTester)
 			mergedRoot(t, rig)
-			// The read before the production check's fail is the generation before the change's.
-			// Where the case has look checks, every one passes in it.
 			if len(tc.whens) == 0 {
 				rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 			} else {
@@ -1902,8 +1672,6 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 			task := taskOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), task.Task, record.TaskRunning,
 				record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-			// The step's stored run names the implementing claim. The rig runs no supervisor,
-			// so the test records that claim working through the daemon's store.
 			implementer := taskRoleRow(t, rig.pool, rig.engine, waitRoot, task.Task, claim.RoleImplementer)
 			implementerRun := taskRoleRun(t, rig.pool, rig.engine, waitRoot, task.Task, claim.RoleImplementer)
 			worker, ours := implementerRun.ClaimOf("legion")
@@ -1962,12 +1730,8 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 				assertOpen()
 				return
 			}
-			// The all-pass read of the generation before the change is still the newest: a
-			// withdrawal judges the change on it, and it ends nothing.
 			rig.withdraw(waitRoot, rig.seedDefect(waitRoot, "a defect the owner withdraws"), "the owner withdraws it")
 			assertOpen()
-			// The same all-pass read of the generation before the change comes back late, after
-			// the change started: it ends nothing either.
 			rig.read(waitRoot, answerOf(waitRoot, nil, checksAt(dispatch.PassStandsYes, "")...))
 			assertOpen()
 			if tc.fail {
@@ -1981,8 +1745,6 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 			read(dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
 			assertOpen()
 
-			// Excluded checks passed while the selected checks waited. They may stay unknown
-			// when the selected checks pass, but their passes alone answer no production reason.
 			for i := range excluded {
 				excluded[i].PassStands.Answer, excluded[i].PassStands.Reason = dispatch.PassStandsUnknown, dispatch.PassStandsReasonReadFailed
 				for j := range excluded[i].PassStands.Subjects {
@@ -2002,8 +1764,6 @@ func TestAProductionReasonHoldsItsChangeUntilItsChecksPass(t *testing.T) {
 	}
 }
 
-// A production reason does not hold the merge of the change's own pull request, even while its
-// after_merge check is unknown. That merge ends the reason and opens its own production check.
 func TestAProductionReasonEndsAtItsOwnMergeWithAnUnknownCheck(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -2039,10 +1799,6 @@ func TestAProductionReasonEndsAtItsOwnMergeWithAnUnknownCheck(t *testing.T) {
 	}
 }
 
-// An all-pass read retained from the preceding generation answers no production reason of the
-// open change, even when a withdrawal judges it again or a later read of that old generation
-// replaces it. After a fresh passed assessment, only an all-pass read of the change's own
-// generation can end it.
 func TestAProductionReasonNeedsAReadOfItsChangeGeneration(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -2068,8 +1824,6 @@ func TestAProductionReasonNeedsAReadOfItsChangeGeneration(t *testing.T) {
 	assertOpen := func() {
 		t.Helper()
 		rig.started(waitRoot, changeGeneration, 1)
-		// The newest read is of the generation before the change, which does not count for the
-		// change (CL-20): the stored wait says so, and the change stays open on its reason.
 		if stored := rig.stored(waitRoot); stored.Ended != nil || stored.Unread == nil ||
 			!strings.Contains(stored.Unread.Cause, fmt.Sprintf("generation %d, not of generation %d", waitGeneration, changeGeneration)) ||
 			stored.NextChange == nil || stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 1 {
@@ -2115,9 +1869,6 @@ func TestAProductionReasonNeedsAReadOfItsChangeGeneration(t *testing.T) {
 	}
 }
 
-// Passing the production-look checks and their bound assessment does not answer another defect
-// the change carries. It stays open until its owner withdraws that defect, after which the same
-// read counts.
 func TestAnUnresolvedDefectHoldsAProductionChangeWhoseChecksPass(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -2157,11 +1908,6 @@ func TestAnUnresolvedDefectHoldsAProductionChangeWhoseChecksPass(t *testing.T) {
 	}
 }
 
-// A parent's next change held in awaiting_children (D10 holds it there while a child's change is
-// open) ends with no pull request when its check passes, as any change does, and the issue stands
-// in verifying with nothing of the hold left. endChange cleared the hold but left ChildrenWait set,
-// which issues_children_wait_shape refuses outside awaiting_children, so the row could not be
-// written: every read fact failed and the end with no pull request (B08) never came.
 func TestAChangeHeldForItsChildrenEndsWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -2181,12 +1927,6 @@ func TestAChangeHeldForItsChildrenEndsWithNoPullRequest(t *testing.T) {
 	}
 }
 
-// A next change starts on a reported defect, whose owner withdraws it, and the change ends with no
-// pull request at the next read of its own generation: the read that started it is of the
-// generation before, so the withdrawal alone leaves the change open. One new production check of
-// the change's generation opens at the retained merge, whatever the earlier check's outcome: none,
-// open (which the start closed not_run), recorded, not_run or defect. The new check replaces the
-// earlier one's row, and only its pass closes the issue.
 func TestAReopenedChangeUsesItsOwnProductionAssessment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2234,10 +1974,6 @@ func TestAReopenedChangeUsesItsOwnProductionAssessment(t *testing.T) {
 	}
 }
 
-// The earlier check and the change's own each stood at look 1. A look's end and a wake of the
-// earlier check, each naming it by the moment it opened, change nothing of the change's check, and
-// neither does a legacy fact that names no check. (A report is fenced by the route, which names
-// the check it reports by checkOpenedAt: api's TestHandoffCompleteNamesTheCheckItReports.)
 func TestAnOldProductionReportCannotFinishTheNewAssessment(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -2266,12 +2002,6 @@ func TestAnOldProductionReportCannotFinishTheNewAssessment(t *testing.T) {
 	}
 }
 
-// A change whose pull request is open: a read of its generation in which each check passes, the
-// production check of its generation recorded at the newest merge, nothing beneath, and the
-// change's own check reason answered by its passing check. The issue stays in the change, and the
-// stored wait names the open change as the one term that holds the close. A read of an issue whose
-// change is open never judges its close (closeChecksRead routes it to judgeOpenChange), so the
-// stored wait is where the predicate's OpenChange term shows (record.CloseWaitOf).
 func TestAPassWhileTheNextChangeIsOpenClosesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -2307,9 +2037,6 @@ func TestAPassWhileTheNextChangeIsOpenClosesNothing(t *testing.T) {
 	}
 }
 
-// The child's next change writes todo on its record and to Dispatch, so Dispatch's echo of that
-// write carries the record's own status: it re-enters nothing, and the generation and the gate stand
-// as StartNextChange wrote them.
 func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -2331,7 +2058,6 @@ func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 	}
 }
 
-// openStore is the daemon's store over the rig's pool, for the reads of a tree's fences.
 func openStore(t *testing.T, rig *waitRig) *store.Store {
 	t.Helper()
 	st, err := testpg.OpenStore(t.Context(), rig.pool.Config().ConnString())
@@ -2342,7 +2068,6 @@ func openStore(t *testing.T, rig *waitRig) *store.Store {
 	return st
 }
 
-// putMemberClaim records key's architect claim in the rig's tree at the rig's generation, in state.
 func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	token, err := claim.NewToken("legion", key, claim.RoleArchitect)
@@ -2355,8 +2080,6 @@ func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.C
 	}
 }
 
-// creditsCounted is how many of the design-news items of key told to audience at the rig's
-// generation in the tree's run treeRun still count (design_news_credits).
 func creditsCounted(t *testing.T, rig *waitRig, key string, audience record.DesignAudience, treeRun uint64) int {
 	t.Helper()
 	carried, err := json.Marshal(map[string]any{"items": []map[string]any{{"issue": key, "audience": string(audience), "step": string(record.DesignStepSpec),
@@ -2371,10 +2094,6 @@ func creditsCounted(t *testing.T, rig *waitRig, key string, audience record.Desi
 	return counted
 }
 
-// The workflow's half of the fences of a tree's run: a root's next change, through the judge and
-// StartNextChange, raises the root's own generation and not its tree's. A member's queued idle
-// release still tears its pod down, the suspension of a member that left done still acts, and a
-// member's design-news credit still counts, each read before the change too.
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	t.Parallel()
 	const leftDone = "LEGION-210"
@@ -2423,11 +2142,6 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	fences("after the root's next change")
 }
 
-// A root in verifying whose tree's architect holds a pending task it has not confirmed, and a gate
-// request in flight: its approval ask open and its catch-up fact not yet applied. A computed fail
-// starts the root's next change. The pending task stands (ArchitectStartPending answers that the
-// architect has not taken it), the gate request's catch-up fact at the tree's run is taken, no
-// architect start is queued, and one next-change notice reaches the architect.
 func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	t.Parallel()
 	const entry, ask = 2, "ask-208"
@@ -2468,8 +2182,6 @@ func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	}
 }
 
-// Recovery needs the retained merge's newest bound assessment, opened after this failure,
-// and a generation-matching results read made after that assessment actually passed.
 func TestAProductionRecoveryRequiresItsMergeAndANewerAssessment(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
@@ -2526,10 +2238,6 @@ func TestAProductionRecoveryRequiresItsMergeAndANewerAssessment(t *testing.T) {
 	}
 }
 
-// A change whose one carried reported defect was withdrawn ends only on a counted read of its own
-// generation. The withdrawal leaves the change no open reason (closeWaitFrom reads open defects
-// alone), so the read decides by itself: the read that started the change is of the generation
-// before it, a read of no known generation shows no more, and with no read nothing ends.
 func TestAChangeWithItsReasonWithdrawnEndsOnlyOnAReadOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	entered := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
@@ -2563,9 +2271,6 @@ func TestAChangeWithItsReasonWithdrawnEndsOnlyOnAReadOfItsGeneration(t *testing.
 	}
 }
 
-// A reassessment keeps its own wake and final bound while the change's phase work remains open.
-// Final pending is not recovery; a later result may request a supported fresh look.
-// The merge woke the ordinary check's first look, and the recorded result the assessment's.
 func TestAProductionReassessmentKeepsItsWakeAndWholeCheckBoundDuringTheChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -2604,8 +2309,6 @@ func TestAProductionReassessmentKeepsItsWakeAndWholeCheckBoundDuringTheChange(t 
 	rig.stands(waitRoot, phase.Verifying, "testing")
 }
 
-// All delivery and boot readers require a current carried production failure, not just a check
-// row or a wait belonging to a different change. Unknown identity cannot grant look delivery.
 func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
@@ -2618,11 +2321,9 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 	failure := record.WaitReason{ID: 1, Kind: record.DefectKindProduction, Head: waitRootMerge,
 		Text: "production still fails", Since: now.Add(-time.Minute)}
 	for _, tc := range []struct {
-		name       string
-		generation uint64
-		reasons    []record.WaitReason
-		// followsRepo, where set, is the repository of the merge the change follows in place of
-		// the issue's own.
+		name        string
+		generation  uint64
+		reasons     []record.WaitReason
 		followsRepo string
 		want        bool
 	}{
@@ -2635,8 +2336,6 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 		{name: "a failure of another merge", generation: changeGeneration, reasons: []record.WaitReason{
 			{ID: 1, Kind: record.DefectKindProduction, Head: waitLaterMerge},
 		}},
-		// A pull request is named by its repository and its number: a followed merge of a linked
-		// repository whose number the retained merge shares is not the merge this check assesses.
 		{name: "a followed merge of another repository with the same number", generation: changeGeneration,
 			reasons: []record.WaitReason{failure}, followsRepo: "acme/linked"},
 	} {
@@ -2669,10 +2368,6 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 	}
 }
 
-// A counted containing merge supplies a reassessment's after_merge target, not its identity.
-// Reversed ancestry supplies neither that target nor a counted recovery read.
-// The carried failure and phase work remain until a fresh read follows the assessment's pass.
-// Boot reissues the same assessment and target with a new look ID, not a new check or generation.
 func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2785,7 +2480,6 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 			assertTarget(start.Task)
 			assertActive()
 
-			// Reuse the normal-look boot fixture: only the current look's ID is missing.
 			beforeBoot := start
 			missingID := assessment
 			missingID.LookID, missingID.LookIDLook, missingID.LookIDOpenedAt = "", 0, time.Time{}
@@ -2812,7 +2506,6 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 			assertTarget(starts[2].Task)
 			assertActive()
 
-			// Passing results alone cannot replace the current production assessment.
 			answer.Results.Checks[0] = passing("c-after", waitLaterMerge)
 			branch = passing("c-default", waitRootMerge)
 			branch.When = dispatch.CheckDefaultBranch
@@ -2859,9 +2552,6 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 	}
 }
 
-// A corrective merge replaces only the assessment of the merge this generation followed.
-// Its real failed/not_run outcome remains evidence, but cannot block or start work after M2.
-// Other checks of this generation still each need their own pass.
 func TestACorrectiveMergeReplacesItsRetainedMergeAssessment(t *testing.T) {
 	t.Parallel()
 	for _, outcome := range []record.CheckOutcome{record.CheckDefect, "", record.CheckNotRun} {
@@ -2888,8 +2578,6 @@ func TestACorrectiveMergeReplacesItsRetainedMergeAssessment(t *testing.T) {
 					rig.report(waitRoot, 2, "pending", "still unobserved", nil)
 				}
 			}
-			// The PR did not exist when the assessment began. A no-PR-only trigger guard
-			// would not retire this assessment when the corrective work subsequently merges.
 			rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
 				Base: "main", HeadSHA: headTwo})
 			for _, trigger := range []TriggerKind{TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed, TriggerReviewApproved, TriggerSignOff} {
@@ -2918,8 +2606,6 @@ func TestACorrectiveMergeReplacesItsRetainedMergeAssessment(t *testing.T) {
 			if current.MergeSHA != waitLaterMerge || !current.Open() || current.OpenedAt.Equal(assessment.OpenedAt) {
 				t.Fatalf("corrective merge got no production check of its own: %+v", current)
 			}
-			// A missing result leaves the ordinary not_run trigger eligible, so replacement
-			// alone must fence the retained assessment from the result and the passing read.
 			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitLaterMerge)))
 			rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: 3, Check: "c-after", Verdict: "pass", Commit: waitRootMerge})
 			rig.readAt(waitRoot, changeGeneration, answer)
@@ -2940,8 +2626,6 @@ func TestACorrectiveMergeReplacesItsRetainedMergeAssessment(t *testing.T) {
 	}
 }
 
-// Only work production looks actually run can request a retained-merge assessment.
-// Ordinary not_run looks deliberately keep their broader Verification-result trigger.
 func TestAReassessmentResultMustNameAProductionLookBlock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2990,9 +2674,7 @@ func TestAReassessmentResultMustNameAProductionLookBlock(t *testing.T) {
 	})
 }
 
-// A pending phase keeps both its zero-look identity and the served check's opening, so the
-// workflow can attribute by issue state. An unread pending look overrides the served opening.
-// The pending identity comes from the persisted delivery, survives replay, and is copied by value.
+// If this test fails because it is brittle, delete it.
 func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 	t.Parallel()
 	at := waitMergedAt
@@ -3001,12 +2683,9 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		pending *supervise.Delivery
-		// want is the pending work's identity, and opened the opening the fact names.
-		want   supervise.CheckLook
-		opened time.Time
+		want    supervise.CheckLook
+		opened  time.Time
 	}{
-		// The served look's opening stays, as a verifying or done issue charges it; the zero
-		// pending look is what gives the failure to the phase on an issue working its change.
 		{name: "pending phase", pending: &supervise.Delivery{Phase: phase.Testing, Entry: 7}, opened: served.OpenedAt},
 		{name: "unread pending look", pending: &supervise.Delivery{CheckLook: next}, want: next, opened: next.OpenedAt},
 		{name: "served look with no pending work", opened: served.OpenedAt},
@@ -3037,12 +2716,6 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 	}
 }
 
-// A delayed failure of look 1 cannot charge look 2 of the same opening or hold a later phase.
-// Nor can a failure naming a closed assessment, another merge's check, the check the change
-// started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
-// The active issue's architect is told which look failed, but parked and lingering exits stay silent.
-// Pending non-look work owns its failure; a served phase also owns it with no pending delivery, and
-// a phase worker's failure does not create a hold (worker_lost).
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
 	inTesting := func(t *testing.T, rig *waitRig) {
@@ -3054,12 +2727,9 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 		rig.stands(waitRoot, phase.Testing, "testing")
 	}
 	for _, tc := range []struct {
-		name string
-		// pending readies the rig and answers the failed claim's pending task, from the check the
-		// change started from (origin) and the assessment's first look (oldLook).
-		pending func(t *testing.T, rig *waitRig, origin record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery
-		want    phase.Phase
-		// told says the failure names a look it charges nothing for, and the architect is told so.
+		name       string
+		pending    func(t *testing.T, rig *waitRig, origin record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery
+		want       phase.Phase
 		told       bool
 		quiet      bool
 		otherClaim bool
@@ -3072,7 +2742,6 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				rig.fact(intake.CheckWakeDue{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, WakeAt: wake})
 				return &supervise.Delivery{CheckLook: oldLook}
 			}},
-		// The claim also works a testing step: the failure names the look, so it holds no phase.
 		{name: "a superseded look while its claim works a testing step", want: phase.Testing, told: true,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, oldLook supervise.CheckLook) *supervise.Delivery {
 				rig.fact(intake.CheckLookEnded{Issue: waitRoot, OpenedAt: oldLook.OpenedAt, Look: 1, Cause: "look bound"})
@@ -3116,7 +2785,6 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		// worker_lost handles the served phase's failure without a hold, leaving it in testing.
 		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
@@ -3190,10 +2858,6 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	}
 }
 
-// A closing report's prefix fences both its own result and sibling results at the retained merge,
-// across generations. Results above that prefix remain verdict-neutral triggers, and their
-// sequence is spent even when they arrive while the look is open. Zero on an older fact is unknown:
-// it keeps an older release's trigger behavior until a new closing report supplies a floor.
 func TestAReassessmentUsesTheRetainedMergesReportPrefix(t *testing.T) {
 	t.Parallel()
 	for _, legacy := range []bool{false, true} {
@@ -3211,7 +2875,6 @@ func TestAReassessmentUsesTheRetainedMergesReportPrefix(t *testing.T) {
 			if legacy {
 				floor = 0
 			}
-			// Marshal without ResultFloor at zero, as an older persisted fact was written.
 			encoded, err := json.Marshal(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: original.OpenedAt,
 				Verdict: "fail", Summary: "the outside fault remains", ResultFloor: floor})
 			if err != nil {
@@ -3244,8 +2907,6 @@ func TestAReassessmentUsesTheRetainedMergesReportPrefix(t *testing.T) {
 					}
 				}
 			}
-			// The legacy event opens a look despite its unknown recording order; a later fail
-			// above a known prefix does too. A pass-only filter would lose this supported trigger.
 			trigger := int64(18)
 			if legacy {
 				trigger = 16
@@ -3274,7 +2935,7 @@ func TestAReassessmentUsesTheRetainedMergesReportPrefix(t *testing.T) {
 			if !reopened.Open() || reopened.Looks != 2 || !reopened.OpenedAt.Equal(assessment.OpenedAt) {
 				t.Fatalf("a genuinely later pass result did not reopen the assessment: %+v", reopened)
 			}
-			deliver(31, "c-after", "fail") // Consumed while open, above the closing report's floor.
+			deliver(31, "c-after", "fail")
 			rig.fact(intake.CheckReport{Issue: waitRoot, Look: 2, OpenedAt: assessment.OpenedAt,
 				Verdict: "fail", Summary: "the concurrent result cannot end the work", ResultFloor: 30})
 			closed = rig.check(waitRoot)

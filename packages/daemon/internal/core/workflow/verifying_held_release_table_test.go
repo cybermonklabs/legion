@@ -5,14 +5,6 @@ import (
 	"testing"
 )
 
-// A task held for its claim while the guard holds it for a verifying (it ran and waited for its
-// attestation, so its wait is WaitVerifying, and record's HoldTask keeps a step's wait) gets its
-// attestation wait back from the settle that finds no task verifying, as a running task does, and
-// stays held; the release of its hold makes it running at that wait, and the next settle rejoins
-// it, as the verifying held back. The fault it catches is a release that writes no wait
-// on a held task: its hold's release then leaves it running with no wait at a failed row, and no
-// settle rejoins it. The control is the same task running: the release and the rejoin come in one
-// settle.
 func TestAHeldTaskTheVerifyingHeldGetsItsAttestationWaitBack(t *testing.T) {
 	t.Parallel()
 	joins := func(effects []Effect) bool {
@@ -26,7 +18,7 @@ func TestAHeldTaskTheVerifyingHeldGetsItsAttestationWaitBack(t *testing.T) {
 			r, kindsOf(effects))
 	}
 
-	released.Tasks[1].State = TaskRunning // its hold's release (record's ReleaseTask)
+	released.Tasks[1].State = TaskRunning
 	after, effects := Step(released, NewSettle(600))
 	if r := after.Tasks[1]; r.State != TaskRunning || r.Wait != "" || r.At != 1 || !joins(effects) {
 		t.Errorf("r after its hold's release and a settle = %+v, effects %v; want it restarted at its step without waiting",

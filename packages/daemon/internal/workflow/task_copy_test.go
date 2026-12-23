@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// One implementation task uses the issue's branch without requesting any daemon branch writes.
 func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -44,18 +43,12 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 func TestATaskWithoutImplementationKeepsItsBranchWithoutPreparationRows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// needs is the needs of each task of the plan, by id.
-		needs map[string][]string
-		// starts is the tasks that start, in order.
-		starts []string
-		// branches is the branch each task holds after the starts.
+		name     string
+		needs    map[string][]string
+		starts   []string
 		branches map[string]string
 	}{
 		{
-			// Task z, needing a and b and never started, is the plan's one task that no task needs,
-			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
-			// the workflow core refuses the start of a (Events.Start answers the hold).
 			name:     "the second task takes the first give of its slug",
 			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
@@ -112,8 +105,6 @@ func TestATaskWithoutImplementationKeepsItsBranchWithoutPreparationRows(t *testi
 				return nil
 			})
 
-			// The plan is read in a fact's transaction (factTx), with no boot pass before it, as the
-			// starts above left it.
 			var stored *record.StoredPlan
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error

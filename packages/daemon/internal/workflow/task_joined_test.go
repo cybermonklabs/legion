@@ -27,8 +27,6 @@ func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	return attempt
 }
 
-// countedStarts is the count of starts of the step of task of key at place, and its run, as the
-// store holds them, which fails the test where the step counts none.
 func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place record.TaskPlace) string {
 	t.Helper()
 	starts, err := startRows(t.Context(), pool)
@@ -42,7 +40,6 @@ func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place rec
 	return count
 }
 
-// joinFactSpent fails the test unless result is a fact the engine spent with no refusal.
 func joinFactSpent(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil || result.Unspent {
@@ -191,9 +188,6 @@ func TestAStoppedAttesterPinsUpdatedInputsAtANewAttempt(t *testing.T) {
 	}
 }
 
-// ownerAndAddedTask seeds the root whose task a, `implementer:a reviewer`, the owner of its wait
-// on its open child, holds its start of reviewing at its step 2, the wait a released parent of one
-// task held (cwOwnedWait), with z, which needs a, waiting; and gives version 2 of its plan, which
 // adds f, `implementer:f tester:check-f`, needing nothing, z needing a and f. f's first step
 // comes due at once.
 func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(string, intake.Fact) intake.Result) (record.Issue, record.ChildrenWait) {

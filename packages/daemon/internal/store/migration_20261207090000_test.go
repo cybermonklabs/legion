@@ -7,48 +7,14 @@ import (
 	"testing"
 )
 
-// requestAskerVersion is the version of the migration this file tests.
 const requestAskerVersion = 20261207090000
 
-// requestAskerRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const requestAskerRelease = "the release whose request on a closed issue starts one next change"
 
-// requestAskerColumn reads the person each request keeps, which only the migration adds.
 const requestAskerColumn = `select person from defects order by id`
 
-// ownWriteAskersRows reads each fenced status write of the daemon's that the migration's table
-// holds, with who asked for it and its operation.
 const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, person, operation)::text from own_write_askers order by issue, reading_seq`
 
-// The migration adds defects.person, the person who asked for a request of a person, which every
-// row the upgrade finds holds empty: such a request names nobody, so any person's done ends it as
-// before. Before it the column is not there. After it a request of a person takes a person, and
-// the check refuses one on a request of the controller and on a production check's reason. It
-// adds the table own_write_askers too, which is not there before it: each fenced status write of
-// the daemon's with who asked for it, one row for each issue and reading, at a reading of a
-// sequence, asked by a person, the controller, an architect or no one (the daemon's own write),
-// naming a person only where a person asked, and naming its operation, which its checks and its
-// key hold. The table keeps no time, so no row of it expires.
-//
-// Its way back is the rollback of its release to the release before it, run as the migration's
-// header carries it. It prints the three lists a person keeps: each open request of a person with
-// its asker, a request whose door named nobody among them and a withdrawn one left out; each
-// request that no change carries yet, whoever asked, with its issue's phase and the status Dispatch
-// shows, a carried one and a withdrawn one left out; and each issue whose merge read was pending,
-// with its requester, its asker and its request. It deletes the rows the release before cannot
-// read, the merge reads and the merge-unread notices, keeps every other row of the outbox and
-// every row of defects, and drops the table own_write_askers and the column. Run a second time it
-// fails nothing, prints the first and the third list empty and the kept requests again, which it
-// keeps, and the server's notices that the table and the column are gone. The store then matches
-// the schema without the request-asker migration, its dependent tree fence, and the tables whose
-// triggers call the fence: shared_return_reports' fence, the blocker merge tables and the fence on
-// the worker events' tables.
-//
-// The negative controls are the migration absent, where the check's refusals are taken and the
-// test fails there, the way back without its delete of the merge reads, where the outbox still
-// holds a merge read after it, and the way back without its drop of the table, where the store
-// after it holds the table the release before lacks.
 func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -134,8 +100,6 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if _, err := store.migrate(t.Context(), all); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		// A release rollback removes the fence, after the triggers that call it, before dropping
-		// the table it protects.
 		execAll(t, store, wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
 			wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
 			wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports"),
@@ -210,8 +174,6 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 			t.Fatalf("the askers of own status writes stand after the way back, want the table dropped")
 		}
 
-		// Run again, the drop of a table and of a column that are gone prints the server's own
-		// notice that it skips each.
 		again, err := openWayBackConn(t, store).run(t, block, "")
 		if err != nil {
 			t.Fatalf("run the way back a second time: %v", err)

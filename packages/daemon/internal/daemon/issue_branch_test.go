@@ -96,7 +96,6 @@ func (g *branchGitHub) created() []branchCreate {
 	return append([]branchCreate(nil), g.creates...)
 }
 
-// roleTokens mints a token named for the App it is minted as, so a request shows which App made it.
 type roleTokens struct{}
 
 func (roleTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -146,7 +145,6 @@ func newBranchAdmission(t *testing.T) (*branchAdmission, *branchGitHub) {
 	return &branchAdmission{runner: runner, rt: rt, clock: &clock}, github
 }
 
-// run runs the outbox's due rows once, a minute of the runner's clock after its previous run.
 func (b *branchAdmission) run(t *testing.T) {
 	t.Helper()
 	*b.clock = b.clock.Add(time.Minute)

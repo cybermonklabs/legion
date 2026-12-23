@@ -106,7 +106,6 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 					return err
 				}
 				if tc.lateOwn {
-					// Recording a pull request binds open runs but leaves the selection of an ended run intact.
 					if _, _, err := rig.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}

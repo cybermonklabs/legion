@@ -6,17 +6,6 @@ import (
 	"testing"
 )
 
-// The rejoin of an attester on main covers the settle's waiting branch too. An attester (a task that
-// implements nothing) that waits for its attestation, whose row failed or whose join is no longer
-// current, is joined again whether or not its own work is on main, as main's engine joins it: it
-// keeps its id, its pull request, its on-main facts and its passed head, and sends none of its
-// merged work back. Each case runs with m's own pull request merged and again open, the control,
-// and both answer the same rejoin. A task that implements is no case of the clause: the last case
-// is today's answer for one, with and without the rule.
-
-// wrWaiting: a passed again at a2. m tests a and never passed (its passed head ""); it waits for
-// its attestation at place 1, where its tester's row completed with verdict, and its join holds a
-// at joinedA. m's own pull request is in state pull.
 func wrWaiting(pull, verdict, joinedA string) State {
 	s := msBase()
 	s.PullRequest = msOwnPull(pull, "m", "m1")
@@ -35,9 +24,6 @@ func wrWaiting(pull, verdict, joinedA string) State {
 	return s
 }
 
-// wrImplementer: x implements, needs a, and waits for its attestation at its implementation, its
-// row completed at x1; its join holds a at a1 while a passed again at a2, and its own pull request
-// merged.
 func wrImplementer() State {
 	s := wrWaiting(PullRequestMerged, VerdictPass, "a1")
 	s.PullRequest = msOwnPull(PullRequestMerged, "x", "x1")
@@ -48,9 +34,6 @@ func wrImplementer() State {
 	return s
 }
 
-// wrDump is mergedStandsDump less the ancestry read of a's head that the settle's finish asks, or
-// not, by what the tree's State holds of a's last read (readStands): a
-// is no case of the clause, and its read is the same whatever the settle does with m.
 func wrDump(s State, effects []Effect) []string {
 	return mergedStandsDump(s, slices.DeleteFunc(slices.Clone(effects), func(e Effect) bool {
 		return e.Kind == EffectReadInputs && e.Inputs.Task == "a"
@@ -64,12 +47,8 @@ func TestWaitingAttesterOnMainTable(t *testing.T) {
 		name             string
 		verdict, joinedA string
 	}{
-		// m's tester failed a; a passed again at the head m's join holds, so only the failed row
-		// joins m again.
 		{name: "a_failed_row", verdict: VerdictFail, joinedA: "a2"},
-		// m's tester passed a at a1; a passed again at a2, so only the stale join joins m again.
 		{name: "a_stale_join", verdict: VerdictPass, joinedA: "a1"},
-		// Both, as the engine's facts reach it: m failed a, and a passed again at a new head.
 		{name: "a_failed_row_and_a_stale_join", verdict: VerdictFail, joinedA: "a1"},
 	} {
 		for _, pull := range []string{PullRequestMerged, PullRequestOpen} {
@@ -97,9 +76,6 @@ func TestWaitingAttesterOnMainTable(t *testing.T) {
 			})
 		}
 	}
-	// x implements: the clause never takes it, so it moves on past its implementation (passed past
-	// its last place), as today; the rule changes nothing of it. a, which no task attests here, is left
-	// out: whether the finish makes it done turns on what the tree reads of a's last read, not on x.
 	t.Run("an_implementer_on_main_is_no_case_of_the_clause", func(t *testing.T) {
 		t.Parallel()
 		got, effects := Step(wrImplementer(), NewSettle(300))

@@ -24,19 +24,13 @@ const (
 	bmW = "LEGION-420"
 )
 
-// bmBranch is the branch of Y's pull request, which the pull requests of X and Z are based on.
 const bmBranch = "legion/" + bmY
 
-// A merge leaves the phase, hold, and admission slots of other issues unchanged, including
-// issues whose pull requests target the merged branch. The merging issue still advances
-// to verifying from merging, or gets its own pr-merged notice in reviewing.
 func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// at is the phase Y stands in when its pull request merges.
-		at phase.Phase
-		// child seeds Z, Y's child, still in the workflow with its open pull request on Y's branch.
+		name  string
+		at    phase.Phase
 		child bool
 	}{
 		{name: "case 1: Y in merging alone waits in verifying", at: phase.Merging},
@@ -95,11 +89,6 @@ func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 	}
 }
 
-// seedBaseMergedRecords records the issues and pull requests for the merge: Y, a running
-// root in at, with its open pull request #12 on bmBranch, based on main; X and W, running roots of
-// trees of their own in implementing, each holding an admission slot, X's open pull request #34
-// based on bmBranch and W's #56 on main; and, where child is set, Z, a child of Y in implementing
-// holding a slot, its architect claim working, its open pull request #13 based on bmBranch.
 func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, child bool) {
 	t.Helper()
 	issue := func(key, tree string, parent *string, stands phase.Phase, rank string) record.Issue {
@@ -129,14 +118,12 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 	}
 }
 
-// bystanderState is the state the merge must leave unchanged on other issues.
 type bystanderState struct {
 	Phase phase.Phase
 	Hold  *record.Hold
 	Slots int
 }
 
-// bystanderOf is key's bystanderState as the record holds it now.
 func bystanderOf(t *testing.T, pool *pgxpool.Pool, key string) bystanderState {
 	t.Helper()
 	issue := storedIssue(t, pool, key)

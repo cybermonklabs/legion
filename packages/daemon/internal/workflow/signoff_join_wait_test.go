@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A running task may have a legacy wait before its owner can sign off. The refusal
-// preserves its attempt and start until its inputs are ready and the settle starts it.
 func joinWaitHeld(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string, place record.TaskPlace, before record.PlanTask, what string) {
 	t.Helper()
 	after := tasksOf(t, pool, engine, key)[id]
@@ -28,8 +26,6 @@ func joinWaitHeld(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id stri
 	}
 }
 
-// signOffMarks counts the sign-off marks the record holds of task of key (record.Postgres's
-// MarkSignedOff, step_sign_offs).
 func signOffMarks(t *testing.T, pool *pgxpool.Pool, key, task string) int {
 	t.Helper()
 	var n int
@@ -39,7 +35,6 @@ func signOffMarks(t *testing.T, pool *pgxpool.Pool, key, task string) int {
 	return n
 }
 
-// acceptanceFirstWaiting plants the saved acceptance start while its input is stopped.
 func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine, string) {
 	t.Helper()
 	if attests {
@@ -74,8 +69,6 @@ func seedLegacyAcceptanceWait(t *testing.T, pool *pgxpool.Pool, key string, gene
 	joinWaits(t, pool, key, generation, "x")
 }
 
-// A refusal while the wait stands changes nothing. Once A finishes, the settle ends the wait
-// and a sign-off can name the head of X's already opened pull request.
 func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, attests := range []bool{false, true} {
@@ -170,8 +163,6 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 			if attests && after.PassedHead != "head-x" {
 				t.Errorf("X's passed head after the sign-off = %q, want the head-x from its pull request", after.PassedHead)
 			}
-			// The count the refusal case reads sees a mark: where the merge's gate holds X at its
-			// acceptance, waiting for its attestation, the taken sign-off's mark stands.
 			if after.StepWait == record.StepWaitAttestation && marks != 1 {
 				t.Errorf("the sign-off after X's join, X held at its gate, left %d sign-off marks of X, want 1", marks)
 			}

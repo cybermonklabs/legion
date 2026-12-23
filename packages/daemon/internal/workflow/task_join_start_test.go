@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// joinRowsOf is each task_branch row of the outbox of key, oldest first, as `<task> at <generation>`.
 func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select (payload->>'task') || ' at ' || (payload->>'generation') from outbox
@@ -32,8 +31,6 @@ func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return named
 }
 
-// roleBlock is the plan_task block of task id as a version gives it: "Do <id>." with text added,
-// one step of role whose agent key is id, and needs.
 func roleBlock(id, role, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: role, Key: id}}}
 }
@@ -199,8 +196,6 @@ func TestEachImplementationTaskStartBypassesBranchPreparation(t *testing.T) {
 	})
 	t.Run("a restart preserves the move back", func(t *testing.T) {
 		t.Parallel()
-		// z, needing a, c and x and never started, is each version's one task that no task needs,
-		// as intake requires (record.HoldPlanSinks).
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
@@ -214,8 +209,6 @@ func TestEachImplementationTaskStartBypassesBranchPreparation(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
-		// c's own tester attests it, so the version's change of c's text is no change of a task no
-		// step attests (plan.UnattestedSince).
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			roleBlock("a", "reviewer", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:c"}, "x"), roleBlock("x", "tester", ""),
 			roleBlock("z", "reviewer", "", "a", "c", "x"))))

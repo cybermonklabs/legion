@@ -90,11 +90,6 @@ func createIndexedDocument(t *testing.T, database *store.Store, service *Service
 	return document
 }
 
-// Every text a build that predates an issue's tab addresses and a document's dashboard URLs
-// stored is re-indexed by one pass of the forms drain, with no edit and no command run: a comment,
-// an ask's question and an issue message through refs.ReindexOwed, and a document indexed by the
-// drain itself at its latest version, its own edge and its block's mention both, each settled in
-// the transaction that indexed it. The queue is empty after it.
 func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -137,13 +132,6 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	}
 }
 
-// A document's row is settled only by this drain's own index of it. The drain owes the document a
-// block index and indexes it in the same pass, and any build's block-index pass may take a
-// document owed one in between: here another process of this build's protocol takes it under its
-// owner row and records it indexed at its version, clearing the mark the drain's debt wrote (as
-// refs.RevisionFenceStatement does for a pass that wins), with no edge of the tab address. The
-// drain then finds the document no longer owed and leaves its row owed, with the enqueued_at it
-// listed; the next pass indexes it and settles the row.
 func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -175,13 +163,6 @@ func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 }
 
-// An older build's index cannot settle the debt the drain owes a document. The other process here
-// predates the block index's mark (#3178): under the owner row it records the document indexed at
-// its version and leaves the mark the drain's debt wrote, store_owed_at at this build's rule, with
-// no edge of the tab address, which that build's grammar does not read. The row still reads owed
-// at this build's rule (refs.OwedMarkListed, refs/block_stand.go), so the drain indexes the
-// document itself, which the revision fence admits at that version for the mark, writes the edge
-// and settles the forms row with its own index.
 func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -258,10 +239,6 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	return result.tick
 }
 
-// A document whose live text is ahead of its latest version, and differs from it, is not indexed
-// at that version, which would date the edit's blocks to it: its row stays owed, and the
-// settlement that writes its next version indexes it (a version of this build) or owes it again
-// (one of an older build).
 func TestTheFormsDrainLeavesALiveAheadDocumentOwed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -283,8 +260,6 @@ func TestTheFormsDrainLeavesALiveAheadDocumentOwed(t *testing.T) {
 	}
 }
 
-// A document that is gone owes no text: its row, which an older build's removal leaves behind when
-// its delete of the document's edges owes the forms queue, is settled.
 func TestTheFormsDrainSettlesAGoneDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -312,9 +287,6 @@ func TestTheFormsDrainSettlesAGoneDocument(t *testing.T) {
 	}
 }
 
-// The forms drain's own index of a document settles every queue the document is in, after its own
-// delete from refs: a document this drain indexes once leaves nothing owed, even where its index
-// deletes an edge an older build wrote that the text no longer holds.
 func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -346,13 +318,6 @@ func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 	}
 }
 
-// A row the drain leaves owed never holds back the rows past it: more documents than one pass
-// indexes (blockIndexDocumentBatch), each holding an element this build cannot read
-// (ErrDocNewerContent) and so left owed by every pass, were owed before a document the drain can
-// index, and that document is indexed by the second pass. Each pass starts past the last row the
-// one before it took (refs.ListOwedAfter), so the first ends at the document past its bound and
-// the second starts there, and a pass that reaches the end of the queue starts the next walk at its
-// start, where the stuck documents are listed, and left owed, again.
 // If this test fails because it is brittle, delete it.
 func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T) {
 	t.Parallel()
@@ -417,11 +382,6 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 	}
 }
 
-// The drain remembers the documents it found live ahead, as the block index does: one listed again
-// at the same version, with the same pending-settlement mark and no room resident, is counted live
-// ahead without being read, so it is not indexed at the version its live text is ahead of even
-// once that version holds the live text. A new version has the next pass read it again, index it
-// and settle its row, and the memo forgets it.
 // If this test fails because it is brittle, delete it.
 func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	t.Parallel()
@@ -473,14 +433,6 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	}
 }
 
-// A document the forms drain remembered live ahead and that is then retired is settled as gone by
-// the next pass with the same memo: the pass reads the retirement before the memo
-// (ReconcileRefsForms), so it counts the document gone, not live ahead, and settles its row of the
-// forms queue with no index (drainFormsDocument), and the row stays settled on a later pass. The
-// retirement leaves the document's pending settlement as it is (RetireDocument), so the document
-// still stands as the memo found it: at the same version, with the same settlement mark and no
-// room resident. Neither pass changes anything else of the document: its document_block_versions
-// row, its block rows and its block references stay as the retirement left them.
 func TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -538,13 +490,6 @@ func TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhe
 	assertNothingElseChanged("the later pass")
 }
 
-// A version's index whose block pass loses the revision fence writes no block of the version
-// (refs.BlockIndexing.Queue queues nothing for it), so its reconciliation settles nothing of the
-// forms queue either: the document's row stays owed for the next pass, as the block index's own
-// mark stays. The pass here runs at version 1, the version the document's blocks already stand
-// at with no mark, which the fence refuses. The control is the same index one version above the
-// stored one: it wins, writes its blocks and settles the row, so what kept the row owed was the
-// fence and not an index that settles nothing.
 func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

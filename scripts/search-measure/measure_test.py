@@ -120,7 +120,7 @@ class MeasureTest(unittest.TestCase):
                 self.assertEqual(row["error"], label)
                 self.assertEqual(row["mode"], "full")
                 self.assertNotIn("rank", row)
-                # The error's message names the request, which quotes the query.
+
                 self.assertNotIn(DOCUMENT_QUERY.split()[0], json.dumps(row))
                 self.assertEqual(self.server.requests.count(SEARCH_PATH), searches)
 

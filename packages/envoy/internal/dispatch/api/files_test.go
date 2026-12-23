@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fileIssue creates the project and issue a file upload lands on and returns the issue key.
 func fileIssue(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -43,10 +42,6 @@ func fileIssue(t *testing.T, handler http.Handler) string {
 	}](t, response).Key
 }
 
-// registerAnotherProcess mounts deps on mux as another server process of the test's database, as
-// Register mounts one, and waits for its background work at the test's end (waitBackgroundOf), as
-// secondHookProcess does: through the shared wait, so a join that never returns fails the test by
-// name rather than hanging the binary.
 func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps Deps) {
 	t.Helper()
 	served := register(mux, t.Context(), deps)
@@ -64,7 +59,6 @@ type uploaded struct {
 	} `json:"version"`
 }
 
-// versionRow is what a version's row holds of its bytes: nil when they live in the store.
 func versionRow(t *testing.T, database *store.Store, artifactID string, number int) []byte {
 	t.Helper()
 	var content []byte
@@ -97,7 +91,6 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 		t.Fatalf("store holds %d objects (mime %q), want the one image as image/png", memory.Len(), memory.MIME(sha))
 	}
 
-	// The same bytes again, as a second version of the same name: one object, two rows.
 	second := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "shot.png"}, "shot.png", "image/png", image, "alice")
 	if second.Code != http.StatusCreated {
 		t.Fatalf("second upload: status=%d body=%s", second.Code, second.Body.String())
@@ -110,8 +103,6 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 		t.Fatalf("the second row holds %d bytes; with a store it should hold none", len(row))
 	}
 
-	// The version route answers from the store with the headers a row's bytes get, the name of
-	// version 1 of 2 carrying its number.
 	served := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), image) {
 		t.Fatalf("serve version: status=%d, %d body bytes, want 200 with the image", served.Code, served.Body.Len())
@@ -175,8 +166,6 @@ func TestAnUploadTheStoreRefusesLeavesNoVersionBehind(t *testing.T) {
 
 func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 	t.Parallel()
-	// An upload made before the store existed keeps its bytes in the row; the store configured
-	// later holds nothing for it, and the route serves the row.
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := fileIssue(t, handler)
 	legacy := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "old.bin"}, "old.bin", "application/octet-stream", []byte("legacy bytes"), "alice")
@@ -219,19 +208,15 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	version := decodeBody[uploaded](t, response)
 	route := "/api/v1/artifacts/" + version.Artifact.ID + "/versions/1"
 
-	// The store cannot be reached: an outage a retry may mend, 502.
 	memory.SetFailure(errors.New("bucket unreachable"))
 	served := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
 	if served.Code != http.StatusBadGateway || responseCode(t, served) != "FILE_STORE_UNAVAILABLE" {
 		t.Fatalf("serve a version while the store is down: status=%d body=%s, want 502 FILE_STORE_UNAVAILABLE", served.Code, served.Body.String())
 	}
-	// Nor the version's year-long cache header, which would keep the failure in place of the bytes.
 	if served.Header().Get("Content-Disposition") != "" || served.Header().Get("ETag") != "" || served.Header().Get("Cache-Control") != "" {
 		t.Fatalf("a failed read sent the success headers: %v", served.Header())
 	}
 
-	// The store answers but holds no object under the row's hash: data a retry never brings
-	// back, named as such, 500.
 	memory.SetFailure(nil)
 	memory.Delete(version.Version.SHA256)
 	missing := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
@@ -242,7 +227,6 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 		t.Fatalf("a version whose object is gone: Cache-Control %q, want none", got)
 	}
 
-	// Without a store at all, a cleared row is a configuration the server names: 503.
 	noStore, err := NewDeps(withDocumentService(t, DepsInput{
 		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example",
@@ -327,8 +311,6 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 	}
 }
 
-// heldPut is a store whose Put waits until the test releases it, so a test can look at the
-// database while an upload's bytes are on their way to the store.
 type heldPut struct {
 	*filestest.Memory
 	entered chan struct{}
@@ -341,21 +323,11 @@ func (h heldPut) Put(ctx context.Context, sha, mime string, body []byte) error {
 	return h.Memory.Put(ctx, sha, mime, body)
 }
 
-// issueOwnerLockKey is the pg_locks predicate for an issue's owner lock (store.LockOwner) in the
-// test's own database: a two-key advisory lock, the owner namespace as its classid and the hashtext
-// of the owner's lock key as its objid, both read as the unsigned 32-bit values that view carries.
-// pg_locks spans the whole server, and an advisory lock is the database's own, so the same two
-// keys held in another database (another test's, or postgres) are no lock of this issue and must
-// not be named as its holder. The two keys are passed in from store rather than spelled again here
-// (store.OwnerLockNamespace, store.Owner.LockKey), so a change to either reaches this read instead
-// of leaving it looking for a lock nothing takes any more.
 const issueOwnerLockKey = `l.locktype = 'advisory' and l.objsubid = 2
 			and l.database = (select oid from pg_database where datname = current_database())
 			and l.classid = ($2::bigint & 4294967295)::oid
 			and l.objid = (hashtext($1)::bigint & 4294967295)::oid`
 
-// issueOwnerLockHolder is what the probe reads of the backend whose transaction holds the issue's
-// owner lock, so a red run names the writer it lost the lock to.
 type issueOwnerLockHolder struct {
 	pid       int32
 	state     string
@@ -371,9 +343,6 @@ func (h issueOwnerLockHolder) String() string {
 	return fmt.Sprintf("backend %d, state %q, xact_start %s, query %q", h.pid, h.state, start, h.query)
 }
 
-// readIssueOwnerLockHolder names the transaction holding issue's owner lock: pg_locks holds the
-// granted advisory lock on that owner's two keys (issueOwnerLockKey), and pg_stat_activity names
-// the backend running it. It answers nil when the holder ended between the refusal and this read.
 func readIssueOwnerLockHolder(t *testing.T, database *store.Store, issue string) *issueOwnerLockHolder {
 	t.Helper()
 	var holder issueOwnerLockHolder
@@ -394,15 +363,12 @@ func readIssueOwnerLockHolder(t *testing.T, database *store.Store, issue string)
 	return &holder
 }
 
-// uploadLockProbe is what one run of probeIssueOwnerLock met: whether it took the issue's owner
-// lock, whether any attempt was refused, and what held the lock at the first refusal.
 type uploadLockProbe struct {
 	took   bool
 	looked bool
 	holder *issueOwnerLockHolder
 }
 
-// heldBy names what the first refused attempt read, for a failure's message.
 func (p uploadLockProbe) heldBy() string {
 	switch {
 	case !p.looked:
@@ -418,18 +384,6 @@ func (p uploadLockProbe) String() string {
 	return fmt.Sprintf("took the lock: %t; the first refusal read %s", p.took, p.heldBy())
 }
 
-// uploadHoldsTheLock is the failure to report when the holder the probe named is an upload's own
-// transaction, and "" when it is anything else. What names it is the issue read, not the lock:
-// the two go out in one batch (store.LockOwnerAndRead), the server runs the lock first and the
-// read after it, and pg_stat_activity shows a backend at the last statement it ran, so a
-// transaction parked under that lock shows the read. Matching the lock's own statement could
-// never fire. The read is the first statement an upload's transaction makes (storeArtifact's
-// issue branch, through requireOpenOwnerStatus), so an upload that opened its transaction before
-// writing its object would sit on it for the whole of Put, and it is no statement of this test's
-// other writer: the settlement of the spec document fileIssue wrote shows one of the document's
-// own reads or its write phase's. An upload that ran further statements between that read and
-// Put would show one of those instead and be retried until the shared wait gives up, whose
-// failure names what it read rather than timing out mutely.
 func (p uploadLockProbe) uploadHoldsTheLock() string {
 	if p.holder == nil || !strings.Contains(p.holder.query, issueStatusRead) {
 		return ""
@@ -437,12 +391,6 @@ func (p uploadLockProbe) uploadHoldsTheLock() string {
 	return fmt.Sprintf("the upload holds the issue's owner lock while its bytes are in the store: %s", p.holder)
 }
 
-// probeIssueOwnerLock tries issue's owner lock without waiting, over and over, until it takes it
-// or the holder it first met is an upload's own transaction, where retrying could only wait for a
-// lock that upload holds through its Put. A lock it takes is released with the statement that took
-// it, since it runs on the pool outside a transaction (store.TryLockOwners). The wait is the shared
-// one (testwait.Until), at its own pace and with no bound but the test binary's deadline: one that
-// never takes the lock fails naming what the first refusal read.
 func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uploadLockProbe {
 	t.Helper()
 	var probe uploadLockProbe
@@ -455,8 +403,6 @@ func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uplo
 			probe.took = true
 			return probe, true
 		}
-		// Read once, at the first refusal: a reading per attempt would bury the one that
-		// matters, and a holder parked in Put is still there to be named at any later attempt.
 		if !probe.looked {
 			probe.looked = true
 			probe.holder = readIssueOwnerLockHolder(t, database, issue)
@@ -531,15 +477,11 @@ func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		uploaded <- response
 	}()
-	// Registered after the server's own cleanups, so it runs before them: a failure below must
-	// not leave the upload parked in Put while the server's shutdown waits for it.
 	testcleanup.Add(t, func() {
 		release()
 		testwait.Receive(t, "the upload's handler to return once released", finished)
 	})
 
-	// The upload enters Put, or answers without it, which fails the test at once: Put holds it
-	// until the release below, so an answer that came first never wrote to the store.
 	testwait.Until(t, "the upload to enter the store's Put", func() (string, bool) {
 		select {
 		case response := <-uploaded:
@@ -560,8 +502,6 @@ func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 	}
 }
 
-// tampered is a store whose object under one hash reads back as other bytes of the same length,
-// as a replaced or corrupted object in the bucket would, and passes every other call on.
 type tampered struct {
 	files.Store
 	sha   string

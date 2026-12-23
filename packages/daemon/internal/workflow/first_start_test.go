@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// When A passes, C starts its first step with A's commit pinned. The settle must not
-// treat this as a restart: it counts no new attempt or pass and sends no restart reason.
 func TestAnAttestersFirstStartIsAStartNotARejoin(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

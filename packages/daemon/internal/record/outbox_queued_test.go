@@ -8,10 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The outbox says whether a row of a kind is still queued for an issue (OutboxQueued), whatever its
-// lease. It answers false where none is, true once one is queued, and false for a row of another
-// issue or of another kind.
 func TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

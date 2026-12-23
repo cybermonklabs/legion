@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// An ancestry read preserves the task, attempt, and run entry it serves; a taskless read is refused.
 func TestATaskAttestationReadNamesItsRun(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	read := TaskAttestationRead{Generation: 2, Task: "b", Attempt: 3, AttestationPosition: 4, AttestationEntry: 5}
 	row, err := NewOutboxRow("LEGION-208", read, now)
@@ -27,9 +27,8 @@ func TestATaskAttestationReadNamesItsRun(t *testing.T) {
 	}
 }
 
-// A running ancestry read holds starts for its issue in the lifecycle lane. A read waiting to
-// retry holds no starts, and a start of another issue waits for none of this one's reads.
 func TestAStartWaitsForAnAncestryReadOnlyWhileItRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

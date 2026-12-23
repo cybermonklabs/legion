@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The worker's start uses the newest merge of the run it leaves in the issue's repository,
-// not a later linked merge in another repository.
 func TestANextChangesWorkingCopyStartsFromTheOwnMergeBesideALinkedSnapshot(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -106,11 +104,6 @@ func TestANextChangesWorkingCopyStartsFromTheOwnMergeBesideALinkedSnapshot(t *te
 			t.Fatalf("premise: the first next change of %s starts from %+v at %+v, want #42 at %s", root.Key, first.NextChangeStart, at, own42.HeadSHA)
 		}
 
-		// The first change's run merges acme/deploy#7001 alone. The facts leave the issue in
-		// merging, since no merge of its own moves it out (closeAwaitingMerge), and no fact of this
-		// rig ends the change there, so the test ends it (Issue.NextChange) and stands the issue in
-		// verifying at that merge, as verifiesAtTheLinkedMerge does, where the judge of a close
-		// starts the next change (startChangeIfDue).
 		late := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
 		lateMerged := intake.PullRequestMerged{Repo: late.Repo, Number: late.Number, MergeSHA: "merge-7001", HeadSHA: "head-7001",
 			MergedAt: nine.Add(3 * time.Hour)}
@@ -153,10 +146,6 @@ func TestANextChangesWorkingCopyStartsFromTheOwnMergeBesideALinkedSnapshot(t *te
 	})
 }
 
-// verifiesAtTheLinkedMerge stands key, whose own pull request closed with no merge and whose linked
-// merge stands in its run, in verifying at the status testing with that linked merge as its merge
-// snapshot, where the judge of a close starts a next change (startChangeIfDue). The facts leave it
-// in merging with its architect told, since no merge of its own moves it out (closeAwaitingMerge).
 func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, linked intake.PullRequestMerged) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
@@ -172,8 +161,6 @@ func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, link
 	})
 }
 
-// startsAtNoBranch checks that a next change without an own-repository merge still starts
-// a worker, with no merged head to move the working copy past.
 func startsAtNoBranch(t *testing.T, pool *pgxpool.Pool, engine *Engine, change record.Issue) {
 	t.Helper()
 	if change.NextChangeStart != (record.Merge{}) {

@@ -1,5 +1,4 @@
 // Whole-daemon tests of an example plan and its legacy tester-only variant: tasks a and b
-// run `implementer reviewer` with no key, c needs b, d needs a and c, c and d run
 // `implementer:cd reviewer:r`, and e, which needs d, runs `implementer tester`.
 // E's implementer prepares the branch and opens its pull request without changing the tree.
 // Each test boots the daemon under the Kubernetes runtime's fake with a real git repository
@@ -19,19 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Check p9-parallel (v-parallel). A and B both run before either passes its own steps, in two
-// working copies. C starts after B passes its own steps or is done; D does so after A and C.
 // D begins its work with A's and C's final commits as ancestors. E's implementer starts after D
 // passes its own steps, and prepares a head that contains every input's final commit.
-// Every agent starts in the issue's one pod.
-//
-// Its control (the check's own): the needs of task C taken out of the plan_tasks row the store
-// holds once register_plan took the plan, before the gate opens, so C starts with A and B before
-// B passed its own steps. The walk judges that rule once it worked C's first step (afterStep), from every task
-// as the store held it when that step was taken (walkedStep.tasks), and fails there, before the
-// walk goes on: a plan in which C needs nothing has two tasks that merge, which register_plan
-// refuses to build, and the walk of such a store fails later, at E's tester's completion. The
-// assertion that C starts only after B passed its own steps (startedAfter) stays.
 func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -63,17 +51,11 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	r.inOnePod()
 }
 
-// Check p9-copy-and-join (v-copy-and-join), its first test. The example plan runs to its merge,
-// and each implementer commits in the directory that its task names. Tasks a and b run at one time
-// in two directories: the working copy of the issue, on legion/<KEY>, and the one of
 // legion/<KEY>.b. D joins a and c before committing, and e starts with the last commit of
 // each other task. Each launch is in the issue's one pod. E's implementer opens its pull request
 // before its tester runs.
-//
 // Its controls: leaving c's input out of d's task leaves its work without c's last commit
 // (startsFrom fails); and `legion working-copy` naming no branch
-// (the rig's tasksPod.dropsBranch), under which the directory the implementer of b is told holds no
-// working copy (the walk fails in implement).
 func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -147,17 +129,6 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 // it (workflow's giveRetroBesideMerge). The issue's architect completes the retro with a rating
 // of the plan, the daemon takes that completion (retroOf holds it to 200), and the issue reaches
 // done after the merge. The daemon promises no order between
-// the prompts of the retro and the merge, so the walk waits for e's retro by its task and phase
-// (stepWhere) and takes the merge after it. Before the retro's completion, the owner's session
-// asks what its claim owes (`POST /legion/v1/claims/owed`) and is told it owes work, with no
-// architect above it named.
-//
-// Its control, the rule before this release: in retroAgent (internal/workflow/retro.go)
-// `ownersRetro(w)` read as `false`, under which the retro's start reaches the implementer's own
-// claim, A's implementer (`implementer`), which never worked e, and the assertion of the retro's
-// agent fails. The owed answer's control: claimOwed answering every
-// claim that is no phase worker nothing (`!isPhaseWorker(c.Role) && !architect` read as
-// `!isPhaseWorker(c.Role)`), under which the owner is told it owes nothing.
 func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -206,7 +177,6 @@ func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	}
 }
 
-// startedAfter requires each input's own-step pass, not its later external attestation.
 func (r *tasksRig) startedAfter(task string, needs ...string) {
 	r.t.Helper()
 	states, seen := r.firstRunning[task]
@@ -245,9 +215,6 @@ func (r *tasksRig) startsFrom(task string, from ...string) {
 	}
 }
 
-// committedInItsCopy fails the test unless the first step of task named its own working copy (the
-// issue's for a, the one of its own branch beside it for each other) and the last commit its
-// implementer pushed is that directory's head.
 func (r *tasksRig) committedInItsCopy(task string) {
 	r.t.Helper()
 	branch := claim.IssueBranch(r.key)
@@ -263,8 +230,6 @@ func (r *tasksRig) committedInItsCopy(task string) {
 	}
 }
 
-// readsTheJoinedTree fails the test unless the tester of e read each task's file with that task's
-// work, and each of also with its content.
 func (r *tasksRig) readsTheJoinedTree(also map[string]string) {
 	r.t.Helper()
 	want := map[string]string{}
@@ -312,8 +277,6 @@ func (r *tasksRig) examplePreparation() {
 	}
 }
 
-// inOnePod fails the test unless the runtime created one pod and every launch went into it, and
-// Legion asked the runtime to replace no pod.
 func (r *tasksRig) inOnePod() {
 	r.t.Helper()
 	launches, creates := r.podLaunches()

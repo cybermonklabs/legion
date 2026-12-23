@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// taskKept is what a fact addressed to another task must leave of a task: its state, its place,
-// its counts (record.ReturnCounts) and the entry of its exact task/place's stored run
-// (record.Store.LatestRun, record.RunEntry.Entry).
 type taskKept struct {
 	state  record.TaskState
 	place  record.TaskPlace
@@ -25,8 +22,6 @@ type taskKept struct {
 	entry  int64
 }
 
-// keptOf is what task of the seeded issue's plan holds now, including the entry of its own stored
-// run at its current place.
 func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string) taskKept {
 	t.Helper()
 	row, ok := tasksOf(t, pool, engine, "LEGION-208")[task]
@@ -42,19 +37,11 @@ func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string) taskK
 	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: run.Entry.Entry}
 }
 
-// roleAtPlace is the role of task's step at its place: the role its step names, without the step's
-// agent key.
 func roleAtPlace(task planTask) claim.Role {
 	role, _, _ := strings.Cut(task.steps[task.place.Position-1], ":")
 	return claim.Role(role)
 }
 
-// factOfB is one row of TestEveryFactOfATaskMovesOnlyThatTask: a kind of fact Engine.apply takes
-// that names a task through a claim, a pull request or the owner. Tasks a and b run, each on its own
-// branch with its own pull request (a's #44 at head-a on legion/LEGION-208.a, b's #45 at head-b on
-// legion/LEGION-208.b), and c, which needs both, waits. The issue stands at at, the phase its tasks
-// put it in. prepare, where given, moves the record further before the fact; fact is addressed to
-// b; and b stands after it in state at place.
 type factOfB struct {
 	name    string
 	at      phase.Phase
@@ -65,19 +52,6 @@ type factOfB struct {
 	place   record.TaskPlace
 }
 
-// Every kind of fact that names a task - through the claim of its step's agent, through the
-// pull request on its branch, or through its owner's call that names it - moves that task alone. In
-// each row tasks a and b run, the fact is addressed to b, and a's place, state, counts and entry
-// stand after it as they stood before it, while b stands where the fact leaves it. Each pull request
-// fact names b's pull request #45 by its number or its branch. The rows are each kind of
-// Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
-// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, a
-// retired preparation result and its independent recovery, each fact of a pull request, and a stop.
-//
-// The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
-// rather than the task its fact names (its control: the review's handler reads the task that stands
-// where the issue stands, a, so the review row's request for changes on b's pull request returns a
-// to its implementer).
 func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
@@ -127,9 +101,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
-			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
-			// so the failure names that claim (Engine.claimFailed's claimWorksOn). worker_lost owes
-			// b's entry again and leaves b running at its review, without a hold.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				failed := failedClaim("LEGION-208", claim.RoleReviewer)
 				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")
@@ -147,7 +118,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				const key = "LEGION-208"
 				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
-				// Mark the wait before an issueOf read boots the fixture and opens b's run.
 				joinWaits(t, pool, key, 1, "b")
 				assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(1), record.StepWaitJoin)
 				assertNothingStarted(t, pool, key, "b", stepPlace(1))
@@ -236,7 +206,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			apply := applyFacts
 			_, isJoin := fact.(intake.TaskJoined)
 			if isJoin {
-				// The retired preparation result makes no start. The core owns this recovery.
 				apply = applyFactsRaw
 			}
 			if result := apply(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {
@@ -273,9 +242,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	}
 }
 
-// An owner's retry that names a task of an issue whose run has no plan rows, an issue at
-// admitted, is refused 409 TASK_NOT_AT_PHASE (intake.TaskOfNoPlan) and changes nothing: such a run
-// holds no task (heldScope).
 func TestARetryNamingATaskOfARunWithNoPlanRowsIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

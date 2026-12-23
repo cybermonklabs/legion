@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// The synthetic base and merged head for the reserved-cleanup reopen test.
 var (
 	nextMergedHead = strings.Repeat("1", 40)
 	nextBaseHead   = strings.Repeat("2", 40)
@@ -18,7 +17,6 @@ type nextBranchGitHub struct {
 	url string
 }
 
-// newNextBranchGitHub answers repository and reference reads from fixed fixture heads.
 func newNextBranchGitHub(t *testing.T, refs, compared map[string]string) *nextBranchGitHub {
 	t.Helper()
 	return &nextBranchGitHub{url: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

@@ -18,14 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
 	return plan.StepAttests(plan.Step{Role: step.Role, Key: step.AgentKey}, step.Type)
 }
 
-// ImplementationInputs resolves needs through tasks that do not implement. Each implementation
-// task occurs once, in plan order. An implementing task's own review reads its own diff, not its
-// upstream tasks' diffs.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
 	if p == nil {
 		return nil
@@ -62,12 +58,6 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
-// AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
-// task with no implementation. A testing or review step before that step, such as a deployment's
-// critic before the implementer, reads no implementation of its task yet, whose passed head the
-// last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -89,18 +79,12 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 	return p.ImplementationInputs(task)
 }
 
-// CurrentAttestationPass reports whether a still applies to its input at passedHead.
 func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
 	return core.CurrentAttestationPass(a.Verdict, a.SourceHead, passedHead, a.Task, func() []string {
 		return p.plannedAttestedInputs(a.Attester, a.Position)
 	})
 }
 
-// PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
-// the engine's own rule, asked of each step of each task), each its task and place, in the plan's
-// order of tasks and steps: what Dispatch's check of a pull request requires attested of the task
-// (PlanRecordTask.Attesters). Every task of p is a key, so a task no step attests has [] (none
-// required), which is every task of a run whose task attestations are off. A nil plan answers nil.
 func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	if p == nil {
 		return nil
@@ -119,8 +103,6 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	return attesters
 }
 
-// JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -140,10 +122,6 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	return inputs, true
 }
 
-// CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read its joined inputs: the snapshot that started that work, until
-// an ancestry read of its passed head replaces them with the inputs that head was found to
-// contain. A task that only attests must instead read the latest passed implementation inputs.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -182,45 +160,21 @@ const (
 	readInputsPrefix = "read:"
 )
 
-// HeadReadKey is the key of a task's joined inputs whose value is the head an ancestry read of the
-// task's own head covered. Only that read writes it, so where it names the joined head, the joined
-// inputs are that read's answer.
 func HeadReadKey(task string) string { return headReadPrefix + task }
 
-// ReadInputsKey is the key of a task's joined inputs whose value names, as ReadInputsDigest, the
-// inputs that read compared. A read answers for those inputs alone: an input it never compared,
-// one a later pass or attestation added, is unanswered rather than missing.
 func ReadInputsKey(task string) string { return readInputsPrefix + task }
 
-// ReadComparedKey is the key of a task's joined inputs whose value is the inputs the read named by
-// ReadInputsKey compared, as ReadComparedValue encodes them, so the loader can name them whatever
-// the inputs are when it loads (ReadCompared). It holds the read's prefix and a dot, which no task's
-// slug holds, so it is the read key of no task, and every reader of joined inputs that leaves out
-// the read's keys by that prefix (CompletionInputs, and a daemon that reads only the digest) leaves
-// it out too.
 func ReadComparedKey(task string) string { return readInputsPrefix + task + ".compared" }
 
-// ReadInputsDigest names a read's compared inputs, the expected inputs of its task at its head, so
-// the engine that keeps the read's answer and the outbox that makes the read agree on whether a
-// standing read answers for the inputs the task needs now.
 func ReadInputsDigest(inputs map[string]string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(ReadComparedValue(inputs))))
 }
 
-// ReadComparedValue is a read's compared inputs as ReadComparedKey holds them: their JSON, whose
-// sha256 is their digest (ReadInputsDigest).
 func ReadComparedValue(inputs map[string]string) string {
-	// A map of strings always encodes, with its keys sorted, so equal inputs give one value.
 	encoded, _ := json.Marshal(inputs)
 	return string(encoded)
 }
 
-// ReadCompared is the inputs the read of task's own head that joined holds compared, known only
-// where their digest is the read's (ReadInputsKey). A read with compared inputs beside its digest
-// names them (ReadComparedKey). A digest-only read, whose answer holds the inputs the read found
-// beside its own head and the digest, names the joined inputs without the keys of the own-head and
-// read prefixes, where their digest is the read's: for a read that found every input it compared,
-// those are exactly the inputs compared, and a set whose digest differs names none.
 func ReadCompared(joined map[string]string, task string) (map[string]string, bool) {
 	digest, ok := joined[ReadInputsKey(task)]
 	if !ok {
@@ -244,9 +198,6 @@ func ReadCompared(joined map[string]string, task string) (map[string]string, boo
 	return nil, false
 }
 
-// ReadAnswered is the joined inputs the engine writes for the answer of task's own-head read: the
-// answer's inputs, with beside them the digest of the inputs the read compared (ReadInputsKey) and
-// those inputs themselves (ReadComparedKey).
 func ReadAnswered(answer map[string]string, task string, compared map[string]string) map[string]string {
 	joined := make(map[string]string, len(answer)+2)
 	maps.Copy(joined, answer)
@@ -255,9 +206,6 @@ func ReadAnswered(answer map[string]string, task string, compared map[string]str
 	return joined
 }
 
-// ReadInputs is what an ancestry read of task's own head compares with it: the inputs its join
-// takes now and the heads at which its inputs were attested (NeededAttestationHeads). It is not
-// ready while an input is running.
 func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string]string, bool) {
 	inputs, ready := p.JoinInputs(task)
 	if !ready {
@@ -267,21 +215,12 @@ func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string
 	return inputs, true
 }
 
-// ReadStands is whether an ancestry read of task's own current head stands for the inputs task
-// needs now: the read covered the joined head (HeadReadKey), and compared ReadInputs as they are
-// (ReadInputsKey). Only that read says which inputs the head contains: a pass carries its join's
-// inputs to its new head unread, and a merge at that head proves where the branch stood, not what
-// it holds. An input added after the read, by a later pass of an input or a later attestation, is
-// one it never compared.
 func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
 	inputs, ready := p.ReadInputs(task.Task, evidence)
 	return ready && task.JoinedHead != "" && task.JoinedInputs[HeadReadKey(task.Task)] == task.JoinedHead &&
 		task.JoinedInputs[ReadInputsKey(task.Task)] == ReadInputsDigest(inputs)
 }
 
-// Attestation is the independent evidence of one step about one implementation input. "read"
-// is a reviewer's completed read, not an approval. Only the round's approval changes it to pass.
-// A new entry or join attempt supersedes that step's earlier report, not another input's report.
 type Attestation struct {
 	Issue           string
 	Generation      uint64
@@ -299,10 +238,6 @@ type Attestation struct {
 	Report          string
 }
 
-// NeededAttestationHeads lists the heads an ancestry read compares alongside the join's inputs.
-// A pass counts only if the current plan still names the attesting step for the input and the
-// attester does not read task. The workflow holds only an implementing or merging task's join
-// to these heads. The set of compared inputs does not depend on that scope.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
@@ -319,8 +254,6 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 	return heads
 }
 
-// reads is whether task from reads the head of task to: from is to, or from needs to directly or
-// through another task.
 func (p *StoredPlan) reads(from, to string) bool {
 	seen := map[string]bool{}
 	var visit func(string) bool
@@ -338,7 +271,6 @@ func (p *StoredPlan) reads(from, to string) bool {
 	return visit(from)
 }
 
-// SetPassedHead records the implementation pass before a phase-row clear can erase its SHA.
 func (s *Postgres) SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error {
 	if head == "" {
 		return fmt.Errorf("record the passed head of task %s of %s: no commit", task, issue)
@@ -354,7 +286,6 @@ func (s *Postgres) SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, g
 	return nil
 }
 
-// SetJoinedHeads records a trusted join or coverage at the frozen last-own-pass head, never request metadata.
 func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error {
 	if inputs == nil {
 		inputs = map[string]string{}
@@ -399,11 +330,6 @@ func (s *Postgres) SharedReturnReports(ctx context.Context, tx pgx.Tx, run StepR
 	return result, nil
 }
 
-// PutAttestation writes one attestation into task_attestations, replacing the row of its key only
-// with an attempt and entry not below the row's, and queues its write onto Dispatch
-// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds. It
-// names the attesting run's step record: a carried run gives a verdict in a generation it did not
-// start in, so the run is read in a's generation or the latest earlier one that holds it.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
@@ -455,18 +381,12 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 	return s.Enqueue(ctx, tx, row)
 }
 
-// currentAttestationTasks compares column by column, not as one row: the tree fence's read check
-// (sqlcheck) keys a joined table only by plain equalities, and would class a row comparison as a
-// read of every issue's plan tasks.
 const currentAttestationTasks = `
 	join plan_tasks target on target.issue = a.issue and target.generation = a.generation
 		and target.task = a.task and target.block_id = a.task_block_id
 	join plan_tasks attester on attester.issue = a.issue and attester.generation = a.generation
 		and attester.task = a.attester and attester.block_id = a.attester_block_id`
 
-// A legacy local verdict refers to live task rows through foreign keys. Registration deletes
-// replaced tasks before inserting new ones, so only surviving tasks can acquire block IDs here.
-// A missing step record cannot be recovered from those keys.
 func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
 	rows, err := tx.Query(ctx, `update task_attestations a
 		set task_block_id = target.block_id, attester_block_id = attester.block_id
@@ -504,15 +424,6 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 	return nil
 }
 
-// QueueOpenAttestations queues the write onto Dispatch (queueAttestationRecord) of each attestation
-// an open issue of project holds at its current generation, an issue whose phase is not done, that
-// names the step record of its run and that no queued attestation_record row of the same key
-// already writes, and answers how many it queued. The boot runs it
-// (workflowRuntime.openUncountedRuns), so an attestation whose row left the queue reaches Dispatch
-// again without its step running again; Dispatch takes it as the fact it holds and appends nothing
-// for. A key whose row is still queued gets nothing more: that row goes out before any later one of
-// the key (outboxInOrder). A row an earlier release wrote names no step record, which Dispatch
-// cannot take, so it stays local and is not queued.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err

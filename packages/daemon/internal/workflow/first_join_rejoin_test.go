@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A maintainer can reject X's pull request at A's passed commit while X's first start
-// is still waiting. At that exact head the rejection fails A at entry 0 because X
-// has no reviewer run yet. The settle starts X with new input pins once A passes again.
-
-// settleOnce runs the workflow core's Settle of key once, in a transaction of its own.
 func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -28,8 +23,6 @@ func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	})
 }
 
-// firstJoin plants a carried first start from the old daemon's branch-preparation wait.
-// X's pull request is already on the exact head of its input A, which a maintainer can reject.
 type firstJoin struct {
 	f      *attestationFixture
 	key    string
@@ -79,9 +72,6 @@ func newFirstJoin(t *testing.T, joined string) firstJoin {
 	return j
 }
 
-// requestChanges applies a fresh request for changes of X's pull request at A's head before X's join
-// ends: a maintainer's, or, where app, the review App's with no record of the daemon submitting it, so
-// not the reviewer's own. It answers the tasks after it.
 func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.PlanTask {
 	t.Helper()
 	review := intake.PullRequestReview{Repo: j.pullX.Repo, Number: j.pullX.Number, ID: 1, SubmittedAt: stepClock.Add(time.Hour),
@@ -119,7 +109,6 @@ func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.Plan
 	return after
 }
 
-// passAAgain delivers A's returned start, and A's implementer passes A again at its same head.
 func (j firstJoin) passAAgain(t *testing.T) map[string]record.PlanTask {
 	t.Helper()
 	deliverStart(t, j.f.pool, j.key, "a", claim.RoleImplementer)
@@ -137,8 +126,6 @@ func (j firstJoin) passAAgain(t *testing.T) map[string]record.PlanTask {
 	return later
 }
 
-// sentBack checks that A returned to implementation and X now waits for attestation at
-// the same attempt. The rejection must not create a branch preparation row.
 func (j firstJoin) sentBack(t *testing.T, after map[string]record.PlanTask) {
 	t.Helper()
 	x := after["x"]
@@ -154,7 +141,6 @@ func (j firstJoin) sentBack(t *testing.T, after map[string]record.PlanTask) {
 
 func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 	t.Parallel()
-	// When A passes again, X starts once at the next attempt with A's revision pinned.
 	t.Run("X starts again once A passes again", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
@@ -170,8 +156,6 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 			t.Errorf("X after A passed again = %+v, wants one first reviewer start at attempt 2 with input %s and no branch rows", x, j.a1)
 		}
 	})
-	// Control: the rejection is what the ruling leaves alone. While A is back at its implementation its
-	// join is not ready, so a settle leaves X waiting for its attestation.
 	t.Run("X waits while A is back at its implementation", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
@@ -185,9 +169,6 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 				after["a"].State, x.StepWait, x.JoinAttempt, x.Counts.Pass, attempts)
 		}
 	})
-	// Control: the clause takes only a task with no joined head. With X's fixture head kept, the same
-	// steps leave X waiting for its attestation after A passes again: the settle still skips it at the
-	// reviewer's guard.
 	t.Run("a joined head keeps X waiting for its attestation", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "head-x")
@@ -199,8 +180,6 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 				x.StepWait, x.JoinAttempt, x.Counts.Pass, x.JoinedHead, attempts)
 		}
 	})
-	// An App review with no record of the daemon submitting it decides nothing.
-	// Only the settle releases X's saved start.
 	t.Run("the review App's request for changes, not the reviewer's own", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
@@ -220,13 +199,8 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 	})
 }
 
-// keptStartReason is a reason written into the start X's first join keeps, as startReady writes the
-// reason of a first start (the reason kept at no act, the defects carried for the task, the change's
-// reasons).
 const keptStartReason = "carried defect D-1 of this task; read it before you review."
 
-// keepStartReason writes keptStartReason into the start X's first join keeps, and answers that start
-// as it was before.
 func keepStartReason(t *testing.T, j firstJoin) record.WaitedStart {
 	t.Helper()
 	x := tasksOf(t, j.f.pool, j.f.engine, j.key)["x"]
@@ -238,7 +212,6 @@ func keepStartReason(t *testing.T, j firstJoin) record.WaitedStart {
 	return x.WaitedStart
 }
 
-// reviewerStarts is the text of each queued start of X's reviewer.
 func reviewerStarts(t *testing.T, j firstJoin) []string {
 	t.Helper()
 	var texts []string
@@ -250,9 +223,6 @@ func reviewerStarts(t *testing.T, j firstJoin) []string {
 	return texts
 }
 
-// X's reviewer has never run. When the input passes again, the settle sends the saved
-// first start with its original reason and first-start mark, not a moved-back start.
-// The control delivers the same reason without an intervening rejection.
 func TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart(t *testing.T) {
 	t.Parallel()
 	t.Run("control: the first join's end tells the kept reason", func(t *testing.T) {

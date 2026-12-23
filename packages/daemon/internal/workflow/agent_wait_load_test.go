@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// loadCoreState is the state the workflow core's adapter over engine loads for key in tx, for a
-// settle at the runner's time, with what the runner keeps of key.
 func loadCoreState(ctx context.Context, tx pgx.Tx, engine *Engine, key string) (coreworkflow.State, error) {
 	var kept corerun.Kept[coreworkflow.Effect]
 	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`, workflowcore.Name, key).
@@ -50,7 +48,6 @@ func loadCoreState(ctx context.Context, tx pgx.Tx, engine *Engine, key string) (
 	return workflowcore.New(adapterStore(engine), engine).Load(ctx, tx, key, coreworkflow.NewSettle(at), kept)
 }
 
-// committedCoreState is loadCoreState in a transaction of its own, of what the facts committed.
 func committedCoreState(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) coreworkflow.State {
 	t.Helper()
 	var s coreworkflow.State
@@ -62,13 +59,6 @@ func committedCoreState(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	return s
 }
 
-// The loader orders running agents by task ID bytes: each of ab and a-c starts its own
-// implementer, while z, which needs both, waits. The loaded state lists a-c's occupant before
-// ab's. The test server's collation puts ab before a-c (the control: a read in the collation's
-// order lists ab first there).
-//
-// The fault it catches is the running steps read in the database's collation (its control:
-// RunningColumn ordered by t.task alone).
 func TestTheLoadedRunningAgentsStandInByteOrder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -97,15 +87,6 @@ func TestTheLoadedRunningAgentsStandInByteOrder(t *testing.T) {
 	}
 }
 
-// A held start whose step stopped waiting names the claim and the phase it was held under: m runs
-// its review of agent k, and w, `implementer reviewer:k`, passes its implementation, so its review
-// waits for k on the core's wait. The owner's move of w back to its first step writes w there
-// (record.Store.MoveTask), which ends the wait on w's row while its start obligation stays open
-// until the core's next agent_available. The state loaded then, which the move's settle reads,
-// holds w's held start at its review with the claim and the phase the core held it under.
-//
-// The fault it catches is a held start rebuilt from its obligation alone (its control: the loader's
-// waiter of an open obligation whose step no longer waits, with no claim and no phase).
 func TestAHeldStartWhoseStepMovedNamesTheClaimItWasHeldUnder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -156,12 +137,6 @@ func TestAHeldStartWhoseStepMovedNamesTheClaimItWasHeldUnder(t *testing.T) {
 	}
 }
 
-// The loader gives no wait for an agent that the core does not own: x runs its step of agent k, and
-// y's step waits for k on a row an earlier release wrote, with no mark of a start obligation of the
-// core's (plan_tasks.agent_wait_effect 0). The state loaded holds no held start of episode 0.
-//
-// The fault it catches is a loader that gives such a row as a held start of no episode (its
-// control: the waiter of a row whose mark names no open obligation, given with episode 0).
 func TestTheLoaderGivesNoHeldStartOfEpisodeZero(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

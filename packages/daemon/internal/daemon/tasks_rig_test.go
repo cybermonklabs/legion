@@ -1,43 +1,3 @@
-// The rig of the whole-daemon tests of an owner's plan of several tasks (tasks_test.go and the
-// tests of tasks_*_test.go): the owner's rig (ownerStepsRig, owner_steps_rig_test.go), with its
-// issue at admitted and its architect the owner, booted under `runtime: kubernetes` over a runtime
-// of its own (tasksPod), with a real git repository behind the fake GitHub (githubtest.GitRepo).
-// The architect gives a plan through register_plan (giveTasksPlan's registerPlan) and opens the
-// gate (openGate), and the rig then plays every agent the daemon launches (agentOf), each over the
-// worker stream as the step records' rig plays one (stepClaimant), whatever its name:
-// `implementer-2` and a key's agent as much as a role's own, and the owner's own pane at a step of
-// a task it is given, such as the retro of a task with no implementation step
-// (stepClaimant.walksSteps). Each agent the rig plays is launched once, and once more for each
-// time the daemon starts a reviewer's process again on its session at a new head
-// (reviewerRestart): that agent goes on in its session in the new launch's pane, and every other
-// launch again of an agent the rig plays fails the walk (attach). The rig of an issue the release
-// before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote. A
-// restart (restartAttestation, tasks_attestation_test.go) stops the daemon and boots it again on the
-// same store, the pod and each pane outliving it, as a deployment's restart leaves them.
-//
-// tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
-// of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
-// Sandbox by its name (issueSandboxName), and each create is logged (creates). Each issue's pod
-// has a separate directory under root: local maps that issue's pod paths onto its simulated disk.
-// The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
-// (sandbox.WorkspaceDir) on the issue's branch. In its turn the fixture agent takes the branch
-// and start revision from the working-copy command, then merges the input revisions the task
-// names before writing its own work. Every git command in the pod takes the clone's lock.
-// The fixture keeps session files on the pod's disk so a resume can reject a missing file.
-//
-// GitHub facts reach the daemon through its reads and intake, never through a write to its store.
-// An implementer joins the listed inputs in its task's working copy, commits if the task calls
-// for a change, pushes its branch and opens a pull request through GitHub's API against main.
-// A reviewer sends a person's approval and the reviewer's completion at the pull request's head,
-// or requests changes there (requestChanges). A tester reads its working copy and passes. The
-// retro rates the plan; the merger merges on GitHub and relays GitHub's event to the daemon.
-// The repository answers a pull request's merge state as GitHub answers a
-// clean one (pullAnswers).
-//
-// A failure prints what the rig saw (diagnose): the tasks as the store holds them, the starts, the
-// directories each task was told and each working copy a role's `legion working-copy` made, the
-// commits, every launch with its pod, the pull requests, each step the walk took and its agent's
-// session, and the end of the daemon's log.
 package daemon
 
 import (
@@ -81,83 +41,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// tasksMainLine is the one line of x.txt that main holds before any task works.
 const tasksMainLine = "the line main holds\n"
 
-// tasksRig is one walk of an owner's plan of several tasks: the owner's rig booted under the
-// Kubernetes runtime's fake, the repository behind its GitHub, and what the walk saw.
 type tasksRig struct {
 	*ownerStepsRig
-	repo *githubtest.GitRepo
-	// githubURL is the fake GitHub the daemon and the rig's agents call (serveGitHub).
-	githubURL string
-	// root holds the simulated pods' disks: local maps a path within an issue's pod to its own
-	// directory under root.
-	root string
-	// git runs every git command of the pod and of the repository, under an environment of the
-	// test's own (fixturegit.Isolated).
-	git fixturegit.Runner
-	pod *tasksPod
-	// conflicting has tasks a and c each change the one line of x.txt main holds.
+	repo        *githubtest.GitRepo
+	githubURL   string
+	root        string
+	git         fixturegit.Runner
+	pod         *tasksPod
 	conflicting bool
 
-	// githubMu guards what serveGitHub writes: merged and unserved.
-	githubMu sync.Mutex
-	// merged is the merge commit of each pull request the walk merged, by number.
-	merged map[int]string
-	// unserved is each request the fake GitHub answered 404 for no route of its own.
-	unserved []string
-	// attestationCompareControl is the one false ancestry answer of the old-test-pass control.
-	// It is guarded by githubMu and is empty in every positive walk.
+	githubMu                  sync.Mutex
+	merged                    map[int]string
+	unserved                  []string
 	attestationCompareControl string
 
-	// What the walk saw.
-	// queue holds the prompts nextPrompt took while waiting for others (takeStarts, stepWhere).
-	queue []takenPrompt
-	// prompts is a line for each prompt an agent was given, in order.
-	prompts []string
-	// told is the working copy the first step of each task named: its branch and its directory.
-	told map[string]toldCopy
-	// firstRunning is, for each task, the state of every task at the first moment the walk saw
-	// it running or done (observe).
-	firstRunning map[string]map[string]record.TaskState
-	// together is the state of every task once the first steps of a and b were both taken.
-	together map[string]record.TaskState
-	// preparedHeads records the head an implementer starts its own work from, after its inputs.
-	preparedHeads map[string]string
-	// lasts is the last commit each task's implementer pushed, by task.
+	queue           []takenPrompt
+	prompts         []string
+	told            map[string]toldCopy
+	firstRunning    map[string]map[string]record.TaskState
+	together        map[string]record.TaskState
+	preparedHeads   map[string]string
 	lasts           map[string]string
 	conflictedInput string
-	// joinRepaired is the repaired merge commit on the implementing task's own branch.
-	joinRepaired string
-	// tested is each file of the working copy the tester of e read, by path.
-	tested map[string]string
-	// retroBy is the claim the retro's task went to, whose completion of it, with a rating of the
-	// plan, the daemon took (retroOf); "" before the retro.
-	retroBy claim.Token
-	// walked is each step of a task the walk took, in the order it took them (take).
-	walked []walkedStep
-	// changesAsked is how many reviews of each task request changes before one approves it, by
-	// task (workStep): each such review sends its task back to its implementer.
-	changesAsked map[string]int
-	// afterStep, where a test sets it, runs once the walk worked each step of a task, with the
-	// agent that worked it and the step (workStep).
-	afterStep func(c *stepClaimant, step taskStep)
-	// ended is each claim whose pane the test ended, or whose relaunch the test awaits: the walk
-	// meets that claim's next launch as a new pane (attach), and closes the connection of the pane
-	// it played first, which that launch stopped, where the test has not closed it already.
-	ended map[claim.Token]bool
-	// done is whether the issue reached done.
-	done bool
+	joinRepaired    string
+	tested          map[string]string
+	retroBy         claim.Token
+	walked          []walkedStep
+	changesAsked    map[string]int
+	afterStep       func(c *stepClaimant, step taskStep)
+	ended           map[claim.Token]bool
+	done            bool
 }
 
-// toldCopy is the working copy a task's text names: its branch and its directory in the pod.
 type toldCopy struct {
 	branch, dir string
 }
 
-// walkedStep is one step of a task the walk took (take): what its prompt told, the claim and the
-// session of the agent that took it, and every task of the plan as the store held it then.
 type walkedStep struct {
 	taskStep
 	token   claim.Token
@@ -165,7 +86,6 @@ type walkedStep struct {
 	tasks   map[string]taskRow
 }
 
-// taskRow records the task's state, position, wait and open runs.
 type taskRow struct {
 	state        record.TaskState
 	position     int
@@ -174,14 +94,11 @@ type taskRow struct {
 	implementing bool
 }
 
-// takenPrompt is a prompt an agent was given, with that agent.
 type takenPrompt struct {
 	agent  *stepClaimant
 	prompt shimwire.Prompt
 }
 
-// tasksPlan is an owner's plan of several tasks as the rig writes its plan.md (planText): each
-// task's id in document order, the ids of the tasks it needs, its steps and any explicit text.
 type tasksPlan struct {
 	order []string
 	needs map[string][]string
@@ -191,20 +108,12 @@ type tasksPlan struct {
 
 const prepareTaskText = "Prepare the branch from its inputs and open its pull request without changing the tree. Test the resulting tree."
 
-// examplePlan gives e a preparation step before its tester. The reviewers of a through d attest
-// their own tasks, since e's tester now attests e rather than an input task.
 var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
 		"d": "implementer:cd reviewer:r", "e": "implementer tester"},
 	text: map[string]string{"e": prepareTaskText}}
 
-// newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
-// (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
-// architect, the issue's owner, whose session file it keeps on the pod's disk (keepSessionFile) and
-// whose pane the walk plays at each step of a task it is given, as the retro of a task with no
-// implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
-// (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -219,15 +128,8 @@ func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	return r
 }
 
-// newTasksPodRig is a tasks rig before its owner's rig, which its caller gives it and boots
-// (newTasksRig, newLeftIssueRig): proof's daemon set to run under `runtime: kubernetes` over the
-// rig's own runtime (tasksPod, which boot builds), a repository whose main holds x.txt with one
-// line behind the rig's fake GitHub, and the print of what the rig saw at a failure (diagnose).
 func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
 	t.Helper()
-	// Boot reads runtime.kubernetes' kubeconfig whatever runtime it is given (readSandbox), so the
-	// rig names an API address, which nothing dials: the runtime the boot is given is the rig's
-	// own (tasksPod), as the pause rig's is.
 	proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
 		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
@@ -241,7 +143,6 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
-	// Registered before the boot, so it runs after the daemon's stop and reads all it did.
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("what the tasks rig saw:\n%s", r.diagnose())
@@ -250,16 +151,6 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 	return r
 }
 
-// boot starts the whole daemon on the store as it stands, as the step records' rig boots it
-// (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock: the
-// pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
-// on a timer of that clock, and the next role of the pod starts only then. Every agent of the pod
-// is the rig's, which loads no session, so the load ends tasksRigLoadSettle after its agent
-// registers rather than the gate's own 30 s (overrides.podLoadSettle): the next start still waits
-// for that registration. The outbox sweeps its lanes every second, as the idle rig's does. The
-// first boot makes the pod; a boot after a restart (restartAttestation) keeps it, so each issue's
-// pod, its disk and the runtime's record of each launch outlive the daemon, as a deployment's
-// restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -282,12 +173,8 @@ func (r *tasksRig) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
-// tasksRigLoadSettle is how long the tasks rig's pod start gate holds an issue's pod after the
-// agent of the start before registers (tasksRig.boot): the agents are the rig's own, which load no
-// session, so nothing in the pod peaks after the registration (supervise's podLoadSettle).
 const tasksRigLoadSettle = time.Millisecond
 
-// planText is the plan.md of p, with references to the plan's own blocks for each task's needs.
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
 	for _, task := range p.order {
@@ -308,8 +195,6 @@ func (r *tasksRig) planText(p tasksPlan) string {
 	return text.String()
 }
 
-// giveTasksPlan writes p as the issue's plan.md and has its architect give version 1 of it, which
-// the daemon must take.
 func (r *tasksRig) giveTasksPlan(p tasksPlan) {
 	r.t.Helper()
 	artifact := r.document("plan.md", r.planText(p))
@@ -318,16 +203,13 @@ func (r *tasksRig) giveTasksPlan(p tasksPlan) {
 	}
 }
 
-// giveExamplePlan is giveTasksPlan of the spec's example plan.
 func (r *tasksRig) giveExamplePlan() {
 	r.t.Helper()
 	r.giveTasksPlan(examplePlan)
 }
 
-// issueRepo is the repository the issue's record names.
 func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveRepo) }
 
-// issueDir is the directory of the issue's own working copy in its pod.
 func (r *tasksRig) issueDir() string {
 	r.t.Helper()
 	dir, err := sandbox.WorkspaceDir(r.issueRepo(), r.key)
@@ -337,7 +219,6 @@ func (r *tasksRig) issueDir() string {
 	return dir
 }
 
-// taskDir is the directory of the working copy of the task of branch in the issue's pod.
 func (r *tasksRig) taskDir(branch string) string {
 	r.t.Helper()
 	dir, err := workspace.TaskDir(r.issueDir(), branch)
@@ -347,54 +228,34 @@ func (r *tasksRig) taskDir(branch string) string {
 	return dir
 }
 
-// local maps dir in issue's pod to that pod's disk on the rig's host. Pod paths such as the clone
-// directory and /sessions are shared names, not shared filesystems, across issues.
 func (r *tasksRig) local(issue, dir string) string {
 	return filepath.Join(r.root, "pods", issue, dir)
 }
 
-// tasksPod is the fake runtime grown the issue's pod and the working copies its shims make (the
-// rig's header says how).
 type tasksPod struct {
 	*fake.Runtime
-	rig *tasksRig
-	// mu is the clone's lock: every git command in the pod, and every record below, holds it.
-	mu sync.Mutex
-	// pods is the pod of each Sandbox, by the Sandbox's name.
-	pods map[string]string
-	// creates is each pod the runtime created, `<sandbox> <pod>`, in order.
-	creates []string
-	// launches is each launch, its claim, method and pod, in order.
-	launches []tasksPodLaunch
-	// copies is each task's working copy a role's `legion working-copy` made, by its branch.
-	copies map[string]podCopy
-	// runs is each run of `legion working-copy`, `<claim> <branch> -> <dir>` or its error, in order.
-	runs []string
-	// dropsBranch makes each run name no branch, so it answers the issue's own working copy
-	// (task-copies.sh's control working-copy-drops-branch).
-	dropsBranch bool
-	// olderImage is a pod on the worker image of the release before, whose `legion` has no
-	// working-copy command: each run is refused as that `legion` refuses a command it does not know,
-	// and makes nothing.
-	olderImage bool
-	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
-	// named (Resume), `<claim> <session file>`, in order.
+	rig            *tasksRig
+	mu             sync.Mutex
+	pods           map[string]string
+	creates        []string
+	launches       []tasksPodLaunch
+	copies         map[string]podCopy
+	runs           []string
+	dropsBranch    bool
+	olderImage     bool
 	refusedResumes []string
 }
 
-// tasksPodLaunch is one launch into the tasks rig's pod.
 type tasksPodLaunch struct {
 	claim  claim.Token
 	method string
 	pod    string
 }
 
-// podCopy is a task's working copy in the pod: its directory, and the commit it started at.
 type podCopy struct {
 	dir, start string
 }
 
-// Spawn records the launch (the embedded fake) and puts it in its issue's pod (launch).
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
@@ -402,11 +263,6 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	return p.launch("Spawn", spec)
 }
 
-// Resume records the launch (the embedded fake) and puts it in its issue's pod (launch). A Resume
-// of a session file the pod's disk does not hold starts nothing and answers that no session store
-// holds the session (runtime.ErrSessionFileMissing), naming the session and its file, as the pod's
-// launcher refuses one its table holds no row of (the sandbox runtime's startRefusal); it is no
-// launch, so the fake records none.
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
@@ -423,8 +279,6 @@ func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runti
 	return p.launch("Resume", spec)
 }
 
-// launch answers a process of spec in the pod of its issue's Sandbox, which the issue's first
-// launch creates, provisioning the issue's clone and working copy on the pod's disk.
 func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -444,10 +298,6 @@ func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locato
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: name, PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}}, nil
 }
 
-// provision makes the issue's clone of the repository and the issue's working copy on its own
-// branch, as the pod's init container does: at the issue's branch where GitHub holds it, as for an
-// issue the release before left mid-walk, whose pod's disk held that branch's work, and at main
-// before the issue's branch is on GitHub. The caller holds mu.
 func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	located, err := workspace.Location(sandbox.TreeRoot, spec.Repository, spec.Issue)
 	if err != nil {
@@ -468,8 +318,6 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	return err
 }
 
-// runWorkingCopy plays the agent's offered working-copy command: the CLI for preparation,
-// or checkout in the shared clone for a later role. Only the CLI needs the newer image.
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -490,11 +338,6 @@ func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly
 	return nil
 }
 
-// copyDir is the working copy `legion working-copy --branch branch` answers for claim's process,
-// as that command names it (workspace.TaskDir): the issue's own workspace for no branch and for
-// the issue's own, and otherwise the task's working copy beside the issue's, made here from the
-// branch as GitHub holds it where it is not there yet (workspace.ProvisionTask). The caller holds
-// mu.
 func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
@@ -538,8 +381,6 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	return dir, nil
 }
 
-// gitLocked runs git with args in dir, the caller holding mu, and answers its output trimmed, or
-// an error naming the command and what it printed.
 func (p *tasksPod) gitLocked(dir string, args ...string) (string, error) {
 	out, err := p.rig.git.Try(dir, append([]string{"git"}, args...)...)
 	if err != nil {
@@ -548,8 +389,6 @@ func (p *tasksPod) gitLocked(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
-// inPod runs git with args in the pod's directory dir under the clone's lock, failing the test
-// on an error.
 func (r *tasksRig) inPod(dir string, args ...string) string {
 	r.t.Helper()
 	r.pod.mu.Lock()
@@ -561,7 +400,6 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	return out
 }
 
-// copyOf is the working copy a role's `legion working-copy` made for branch, and whether one did.
 func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
@@ -569,18 +407,12 @@ func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 	return made, ok
 }
 
-// podLaunches is every launch so far, and every pod the runtime created.
 func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
 	return slices.Clone(r.pod.launches), slices.Clone(r.pod.creates)
 }
 
-// serveGitHub is GitHub's API as the daemon and the rig's agents call it: the repository's own
-// routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the open
-// of a pull request with the opened event GitHub sends of it (openPull), the person of the reviews
-// with write access, no review of the reviewer's own, and a GraphQL root that knows no pull
-// request, as the step records' GitHub answers them. Every other request is a 404.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
@@ -613,9 +445,6 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// pullAnswers is the repository's answer to a read of pull requests, each with its merge state
-// as GitHub answers it: an open one mergeable and clean, and one the walk merged closed, merged,
-// with its merge commit and its merge state unknown.
 func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 	recorded := httptest.NewRecorder()
 	r.repo.Handler(recorded, req)
@@ -660,9 +489,6 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// openPull is GitHub's open of a pull request: the repository's own answer (githubtest.GitRepo),
-// and, where it opened one (201), the `opened` event GitHub sends of it, put on the run's broker as
-// Envoy relays it (announceOpened) before the answer reaches the agent that opened it.
 func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
 	if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer agent-of-") {
 		r.t.Errorf("the daemon attempted POST %s; only an agent may open a task's pull request", req.URL.Path)
@@ -681,10 +507,6 @@ func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(recorded.Body.Bytes())
 }
 
-// announceOpened publishes GitHub's `opened` event of the pull request opened, the repository's
-// answer to its open, as Envoy relays a pull-request event (the fields of
-// liveProof.publishPullRequest, the head branch the pull request's own, which may be a task's), with
-// tryPublish, since it runs on the fake's handler; it answers what kept it off the broker.
 func (r *tasksRig) announceOpened(opened []byte) error {
 	var pull struct {
 		Number  int    `json:"number"`
@@ -715,8 +537,6 @@ func (r *tasksRig) announceOpened(opened []byte) error {
 	return err
 }
 
-// hub sends a request to the fake GitHub as the named agent. It requires status want and, if
-// into is not nil, decodes the response there.
 func (r *tasksRig) hub(agent, method, path string, body any, want int, into any) {
 	r.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -740,7 +560,6 @@ func (r *tasksRig) hub(agent, method, path string, body any, want int, into any)
 	}
 }
 
-// openPullOf is the number of the pull request open on branch, 0 for none.
 func (r *tasksRig) openPullOf(branch string) int {
 	for _, pull := range r.repo.PullRequests() {
 		if pull.Head == branch && pull.State == "open" {
@@ -793,7 +612,6 @@ func (r *tasksRig) prepareLegacyTask(c *stepClaimant, step taskStep, inputs ...s
 	}
 }
 
-// ancestor is whether commit is an ancestor of, or is, of, in the repository.
 func (r *tasksRig) ancestor(commit, of string) bool {
 	r.t.Helper()
 	out, err := r.git.Try(r.repo.Dir(), "git", "merge-base", "--is-ancestor", commit, of)
@@ -808,19 +626,16 @@ func (r *tasksRig) ancestor(commit, of string) bool {
 	return false
 }
 
-// fileAt is the content of path at rev in the repository.
 func (r *tasksRig) fileAt(rev, path string) string {
 	r.t.Helper()
 	return r.git.Raw(r.repo.Dir(), "git", "show", rev+":"+path)
 }
 
-// taskStep is what a prompt tells its agent, as the walk reads it.
 type taskStep struct {
-	text  string
-	task  string
-	phase string
-	place int
-	// branch and dir are the working copy its line names.
+	text        string
+	task        string
+	phase       string
+	place       int
 	branch, dir string
 }
 
@@ -833,8 +648,6 @@ var (
 	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `([0-9a-f]{40})`")
 )
 
-// taskStepOf reads prompt as a step of a task; ok is false for a prompt that names no working copy,
-// no phase or no task.
 func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	step := taskStep{text: prompt.Message}
 	copyLine := workingCopyLinePattern.FindStringSubmatch(prompt.Message)
@@ -850,28 +663,15 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	return step, true
 }
 
-// copy is the working copy the step's line names.
 func (s taskStep) copy() toldCopy {
 	return toldCopy{branch: s.branch, dir: s.dir}
 }
 
-// copyFor is the working copy a step on branch is told, for every role: workspace.TaskDir
-// derives it from the issue's own working copy and the branch.
 func (r *tasksRig) copyFor(branch string) toldCopy {
 	r.t.Helper()
 	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
-// attach makes an agent of each claim the daemon launched that the rig plays none of yet
-// (agentOf), and a new pane of a claim whose pane the test ended, or whose relaunch it awaits
-// (ended), at that claim's next launch, once the pane the rig played is closed (closeConn): the
-// launch stopped that pane, as the daemon stops a process through the runtime before it launches
-// the claim again, and the fake runtime's stop closes no pane, so the claim's stream takes the new
-// pane's hello only once the old pane's connection is gone. It reads each claim's last launch. The
-// daemon's restart of a reviewer the rig plays at a new head (restartsReviewer) ends that
-// reviewer's pane, and its agent goes on in its session in the new launch's pane (paneAgain);
-// every other launch again of a claim whose pane the rig plays and the test did not end fails the
-// walk.
 func (r *tasksRig) attach() {
 	r.t.Helper()
 	calls := r.rt.Calls()
@@ -905,21 +705,10 @@ func (r *tasksRig) attach() {
 	}
 }
 
-// reviewerRestart says whether spec, a launch of a claim whose agent the rig plays in session, is
-// the daemon's restart of a reviewer at a new head: a launch of a reviewer's claim that resumes
-// session (resumedSession) and gives it a head to review (runtime.SpawnSpec.ReviewHead) other than
-// the one from, that claim's launch before it, gave. The daemon keeps a reviewer's process at the
-// head it was launched to review, and starts it again on its session at the head the record holds
-// before it hands it a task at another (supervise's reviewHeadHolds; specs.workerSpawnSpec reads
-// the head through reviewCommits). It is the one launch again of a claim that the rigs take as the
-// agent they play going on in its session (attach, liveTasksRun.attachOn, liveTasksRun.onePodOf).
 func reviewerRestart(session string, from, spec runtime.SpawnSpec) bool {
 	return spec.Role == claim.RoleReviewer && resumedSession(spec) == session && spec.ReviewHead != from.ReviewHead
 }
 
-// restartsReviewer says whether spec, the last launch of the claim of c, an agent the rig plays, is
-// the daemon's restart of that reviewer at a new head (reviewerRestart) from the launch c's pane
-// plays, which calls, the runtime's calls, hold under c's boot token.
 func restartsReviewer(calls []fake.Call, c *stepClaimant, spec runtime.SpawnSpec) bool {
 	i := slices.IndexFunc(calls, func(call fake.Call) bool {
 		return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.BootToken == c.bootToken
@@ -927,19 +716,12 @@ func restartsReviewer(calls []fake.Call, c *stepClaimant, spec runtime.SpawnSpec
 	return i >= 0 && reviewerRestart(c.session, calls[i].Spec, spec)
 }
 
-// paneAgain ends c's pane, its shim's connection closed as a test ends a pane (closeConn), and has
-// c's agent go on in its session in the pane of its claim's last launch (stepClaimant.relaunched):
-// the shim connected with that launch's boot token, the session registered again and the agent
-// ready at the launch's generation. c is the agent the walk goes on playing, so a prompt the old
-// pane was given that the walk has not taken stays in c's prompts, ahead of the new pane's.
 func (r *tasksRig) paneAgain(c *stepClaimant) {
 	r.t.Helper()
 	c.closeConn()
 	c.relaunched()
 }
 
-// resumedSession is the session whose file spec resumes (runtime.SpawnSpec.ResumeSessionFile),
-// named for its file, as sessionFile names it; "" for a launch that resumes none.
 func resumedSession(spec runtime.SpawnSpec) string {
 	if spec.ResumeSessionFile == "" {
 		return ""
@@ -947,15 +729,6 @@ func resumedSession(spec runtime.SpawnSpec) string {
 	return strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
 }
 
-// agentOf is the agent of spec's launch as its pane reaches the daemon, as workerOf makes a
-// role's: the shim connected with the launch's boot token, the session registered, and the agent
-// ready at the launch's generation. A launch that resumes a session file registers in that
-// session, as the plugin of a resumed process does (the fence refuses another session on a claim
-// that records one); every other launch registers a session of its own, named for the claim's
-// agent. The session's file is kept on the pod's disk (keepSessionFile), where a Resume finds it.
-// An architect's pane hands the walk each step of a task it is given (stepClaimant.walksSteps), and
-// every pane begins the turn of a prompt that arrives while it is in no turn at once
-// (stepClaimant.turnsAtArrival), which the walk then takes (take).
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	t := r.t
 	t.Helper()
@@ -981,8 +754,6 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	return c
 }
 
-// keepSessionFile writes the file of session (sessionFile) on issue's pod disk, as the agent's
-// harness writes its session.
 func (r *tasksRig) keepSessionFile(issue, session string) {
 	r.t.Helper()
 	file := r.local(issue, sessionFile(session))
@@ -994,9 +765,6 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 	}
 }
 
-// nextPrompt waits for the next prompt any agent of the issue is given, meeting each launch on
-// the way (attach), and answers it with its agent: a prompt held back first (queue), then the
-// agents in token order. It observes the tasks at the prompt (observe).
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	r.t.Helper()
 	if len(r.queue) > 0 {
@@ -1032,7 +800,6 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	return got.agent, got.prompt
 }
 
-// taskStates is the state of each task of the issue's plan as the store holds it now.
 func (r *tasksRig) taskStates() map[string]record.TaskState {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, state from plan_tasks where issue = $1
@@ -1055,8 +822,6 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 	return states
 }
 
-// taskRows is each task of the issue's plan as the store holds it now: its state, what its step
-// waits for, and whether a run of its steps is open.
 func (r *tasksRig) taskRows() map[string]taskRow {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait,
@@ -1099,11 +864,6 @@ func (r *tasksRig) observe() {
 	}
 }
 
-// take is c's turn on prompt, which tells step: the turn the pane began as the prompt arrived
-// (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
-// take does. It keeps the step with the agent that took it and every task as the store holds it
-// then (walked), runs the `legion working-copy` its task offers (startChange), and keeps the
-// working copy named by a task's first step.
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1138,8 +898,6 @@ func workingCopyStart(task string) (branch, from string, ok bool) {
 	}
 }
 
-// startChange plays the agent's working-copy command. The remote ref is made in the agent's
-// turn, and the runtime must not make or adopt a task working copy on its behalf.
 func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	r.t.Helper()
 	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
@@ -1179,9 +937,6 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	}
 }
 
-// passOver is c's agent taking prompt, which tells no step of a task, in a turn that ends at
-// once, as an agent that has nothing to do for it: the turn the pane began as the prompt arrived,
-// or else one it starts now.
 func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	r.t.Helper()
 	if _, begun := c.begunAt(prompt); !begun {
@@ -1192,9 +947,6 @@ func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	c.endTurn()
 }
 
-// takeStarts takes the first steps of tasks, each given to its own agent, holding back every
-// other prompt given meanwhile (queue), and keeps the state of every task once all are taken
-// (together).
 func (r *tasksRig) takeStarts(tasks ...string) map[string]takenPrompt {
 	r.t.Helper()
 	taken := map[string]takenPrompt{}
@@ -1217,9 +969,6 @@ func (r *tasksRig) takeStarts(tasks ...string) map[string]takenPrompt {
 	return taken
 }
 
-// walk runs the example plan to its merge: it takes the first steps of a and b together, works
-// a's and then b's, and then works each step the daemon gives, in the order given, until the
-// issue is done.
 func (r *tasksRig) walk() {
 	r.t.Helper()
 	r.giveExamplePlan()
@@ -1227,7 +976,6 @@ func (r *tasksRig) walk() {
 	r.walkFromGate()
 }
 
-// walkFromGate is walk from the moment the gate opened.
 func (r *tasksRig) walkFromGate() {
 	r.t.Helper()
 	starts := r.takeStarts("a", "b")
@@ -1238,9 +986,6 @@ func (r *tasksRig) walkFromGate() {
 	r.walkOn(nil)
 }
 
-// walkOn works each step the daemon gives an agent of the issue, in the order given (nextStep,
-// workStep), until the issue is done, or until until, where it is not nil, answers true, which it
-// asks before it waits for each prompt.
 func (r *tasksRig) walkOn(until func() bool) {
 	r.t.Helper()
 	for !r.done && (until == nil || !until()) {
@@ -1249,21 +994,11 @@ func (r *tasksRig) walkOn(until func() bool) {
 	}
 }
 
-// nextStep is the next prompt any agent of the issue is given that tells a step of a task, taken,
-// with its agent: stepWhere of every step.
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	return r.stepWhere(what, func(taskStep) bool { return true })
 }
 
-// stepWhere is the first prompt any agent of the issue is given (nextPrompt) that tells a step of a
-// task that want holds of, taken (take), with its agent. It passes over each prompt that tells no
-// step (passOver), and holds back each step that want does not hold of (queue), in the order given,
-// for the walk to take after it. The daemon gives some steps to two agents in one move and promises
-// no order between their prompts: the pass of the last step of the task that merges starts its
-// merger and gives its retro beside it (workflow's giveRetroBesideMerge). A test that waits for one
-// such step names it here, so either order of arrival passes, and a step that never comes still
-// fails the wait.
 func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	var held []takenPrompt
@@ -1283,9 +1018,6 @@ func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaima
 	}
 }
 
-// workStep is c's agent working step, a step of a task it took, as the step's phase does: a review
-// requests changes while the walk is to ask for some of its task (changesAsked), and approves
-// otherwise. afterStep then runs, where a test set it.
 func (r *tasksRig) workStep(c *stepClaimant, step taskStep) {
 	r.t.Helper()
 	switch phase.Phase(step.phase) {
@@ -1312,10 +1044,6 @@ func (r *tasksRig) workStep(c *stepClaimant, step taskStep) {
 	}
 }
 
-// workOf is the files the implementer of task writes: <task>.txt, with a new revision on each
-// implementation after the first, and, for a and c of a conflicting walk, x.txt with its one line
-// changed. The revision follows the implementation steps the walk took, including the current
-// step (take), so a requested change produces new work rather than an empty commit.
 func (r *tasksRig) workOf(task string) map[string]string {
 	work := "the work of task " + task + "\n"
 	if attempt := r.took(task, phase.Implementing); attempt > 1 {
@@ -1328,8 +1056,6 @@ func (r *tasksRig) workOf(task string) map[string]string {
 	return files
 }
 
-// implement works in the directory named in the task, joins its inputs, and pushes and opens its
-// pull request. A preparation-only task publishes the joined tree without a new work commit.
 func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1425,8 +1151,6 @@ func (r *tasksRig) mergeTaskInputs(step taskStep) {
 	}
 }
 
-// review is the reviewer of step's task: a person approves the head of the task's pull request
-// on the stream, and the reviewer writes its handoff record and completes at that head.
 func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1444,9 +1168,6 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// requestChanges is the review of step's task that fails: the reviewer ends its turn, and a person
-// requests changes at the head of the task's pull request on the stream, as the step records'
-// walk fails a review (stepRecordsRig.review), which sends the task back to its implementer.
 func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1458,8 +1179,6 @@ func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
 	r.waitProcessed(r.personReviews(number, "CHANGES_REQUESTED", r.repo.Head(t, step.branch)))
 }
 
-// personReviews publishes a person with write access submitting state on pull request number at
-// head, as Envoy relays GitHub's review (stepRecordsRig.publishReviewBy), and answers its event.
 func (r *tasksRig) personReviews(number int, state, head string) string {
 	r.t.Helper()
 	r.reviews++
@@ -1475,8 +1194,6 @@ func (r *tasksRig) personReviews(number int, state, head string) string {
 	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
-// test is the tester of step's task: it reads every file of the working copy its task names
-// (tested), writes its handoff record and passes.
 func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1498,8 +1215,6 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// retroOf is the retro of the task that merges, rating the plan at the head of its branch, by c,
-// the agent the retro's task went to, which it keeps (retroBy) once the daemon took the completion.
 func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1512,8 +1227,6 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// mergeOf is the merge of the pull request of step's task, the task that merges: GitHub merges it
-// into main, closes it, and Envoy relays its merge; the issue then reaches done.
 func (r *tasksRig) mergeOf(step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1544,13 +1257,6 @@ func (r *tasksRig) mergeOf(step taskStep) {
 	r.done = true
 }
 
-// diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
-// walk saw each task first run in, what each task's first step was told, the working copies the
-// roles' `legion working-copy` made, the commits each implementer pushed, every launch with its pod and every
-// pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
-// for, every prompt, each step the walk took with the claim and the session that took it, and the
-// last of the daemon's log. A rig that failed before it had its owner's rig (newTasksPodRig's
-// callers) prints what it has.
 func (r *tasksRig) diagnose() string {
 	var out strings.Builder
 	if r.ownerStepsRig == nil {

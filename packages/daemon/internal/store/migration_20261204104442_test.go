@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskPullRequestRows keeps every queued row field that these upgrade and rollback consumers
-// compare: a surviving row must not lose its payload, attempt count, due time or error.
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
 // These rows belong to a release before the daemon stopped writing task branches.
@@ -27,10 +25,6 @@ func queueHistoricalTaskAndWaitKinds(t *testing.T, st *Store) {
 // The newer migration deletes the two historical task kinds before this rollback can exercise them.
 const taskWriteFixtureEnd = daemonTaskWritesRemovedVersion - 1
 
-// Main at 8d2eb382 holds the SQL-catalog drop but none of the feature migrations below. The
-// baseline applies exactly main's set through that drop, not all versions below its stamp.
-// The retired registration id stays excluded so restoring that INSERT is a negative control:
-// Migrate must then fail because main already dropped outbox_kinds.
 func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -80,8 +74,6 @@ func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {
 	queueHistoricalTaskAndWaitKinds(t, st)
 }
 
-// The kinds need no registration migration. Their authoritative rollback consumers still purge
-// rows an older decoder cannot run, with or without the historical SQL table, preserve every
 // other row whole, run twice, and permit the historical schema to reapply.
 func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows(t *testing.T) {
 	t.Parallel()
@@ -96,7 +88,6 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 			shape := schemaShape(t, st)
 			if historicalCatalog {
 				execAll(t, st, wayBackOf(t, dropOutboxKindsVersion, dropOutboxKindsRelease))
-				// This is the table an earlier feature build held, not a compatibility writer.
 				execAll(t, st, `insert into outbox_kinds (kind) values
 					('task_pull_requests_close'), ('task_copy_remove'), ('wait_due')`)
 			}

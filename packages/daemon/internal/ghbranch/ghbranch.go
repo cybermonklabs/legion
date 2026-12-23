@@ -1,4 +1,3 @@
-// Package ghbranch reads repository and branch facts from GitHub.
 package ghbranch
 
 import (
@@ -9,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
-// DefaultBranch is repo's default branch as GitHub names it (Read's DefaultBranch).
 func DefaultBranch(ctx context.Context, github githubrest.Client, repo ghrepo.Repository) (string, error) {
 	info, err := Read(ctx, github, repo)
 	if err != nil {
@@ -18,18 +16,11 @@ func DefaultBranch(ctx context.Context, github githubrest.Client, repo ghrepo.Re
 	return info.DefaultBranch, nil
 }
 
-// Repository is a repository as GitHub names it: its own spelling of owner and name, which its
-// events and the subjects Envoy publishes them on carry, and its default branch.
 type Repository struct {
 	Name          ghrepo.Repository
 	DefaultBranch string
 }
 
-// Read is repo as GitHub names it (`full_name` and `default_branch` of `GET /repos/{owner}/{repo}`),
-// read through github, the repository's REST API. An answer naming no default branch, or a
-// full_name that is not owner/name, is refused by name, as is every answer other than 2xx, whose
-// refusal wraps GitHub's *githubrest.Answer so a caller can tell GitHub's rate limit (RateLimited,
-// with how long GitHub asks it to wait) from GitHub's verdict on the repository.
 func Read(ctx context.Context, github githubrest.Client, repo ghrepo.Repository) (Repository, error) {
 	var info struct {
 		FullName      string `json:"full_name"`

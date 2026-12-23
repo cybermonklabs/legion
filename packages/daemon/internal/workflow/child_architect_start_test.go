@@ -12,13 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldRow is one row the outbox holds, decoded, with the issue it is queued on.
 type heldRow struct {
 	issue   string
 	payload record.OutboxPayload
 }
 
-// queuedRows is every row the outbox holds, decoded, in the order they were written.
 func queuedRows(t *testing.T, pool *pgxpool.Pool) []heldRow {
 	t.Helper()
 	queued, err := queuedSince(t.Context(), pool, 0)
@@ -28,7 +26,6 @@ func queuedRows(t *testing.T, pool *pgxpool.Pool) []heldRow {
 	return queued
 }
 
-// startsOf is the index in queued of every start of role, in order.
 func startsOf(queued []heldRow, role claim.Role) []int {
 	var at []int
 	for i, row := range queued {
@@ -39,11 +36,6 @@ func startsOf(queued []heldRow, role claim.Role) []int {
 	return at
 }
 
-// A child's first phase start, which admission's promotion makes when the waiting line gives the
-// child its slot (Engine.StartFirstPhase), queues the architect and then the planner. The
-// architect's start is the plain one (childArchitectStart): no phase, no task, no
-// entry and no slot mark, so it waits for no slot. A root's first phase start starts no architect:
-// admission started the root's with its tree.
 func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) {
 	t.Parallel()
 	t.Run("a child", func(t *testing.T) {

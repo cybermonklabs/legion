@@ -54,7 +54,8 @@ go_library(
 
 go_test(
     name = "graphcensus_test",
-    timeout = "long",  # keep
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     srcs = [
         "backfill_address_bound_test.go",
         "backfill_ask_event_reads_plan_test.go",
@@ -127,6 +128,8 @@ go_test(
     })},  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
+    # Each shard starts its own PostgreSQL server and CI can place the shards in separate jobs.
+    shards = 8,  # keep
     deps = [
         "//packages/envoy/going/eval",
         "//packages/envoy/internal/bus",

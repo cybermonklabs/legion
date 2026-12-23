@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A row the core changed is written back to the record row it was read from: a role's row of no
-// step, which stands for its step's row until the step's entry moves it there, stays the row of no
-// step, and no row of the step is made beside it.
 func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -33,8 +30,6 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	}
 }
 
-// Saving the move of a waiting task into its first step assigns the issue's branch
-// name to that task. It does not create a Git branch or introduce a preparation wait.
 func TestATaskTheStepStartsGetsItsBranch(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)

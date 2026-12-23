@@ -23,7 +23,6 @@ import (
 var taskBranchIssue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 	Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A"}
 
-// taskBranchRig runs the outbox and workflow over a recorded plan and a fake GitHub backed by a real repository.
 type taskBranchRig struct {
 	pool    *store.Pool
 	records *record.Postgres
@@ -31,14 +30,12 @@ type taskBranchRig struct {
 	runner  *outbox
 }
 
-// plannedTask describes one task with one step, an implementation unless specified.
 type plannedTask struct {
 	id       string
 	needs    []string
 	stepType stepplan.Type
 }
 
-// Add a waiting sink when the plan has several leaves so the stored plan has one merging task.
 func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.PlanStep) {
 	issue := taskBranchIssue
 	var rows []record.PlanTask
@@ -126,7 +123,6 @@ func (rig *taskBranchRig) branch(t *testing.T, id string) string {
 	return rig.task(t, id).BranchOf(taskBranchIssue.Key)
 }
 
-// execute claims a due row and settles it as a lane does. A failed row is due for retry immediately.
 func (rig *taskBranchRig) execute(id int64) error {
 	ctx := context.Background()
 	now := time.Now()
@@ -153,7 +149,6 @@ func (rig *taskBranchRig) execute(id int64) error {
 	return ran
 }
 
-// serve lets intercept answer a request before it reaches the fixture repository.
 func (rig *taskBranchRig) serve(t *testing.T, intercept func(w http.ResponseWriter, r *http.Request) bool) {
 	t.Helper()
 	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

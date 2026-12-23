@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A request for changes on a reviewer's round returns its failed input through the engine's own
-// returnAttested (settleReview, rejectedAttestation, transition, engine_transition.go's
-// attesting branch), not the core's. While the issue's merging task m verifies, that return must
-// hold the input as the core's does: nothing returns an input while a task verifies. The reviewer
-// r of a runs unheld at its review step, the record main's unguarded rejoin left; its round reads
-// one input, a, passed at head-a, with a's pull request open, and r's join holds a at head-a. The
-// request for changes at r's head fails a: r's fail attestation of a is written at r's run and
-// join attempt, and a stays passed, waiting for the verifying, with no implementer start owed, and
-// the issue stands in verifying. The control is the same walk with m's pull request still open:
-// nothing verifies, and a goes back to its implementation step.
 func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -91,11 +81,6 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 }
 
-// The second route to an unheld reviewer while m verifies is a person's: the owner stops r, passed,
-// and a person's todo restarts it at its first step (releaseHeldRoot, startAtFirstStep). The restart
-// is the person's, so r runs its review again and returns nothing by itself; but its request for
-// changes at r's head must still return no input while m verifies: a stays passed, waiting for the
-// verifying, and the issue stands in verifying.
 func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	t.Parallel()
 	rig, _ := walkedReviewerBesideA(t, true)
@@ -157,9 +142,6 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 }
 
-// A person's todo restarts a but cannot start r before a passes again. Keeping r at no act
-// must not end the verifying, whether r stopped before or after its first step. The start
-// that r gets when a passes must not end it either.
 func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -187,7 +169,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 			}
 			mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
 			if !verifies {
-				// With its pull request open, m still runs and must stop for the root to be held.
 				mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
 			}
 			stopped := rig.issue(waitRoot)
@@ -224,8 +205,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 	}
 }
 
-// Approval ends the restarted review, not the verification of m's merge. Only the check's
-// pass and the next read can close the merged issue.
 func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -277,7 +256,6 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	t.Helper()
 	apply := applyFactsRaw(t, rig.pool, rig.engine)
 	if !merged {
-		// The open merging task would otherwise keep the root out of held.
 		mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
 	}
 	mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
@@ -307,8 +285,6 @@ func restartedAttesterReport(t *testing.T, rig *waitRig, gen uint64, role claim.
 	return done
 }
 
-// The tester's pass enters the restarted attester's second step without ending m's verifying.
-// A request for changes at that step must still hold the passed input instead of returning it.
 func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -362,8 +338,6 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 	}
 }
 
-// Closing a member on its checks ends the whole verification, whether its merging task
-// sorts first or last in the plan's bulk close.
 func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -408,10 +382,6 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 	}
 }
 
-// The control of TestARestartedReviewerWhileATaskVerifiesReturnsNoInput: a person's todo on a root
-// whose one task the owner stopped at testing (stoppedAtTesting), where nothing verifies. The
-// restart leaves the own state the move writes, none, as it does today, and the issue stands at
-// step 1's phase; a restart that kept or wrote a verifying where none was would fail here.
 func TestARestartWhereNothingVerifiesWritesNoOwnState(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -429,15 +399,6 @@ func TestARestartWhereNothingVerifiesWritesNoOwnState(t *testing.T) {
 	}
 }
 
-// A person's review of the pull request of a reviewer held for the verifying decides nothing. After
-// the request for changes of TestARejectedReviewWhileATaskVerifiesReturnsNoInput, r runs at its
-// review step waiting for the verifying, and a stays passed waiting for it. A second request for
-// changes at r's head stands where r stands, at reviewing, so before the guard it was taken as the
-// round's decision and settled again: the engine's return wrote r's attestation wait over its
-// verifying wait before the hold wrote it back. Now nothing re-attests while a task verifies: the
-// review is no decision of r's round (its row keeps the first decision), and both waits stay. The
-// control is the same two reviews with m's pull request still open: the second is the round's
-// decision, which the probe reads on r's row.
 func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -508,13 +469,6 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 	}
 }
 
-// Review 11141's deep probe P4, on the attestation fixture (TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing's,
-// its own pull request open): a passed, c a reviewer of a running at its step with its reviewer's row completed with a
-// pass, and m, which needs c and merges, done at its merge while the issue's own state is verifying, so m verifies. A
-// maintainer's request for changes on c's own pull request at c's head drives the engine's return (returnAttested,
-// past the skip of an input that is not passed): while m verifies, a is not returned, its pass is not counted, and the
-// issue's own state stays verifying. The control is the same rejection with the own state not verifying: a returns.
-// Before the hold (Job daemon-go-87hp2) the rejection returned a and cleared the own state.
 func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *testing.T) {
 	t.Parallel()
 	for _, verifying := range []bool{true, false} {
@@ -571,10 +525,6 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 	}
 }
 
-// walkedReviewerBesideA walks m into its merge beside a, passed at head-a with its pull request #44
-// open, and r, a reviewer of a with its own pull request #45 open at head-r, passed with its join
-// holding a at head-a and its pass of a at head-a (walkedMergeBesideTasks). Where merged, m's own
-// pull request merges and its retro reports, so m verifies.
 func walkedReviewerBesideA(t *testing.T, merged bool) (*waitRig, uint64) {
 	return walkedAttesterBesideA(t, merged, []string{"reviewer"}, []claim.Agent{"rev-r"})
 }
@@ -611,8 +561,6 @@ func walkedAttesterBesideA(t *testing.T, merged bool, steps []string, agents []c
 	return rig, gen
 }
 
-// reviewerBesideA is walkedReviewerBesideA with the record main's unguarded rejoin of r seeded:
-// r running again at its review step, its start taken, no wait.
 func reviewerBesideA(t *testing.T, merged bool) *waitRig {
 	t.Helper()
 	rig, gen := walkedReviewerBesideA(t, merged)

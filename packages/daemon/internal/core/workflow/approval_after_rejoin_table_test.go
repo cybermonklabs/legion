@@ -6,14 +6,6 @@ import (
 	"testing"
 )
 
-// The rejoin enters its step, so it clears the step's round as an entry does, but for the completion's
-// time and verdict, which only the settle's rejoin of a waiting task reads.
-//
-// beforeRejoin sets up a task a that implements and passed again at a1 after the review returned it;
-// c reviews a and implements nothing, and waits for its attestation at its reviewer's place, its join of a
-// current at a1; its reviewer's row is completed at c1 (record c-review) and holds the maintainer's request
-// for changes at c1, with which the review returned a. linked adds a linked pull request whose decision the
-// maintainer requested changes on.
 func beforeRejoin(linked bool) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}
@@ -41,7 +33,6 @@ func beforeRejoin(linked bool) State {
 	return s
 }
 
-// rejoined is the settle of beforeRejoin: c's work stands and requested changes, so it is joined again.
 func rejoined(t *testing.T, linked bool) State {
 	t.Helper()
 	s, effects := Step(beforeRejoin(linked), NewSettle(200))
@@ -59,9 +50,6 @@ func kindsOf(effects []Effect) []EffectKind {
 	return kinds
 }
 
-// TestTheRejoinClearsItsStepsRound: the row of c's reviewer as the rejoin leaves it holds its claim and, of its
-// report, only the completion's time and verdict; no decision; and a reviewer's rejoin drops each linked pull
-// request's decision, as a reviewer's start does.
 func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 	t.Parallel()
 	s := rejoined(t, true)
@@ -74,9 +62,6 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 	}
 }
 
-// The settle reads a kept completion on a reviewer's row alone: a tester's row with a completion and no
-// Commit or Record is no kept completion. Task m waits at its merge gate with such a tester row.
-// The settle asks for a read of m's head and leaves it waiting rather than rejoining it.
 func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
 	t.Parallel()
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t"}
@@ -92,11 +77,6 @@ func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
 	}
 }
 
-// A request for changes after the rejoin returns a and puts c in its attestation wait.
-// A later approval of c1 waits on the new reviewer's report. When a passes again, the
-// settle starts c with fresh input pins but no proved head. The approval decides the round
-// only when the new report proves it read those inputs at c1. A report at c2 still needs
-// a decision at c2; a second request for changes is cleared as the reviewer starts again.
 func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	approval := ReviewDecision{State: DecisionApproved, Head: "c1", Body: "ok", Person: true}
@@ -140,8 +120,6 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			if tc.held.State == "" {
 				return
 			}
-			// The reviewer starts at entry 2. Changing the pull request does not prove
-			// ancestry at its new head; the completion must bring that proof.
 			head := "c1"
 			if tc.moved {
 				head = "c2"
@@ -185,9 +163,6 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 	}
 }
 
-// The reviewer completes at c1 with proof for its new run. With no current decision, the
-// request for changes from the earlier attempt must not send a back. The reviewer's own
-// approval at c1 before the same completion passes c.
 func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,

@@ -1,5 +1,3 @@
-// The whole-daemon test of three tasks of one role that run at one time (check p9-three-of-one-role,
-// v-three-of-one-role; plan row 4 of part P9), on the tasks rig (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
@@ -31,20 +29,7 @@ var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer reviewer", "d": "implementer input-check"},
 	text:  map[string]string{"d": prepareTaskText}}
 
-// Check p9-three-of-one-role (v-three-of-one-role). Once Legion takes the plan, the three steps run
-// at one time: the first step of each of a, b and c is given before any of them is done, and the
-// store holds the three tasks running together. They are three agents, implementer, implementer-2
-// and implementer-3, with three claims, which the daemon holds working at once, and three
-// sessions, each the session its claim's agent registered. They work in three working copies that
-// are three directories, each a working copy of its own task's branch: the issue's own on
-// legion/<KEY>, and the copy of each other task's branch beside it, which that task's agent makes
-// in its own turn with the `legion working-copy` its task offers (tasksRig.startChange); no send
-// changes a copy, so no task waits for another's. Each agent starts in the one pod of the issue,
-// and Legion asks for no other pod (inOnePod).
-//
-// Its control (the check's own): the same test where the three steps name one key k, the plan's
 // steps of a, b and c each "implementer:k reviewer". One first step then runs and the other two wait for k, and
-// the test fails at noStepWaitsForItsAgent, naming both tasks whose first steps wait for the agent.
 func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -167,9 +152,6 @@ func TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch(t
 	}
 }
 
-// noStepWaitsForItsAgent waits for each task's open step, or for one open step and all the other
-// steps waiting for its agent. It reports every waiter together so the first waiter does not hide
-// a second task's wait for the same key.
 func (r *tasksRig) noStepWaitsForItsAgent(tasks ...string) {
 	r.t.Helper()
 	var rows map[string]taskRow
