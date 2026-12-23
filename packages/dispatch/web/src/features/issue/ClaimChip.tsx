@@ -25,10 +25,11 @@ function currentClaimEvidence(
   if (state === "running") return { holder_state: "live" };
   if (state === "unresponsive") {
     const polledAt = registry.lastSeen(session);
-    if (
-      read?.holder_state === "unresponsive" &&
-      (polledAt === undefined || (read.last_seen != null && Date.parse(read.last_seen) >= polledAt))
-    ) {
+    const readAt = read?.last_seen == null ? NaN : Date.parse(read.last_seen);
+    if (read?.holder_state === "live" && (polledAt === undefined || readAt > polledAt)) {
+      return read;
+    }
+    if (read?.holder_state === "unresponsive" && (polledAt === undefined || readAt >= polledAt)) {
       return read;
     }
     return { holder_state: "unresponsive" };

@@ -202,12 +202,16 @@ test("Roots only keeps the issues with no parent and lives in the address as roo
   }
 });
 
-test("an open Unclaimed filter uses a new heartbeat state over a cached live claim", async () => {
+test("an open Unclaimed filter follows claim and registry heartbeats in either order", async () => {
   const live = agent("session-one");
   const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000;
   const claimed = issue({
     claim: heldBy({ kind: "session", id: live.session_id }).claim,
-    claim_liveness: { holder_state: "live", last_seen: null, takeable_at: null },
+    claim_liveness: {
+      holder_state: "live",
+      last_seen: new Date(lastSeen).toISOString(),
+      takeable_at: null,
+    },
   });
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([live]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -218,6 +222,15 @@ test("an open Unclaimed filter uses a new heartbeat state over a cached live cla
     agents.mockImplementation(statesOf([{ ...live, state: "unresponsive", last_seen: lastSeen }]));
     await act(() => client.refetchQueries());
     await waitFor(() => expect(hook.result.current.matches(claimed, 0)).toBe(true));
+    const refreshed = {
+      ...claimed,
+      claim_liveness: {
+        holder_state: "live",
+        last_seen: new Date().toISOString(),
+        takeable_at: null,
+      },
+    };
+    expect(hook.result.current.matches(refreshed, 0)).toBe(false);
   } finally {
     hook.unmount();
     agents.mockRestore();
