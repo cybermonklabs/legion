@@ -61,6 +61,8 @@ const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 const cluster = "timing-cluster-example";
 const namespace = "timing-namespace-example";
 const computeClass = "timing-class-example";
+/** Build B's commit as the thread comparison's launch is given it, a made-up one. */
+const threadBase = "0123456789abcdef0123456789abcdef01234567";
 
 const standIns = {
   "legion-remote-test": `#!/usr/bin/env bash
@@ -240,6 +242,7 @@ async function rig({ parity = false } = {}): Promise<Rig> {
     tools,
     env: {
       ...versionControl,
+      ...(parity ? { DISPATCH_E2E_THREAD_BASE: threadBase } : {}),
       LEGION_REMOTE_TEST: join(bin, "legion-remote-test"),
       PATH: `${bin}:${tools}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       STUB_FIXTURES: fixtures,
@@ -1289,6 +1292,15 @@ for (const [name, smoke, timed] of [
       const rendered = existsSync(job) ? checked(job) : {};
       const calls = join(r.state, "runner-calls");
       const runner = existsSync(calls) ? readFileSync(calls, "utf8") : "";
+      const jobCommand = `DISPATCH_E2E_THREAD_BASE=${threadBase} packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job 1 --jobs 1 --rounds 1${smoke.length > 0 ? " --pairs 2" : ""}`;
+      // The launch path hands the runner the Job's command as bash's `printf %q` writes it.
+      const quotedCommand = Bun.spawnSync([
+        "bash",
+        "-c",
+        'printf %q "$1"',
+        "bash",
+        jobCommand,
+      ]).stdout.toString();
       expect(
         {
           label: rendered.label,
@@ -1303,6 +1315,7 @@ for (const [name, smoke, timed] of [
           computeClass: runner.includes(` --class ${computeClass} `),
           timed: terms.timed,
           record: terms.record,
+          command: runner.split("\n").some((call) => call.endsWith(` run ${quotedCommand}`)),
         },
         said(launched)
       ).toEqual({
@@ -1314,6 +1327,7 @@ for (const [name, smoke, timed] of [
         computeClass: true,
         timed,
         record: "builds.json",
+        command: true,
       });
     },
     rowLimit("short")
@@ -1321,19 +1335,22 @@ for (const [name, smoke, timed] of [
 }
 
 test(
-  "the thread comparison's launch refuses a missing namespace or compute class, and a decisive launch a missing cluster, before any Job",
+  "the thread comparison's launch refuses a missing namespace or compute class, a missing or malformed build B commit, and a decisive launch a missing cluster, before any Job",
   async () => {
     const r = await rig({ parity: true });
     const sha = new Bun.CryptoHasher("sha256")
       .update(parityTree["packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json"])
       .digest("hex");
     const answers = [];
-    for (const [variable, smoke] of [
-      ["TIMING_NAMESPACE", ["--pairs", "2"]],
-      ["TIMING_CLASS", ["--pairs", "2"]],
-      ["TIMING_CLUSTER", []],
+    for (const [variable, smoke, given] of [
+      ["TIMING_NAMESPACE", ["--pairs", "2"], undefined],
+      ["TIMING_CLASS", ["--pairs", "2"], undefined],
+      ["TIMING_CLUSTER", [], undefined],
+      ["DISPATCH_E2E_THREAD_BASE", ["--pairs", "2"], undefined],
+      ["DISPATCH_E2E_THREAD_BASE", [], threadBase.slice(1)],
     ] as const) {
-      const { [variable]: _unset, ...env } = r.env;
+      const { [variable]: _unset, ...unset } = r.env;
+      const env = given === undefined ? unset : { ...unset, [variable]: given };
       const refused = await runBounded({
         argv: [
           "bash",
@@ -1347,7 +1364,7 @@ test(
           "--rounds",
           "1",
           "--out",
-          join(r.dir, `parity-${variable}`),
+          join(r.dir, `parity-${variable}-${given ?? "unset"}`),
           ...smoke,
         ],
         bound: "short",
@@ -1361,6 +1378,8 @@ test(
       { variable: "TIMING_NAMESPACE", code: 64, names: true },
       { variable: "TIMING_CLASS", code: 64, names: true },
       { variable: "TIMING_CLUSTER", code: 64, names: true },
+      { variable: "DISPATCH_E2E_THREAD_BASE", code: 64, names: true },
+      { variable: "DISPATCH_E2E_THREAD_BASE", code: 64, names: true },
     ]);
     expect(existsSync(join(r.state, "runner-calls"))).toBe(false);
   },

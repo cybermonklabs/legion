@@ -18,7 +18,18 @@ import {
 } from "./inbox-thread-parity-stage-rules";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export const FROZEN_THREAD_BASE = "e8e1d26bdf25f82542a018411663ff985f7d6c7d";
+
+/** Build B's commit, the frozen base the run's refs name. A launch gives it, so the harness holds
+ *  no commit of its own, and it is read where it is used, so a module that imports this one, or a
+ *  listing of the specs, needs no such variable. */
+export function frozenThreadBase(): string {
+  const base = process.env.DISPATCH_E2E_THREAD_BASE;
+  if (base === undefined || !/^[0-9a-f]{40}$/.test(base))
+    throw new Error(
+      `DISPATCH_E2E_THREAD_BASE names build B's 40-hex commit, the base the run's refs name; it is ${base === undefined ? "unset" : JSON.stringify(base)}`
+    );
+  return base;
+}
 
 export function conversationNameSelector(session: string): string {
   return `[data-agent-name="${session}"] > a[href="/agents/${session}/live"]`;
@@ -1212,7 +1223,7 @@ export function paintFramesFromRelease(
 
 export function retiredQuestionDifferences(stage: RetiredQuestionStage, at: string): string[] {
   const out: string[] = [];
-  differences(FROZEN_THREAD_BASE, stage.source.commit, `${at}.oracle.commit`, out);
+  differences(frozenThreadBase(), stage.source.commit, `${at}.oracle.commit`, out);
   differences("b", stage.source.process, `${at}.oracle.process`, out);
   if (stage.source.paths.length < 5 || stage.source.rules.length < 8)
     out.push(`${at}: incomplete independent question sources`);
@@ -1517,7 +1528,7 @@ function frozenOracleDifferences(
   path: string,
   out: string[]
 ): void {
-  differences(FROZEN_THREAD_BASE, read.source?.commit, `${path}.oracle.commit`, out);
+  differences(frozenThreadBase(), read.source?.commit, `${path}.oracle.commit`, out);
   differences("b", read.source?.process, `${path}.oracle.process`, out);
   differences(`/api/v1/messages/${read.root}`, read.source?.path, `${path}.oracle.path`, out);
   differences(

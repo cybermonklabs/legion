@@ -2,7 +2,7 @@ import type { Page, Response } from "@playwright/test";
 import {
   CONVERSATION_TEXT_BLOCKS,
   conversationTreeText,
-  FROZEN_THREAD_BASE,
+  frozenThreadBase,
   type Json,
   type RetiredQuestionStage,
 } from "./acceptance/inbox-thread-parity-compare";
@@ -211,7 +211,7 @@ export async function captureRetiredQuestion(
   );
   return {
     source: {
-      commit: FROZEN_THREAD_BASE,
+      commit: frozenThreadBase(),
       process: "b",
       paths,
       rules: [

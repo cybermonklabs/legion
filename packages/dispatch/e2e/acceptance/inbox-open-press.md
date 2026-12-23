@@ -146,6 +146,7 @@ Its seed extends the small open-press fixture with SQL-only legacy reply edges a
 Its browser rows also record closed-owner actions, isolated readers, a reused context, API readback of sends, drafts, live add/edit/delete updates and the base's 75%-visible, 1,000 ms read dwell.
 The Inbox does not render a reply-block excerpt in the base.
 The reader check records that field from the content responses the browser receives, not an invented visible quote.
+The frozen base is build B, the base the run's refs name: every command below that builds it or holds a read to it takes its commit as `DISPATCH_E2E_THREAD_BASE`, a 40-hex commit with no default, and stops, naming the variable, without one.
 
 The expected result is always the base's completed result after placement settles, never its first visible frame or an intermediate stage.
 Every direct open (`first`, `closed`, `deleted-root`, and every setup open before an interaction) records the candidate at its completed-result mark and again after placement settles.
@@ -184,7 +185,7 @@ The hook forwards the app's original name and context unchanged, including its o
 Only measured completed-result marks count; an over-bound mark is a candidate failure.
 
 At the mark, only a missing decision action named `Skip to the answer` is exempt.
-In `ReadingPane.tsx`, at the frozen base `e8e1d26bdf25f82542a018411663ff985f7d6c7d` as in this tree, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+In `ReadingPane.tsx`, at the frozen base (build B, the base the run's refs name, given as `DISPATCH_E2E_THREAD_BASE`) as in this tree, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
 `PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
 The source-named exemption is in `inbox-thread-parity-stage-rules.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
@@ -548,7 +549,7 @@ SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for document readiness, failed document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
 Build and run in CI or a build Job, never in an issue pod.
-Run the same spec and fixture at the frozen base, `e8e1d26bdf25f82542a018411663ff985f7d6c7d` plus only this harness and test-only hooks, and at the candidate.
+Run the same spec and fixture at the frozen base, the commit `DISPATCH_E2E_THREAD_BASE` names, plus only this harness and test-only hooks, and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
 Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
 The base records only completed results, while the candidate records both open stages.
@@ -585,7 +586,7 @@ bun run test:harness e2e/__tests__/inbox-thread-parity-stages.test.ts
 
 The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, a pair whose delivery or native paint evidence fails its checks, or a kind it needs that neither recording holds: each kind whose base completes an open, or each kind `--kinds=<kind>,...` names.
 Whether an update paints later is the two-build judge's question, below.
-It exits 2 on missing or malformed input.
+It exits 2 on missing or malformed input; where it holds a frozen oracle read to the base, as `--selected-proof` does, an unset or malformed `DISPATCH_E2E_THREAD_BASE` is such input.
 A base recording holding an intermediate mark-stage surface is rejected.
 The only content exceptions are the selected legacy subtree's recovered turns and its resulting normal fold, and reply-block fields equal to that reader's focused API answer.
 The legacy expectation comes from the base's expanded canonical thread under the legacy row's read mark.
@@ -620,15 +621,16 @@ bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-resu
   --control=proof-oracle "$controls/proof-oracle.json"
 ```
 
-For old-client compatibility and the frozen selected-conversation proof, build the frozen base and give both its binary and web bundle to the two-process harness.
+For old-client compatibility and the frozen selected-conversation proof, build the frozen base and give both its binary and web bundle to the two-process harness, with `DISPATCH_E2E_THREAD_BASE` exported: each row holds B's `COMMIT` file and every frozen oracle read to it, and fails naming it where it is unset or no 40-hex commit.
 Run from the repository root in the same build Job, with the base's ancestor chain and the release-floor tag in the checkout.
 A checkout without that tag fetches it from the GitHub remote before the build: `git fetch --filter=blob:none <github-remote> tag legion-envoy-v30.11.0`.
 In a build Job each web bundle's build needs more than node's default heap, so the commands set it.
 
 ```bash
 export NODE_OPTIONS=--max-old-space-size=6144
+export DISPATCH_E2E_THREAD_BASE=<build B's commit, the base the run's refs name>
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit e8e1d26bdf25f82542a018411663ff985f7d6c7d --out /work/base-dispatch
+  --commit "$DISPATCH_E2E_THREAD_BASE" --out /work/base-dispatch
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
@@ -719,7 +721,7 @@ Every recorded pair holds its `seats`.
 The retention proof's own checks run where the selected page is the candidate's; every pairing's updates are checked as pairs.
 
 A launch is a set of build Jobs, each running `e2e/acceptance/inbox-thread-parity-job.sh` at the commit under test.
-Each Job builds the frozen base, and the commit's web app three times, each stamped with the commit: the candidate, the full-frame delay control and the positive control.
+Each Job builds the frozen base, the commit `DISPATCH_E2E_THREAD_BASE` names, and the commit's web app three times, each stamped with the commit: the candidate, the full-frame delay control and the positive control.
 It writes `builds.json`, with each bundle's digest, each hook's commit, sources and settings, and the hook's marker strings each bundle holds, and stores it in the launch's store.
 It stops before any block if the candidate's bundle holds a marker.
 It then runs its blocks: in each round, every pairing and both controls, each with each page first, in an order that turns by one each round and each Job.
@@ -728,13 +730,15 @@ Before each block the Job stores the block's `started.json` in the launch's stor
 After each block the Job writes the block's `pairs.json` and stores it in the launch's store.
 `e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in the namespace `TIMING_NAMESPACE` names, on the compute class `TIMING_CLASS` names, each through the timing launch path (below) on the candidate's side, so no two timing Jobs of the issue share a node, and each Job writes its placement into its `builds.json` after its last block.
 A decisive launch's timed Jobs go to the cluster `TIMING_CLUSTER` names; the launch refuses a missing input before it starts any Job.
+It takes build B's commit from its own `DISPATCH_E2E_THREAD_BASE`, refuses one that is unset or no 40-hex commit, and sets it at the front of each Job's command, `DISPATCH_E2E_THREAD_BASE=<commit> packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job <j> ...`; a Job without it stops before it builds anything.
 It waits until the store and the manager show every Job collected, partial or never admitted, gathers every `builds.json`, `started.json` and `pairs.json` and runs the judge.
 From the repository root of a checkout of the commit, first the seed and the chosen pairs to post, then the launch:
 
 ```bash
 packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <commit> \
   --expect-sha256 <the fixed file's sha256> --out <new file>
-TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+DISPATCH_E2E_THREAD_BASE=<build B's commit> TIMING_KUBECONFIG=<manager kubeconfig> \
+  LEGION_REMOTE_TEST=<legion-remote-test.sh> \
   TIMING_NAMESPACE=<namespace> TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <commit> \
     --expect-sha256 <the fixed file's sha256> --jobs <n> --rounds <r> --out <new dir>

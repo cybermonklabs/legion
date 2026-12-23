@@ -9,7 +9,7 @@ import type {
 } from "@playwright/test";
 import {
   type ConversationObservation,
-  FROZEN_THREAD_BASE,
+  frozenThreadBase,
   type PairBuild,
   type PairSeats,
   type ParityRecord,
@@ -1677,7 +1677,7 @@ export async function calibrateReplyPairs(
   const currentReport = () => ({
     mode:
       fixtureCount === 1 ? "one-fixture-instrument-probe" : "identical-build-instrument-diagnostic",
-    base: FROZEN_THREAD_BASE,
+    base: frozenThreadBase(),
     declaredFixtures: fixtureCount,
     declaredPairKinds: fixtureCount * updates.length,
     flags: [...PAINT_BROWSER_FLAGS],
