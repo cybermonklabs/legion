@@ -6,24 +6,29 @@ set_option linter.unusedSimpArgs false
 
 open Engine.V6 TimedFleet FairContinuation
 
-/-- The issue table and its mode can stay populated. These are the exact
-empty fields used by fleet handlers, not a premise of abstract quiescence. -/
+/-- Stored receipts and ended attempts may remain after their handlers have
+settled. Each field excludes an actual precondition of a queued service. -/
 structure NoQueuedFleetWork (f : TimedFleet.State) where
-  attempts : ∀ id, (f.fleet.engine.world).daemon.attempts id = none
+  attemptsEnded : ∀ id attempt, f.fleet.engine.world.daemon.attempts id = some attempt → attempt.phase = .ended
   waiters : ∀ issue, (f.fleet.engine.world).daemon.personWaits issue = none
   obligations : ∀ id, (f.fleet.engine.world).dispatch.obligations id = none
   askIntents : ∀ id, (f.fleet.engine.world).agents.personAskIntents id = none
   authored : ∀ id, (f.fleet.engine.world).agents.reports id = none
-  eligible : ∀ issue, f.fleet.eligibility issue = none
+  noCandidate : ∀ issue row route, ¬ f.fleet.admission.candidate issue row route
   noEligibleSince : ∀ key, f.fleet.engine.eligibleSince key = none
-  noRetry : ∀ key, f.fleet.engine.retries key = none
+  noFailedChild : ∀ (key : ParentDutyKey) retry, f.fleet.engine.retries key.child = some retry →
+    ¬ key.current f.fleet.engine.world
   noPending : ∀ key, f.fleet.engine.pending key = none
   noOwed : ∀ key, f.fleet.engine.owed key = none
   noParentChoice : ∀ key, f.fleet.engine.parentChoices key = none
   noParentDecision : ∀ key, f.fleet.engine.decisions key = none
-  noSlot : f.fleet.occupied = []
+  noRelease : ∀ r : Admission.Reservation, r ∈ f.fleet.occupied →
+    ¬ ((∃ why, f.fleet.grantReplies r.id = some (.refused why)) ∨
+      ∃ x, f.fleet.engine.world.dispatch.issues r.key.issue = some x ∧
+        (x.key r.key.issue ≠ r.key ∨ x.row.status = .done ∨ x.row.status = .backlog ∨
+          x.row.status = .icebox ∨ x.row.status = .triage))
   noReleaseActor : f.releaseActor = none
-  noGrant : ∀ id, f.fleet.grants id = none
+  grantsSettled : ∀ id res, f.fleet.grants id = some res → f.fleet.grantReplies id ≠ none
   noWork : ∀ id, f.fleet.workRequests id = none
   terminalSettled : ∀ id req, f.fleet.finalRequests id = some req → f.fleet.finalReplies id ≠ none
 
@@ -33,12 +38,22 @@ def DaemonFleetNeed (e : TimedFleet.Event) : Prop :=
 def DispatchFleetNeed (e : TimedFleet.Event) : Prop :=
   DispatchHandler e ∨ match e with | .base (.engine (.engine (.commitAsk _))) => True | _ => False
 
+def FleetLaunch : TimedFleet.Event → Prop
+  | .start .. | .worker .. => True
+  | _ => False
+
+theorem noCandidateWithoutEligibility {f : TimedFleet.State} (empty : ∀ i, f.fleet.eligibility i = none)
+    (i : IssueId) (row : Issue) (route : Admission.Route) : ¬ f.fleet.admission.candidate i row route := by
+  intro h
+  have seen : f.fleet.eligibility i = some ⟨row.row.basis, true⟩ := h.1.2.2
+  rw [empty] at seen
+  cases seen
+
 private theorem noPendingAt {f : TimedFleet.State} (empty : NoQueuedFleetWork f) (id : SessionId) (ticket : StartClock) :
     ¬ f.pending id ticket := by
   intro pending
-  have actual := pending.2.2
-  rw [empty.attempts] at actual
-  cases actual
+  have ended := empty.attemptsEnded id _ pending.2.2
+  cases ended
 
 private theorem noWorkAt {f : TimedFleet.State} (empty : NoQueuedFleetWork f) (duty : DispatchDuty) :
     ¬ duty.effect.ready f.fleet.engine.world := by
@@ -62,17 +77,11 @@ private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f
     case reserve =>
       cases move
       cases ‹Admission.Step _ _ _ _›
-      have candidate : ∃ issue row route, f.fleet.admission.candidate issue row route := ⟨_, _, _, by assumption⟩
-      obtain ⟨issue, row, _, candidate⟩ := candidate
-      have opened : f.fleet.eligibility issue = some ⟨row.row.basis, true⟩ := candidate.1.2.2
-      rw [empty.eligible] at opened
-      cases opened
+      exact empty.noCandidate _ _ _ (by assumption)
     case release =>
       cases move
       cases ‹Admission.Step _ _ _ _›
-      obtain ⟨res, held⟩ : ∃ res, res ∈ f.fleet.occupied := ⟨_, by assumption⟩
-      rw [empty.noSlot] at held
-      cases held
+      exact empty.noRelease _ (by assumption) (by assumption)
   case work action =>
     cases action <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
     cases move
@@ -85,8 +94,7 @@ private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f
       cases ‹V7.Step _ _ _ _› <;> expose_names
       · rw [empty.noEligibleSince] at queued
         cases queued
-      · rw [empty.noRetry] at recorded
-        cases recorded
+      · exact empty.noFailedChild _ _ recorded (by assumption)
     case engine event =>
       cases event <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
       case wakePersonWait =>
@@ -103,26 +111,13 @@ private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f
         cases found
 
 theorem noNeededDaemonFleetStep {f t : TimedFleet.State} (empty : NoQueuedFleetWork f)
-    {e : TimedFleet.Event} (move : TimedFleet.Step f .daemon e t) : ¬ DaemonFleetNeed e := by
+    {e : TimedFleet.Event} (move : TimedFleet.Step f .daemon e t)
+    (notLaunch : ¬ FleetLaunch e) : ¬ DaemonFleetNeed e := by
   intro selected
   cases move
   case base => exact noDaemonBase empty (by assumption) (by assumption) selected
-  case start =>
-    have existsMove : ∃ key id next,
-      Fleet.Step f.fleet .daemon (.engine (.retryArchitect key id)) next := ⟨_, _, _, by assumption⟩
-    obtain ⟨key, _, _, starts⟩ := existsMove
-    cases starts
-    obtain ⟨_, _, held, _, _⟩ := (by assumption : f.fleet.startsOpen ∧ f.fleet.hasAdmittedSlot key)
-    rw [empty.noSlot] at held
-    cases held
-  case worker =>
-    have existsMove : ∃ key id next,
-      Fleet.Step f.fleet .daemon (.engine (.workerIntent key id)) next := ⟨_, _, _, by assumption⟩
-    obtain ⟨key, _, _, starts⟩ := existsMove
-    cases starts
-    obtain ⟨_, _, held, _, _⟩ := (by assumption : f.fleet.startsOpen ∧ f.fleet.hasAdmittedSlot key)
-    rw [empty.noSlot] at held
-    cases held
+  case start => exact notLaunch trivial
+  case worker => exact notLaunch trivial
   case send => exact noPendingAt empty _ _ (by assumption)
   case timeout => exact noPendingAt empty _ _ (by assumption)
   case retire => exact noPendingAt empty _ _ (by assumption)
@@ -140,9 +135,7 @@ private theorem noDispatchBase {f : TimedFleet.State} (empty : NoQueuedFleetWork
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     cases move
     cases ‹Admission.Step _ _ _ _›
-    obtain ⟨_, _, found⟩ : ∃ id res, f.fleet.grants id = some res := ⟨_, _, by assumption⟩
-    rw [empty.noGrant] at found
-    cases found
+    exact empty.grantsSettled _ _ (by assumption) (by assumption)
   case work action =>
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     cases move
@@ -217,7 +210,25 @@ private theorem bareFleetProjection {v s t p e}
     · exact Or.inl step
     · exact Or.inr (observed read)
 
+theorem noLaunchWithNoSlot {v s t e} (empty : s.fleet.fleet.occupied = [])
+    (move : RuleRunner.Step { mode := v } s .daemon (.fleet e) t) (launch : FleetLaunch e) : False := by
+  rcases bareFleetProjection move with actual | rfl | ⟨_, rfl⟩
+  · cases actual <;> try exact (show False from launch)
+    case start =>
+      cases ‹Fleet.Step _ _ _ _›
+      obtain ⟨_, _, held, _, _⟩ := (by assumption : s.fleet.fleet.startsOpen ∧ s.fleet.fleet.hasAdmittedSlot _)
+      rw [empty] at held
+      cases held
+    case worker =>
+      cases ‹Fleet.Step _ _ _ _›
+      obtain ⟨_, _, held, _, _⟩ := (by assumption : s.fleet.fleet.startsOpen ∧ s.fleet.fleet.hasAdmittedSlot _)
+      rw [empty] at held
+      cases held
+  · exact launch
+  · exact launch
+
 private theorem noSelectedTimed {v s t e event p} (empty : NoQueuedNativeWork s)
+    (noLaunch : ∀ {e t}, RuleRunner.Step { mode := v } s .daemon (.fleet e) t → FleetLaunch e → False)
     (move : RuleRunner.Step { mode := v } s p e t) (label : timedEvent e = some event)
     (handler : (p = .daemon ∧ DaemonFleetNeed event) ∨ (p = .dispatch ∧ DispatchFleetNeed event)) : False := by
   by_cases raw : ∃ timed, e = .fleet timed
@@ -226,7 +237,7 @@ private theorem noSelectedTimed {v s t e event p} (empty : NoQueuedNativeWork s)
     subst event
     rcases bareFleetProjection move with actual | rfl | ⟨_, rfl⟩
     · rcases handler with ⟨rfl, wanted⟩ | ⟨rfl, wanted⟩
-      · exact noNeededDaemonFleetStep empty.toNoQueuedFleetWork actual wanted
+      · exact noNeededDaemonFleetStep empty.toNoQueuedFleetWork actual (noLaunch move) wanted
       · exact noNeededDispatchFleetStep empty.toNoQueuedFleetWork actual wanted
     all_goals rcases handler with ⟨_, impossible⟩ | ⟨_, impossible⟩ <;>
       change False ∨ False at impossible <;> exact impossible.elim id id
@@ -260,19 +271,20 @@ private theorem noSelectedTimed {v s t e event p} (empty : NoQueuedNativeWork s)
       change False ∨ False at no <;> exact no.elim id id
 
 theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWork s)
+    (noLaunch : ∀ {e t}, RuleRunner.Step { mode := v } s .daemon (.fleet e) t → FleetLaunch e → False)
     {part selects} (need : NativeNeed part selects) (sender : RuleRunner.SenderState) :
     ¬ NativeOffer { mode := v } ⟨s, sender⟩ part selects := by
   rintro ⟨e, t, selected, move, _⟩
   cases need with
-  | daemonTimed event handler => exact noSelectedTimed empty move selected (Or.inl ⟨rfl, Or.inl handler⟩)
-  | dispatchTimed event handler => exact noSelectedTimed empty move selected (Or.inr ⟨rfl, Or.inl handler⟩)
+  | daemonTimed event handler => exact noSelectedTimed empty noLaunch move selected (Or.inl ⟨rfl, Or.inl handler⟩)
+  | dispatchTimed event handler => exact noSelectedTimed empty noLaunch move selected (Or.inr ⟨rfl, Or.inl handler⟩)
   | start key =>
     obtain ⟨id, label⟩ := selected
-    exact noSelectedTimed empty move label (Or.inl ⟨rfl, Or.inr trivial⟩)
+    exact noSelectedTimed empty noLaunch move label (Or.inl ⟨rfl, Or.inr trivial⟩)
   | enqueue duty =>
     obtain ⟨id, label⟩ := selected
-    exact noSelectedTimed empty move label (Or.inl ⟨rfl, Or.inr trivial⟩)
-  | commitAsk id => exact noSelectedTimed empty move selected (Or.inr ⟨rfl, Or.inr trivial⟩)
+    exact noSelectedTimed empty noLaunch move label (Or.inl ⟨rfl, Or.inr trivial⟩)
+  | commitAsk id => exact noSelectedTimed empty noLaunch move selected (Or.inr ⟨rfl, Or.inr trivial⟩)
   | endObsolete id =>
     subst e; cases move; expose_names
     rw [empty.noGap] at tracked
@@ -292,8 +304,7 @@ theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWor
   | workerDue id _ | workerExhaust id =>
     subst e; cases move; cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
     obtain ⟨key, h⟩ : ∃ key, (world s).daemon.attempts id = some ⟨key, .worker, .running⟩ := ⟨_, by assumption⟩
-    rw [empty.attempts] at h
-    cases h
+    cases (empty.attemptsEnded id _ h)
   | silent id attempt =>
     subst e; cases move; expose_names
     rw [empty.obligations] at duty
@@ -303,8 +314,7 @@ theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWor
     exact noPendingAt empty.toNoQueuedFleetWork attempt _ (by assumption)
   | retire id =>
     subst e; cases move; expose_names
-    rw [empty.attempts] at found
-    cases found
+    exact live (empty.attemptsEnded id _ found)
   | recoverReady id | retireReady id =>
     subst e; cases move; expose_names
     rw [empty.noReady] at saved
@@ -347,6 +357,8 @@ theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWor
     cases move
     exact empty.noChoice key _ (by assumption)
 
+#print axioms noCandidateWithoutEligibility
+#print axioms noLaunchWithNoSlot
 #print axioms noNeededNativeStep
 
 end Engine.V7.Contracts.Proofs.R12b2

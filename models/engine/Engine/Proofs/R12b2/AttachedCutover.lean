@@ -472,36 +472,11 @@ private def opaqueStaleSettled (fault : Bool) (merge : OpaqueMerge.State) (n : N
     else opaqueStaleState fault merge 6
   { s with fleet := { s.fleet with now := s.fleet.now + n } }
 
-private theorem tickDrainFrame (drain : NativeDrain.State) (before after : TimedFleet.State) :
-    drain.afterFleet before .tick after = drain := by
-  cases drain with
-  | mk control rows =>
-    apply congrArg (fun rows => ({ control, rows } : NativeDrain.State))
-    funext i
-    exact NativeDrain.afterFleet_other (fun addr => by
-      obtain ⟨kind, id⟩ := addr
-      cases kind <;> exact ⟨rfl, rfl⟩)
-
 private theorem quietTickNative (s : RuleRunner.State) (configured : s.native.limits = some {})
     (pending : s.native.pendingRelease = none)
     (idle : ∀ id, (world s).daemon.attempts id = none) :
-    (followingTick s).native = s.native := by
-  let f := (followingTick s).fleet
-  change s.native.captureFleet s.fleet .tick f = s.native
-  have meter : NativeTiming.meters s.fleet s.native.spent f.now = s.native.spent := by
-    funext id
-    have absent : s.fleet.fleet.engine.world.daemon.attempts id = none := idle id
-    simp [NativeTiming.meters, absent]
-  have release : (s.native.pendingRelease.bind fun queued =>
-      match s.fleet.fleet.release, f.fleet.release with
-      | .ready _, .active _ => none
-      | _, _ => some queued) = s.native.pendingRelease := by
-    rw [pending]
-    rfl
-  unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
-  rw [configured, tickDrainFrame, RuleRunner.NativeState.captureReleasePendingTick,
-    RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick, release]
-  simp [NativeDuties.State.captureFleet, NativeChoice.observesFleet, meter]
+    (followingTick s).native = s.native :=
+  Engine.V7.Proofs.R12b2.clockNativeFrame s _ configured pending (fun id _ h => by rw [idle id] at h; cases h)
 
 private theorem staleClockEdge (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (recover : Bool) :
     RuleRunner.Step { mode := v } (opaqueStaleSettled fault merge n recover) .daemon (.fleet .tick)
@@ -596,7 +571,9 @@ private theorem opaqueSettlementFacts (fault : Bool) (merge : OpaqueMerge.State)
     Contracts.Proofs.R12b2.NoQueuedNativeWork (opaqueStaleSettled fault merge n recover) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun key since => settledNoChoice fault merge n key since recover,
     fun i => (settledNativeNotDrained fault merge n i recover).1, ?_⟩
-  · cases recover <;> cases fault <;> constructor <;> intros <;> first | rfl | contradiction
+  · cases recover <;> cases fault <;> constructor <;>
+      first | exact Contracts.Proofs.R12b2.noCandidateWithoutEligibility (fun _ => rfl)
+            | (intros; first | rfl | contradiction)
   all_goals cases recover <;> cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | (intro h; cases h)
 
 private def staleView (fault : Bool) (merge : OpaqueMerge.State) (recover : Bool) (n : Nat) :
@@ -608,7 +585,8 @@ private theorem settledStaleTail (v : Variant) (fault : Bool) (merge : OpaqueMer
   refine ⟨fun n => (opaqueStaleSettledClock v fault merge n recover).1,
     fun n => (opaqueStaleSettledClock v fault merge n recover).2.1, ?_, ?_, ?_, ?_, ?_⟩
   · intro n p selects needed
-    exact Contracts.Proofs.R12b2.noNeededNativeStep _ (opaqueSettlementFacts fault merge n recover) needed {}
+    exact Contracts.Proofs.R12b2.noNeededNativeStep _ (opaqueSettlementFacts fault merge n recover)
+      (Contracts.Proofs.R12b2.noLaunchWithNoSlot (by cases fault <;> cases recover <;> rfl)) needed {}
   · intro n selects need
     exact Contracts.Proofs.R12b2.noScopedHandlerOutsideDrain _
       (fun i => (settledNativeNotDrained fault merge n i recover).2)
@@ -1305,7 +1283,9 @@ private theorem terminalSettledWork (fault : Bool) (merge : OpaqueMerge.State) (
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, terminalSettledChoice fault merge n,
     fun i => (terminalSettledControl fault merge n i).1, ?_⟩
   · constructor
-    all_goals try (cases fault <;> intros <;> rfl)
+    all_goals try (cases fault <;>
+      first | exact Contracts.Proofs.R12b2.noCandidateWithoutEligibility (fun _ => rfl)
+            | (intros; first | rfl | contradiction))
     intro id req stored
     by_cases this : id = 6
     · subst id
@@ -1325,7 +1305,8 @@ private theorem terminalSettledTail (v : Variant) (fault : Bool) (merge : Opaque
     refine ⟨terminalSettledTick v fault merge n, rfl, ?_⟩
     cases v <;> cases fault <;> exact Or.inr (Or.inl trivial)
   · intro n p selects need
-    exact Contracts.Proofs.R12b2.noNeededNativeStep _ (terminalSettledWork fault merge n) need senderReceived
+    exact Contracts.Proofs.R12b2.noNeededNativeStep _ (terminalSettledWork fault merge n)
+      (Contracts.Proofs.R12b2.noLaunchWithNoSlot (by cases fault <;> rfl)) need senderReceived
   · intro n selects need
     exact Contracts.Proofs.R12b2.noScopedHandlerOutsideDrain _
       (fun i => (terminalSettledControl fault merge n i).2)

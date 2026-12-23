@@ -25,9 +25,10 @@ theorem emptyDutyFence (fleet : TimedFleet.State) (issue epoch : Nat)
     funext addr
     obtain ⟨id, stamp, duty⟩ := addr
     simp [NativeDutyDrain.State.fence, candidates]
-  exact (congrArg (fun rows => ({ snapshots := rows,
-    readers := (({} : NativeDutyDrain.State).fence fleet issue .a2 epoch).readers } : NativeDutyDrain.State))
-    snapshots).trans (congrArg (fun rows => ({ readers := rows } : NativeDutyDrain.State)) readers)
+  let set (a : Table NativeDutyDrain.Address NativeDutyDrain.Debt)
+      (b : Table NativeDutyDrain.Address SessionId) : NativeDutyDrain.State :=
+    { snapshots := a, readers := b }
+  exact (congrArg (fun a => set a _) snapshots).trans (congrArg (set (fun _ => none)) readers)
 
 /-- Both frozen and late typed sources must be absent to use this empty
 fixture. The ordinary typed coverage gate remains unchanged. -/
@@ -57,11 +58,43 @@ theorem emptyDutyConclusion (fleet : TimedFleet.State) (issue epoch installed : 
     funext addr
     obtain ⟨id, stamp, duty⟩ := addr
     simp [NativeDutyDrain.State.conclude, resolves]
-  exact (congrArg (fun rows => ({ dispositions := rows,
-    successors := (({} : NativeDutyDrain.State).conclude fleet issue .a2 epoch target installed).successors } :
-    NativeDutyDrain.State)) dispositions).trans
-    (congrArg (fun rows => ({ successors := rows } : NativeDutyDrain.State)) successors)
+  let set (a : Table NativeDutyDrain.Address NativeDutyDrain.Disposition)
+      (b : Table NativeDutyDrain.Address NativeDutyDrain.Successor) : NativeDutyDrain.State :=
+    { dispositions := a, successors := b }
+  exact (congrArg (fun a => set a _) dispositions).trans (congrArg (set (fun _ => none)) successors)
 
+theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) (configured : s.native.limits = some {})
+    (pending : s.native.pendingRelease = none)
+    (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
+    s.native.captureFleet s.fleet .tick { s.fleet with now := n } = s.native := by
+  let f := { s.fleet with now := n }
+  have drain : s.native.drain.afterFleet s.fleet .tick f = s.native.drain := by
+    change ({ control := s.native.drain.control, rows := _ } : NativeDrain.State) = s.native.drain
+    apply congrArg (fun rows => ({ control := s.native.drain.control, rows } : NativeDrain.State))
+    funext i
+    exact NativeDrain.afterFleet_other (fun ⟨kind, _⟩ => by cases kind <;> exact ⟨rfl, rfl⟩)
+  have meter : NativeTiming.meters s.fleet s.native.spent f.now = s.native.spent := by
+    funext id
+    cases h : (world s).daemon.attempts id with
+    | none => simp [NativeTiming.meters, show s.fleet.fleet.engine.world.daemon.attempts id = none from h]
+    | some a =>
+      obtain ⟨key, role, phase⟩ := a
+      cases role <;> cases phase <;>
+        first | exact (noWorker id key h).elim | simp [NativeTiming.meters,
+          show s.fleet.fleet.engine.world.daemon.attempts id = some _ from h]
+  have release : (s.native.pendingRelease.bind fun queued =>
+      match s.fleet.fleet.release, f.fleet.release with
+      | .ready _, .active _ => none
+      | _, _ => some queued) = s.native.pendingRelease := by
+    rw [pending]
+    rfl
+  change s.native.captureFleet s.fleet .tick f = s.native
+  unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
+  rw [configured, drain, RuleRunner.NativeState.captureReleasePendingTick,
+    RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick, release]
+  simp [NativeDuties.State.captureFleet, NativeChoice.observesFleet, meter]
+
+#print axioms clockNativeFrame
 #print axioms emptyDutyFence
 #print axioms emptyDutyCoverage
 #print axioms emptyDutyConclusion
