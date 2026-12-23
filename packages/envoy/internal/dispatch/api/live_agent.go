@@ -301,6 +301,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 						out <- retryReply{err: err}
 						return
 					}
+					readerCtx = retryCtx
 					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
 				}(replies)
 			}
