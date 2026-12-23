@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_asks_waiting-count+get.go	2026-12-22 23:15:04.384829868 +0000
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_asks_waiting-count+get.go	2026-12-22 23:15:04.403829837 +0000
+@@ -10,7 +10,7 @@
+ var _ = declareRow(func(s *server) routeRow {
+ 	return routeRow{
+ 		Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Auth: authAny,
+-		Sight: sightPath,
++		Sight: sightFiltered,
+ 		Read:  readNoHistory,
+ 		Description: "The number of open asks of one project waiting on the caller (the person scope), by the rule " +
+ 			"of /me/asks/waiting-count over the asks GET /api/v1/inbox?project={key} lists: an ask whose issue, or " +
