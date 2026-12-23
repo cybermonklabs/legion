@@ -2,6 +2,9 @@
 -- Way back, with all daemons sharing the database stopped, discards the recorded run history:
 --
 -- begin;
+-- drop table if exists flow_unseeded;
+-- drop table if exists flow_legacy_repos;
+-- drop table if exists flow_boots;
 -- drop table if exists flow_merge_observations;
 -- drop table if exists flow_runs;
 -- delete from schema_version where version = 20261223063823;
@@ -37,4 +40,21 @@ create table flow_merge_observations (
     number integer not null,
     first_recorded_at timestamptz not null,
     primary key (project, repo, number)
+);
+
+create table flow_boots (
+    project text primary key,
+    first_boot_at timestamptz not null
+);
+
+create table flow_legacy_repos (
+    project text not null references flow_boots(project) on delete cascade,
+    repo text not null,
+    primary key (project, repo)
+);
+
+create table flow_unseeded (
+    project text not null references flow_boots(project) on delete cascade,
+    issue text not null,
+    primary key (project, issue)
 );

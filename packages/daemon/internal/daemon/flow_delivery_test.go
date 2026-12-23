@@ -69,6 +69,7 @@ func TestFlowDeliveryRecordedOnce(t *testing.T) {
 func TestFlowReadBackMergeDeliversAtOutcome(t *testing.T) {
 	t.Parallel()
 	r := newFlowDelivery(t, phase.Merging)
+	r.fact("initial-boot", intake.DaemonBooted{Boot: 1})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		pr, err := r.records.PullRequestByNumber(ctx, tx, r.issue.Repo, r.number)
 		if err != nil || pr == nil {
@@ -79,7 +80,7 @@ func TestFlowReadBackMergeDeliversAtOutcome(t *testing.T) {
 	})
 	r.wantDelivery(r.run, time.Time{})
 	r.now = r.now.Add(2 * time.Minute)
-	r.fact("boot", intake.DaemonBooted{Boot: 1})
+	r.fact("restart", intake.DaemonBooted{Boot: 2})
 	r.wantDelivery(r.run, r.now)
 }
 

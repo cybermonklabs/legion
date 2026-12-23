@@ -1,0 +1,131 @@
+package record
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
+
+func (s *Postgres) InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) error {
+	if project == "" {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1, $2) on conflict do nothing`, project, at)
+	if err != nil {
+		return fmt.Errorf("record the first flow boot of %s: %w", project, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	noteRecordWrite(ctx)
+	if err := s.seedFlowLegacy(ctx, tx, project); err != nil {
+		return err
+	}
+	// A root that still lingers after done can keep its members' work; a parked root cannot.
+	_, err = tx.Exec(ctx, `insert into flow_unseeded (project, issue)
+		select i.project, i.key from issues i left join issues root on root.key=i.tree and root.project=i.project
+		where i.project=$1 and i.status <> all($3::text[]) and i.phase<>$4
+		  and (i.key=i.tree or (root.status <> all($3::text[]) and root.phase<>$4)
+		    or (root.status='done' and root.linger_until > $2))
+		  and (i.released_for_wait_at is not null or i.phase not in ('', $4, $5)
+		    or exists (select 1 from slots where issue=i.key)
+		    or exists (select 1 from run_retros where issue=i.key and generation=i.generation))
+		  and not exists (select 1 from flow_runs where project=i.project and issue=i.key and ended_at is null)`,
+		project, at, OutOfWorkflowStatuses, phase.Done, phase.Admitted)
+	if err != nil {
+		return fmt.Errorf("record the unseeded flow runs of %s: %w", project, err)
+	}
+	return nil
+}
+
+func (s *Postgres) seedFlowLegacy(ctx context.Context, tx pgx.Tx, project string) error {
+	// A cleared row no longer says whether it was merged. Treat an undated replay of it as
+	// old rather than crediting a new run without evidence.
+	if _, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, first_recorded_at)
+		select $1, lower(repo), number, '-infinity' from (
+			select p.repo, p.number from pull_requests p join issues i on i.key=p.issue where i.project=$1 and p.state='merged'
+			union all
+			select p.repo, p.number from cleared_pull_requests p join issues i on i.key=p.issue where i.project=$1
+			union all
+			select coalesce(nullif(merge_repo,''), nullif(github_repo,''), repo), merge_number from issues
+			where project=$1 and merge_number is not null
+		) old where repo <> '' on conflict do nothing`, project); err != nil {
+		return fmt.Errorf("remember the merge observations of %s before the flow record: %w", project, err)
+	}
+	type candidate struct {
+		key, repo, snapshotRepo string
+		number                  int
+		missingRow              bool
+	}
+	rows, err := tx.Query(ctx, `select i.key, i.repo, coalesce(nullif(i.merge_repo,''), nullif(i.github_repo,''), i.repo),
+		coalesce(i.merge_number, 0), i.merge_number is not null and not exists (
+			select 1 from pull_requests p where p.number=i.merge_number
+			and lower(p.repo)=lower(coalesce(nullif(i.merge_repo,''), nullif(i.github_repo,''), i.repo)))
+		from issues i where i.project=$1 and i.repo<>'' and (i.merge_number is not null
+		or exists (select 1 from pull_requests p where p.issue=i.key and p.state='merged'))`, project)
+	if err != nil {
+		return fmt.Errorf("find possible legacy deliveries of %s: %w", project, err)
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var c candidate
+		err := row.Scan(&c.key, &c.repo, &c.snapshotRepo, &c.number, &c.missingRow)
+		return c, err
+	})
+	if err != nil {
+		return fmt.Errorf("read possible legacy deliveries of %s: %w", project, err)
+	}
+	for _, c := range candidates {
+		own, err := s.MergePullRequestRow(ctx, tx, c.key)
+		if err != nil {
+			return err
+		}
+		var possible [2]flowPullKey
+		keys := possible[:0]
+		if IssueMerged(own) {
+			keys = append(keys, flowPullKey{own.Repo, own.Number})
+		}
+		if c.missingRow {
+			keys = append(keys, flowPullKey{c.snapshotRepo, c.number})
+		}
+		for _, key := range keys {
+			tag, err := tx.Exec(ctx, `insert into flow_legacy_repos (project, repo) select $1, $3
+				where exists (select 1 from flow_merge_observations where project=$1 and repo=lower($4) and number=$5
+					and first_recorded_at = '-infinity')
+				and not exists (select 1 from flow_runs where project=$1 and issue=$2 and delivered_at is not null
+					and lower(delivery_pr_repo)=lower($4) and delivery_pr_number=$5) on conflict do nothing`, project, c.key, c.repo, key.repo, key.number)
+			if err != nil {
+				return fmt.Errorf("remember the possible legacy delivery of %s: %w", c.key, err)
+			}
+			if tag.RowsAffected() != 0 {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Postgres) forgetUnseededFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, tree bool) error {
+	query := `delete from flow_unseeded where project=$1 and issue=$2`
+	key := issue.Key
+	if tree {
+		query = `delete from flow_unseeded u using issues i where u.project=$1 and i.project=u.project and i.key=u.issue and i.tree=$2`
+		key = issue.Tree
+	}
+	tag, err := tx.Exec(ctx, query, issue.Project, key)
+	if err != nil {
+		return fmt.Errorf("remove unseeded flow runs on the leave of %s: %w", issue.Key, err)
+	}
+	if tag.RowsAffected() != 0 {
+		noteRecordWrite(ctx)
+	}
+	return nil
+}
+
+type flowPullKey struct {
+	repo   string
+	number int
+}

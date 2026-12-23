@@ -35,7 +35,7 @@ func (s *Postgres) EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at ti
 	if tag.RowsAffected() != 0 {
 		noteRecordWrite(ctx)
 	}
-	return nil
+	return s.forgetUnseededFlowRun(ctx, tx, issue, false)
 }
 
 func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, at time.Time, by string) error {
@@ -48,7 +48,7 @@ func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, a
 	if tag.RowsAffected() != 0 {
 		noteRecordWrite(ctx)
 	}
-	return nil
+	return s.forgetUnseededFlowRun(ctx, tx, root, true)
 }
 
 type FlowRun struct {

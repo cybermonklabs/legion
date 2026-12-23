@@ -72,14 +72,16 @@ const (
 	RenameTableReviewAssignments RenameTable = "review_assignments"
 	// RenameTableCloseComments is the comment each close of the issue's task pull requests keyed
 	// (CloseComment), whose key names the repository.
-	RenameTableCloseComments RenameTable = "close_comments"
+	RenameTableCloseComments    RenameTable = "close_comments"
+	RenameTableFlowRuns         RenameTable = "flow_runs"
+	RenameTableFlowObservations RenameTable = "flow_merge_observations"
 )
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
 	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
-	RenameTableCloseComments}
+	RenameTableCloseComments, RenameTableFlowRuns, RenameTableFlowObservations}
 
 // renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
 // (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
@@ -141,6 +143,9 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 		{RenameTableCloseComments, `select c.issue, c.repo, ''::text from close_comments c join issues i on i.key = c.issue
 			where i.project = $1 and lower(c.repo) = lower($2) and ($3::text[] is null or c.issue = any($3))`},
+		{RenameTableFlowRuns, `select issue, ''::text, ''::text from flow_runs where project=$1
+			and (lower(delivery_repo)=lower($2) or lower(delivery_pr_repo)=lower($2))
+			and ($3::text[] is null or issue=any($3))`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -308,6 +313,18 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableClearedPullRequests] = cleared
 
+	tag, err = tx.Exec(ctx, `with moved as (
+			delete from flow_merge_observations where project=(select project from issues where key=$1) and repo=lower($2)
+			returning project, number, first_recorded_at)
+		insert into flow_merge_observations (project, repo, number, first_recorded_at)
+		select project, lower($3), number, first_recorded_at from moved
+		on conflict (project, repo, number) do update set first_recorded_at =
+			least(flow_merge_observations.first_recorded_at, excluded.first_recorded_at)`, issue, from, to)
+	if err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the flow merge observations of %s: %w", to, from, issue, err)
+	}
+	written.Rows[RenameTableFlowObservations] = int(tag.RowsAffected())
+
 	for _, write := range []struct {
 		table RenameTable
 		sql   string
@@ -322,6 +339,10 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
 			where issue = $1 and kind in (` + string(renamedPayloadKinds) + `) and lower(payload->>'repo') = lower($2)`},
 		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
+		{RenameTableFlowRuns, `update flow_runs set
+			delivery_repo=case when lower(delivery_repo)=lower($2) then $3 else delivery_repo end,
+			delivery_pr_repo=case when lower(delivery_pr_repo)=lower($2) then $3 else delivery_pr_repo end
+			where issue=$1 and (lower(delivery_repo)=lower($2) or lower(delivery_pr_repo)=lower($2))`},
 	} {
 		tag, err := tx.Exec(ctx, write.sql, issue, from, to)
 		if err != nil {

@@ -95,6 +95,9 @@ import (
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
 // what it would answer after the repair.
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
+	if err := e.store.InitFlowBoot(ctx, tx, e.cfg.Project, e.now()); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
