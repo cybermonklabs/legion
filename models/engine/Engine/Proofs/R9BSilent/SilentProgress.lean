@@ -12,6 +12,7 @@ import Engine.Proofs.R9.TypedDrainSupport
 import Engine.Proofs.Outbox.GrantDrainCoverage
 import Engine.Proofs.Outbox.StartDrainProgress
 import Engine.Proofs.Outbox.DrainProgress
+import Engine.Proofs.R9BSilent.ReplacementDebt
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
