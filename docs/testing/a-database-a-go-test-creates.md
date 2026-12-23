@@ -116,6 +116,8 @@ A template that cannot be made does not stop the binary, and each test that asks
 A run of one test by name looks for the template even if the test opens no database, unless the test runner requests lazy templates.
 The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
+A Bazel target whose `services` names `postgres_dispatch_template` starts on a server that already holds Open's template, made by a build step that links this tree's migrations and migration runner ([Optional servers for a target](bazel-test-services.md)), so its binary writes `found in` and makes none.
+That build step runs again whenever the runner changes, so such a target never finds a template an older runner built (below).
 
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.

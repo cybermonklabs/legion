@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `//packages/envoy/infra/core:core_natslive_test` no longer builds Dispatch's storetest template, about 4.5 s of migrations natively and over 9 s in CI, inside its 60 s deadline. It runs on the new service `postgres_dispatch_template`, whose server starts on a copy of `//bazel/postgres:dispatch_template_cluster`: a PostgreSQL cluster that a build step makes, in which `storetest.Run` already built Open's template, so the test finds it. Every other target keeps its server and its inputs.
+time: 2026-12-23T21:54:32Z
+custom:
+  Issue: INFRA-8088
