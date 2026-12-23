@@ -100,6 +100,9 @@ func takesNoPlan(group record.Assignment) bool {
 
 // planFirstStep settles the chosen plan before the gate starts its workers.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, issue.Key); err != nil || owns {
+		return err
+	}
 	var work issueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
 	if err != nil {

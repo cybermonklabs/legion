@@ -1597,6 +1597,9 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+
+	PrepareEngineLaunch func(context.Context, Claim, *runtime.SpawnSpec) error
+	RecordEngineReceipt func(context.Context, Claim) error
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -6393,6 +6396,11 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
+	if m.deps.PrepareEngineLaunch != nil {
+		if err := m.deps.PrepareEngineLaunch(ctx, m.current(), &spec); err != nil {
+			return runtime.SpawnSpec{}, err
+		}
+	}
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);

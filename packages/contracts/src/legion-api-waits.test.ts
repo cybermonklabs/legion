@@ -16,6 +16,6 @@ test("the wait codecs preserve a typed predicate and still accept an untyped req
   };
   expect(LegionWaitRequest.parse(request)).toEqual(request);
   expect(LegionWaitRequest.parse({ ...request, ...waits })).toEqual({ ...request, ...waits });
-  const view = { id: waits.wait_id, wakeAt, ends_on: waits.ends_on };
+  const view = { id: waits.wait_id, wakeAt };
   expect(LegionWaitResponse.parse({ wait: view })).toEqual({ wait: view });
 });

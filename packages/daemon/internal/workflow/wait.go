@@ -300,3 +300,20 @@ func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	_, err = endRunWait(ctx, tx, records, run, "new work queued", "start", at)
 	return err
 }
+
+// DeclareEngineWait commits the declaration without reading the obligation projection.
+// The wake loop can only test it after this transaction becomes visible.
+func DeclareEngineWait(ctx context.Context, tx pgx.Tx, token claim.Token, w record.EngineWait) (record.EngineWait, bool, error) {
+	attempt, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(token))
+	if err != nil || !found {
+		return record.EngineWait{}, false, err
+	}
+	issue, found, err := record.ReadEngineIssue(ctx, tx, w.Issue)
+	if err != nil || !found || issue.Mode != "a2" ||
+		issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
+		return record.EngineWait{}, false, err
+	}
+	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
+	w.DeclaredEventSeq = issue.AppliedEventSeq
+	return record.RegisterEngineWait(ctx, tx, w)
+}

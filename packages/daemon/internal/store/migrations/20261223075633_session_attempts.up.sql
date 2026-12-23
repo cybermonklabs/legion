@@ -1,0 +1,22 @@
+create table session_attempts (
+    attempt_id uuid primary key,
+    issue_key text not null,
+    revision bigint not null,
+    run_epoch bigint not null,
+    mode_epoch bigint not null,
+    role text not null,
+    agent_key text not null default '',
+    request_id uuid unique,
+    runtime_handle text not null default '',
+    claim_token text not null,
+    launch_generation bigint not null default 0,
+    session_id text not null default '',
+    state text not null check (state in ('wanted', 'starting', 'running', 'waiting', 'failed', 'exhausted', 'ended')),
+    cause text not null default '',
+    intent_at timestamptz not null,
+    receipt_at timestamptz,
+    ended_at timestamptz
+);
+
+create unique index session_attempts_live_claim on session_attempts (claim_token)
+    where state in ('wanted', 'starting', 'running', 'waiting');

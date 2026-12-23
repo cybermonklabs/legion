@@ -107,6 +107,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // act (outbox.gatewayClass).
 // Before any machine exists, supervision reads the claims that a project release stopped.
 func (w *workflowRuntime) attach(supervision *supervision) {
+	w.engineWaitChanged = make(chan struct{}, 1)
 	if pods, ok := supervision.runtime.(interface {
 		VirtualWorkspaceOf(runtime.Locator) (bool, error)
 	}); ok {

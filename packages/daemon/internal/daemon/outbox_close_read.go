@@ -87,6 +87,9 @@ import (
 // duplicate, unspent); that the fact committed says neither that the workflow kept the read nor
 // what it judged, which the workflow logs itself.
 func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
+	if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
+		return err
+	}
 	const ended = "outbox close read ended"
 	log := r.log.With("row", row.ID, "issue", row.Issue)
 	began := r.now()
