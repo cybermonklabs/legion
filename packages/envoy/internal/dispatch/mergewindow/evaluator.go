@@ -161,9 +161,9 @@ type Evaluator struct {
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
-	// resume is, by repository, the number of the first subject in the repository's last pass's
-	// rotated order with a question that pass did not send (resumeAfter), absent where it sent
-	// every one; a base move keeps it, since it says how far the passes got, not what they answered.
+	// resume is, by repository, the number of the subject the repository's next pass starts its
+	// rotated order at (resumeAfter), absent where the last pass sent every question; a base move
+	// keeps it, since it says how far the passes got, not what they answered.
 	resume map[string]int
 	// mintFailures bounds failed check-token mints, their installation lookup included, within
 	// this replica.
@@ -464,7 +464,7 @@ func (m *member) logPass() {
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
-		"github_unread", m.unread, "requests", cost.requests.Counts(), "ask_by", cost.askBy)
+		"github_unread", m.unread, "requests", cost.requests.Counts(), "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano))
 }
 
 // logIfCalled writes the pass line of a repository whose pass ends before it is planned only where
@@ -1014,11 +1014,12 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 
 // askSequence is the questions of groups, each once, in the order a pass sends them: 64 at a time,
 // taken in turn from groups in the order the window may admit them (askOrder) and from the same
-// groups rotated to start at the first subject with a question repo's last pass did not send
-// (resume). Half the requests a pass sends thus serve the subjects the merge bot would take first,
-// and half the subjects the passes before it got to last, so where bases move faster than a pass can
-// ask every question, each subject's questions are sent within about twice as many passes as the
-// rotated half takes to go round. It answers the rotated groups too, which resumeAfter reads.
+// groups rotated to start at the subject repo's last pass left the rotation at (resume). Half the
+// requests a pass sends thus serve the subjects the merge bot would take first, and half the
+// subjects the passes before it got to last, so where bases move faster than a pass can ask every
+// question, each subject's questions are sent within about twice as many passes as the rotated half
+// takes to go round. A subject's questions stay together, since a subject is judged only on answers
+// at one base. It answers the rotated groups too, which resumeAfter reads.
 func (e *Evaluator) askSequence(repo string, groups []subjectQuestions) (order []conflicts.Question, rotated []subjectQuestions) {
 	e.mu.Lock()
 	at := e.resume[repo]
@@ -1056,13 +1057,19 @@ func (e *Evaluator) askSequence(repo string, groups []subjectQuestions) (order [
 // the deadline's error both a question it never reached and one it was still working on, and a
 // question that fails every pass, answered so or with another error, would hold the cursor there.
 // Such a question is asked again by each pass that sends it, and when the rotation comes round.
+// Where that subject is the one the rotation started at, and the pass sent some of its questions,
+// the subject has more questions than the rotated half of a pass sends, so a cursor left there would
+// start every pass at it and reach no subject after it: the cursor moves to the next subject, and the
+// large subject is asked again when the rotation comes round, and by the admission order.
 func (e *Evaluator) resumeAfter(repo, base string, rotated []subjectQuestions, answers Answers, sent map[conflicts.Question]bool) {
-	next := slices.IndexFunc(rotated, func(g subjectQuestions) bool {
-		return slices.ContainsFunc(g.questions, func(q conflicts.Question) bool {
-			_, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-			return !ok && !sent[q]
-		})
-	})
+	unasked := func(q conflicts.Question) bool {
+		_, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return !ok && !sent[q]
+	}
+	next := slices.IndexFunc(rotated, func(g subjectQuestions) bool { return slices.ContainsFunc(g.questions, unasked) })
+	if next == 0 && len(rotated) > 1 && slices.ContainsFunc(rotated[0].questions, func(q conflicts.Question) bool { return sent[q] }) {
+		next = 1
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.resume == nil {

@@ -142,6 +142,65 @@ func TestAnAliasSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testi
 	}
 }
 
+// The quality review's witness: an alias's hold supplies no verdict either. #33, at #31's head on
+// main and ranked above #31, so the head's only top, conflicts with #20, which is queued, so #33 is
+// held at any rank. Where only #31's own comparisons, through #30, are unanswered, #31 is not judged,
+// not held by #20 through #33.
+func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testing.T) {
+	t.Parallel()
+	s := window(pull(20, issueAt("ACME", 5), queued),
+		pull(30, issueAt("ACME", 10), layerOf(7, "main")),
+		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+		pull(33, issueAt("ACME", 3), atHead(headOf(31))))
+	s.Queue = inQueue(20)
+	whole := answer(s, edge{headOf(31), headOf(20)})
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 33); v.Kind != mergewindow.Held {
+		t.Fatalf("#33 in the whole pass: %+v, want held by #20", v)
+	}
+	own := func(q conflicts.Question) bool { return q.Head == headOf(31) && q.Below == headOf(30) }
+	if !slices.ContainsFunc(mergewindow.QuestionsOf(s, 31), own) {
+		t.Fatalf("#31 asks no question on its stack's lower head: %+v", mergewindow.QuestionsOf(s, 31))
+	}
+	needed := mergewindow.Needed(s)
+	cutEval := requireCutAgrees(t, "#31's own comparisons unanswered", s, whole, func(k int) bool { return !own(needed[k]) })
+	if _, v := verdictOf(t, cutEval.Heads, 31); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#31 without its own comparisons: %+v, want not judged", v)
+	}
+}
+
+// The quality review's witness for the cap: each member of a head waiting on answers is uncertain
+// on its own. With one place free and #1 queued, a whole pass judges #31 a base conflict through its
+// stack, so #33, at #31's head on main, takes the place alone and #40 waits. Where only #31's own
+// comparisons are unanswered, the head may take one place (#33 alone) or two (#31 and #33), so #40
+// is not judged rather than freed.
+func TestEachUncertainMemberOfAHeadIsAllocatedOnItsOwn(t *testing.T) {
+	t.Parallel()
+	s := capped(2, inQueue(1), append(queuedPulls(1),
+		pull(30, issueAt("ACME", 10), layerOf(7, "main"), changesRequested),
+		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+		pull(33, issueAt("ACME", 10), atHead(headOf(31))),
+		pull(40, issueAt("ACME", 40)))...)
+	whole := answer(s)
+	own := func(q conflicts.Question) bool { return q.Head == headOf(31) && q.Below == headOf(30) }
+	for _, q := range mergewindow.QuestionsOf(s, 31) {
+		if own(q) {
+			key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			whole[key] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
+		}
+	}
+	wholeEval := mergewindow.Evaluate(s, whole)
+	for n, want := range map[int]mergewindow.VerdictKind{31: mergewindow.ConflictsWithBase, 33: mergewindow.Free, 40: mergewindow.WaitsForCap} {
+		if _, v := verdictOf(t, wholeEval.Heads, n); v.Kind != want {
+			t.Fatalf("#%d in the whole pass: %+v, want %v", n, v, want)
+		}
+	}
+	needed := mergewindow.Needed(s)
+	cutEval := requireCutAgrees(t, "#31's own comparisons unanswered", s, whole, func(k int) bool { return !own(needed[k]) })
+	if _, v := verdictOf(t, cutEval.Heads, 40); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#40 while #31's own comparisons are unanswered: %+v, want not judged", v)
+	}
+}
+
 // A head the queue cap may give a place once its answers come keeps every subject at it from a place
 // outside the cap's count: with one place free and #1 queued, #3, stacked on #2, shares its head with
 // #4, which outranks both, and a whole pass makes #4 wait for the cap. Where only #2's answer about
@@ -418,4 +477,61 @@ func TestEverySubjectIsJudgedWithinBoundedPassesWhileTheBaseMoves(t *testing.T) 
 	if fixed[subjects] {
 		t.Fatalf("with the admission order alone, #%d was judged within %d passes: the test shows no starvation to bound", subjects, bound)
 	}
+}
+
+// The rotation moves on inside a subject with more questions than a pass sends, the deep review's
+// probe of #12464: #110, the top layer of a ten-layer stack ranked first, asks each of its ten
+// layers about each of 32 queued pull requests, 320 questions, and each pass at a new base sends
+// its first four requests, 256 questions, every one answered. The cursor resumes at the first
+// question the last pass did not send, not at its subject's first, so #200, ready and ranked below
+// #110, is judged within 12 passes, as a whole pass judges it.
+func TestTheRotationMovesOnInsideASubjectLargerThanAPass(t *testing.T) {
+	t.Parallel()
+	const sent, bound = 4 * 64, 12
+	prs := queuedPulls(func() []int {
+		var n []int
+		for i := 1; i <= 32; i++ {
+			n = append(n, i)
+		}
+		return n
+	}()...)
+	for layer := 101; layer <= 110; layer++ {
+		base, place := "main", 60+layer
+		if layer > 101 {
+			base = fmt.Sprintf("b%d", layer-1)
+		}
+		if layer == 110 {
+			place = 1
+		}
+		prs = append(prs, pull(layer, issueAt("ACME", place), layerOf(9, base)))
+	}
+	prs = append(prs, pull(200, issueAt("ACME", 20)))
+	if q := len(mergewindow.QuestionsOf(window(prs...), 110)); q < sent+64 {
+		t.Fatalf("#110 asks %d questions, want more than a pass sends", q)
+	}
+	e := &mergewindow.Evaluator{}
+	asked := 0
+	for pass := 1; pass <= bound; pass++ {
+		s := window(prs...)
+		s.BaseSHA = fmt.Sprintf("base %d", pass)
+		whole := answer(s)
+		order := mergewindow.AskSequence(e, s.Repo, s)
+		order = order[:min(sent, len(order))]
+		answers := mergewindow.Answers{}
+		for _, q := range order {
+			key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			answers[key] = whole[key]
+			if q.Head == headOf(200) {
+				asked++
+			}
+		}
+		mergewindow.ResumeAfter(e, s.Repo, s, answers, order)
+		if _, v := verdictOf(t, mergewindow.Evaluate(s, answers).Heads, 200); v.Kind != mergewindow.NotJudged {
+			if _, full := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 200); v.Kind != full.Kind {
+				t.Fatalf("#200 at pass %d: %v, want the whole pass's %v", pass, v.Kind, full.Kind)
+			}
+			return
+		}
+	}
+	t.Fatalf("#200 was not judged within %d passes; %d of its questions were sent", bound, asked)
 }

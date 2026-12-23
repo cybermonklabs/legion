@@ -220,9 +220,10 @@ func headKind(h headJudgement) VerdictKind {
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
-	// pendings is each head that may take a place once its unanswered questions are answered
-	// (pending): a cut pass keeps those places, so it frees no head a whole pass would not.
-	var pendings []capCandidate
+	// pendings is each head that may take places once its unanswered questions are answered
+	// (pending), with each candidacy it may then have: a cut pass keeps those places, so it frees no
+	// head a whole pass would not.
+	var pendings []pendingHead
 	// freed is the places settled for the layers above them: each pull request the cap frees, each
 	// kept as recorded, each charged a place at a head kept as published or at the head of one
 	// queued or on its way in, and each on its way in whose own verdict is Free. One on its way in
@@ -291,14 +292,9 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	// Not judged, for the answers it waits on.
 	if limit > 0 {
 		for _, p := range pendings {
-			var f facts
-			for _, j := range heads[p.head].judged {
-				if j.kind == NotJudged && j.unanswered {
-					f.merge(j.unread)
-				}
-			}
+			f := p.facts(heads)
 			w.judgeFree(heads[p.head], judgement{kind: NotJudged, unread: f})
-			admissions = w.admitted(admissions, heads[p.head], p, NotJudged, "not judged: the queue cap may give its head a place once "+strings.Join(f.names, "; ")+" is answered")
+			admissions = w.admitted(admissions, heads[p.head], p.largest(), NotJudged, "not judged: the queue cap may give its head a place once "+strings.Join(f.names, "; ")+" is answered")
 		}
 	}
 	switch {
@@ -308,18 +304,18 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	// Each pending head may take places once its answers come (pending), so the cap allocates its
-	// places twice: without the pending heads and with each of them as a candidate. A candidate is
-	// freed only where both give it a place, and waits only where both make it wait alike; else it
-	// is not judged, so a pass missing answers judges fewer subjects, never another verdict.
+	// places once for each way the answers may come: each pending head absent, or with each of its
+	// candidacies (maxPossibleHeads bounds them). A candidate is freed only where every way gives it a
+	// place, and waits only where every way makes it wait alike; else it is not judged, so a pass
+	// missing answers judges fewer subjects, never another verdict.
 	var uncertain facts
 	for _, p := range pendings {
-		for _, j := range heads[p.head].judged {
-			if j.kind == NotJudged && j.unanswered {
-				uncertain.merge(j.unread)
-			}
-		}
+		uncertain.merge(p.facts(heads))
 	}
-	withPending := append(slices.Clone(candidates), pendings...)
+	withPending := slices.Clone(candidates)
+	for _, p := range pendings {
+		withPending = append(withPending, p.largest())
+	}
 	notJudged := func(admissions []Admission, c capCandidate) []Admission {
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: uncertain})
 		return w.admitted(admissions, heads[c.head], c, NotJudged, "not judged: the queue cap's places turn on "+strings.Join(uncertain.names, "; ")+", not answered")
@@ -354,26 +350,48 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			known = append(known, c)
 		}
 	}
-	// A pending head with a rank not read takes no place in a whole pass either.
-	knownPending := slices.DeleteFunc(slices.Clone(pendings), func(p capCandidate) bool {
-		return slices.ContainsFunc(p.sources, func(s int) bool { return !w.prs[s].Rank.Known })
-	})
+	// A pending candidacy with a rank not read takes no place in a whole pass either.
+	var knownPending []pendingHead
+	members := 0
+	for _, p := range pendings {
+		p.options = slices.DeleteFunc(slices.Clone(p.options), func(c capCandidate) bool {
+			return slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known })
+		})
+		if len(p.options) > 0 {
+			knownPending = append(knownPending, p)
+			members += p.members
+		}
+	}
 	place := allocation{length: length, limit: limit, free: free, initialFree: initialFree, taken: taken}
 	// A pending head can free a stacked head above it and take a place another needs, so no two
-	// runs bound the rest: the cap allocates once for each set of pending heads that may come, every
-	// set where there are at most maxPossibleHeads of them, and a candidate keeps a choice only
-	// where every set gives it that choice. With more pending heads, no candidate is judged.
+	// runs bound the rest: the cap allocates once for each way the answers may come, every way where
+	// at most maxPossibleHeads subjects wait on answers, and a candidate keeps a choice only where
+	// every way gives it that choice. With more such subjects, no candidate is judged.
 	without := w.allocate(known, freed, place)
 	agrees := map[int]bool{}
 	for k := range known {
-		agrees[known[k].head] = len(knownPending) <= maxPossibleHeads
+		agrees[known[k].head] = members <= maxPossibleHeads
 	}
-	if len(knownPending) <= maxPossibleHeads {
-		for set := 1; set < 1<<len(knownPending); set++ {
+	if members <= maxPossibleHeads {
+		// choice[i] is knownPending[i]'s way: 0 absent, n its option n-1; a mixed-radix count runs
+		// through every combination but the first, all absent, which is without.
+		choice := make([]int, len(knownPending))
+		for {
+			i := 0
+			for ; i < len(choice); i++ {
+				if choice[i] < len(knownPending[i].options) {
+					choice[i]++
+					break
+				}
+				choice[i] = 0
+			}
+			if i == len(choice) {
+				break
+			}
 			run := slices.Clone(known)
 			for i, p := range knownPending {
-				if set&(1<<i) != 0 {
-					run = append(run, p)
+				if choice[i] > 0 {
+					run = append(run, p.options[choice[i]-1])
 				}
 			}
 			for head, b := range w.allocate(run, freed, place) {
@@ -413,30 +431,75 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	return admissions
 }
 
-// maxPossibleHeads is the most pending heads the queue cap allocates its places under every set of
-// (admit): 16 allocations each, which a pass short of a few answers runs; past it, the cap judges no
-// candidate until the answers come.
+// maxPossibleHeads is the most subjects waiting on answers (pendingHead.members) the queue cap
+// allocates its places under every way the answers may come (admit); past it, the cap judges no
+// candidate until the answers come, unless the queue has a place for every candidate and every
+// pending head's subjects at once.
 const maxPossibleHeads = 4
 
-// pending is head k's candidacy for a place where a subject at it is Not judged with a conflict
-// question unanswered at this base (judgement.unanswered) and no fact of its own unread, and every
-// other subject at it is free or queued: a pass with that answer may judge the head free and give
-// it a place. Its subjects are those free and those so unjudged, ranked as candidate ranks them.
-func (w *window) pending(k int, h headJudgement) (capCandidate, bool) {
-	waits := false
-	judged := slices.Clone(h.judged)
-	for m, j := range judged {
-		switch {
-		case j.kind == NotJudged && j.unanswered && !j.subjectUnread:
-			waits, judged[m].kind = true, Free
-		case j.kind == Held || j.kind == NotJudged:
-			return capCandidate{}, false
+// pendingHead is a head the queue cap may give places once its answers come (pending): each of
+// its candidacies (options), one for each set of its subjects waiting on answers that a whole pass
+// may free, every other one of them then judged otherwise, and the number of those subjects
+// (members). An option with no subject is no candidacy; the head may also take no place at all,
+// where a subject turns out held.
+type pendingHead struct {
+	head    int
+	options []capCandidate
+	members int
+}
+
+// largest is p's candidacy with every subject waiting on answers freed, its last option.
+func (p pendingHead) largest() capCandidate { return p.options[len(p.options)-1] }
+
+// facts is what p's subjects waiting on answers wait on.
+func (p pendingHead) facts(heads []headJudgement) facts {
+	var f facts
+	for _, j := range heads[p.head].judged {
+		if j.kind == NotJudged && j.unanswered {
+			f.merge(j.unread)
 		}
 	}
-	if !waits {
-		return capCandidate{}, false
+	return f
+}
+
+// pending is head k's candidacies for places where a subject at it is Not judged with a conflict
+// question unanswered at this base (judgement.unanswered) and no fact of its own unread, and every
+// other subject at it is free or queued: a pass with those answers may judge each such subject free
+// or not, and give the head the places of its free subjects. Each set of those subjects gives one
+// candidacy, those in it freed and the others judged a base conflict, which takes no place, ranked
+// as candidate ranks them; the set of all of them comes last.
+func (w *window) pending(k int, h headJudgement) (pendingHead, bool) {
+	var waiting []int
+	for m, j := range h.judged {
+		switch {
+		case j.kind == NotJudged && j.unanswered && !j.subjectUnread:
+			waiting = append(waiting, m)
+		case j.kind == Held || j.kind == NotJudged:
+			return pendingHead{}, false
+		}
 	}
-	return w.candidate(k, headJudgement{head: h.head, members: h.members, judged: judged, tops: h.tops, queued: h.queued})
+	if len(waiting) == 0 {
+		return pendingHead{}, false
+	}
+	p := pendingHead{head: k, members: len(waiting)}
+	// Past maxPossibleHeads the cap judges no candidate, so it needs only the largest candidacy.
+	first := 0
+	if len(waiting) > maxPossibleHeads {
+		first = 1<<len(waiting) - 1
+	}
+	for set := first; set < 1<<len(waiting); set++ {
+		judged := slices.Clone(h.judged)
+		for n, m := range waiting {
+			judged[m].kind = ConflictsWithBase
+			if set&(1<<n) != 0 {
+				judged[m].kind = Free
+			}
+		}
+		if c, ok := w.candidate(k, headJudgement{head: h.head, members: h.members, judged: judged, tops: h.tops, queued: h.queued}); ok {
+			p.options = append(p.options, c)
+		}
+	}
+	return p, true
 }
 
 // allocation is the cap's places as admit reads them before it gives any in cap order: the queue's

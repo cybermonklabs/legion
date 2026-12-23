@@ -1147,13 +1147,13 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
 			case w.queued(i), own[k].subjectUnread:
+			// A member whose own comparison is unanswered takes no verdict from the tops, a hold
+			// included: its own answers decide its verdict, so it is Not judged.
+			case own[k].unanswered:
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
 				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered}
-			// A member whose own comparison is unanswered takes no verdict from the tops: its own
-			// answers decide between a pass and a base conflict, so it is Not judged.
-			case own[k].unanswered:
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:
