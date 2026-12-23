@@ -452,10 +452,14 @@ API_FRONT_PID=""
 # Set once this run's own create database succeeded: a run whose create failed (the name taken by
 # another run) must never drop that other run's database.
 CREATED_DB=false
+# AWAITING names what the run is waiting for while it waits. No wait of this script has a bound of
+# its own, so a run that a person or its caller stops says what it was still waiting for.
+AWAITING=""
 cleanup() {
   # The broker first, then the fronts before its API and its proxy, the issuer whose keys it
   # reads and the stand-in GitHub it mints at.
   local pid
+  [ -z "$AWAITING" ] || echo "dev-broker: stopped while waiting for $AWAITING" >&2
   for pid in "$BROKER_PID" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$ISSUER_PID" "$STANDS_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
@@ -488,16 +492,18 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
   pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
-  for _ in $(seq 1 30); do
-    if "${pg_ready[@]}" >/dev/null 2>&1; then
-      break
+  # No process of this script's serves Postgres, so the container's stop ends the wait. Only a
+  # Running of false is a stop: an inspect that fails says nothing of the container.
+  AWAITING="$POSTGRES_CONTAINER to accept connections over TCP"
+  until "${pg_ready[@]}" >/dev/null 2>&1; do
+    if [ "$(docker container inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>/dev/null)" = false ]; then
+      AWAITING=""
+      echo "dev-broker: $POSTGRES_CONTAINER stopped before it accepted connections" >&2
+      exit 1
     fi
     sleep 1
   done
-  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
-    echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
-    exit 1
-  fi
+  AWAITING=""
 fi
 
 # --- Create this instance's own isolated database (never the shared "dispatch" database). ---
@@ -538,25 +544,23 @@ else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi
 
-# await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
-# Waits for a line one process logs, and fails the run the moment that process dies instead of
-# looping until the wait gives up. scripts/dev-airlock.sh has the same helper, and the two
-# scripts' waits read alike.
+# await <what> <log file> <grep -E pattern> <pid to watch>
+# Waits for a line one process logs, for as long as that process runs, and fails the run the
+# moment it dies. It has no bound of its own: on a machine the stack and its callers load, how long
+# a start takes says nothing of whether it will come up, so the only bound is the caller's.
+# scripts/dev-airlock.sh has the same helper, and the two scripts' waits read alike.
 await() {
-  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
-  while [ "$waited" -lt "$((seconds * 2))" ]; do
-    if grep -qE "$pattern" "$file" 2>/dev/null; then
-      return 0
-    fi
-    if [ -n "$watch" ] && ! kill -0 "$watch" 2>/dev/null; then
+  local what="$1" file="$2" pattern="$3" watch="$4"
+  AWAITING="$what (see $file)"
+  until grep -qE "$pattern" "$file" 2>/dev/null; do
+    if ! kill -0 "$watch" 2>/dev/null; then
+      AWAITING=""
       echo "dev-broker: $what exited during startup (see $file)" >&2
       exit 1
     fi
     sleep 0.5
-    waited=$((waited + 1))
   done
-  echo "dev-broker: $what did not happen within ${seconds}s (see $file)" >&2
-  exit 1
+  AWAITING=""
 }
 
 # --- The stand-in GitHub the five github-app secrets are minted against. dev-airlock-stands
@@ -587,7 +591,7 @@ echo "dev-broker: starting dev-airlock-stands (its GitHub stand mints the github
 STANDS_PID=$!
 # The stands write their report and then log this line, so once it is in STANDS_LOG the JSON is
 # whole and every stand is listening.
-await "dev-airlock-stands" 30 "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
+await "dev-airlock-stands" "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
 stand() { jq -r "$1" "$STANDS_JSON"; }
 # The GitHub stand is reached by the broker's own minter, which trusts the host's roots and
 # nothing else, so it is served over plain http on a port the system picked and is named by that
@@ -718,24 +722,8 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --actions-token "$JOB_REPOSITORY=$JOB_WORKFLOW=$JOB_REF=$ACTIONS_REQUEST_TOKEN_FILE" \
   > >(trap '' TERM INT; exec tee -a "$ISSUER_LOG" >&2) 2>&1 &
 ISSUER_PID=$!
-ISSUER_URL=""
-for _ in $(seq 1 30); do
-  if ! kill -0 "$ISSUER_PID" 2>/dev/null; then
-    echo "dev-broker: dev-oidc-issuer exited during startup" >&2
-    wait "$ISSUER_PID" || true
-    exit 1
-  fi
-  # `|| true`, as for the broker's address below: no line yet is the normal case, not a failure.
-  ISSUER_URL="$(grep -o 'issuer listening url=[^ ]*' "$ISSUER_LOG" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
-  if [ -n "$ISSUER_URL" ]; then
-    break
-  fi
-  sleep 0.5
-done
-if [ -z "$ISSUER_URL" ]; then
-  echo "dev-broker: dev-oidc-issuer never logged its URL within 15s" >&2
-  exit 1
-fi
+await "dev-oidc-issuer" "$ISSUER_LOG" 'issuer listening url=[^ ]' "$ISSUER_PID"
+ISSUER_URL="$(grep -om1 'issuer listening url=[^ ]*' "$ISSUER_LOG" | cut -d= -f2-)"
 
 # issuer_value reads the marked value from the issuer's own line for a token file. The file path is
 # compared as literal text, not interpolated into a regular expression: TMPDIR may contain regex
@@ -785,7 +773,7 @@ echo "dev-broker: starting the proxy's front..." >&2
 "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$PROXY_BACKENDS" \
   >"$PROXY_FRONT_JSON" 2> >(trap '' TERM INT; exec tee -a "$PROXY_FRONT_LOG" >&2) &
 PROXY_FRONT_PID=$!
-await "the proxy's front" 30 "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
+await "the proxy's front" "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
 PROXY_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 # On a real store (DEV_BROKER_GCP_* or DEV_BROKER_ONEPASSWORD_*) the start is a production start:
 # a BROKER_PUBLIC_URL of port 0 and the airlock's test settings are refused with any store but
@@ -798,7 +786,7 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$API_BACKENDS" \
     >"$API_FRONT_JSON" 2> >(trap '' TERM INT; exec tee -a "$API_FRONT_LOG" >&2) &
   API_FRONT_PID=$!
-  await "the broker's front" 30 "$API_FRONT_LOG" 'front listening addr=' "$API_FRONT_PID"
+  await "the broker's front" "$API_FRONT_LOG" 'front listening addr=' "$API_FRONT_PID"
   API_FRONT_URL="$(jq -r .url "$API_FRONT_JSON")"
   PUBLIC_URL="$API_FRONT_URL"
 fi
@@ -882,10 +870,9 @@ KUBERNETES_SERVICE_HOST='' \
 "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
 
-# --- Both readiness loops below poll this instance's own process; fail loudly the moment it
-# dies instead of looping until either wait's own timeout finally gives up. ---
 die_if_broker_exited() {
   if ! kill -0 "$BROKER_PID" 2>/dev/null; then
+    AWAITING=""
     echo "dev-broker: broker exited during startup" >&2
     wait "$BROKER_PID" || true
     exit 1
@@ -895,29 +882,20 @@ die_if_broker_exited() {
 # --- Wait for one of the broker's own "... listening" log lines and set LOGGED_ADDR to the
 # address it names: only once a bind has actually succeeded does the broker report an address, so
 # this can only ever name this instance's own socket, never a different, already-running one. The
-# broker logs one JSON object per line, and the address is that line's addr field; a line still
-# being written parses as nothing, so half an address is never read as the whole one. It sets a
-# variable rather than printing, since die_if_broker_exited's exit has to end this script and
-# not a command substitution's subshell. ---
-await_logged_addr() { # <message>
-  LOGGED_ADDR=""
-  for _ in $(seq 1 30); do
-    die_if_broker_exited
-    # `|| true`: under this script's set -e, a jq that failed would end the script here, since
-    # the assignment takes the command substitution's status, before the loop could sleep and
-    # read again. Before the broker has logged the line, jq prints nothing and exits 0.
-    LOGGED_ADDR="$(jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$BROKER_LOG" 2>/dev/null || true)"
-    if [ -n "$LOGGED_ADDR" ]; then
-      return 0
-    fi
-    sleep 0.5
-  done
-  return 1
+# broker logs one JSON object per line, and the address is that line's addr field. It sets a
+# variable rather than printing, since await's exit has to end this script and not a command
+# substitution's subshell. ---
+await_logged_addr() { # <what> <message>
+  await "$1" "$BROKER_LOG" "\"message\":\"$2\"" "$BROKER_PID"
+  # `|| true`: under this script's set -e, a jq that failed would end the script here, before the
+  # check below could say what was missing.
+  LOGGED_ADDR="$(jq -Rnr --arg message "$2" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$BROKER_LOG" 2>/dev/null || true)"
+  if [ -z "$LOGGED_ADDR" ]; then
+    echo "dev-broker: $1 logged no address (see $BROKER_LOG)" >&2
+    exit 1
+  fi
 }
-if ! await_logged_addr 'broker listening'; then
-  echo "dev-broker: broker never logged its bound address within 15s" >&2
-  exit 1
-fi
+await_logged_addr "broker" 'broker listening'
 BOUND_ADDR="$LOGGED_ADDR"
 PUBLIC_URL="http://${BOUND_ADDR}"
 LISTEN_ADDR="$BOUND_ADDR"
@@ -929,10 +907,7 @@ if [ -n "$API_FRONT_URL" ]; then
   PUBLIC_URL="$API_FRONT_URL"
 fi
 # The metrics port, bound by the same boot after the API's and logged just after it.
-if ! await_logged_addr 'broker metrics listening'; then
-  echo "dev-broker: broker never logged its metrics address within 15s" >&2
-  exit 1
-fi
+await_logged_addr "broker's metrics port" 'broker metrics listening'
 METRICS_URL="http://${LOGGED_ADDR}/metrics"
 # The proxy's port, which the broker binds with the API's and logs between the two lines above,
 # so by now its line is there; the front is pointed at it, and rereads its backends file when it
@@ -942,28 +917,25 @@ METRICS_URL="http://${LOGGED_ADDR}/metrics"
 # bound the proxy its kinds need.
 PROXY_BANNER="none  (the profiles file declares no kind and holds no dpop block, so the broker binds no proxy port)"
 if jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$PROFILES_FILE" >/dev/null; then
-  if ! await_logged_addr 'airlock proxy listening'; then
-    echo "dev-broker: broker never logged its proxy's address within 15s" >&2
-    exit 1
-  fi
+  await_logged_addr "broker's proxy" 'airlock proxy listening'
   PROXY_ADDR="$LOGGED_ADDR"
   printf '%s\n' "$PROXY_ADDR" >"$PROXY_BACKENDS"
   PROXY_BANNER="$PROXY_URL  (BROKER_AIRLOCK_PROXY_URL, a front over the broker's own proxy port $PROXY_ADDR)"
 fi
 
-ready=false
-for _ in $(seq 1 30); do
+# The health check reaches the broker through its front when it has one (a real store), so the
+# front's exit ends the wait as the broker's does.
+AWAITING="the broker to answer /healthz at $PUBLIC_URL (see $BROKER_LOG)"
+until curl -sf "${PUBLIC_URL}/healthz" >/dev/null 2>&1; do
   die_if_broker_exited
-  if curl -sf "${PUBLIC_URL}/healthz" >/dev/null 2>&1; then
-    ready=true
-    break
+  if [ -n "$API_FRONT_PID" ] && ! kill -0 "$API_FRONT_PID" 2>/dev/null; then
+    AWAITING=""
+    echo "dev-broker: the broker's front exited during startup (see $API_FRONT_LOG)" >&2
+    exit 1
   fi
   sleep 0.5
 done
-if [ "$ready" != true ]; then
-  echo "dev-broker: broker did not become healthy within 15s" >&2
-  exit 1
-fi
+AWAITING=""
 
 # --- Register this stack's pod for the session name it exchanges under. The broker binds a
 # session name to the listed account and never to a pod, so two pods of one account are one
