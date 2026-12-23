@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 // results_fetch_join.go holds the fetches of a commit's pull requests that a writer's results read
@@ -124,7 +125,7 @@ func (f *commitPullFlight) cut() bool {
 
 // earlier is the leader's read, failed with err, as an earlier read's (EarlierRead).
 func (f *commitPullFlight) earlier(err error) delivery.EarlierRead {
-	return delivery.EarlierRead{By: f.by, At: f.at, Cause: err.Error()}
+	return delivery.EarlierRead{By: f.by, At: f.at, Cause: githubreads.Cause(err.Error())}
 }
 
 // fetchPair is one planned pair's task in the read's fetch group (prefetchCommitPulls), on

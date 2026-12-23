@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -46,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -158,7 +160,7 @@ type testServerOptions struct {
 	githubAPIBase            string
 	resultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// githubRequestTimeout bounds each call of the server's GitHub client
-	// (DepsInput.GitHubRequestTimeout); zero keeps githubapp.RequestTimeout.
+	// (withGitHubRequestTimeout); zero keeps githubapp.RequestTimeout.
 	githubRequestTimeout  time.Duration
 	githubOAuth           *githuboauth.Client
 	settle                time.Duration
@@ -427,7 +429,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ConflictWorker:           options.conflictWorker,
 		App:                      options.app,
 		GitHubAPIBase:            options.githubAPIBase,
-		GitHubRequestTimeout:     options.githubRequestTimeout,
 		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
 		GitHubTokenKeys:          testSigningKey,
 		GitHubOAuth:              options.githubOAuth,
@@ -478,6 +479,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
+	}
+	if options.githubRequestTimeout > 0 {
+		deps = withGitHubRequestTimeout(t, deps, options, database, broker)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
@@ -536,6 +540,26 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		runRelayBesideUntil(served, publisher, atEnd)
 	}
 	return mux, database, deps, served
+}
+
+// withGitHubRequestTimeout is deps with its GitHub client built again as NewDeps builds it of
+// options, each call bounded at options.githubRequestTimeout (githubapp.WithRequestTimeout), and
+// the architecture importer NewDeps gives that client built again on it. A deployment keeps
+// githubapp.RequestTimeout, so DepsInput carries no bound of its own for a test to set.
+func withGitHubRequestTimeout(t testing.TB, deps Deps, options testServerOptions, database *store.Store, broker *events.Broker) Deps {
+	t.Helper()
+	timed := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRequestTimeout(options.githubRequestTimeout)}
+	var err error
+	if options.resultsGitHubTokenSource != nil {
+		deps.ResultsGitHub, err = githubapp.NewRepositoryReader(options.githubAPIBase, options.resultsGitHubTokenSource, timed...)
+	} else {
+		deps.GitHub, err = githubapp.New(options.app, options.githubAPIBase, timed...)
+	}
+	if err != nil {
+		t.Fatalf("build the server's GitHub client with each call bounded at %s: %v", options.githubRequestTimeout, err)
+	}
+	deps.Architecture = architecture.NewImporter(database, deps.GitHub, broker)
+	return deps
 }
 
 var processDefaultLogger = slog.Default()

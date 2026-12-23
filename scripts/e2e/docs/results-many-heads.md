@@ -371,7 +371,8 @@ A prior cell but 9f's two, which are recorded beside the head's, or a cell of th
 - 9a, the merged issue held by 31 open pull requests (`c9a-merged31-prior`, `c9a-merged31-before`, `c9a-merged31-head`) — `merged31` read at 1,370 ms a history call
 
   the prior build, which reads a commit's pull requests within 1 MiB, reads each of the four checks' pass not known.
-  The build before, which walks each history's compare pages one after another, meets the read's 40 s history deadline: its log holds a line of a history read stopped there, or its client gets no whole answer inside its 60 s (`stopControlProblems`).
+  The build before, which walks each history's compare pages one after another, meets the read's 40 s history deadline: its log holds a line of a history read stopped there, or its client stops at its own 60 s, exiting non-zero with `The operation timed out.` as cell 3's controls must (`stopControlProblems`).
+  A whole answer with no such line fails the control, and so does any other failure, named by its exit status, its time and the first line it printed.
   The head reads each `yes` and nothing not known; walks the four histories whole (3 list pages and every compare page each, 28, 10, 10 and 28); keeps `compare_history` at least 2 in flight, so a serial walk fails; writes no line of a history read stopped at the 40 s deadline; ends its last history page at most 30 s after the request started (the proxy's record of it), leaving 10 s of the deadline; and ends the request inside 60 s.
   The one-slot control is the Go test of the history's cost: no production setting gives a real process one slot
 
@@ -462,9 +463,10 @@ A prior cell but 9f's two, which are recorded beside the head's, or a cell of th
   the head stores #12020's head row complete with a whole read's marker, whose moment (`attribution_whole_read_at`) is less than 40 s, the intake's own history deadline (`intakeTuning.historyTimeout`), after the driver published the envelope; the fake served its 3 list pages and its 40 compare pages and kept `compare_history` at most 2 in flight, the intake's width (`intakeHistoryWidth`).
   Its 44 calls, the 3 list pages, the read of the pull request, compare page 1 and the 39 pages after it two at a time, take 25 rounds of 1,370 ms, about 34 s, about 6 s inside the deadline; the cell's notes give the time from the envelope to the whole read and the peak in flight, so a slow runner shows as a number.
   The build before, which asks the compare pages one at a time, is the control: its 44 calls one after another take about 60 s, so its history read meets the deadline and leaves the row incomplete.
-  Its judge (`intakeWidthControlProblems`) holds it to that evidence: `compare_history` at 1 in flight; its last history call ending at least 40 s after the envelope, or fewer compare pages asked than the 40 a whole read walks; and no whole read of the row inside 40 s of the envelope.
+  Its judge (`intakeWidthControlProblems`) holds it to that evidence: `compare_history` at 1 in flight; its last history call ending at least 40 s after the envelope, or the intake's line of its failed history read (`dispatch delivery: a pull request head is attributed without its commit messages`) holding `deadline exceeded` in its `error`; and no whole read of the row inside 40 s of the envelope.
+  A history read cut short for another cause, however few compare pages it asked, shows no deadline.
   A control short of any of these fails the run as a negative control that did not fail does.
-  Cell 8 holds the head's judge to the head cell's own evidence with its peak moved to 3, with its row read whole 40,001 ms after the envelope, and with its row stored incomplete, and the control's judge to the build before's own evidence with its peak moved to 2, and with its last history call ending 39,999 ms after the envelope and every compare page asked
+  Cell 8 holds the head's judge to the head cell's own evidence with its peak moved to 3, with its row read whole 40,001 ms after the envelope, and with its row stored incomplete, and the control's judge to the build before's own evidence with its peak moved to 2, and with its last history call ending 39,999 ms after the envelope and its failed history read's error a status 500 in place of the deadline
 
 ### The App's own calls
 

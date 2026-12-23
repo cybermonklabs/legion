@@ -35,7 +35,10 @@
 -- pull_request_heads_unread_write. An update that leaves the marker as it was while it changes the
 -- head, the base branch, the issue, the source or the completeness clears the marker, and one that
 -- changes the head or the base also clears the three key columns and attribution_history_decided.
--- A complete row with no marker and an at-risk source becomes incomplete, its rule capped at 14.
+-- A complete row with no marker and an at-risk source becomes incomplete, its rule capped at 16,
+-- the release before's own: that release's reconcile offers a read row again only below its rule,
+-- so it never reads such a row and writes it back unmarked for the trigger to judge again, and this
+-- build's offers each row below 18.
 -- The row an upsert proposes for a key already stored is left as proposed: the conflict arm reads
 -- it as excluded and writes the stored row as an update, which the trigger judges then. The check
 -- constraint holds the key columns null together, the keys' head the row's head, and a history
@@ -52,12 +55,12 @@
 --
 -- A boot that applies this migration and keeps failing 20261223050003 leaves the rows the one-time
 -- update made incomplete with their read time, and the release before's reconcile offers a read
--- row again only below rule 14: those at rule 14 are read again only once 20261223050003 applies
--- and its index has the backfill read every stored row.
+-- row again only below its rule, 16: those at rule 16 are read again only once 20261223050003
+-- applies and its index has the backfill read every stored row.
 --
 -- An image rollback leaves the columns, the trigger and the constraint: a complete write of an
 -- at-risk attribution by the release before, which names no marker, is stored incomplete at a
--- rule of at most 14, unless the row holds a marker and the write leaves its head, base branch,
+-- rule of at most 16, unless the row holds a marker and the write leaves its head, base branch,
 -- issue, source and completeness as they were, which keeps the marker and the credit. The
 -- .down.sql restores the schema before this migration and sets rule 13 on each incomplete row of
 -- an at-risk source, so the release before's reconcile offers the open and merged ones again; an
@@ -98,7 +101,7 @@ begin
           or not exists (select from pull_request_heads stored where stored.repo = new.repo and stored.number = new.number))
   then
     new.attribution_complete := false;
-    new.attribution_rule := least(new.attribution_rule, 14);
+    new.attribution_rule := least(new.attribution_rule, 16);
   end if;
   return new;
 end $$;

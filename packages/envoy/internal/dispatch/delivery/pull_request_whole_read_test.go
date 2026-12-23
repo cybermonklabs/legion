@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,16 +29,16 @@ import (
 // its own text, frozen, as that release sends it while both builds serve one database.
 const (
 	// releaseBeforeUpsertHead is its upsertHeadQuery, the parameters as UpsertPullRequestHead
-	// binds them there, $14 its AttributionRuleVersion, 14.
+	// binds them there, $14 its AttributionRuleVersion, 16, and $19 the row's read_via.
 	releaseBeforeUpsertHead = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
-		attribution_complete
+		attribution_complete, read_via
 	)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''))
 	on conflict (repo, number) do update set
-		(head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete) = (
+		(head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via) = (
 			case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false) and coalesce(excluded.head_sha = stored.head_before_sha, false)) then stored.head_sha else excluded.head_sha end,
 			case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false) and coalesce(excluded.head_sha = stored.head_before_sha, false)) then stored.base_ref else excluded.base_ref end,
 			case when (($17::boolean and not coalesce(excluded.event_at > stored.event_at, false)) and excluded.state <> stored.state and excluded.state <> 'merged') then 'open' else excluded.state end,
@@ -51,7 +52,8 @@ const (
 			case when excluded.merge_commit_sha <> '' then excluded.merge_commit_sha else stored.merge_commit_sha end,
 			coalesce(excluded.merged_at, stored.merged_at),
 			case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false)) or excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end,
-			$13::boolean),
+			$13::boolean,
+			case when $17::boolean then null when excluded.read_via is not null then excluded.read_via else stored.read_via end),
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
@@ -91,14 +93,29 @@ const (
 			attribution_head_repo = coalesce($11, attribution_head_repo),
 			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now()
 		where repo = $1 and number = $2 and updated_at = $10`
-	// releaseBeforeUpsertInputs is its upsertPullRequestRow, cut to the columns of a completion that
-	// carries inputs.
+	// releaseBeforeUpsertInputs is its upsertPullRequestRow.
 	releaseBeforeUpsertInputs = `
-		insert into delivery_pull_requests (repo, number, title, url, author, merged_at,
+		insert into delivery_pull_requests (
+			repo, number, title, url, author, created_at, merged_at, first_commit_at,
+			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale)
-		values ($1, $2, 'the work', '', 'octocat', now(), '{}', '{}', '{}', $3, '{}', $4, $1, false)
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale
+		)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 		on conflict (repo, number) do update set
+			title = excluded.title,
+			url = excluded.url,
+			author = excluded.author,
+			created_at = excluded.created_at,
+			merged_at = excluded.merged_at,
+			first_commit_at = excluded.first_commit_at,
+			merge_commit_sha = excluded.merge_commit_sha,
+			additions = excluded.additions,
+			deletions = excluded.deletions,
+			rework = excluded.rework,
+			issue_key = excluded.issue_key,
+			sessions = excluded.sessions,
+			partial = excluded.partial,
 			attribution_title_keys = coalesce(excluded.attribution_title_keys, delivery_pull_requests.attribution_title_keys),
 			attribution_cited_issues = coalesce(excluded.attribution_cited_issues, delivery_pull_requests.attribution_cited_issues),
 			attribution_branch_keys = coalesce(excluded.attribution_branch_keys, delivery_pull_requests.attribution_branch_keys),
@@ -107,9 +124,30 @@ const (
 			attribution_commit_trailer_keys = coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys),
 			attribution_head_repo = coalesce(excluded.attribution_head_repo, delivery_pull_requests.attribution_head_repo),
 			attribution_inputs_stale = delivery_pull_requests.attribution_inputs_stale or excluded.attribution_inputs_stale,
-			updated_at = now()`
-	// releaseBeforeStamp is its MarkPullRequestHeadChecked, at its rule 14.
-	releaseBeforeStamp = `update pull_request_heads set checked_at = $3, attribution_rule = 14 where repo = $1 and number = $2`
+			attribution_gone_since = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_gone_since end,
+			attribution_retry_after = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_retry_after end,
+			unfetchable_at = null,
+			unfetchable_reason = null,
+			updated_at = now()
+		where delivery_pull_requests.partial or not excluded.partial
+	`
+	// releaseBeforeStamp is its MarkPullRequestHeadChecked's statement, $4 its
+	// AttributionRuleVersion, 16.
+	releaseBeforeStamp = `
+	update pull_request_heads set checked_at = $3, attribution_rule = $4
+	where repo = $1 and number = $2`
+	// releaseBeforeRule is its AttributionRuleVersion.
+	releaseBeforeRule = 16
+	// releaseBeforeRuleArm is the select of its ListStalePullRequestHeads that offers the rows an
+	// older rule judged, $1 its AttributionRuleVersion and $2 the room its pass leaves.
+	releaseBeforeRuleArm = `
+		select repo, number from pull_request_heads
+		where read_via is null
+		  and ((state = 'open' and attribution_rule < $1 and checked_at is not null)
+		    or (state = 'merged' and attribution_rule < $1 and checked_at is not null))
+		order by state <> 'open', checked_at, repo, number
+		limit $2
+	`
 	// releaseBeforeRecordAnswered is its RecordCommitPullAnswered's record, $4 whether the writer
 	// found the repository renamed and $5 CommitPullSettledFor past the writer's clock.
 	releaseBeforeRecordAnswered = `
@@ -182,13 +220,27 @@ func offered(t *testing.T, ctx context.Context, pool *store.Pool, number int) bo
 	return slices.ContainsFunc(heads, func(head PullRequestHead) bool { return head.Repo == "acme/widgets" && head.Number == number })
 }
 
+// writeHeadAsTheReleaseBefore writes head with the release before's head write
+// (releaseBeforeUpsertHead), and fails t unless the write applies.
+func writeHeadAsTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.Pool, why string, head PullRequestHead) {
+	t.Helper()
+	var applied bool
+	if err := pool.QueryRow(ctx, releaseBeforeUpsertHead,
+		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
+		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
+		head.AttributionComplete, releaseBeforeRule, head.MergeCommitSHA, head.MergedAt, head.FromEvent, head.Before, head.ReadVia,
+	).Scan(&applied); err != nil || !applied {
+		t.Fatalf("%s: applied %v, %v", why, applied, err)
+	}
+}
+
 // TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted: each writer of an attribution, in the
 // release before's SQL form, which names no marker, leaves the row as follows. A complete row of
-// an at-risk source reads incomplete at rule 14, which this build's reconcile offers;
-// one of a safe source stays complete; an upsert that changes no attribution fact keeps a proven
-// row's marker; the walk's move takes it away; the delivery row's copies of the inputs go unread; a
-// stamp at rule 14 is offered once more; and its record of an answered read is no answer
-// (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
+// an at-risk source reads incomplete at the release before's own rule, 16, which this build's
+// reconcile offers; one of a safe source stays complete; an upsert that changes no attribution fact
+// keeps a proven row's marker; the walk's move takes it away; the delivery row's copies of the
+// inputs go unread; a stamp at rule 16 is offered once more; and its record of an answered read is
+// no answer (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
 // (RecordCommitPullAnswered).
 func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	t.Parallel()
@@ -205,14 +257,7 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	}
 	releaseBefore := func(why string, head PullRequestHead) {
 		t.Helper()
-		var applied bool
-		if err := pool.QueryRow(ctx, releaseBeforeUpsertHead,
-			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-			head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
-			head.AttributionComplete, 14, head.MergeCommitSHA, head.MergedAt, head.FromEvent, head.Before,
-		).Scan(&applied); err != nil || !applied {
-			t.Fatalf("%s: applied %v, %v", why, applied, err)
-		}
+		writeHeadAsTheReleaseBefore(t, ctx, pool, why, head)
 	}
 	exec := func(why, statement string, args ...any) {
 		t.Helper()
@@ -227,8 +272,8 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		releaseBefore("the release before writes #912 first", historyWrite(912, &other, sourceTitleBody, "h912", "main", start, nil, false))
 		for _, number := range []int{911, 912} {
 			got := readWholeReadRow(t, ctx, pool, number)
-			if got.complete || got.marked || got.rule > 14 {
-				t.Errorf("#%d after the release before's complete write = %+v, want incomplete with no marker at rule 14 at most", number, got)
+			if got.complete || got.marked || got.rule != releaseBeforeRule {
+				t.Errorf("#%d after the release before's complete write = %+v, want incomplete with no marker at rule %d", number, got, releaseBeforeRule)
 			}
 			if !offered(t, ctx, pool, number) {
 				t.Errorf("#%d after the release before's complete write is not offered to the reconcile", number)
@@ -254,8 +299,8 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		write("this build proves merged #915", merged)
 		exec("the release before's walk moves #915", releaseBeforeWalkMove, "acme/widgets", 915, other, string(sourceTitleBody))
 		got := readWholeReadRow(t, ctx, pool, 915)
-		if got.complete || got.marked || got.rule > 14 {
-			t.Errorf("#915 after the release before's walk moved it = %+v, want incomplete with no marker at rule 14 at most", got)
+		if got.complete || got.marked || got.rule != releaseBeforeRule {
+			t.Errorf("#915 after the release before's walk moved it = %+v, want incomplete with no marker at rule %d", got, releaseBeforeRule)
 		}
 		if !offered(t, ctx, pool, 915) {
 			t.Error("#915 after the release before's walk moved it is not offered to the reconcile")
@@ -266,9 +311,9 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 916, start.Add(time.Minute), nil); err != nil {
 			t.Fatal(err)
 		}
-		exec("the release before stamps #916", releaseBeforeStamp, "acme/widgets", 916, start.Add(2*time.Minute))
-		if got := readWholeReadRow(t, ctx, pool, 916); got.rule != 14 || !offered(t, ctx, pool, 916) {
-			t.Errorf("#916 after the release before's stamp = %+v, want it at rule 14 and offered once more", got)
+		exec("the release before stamps #916", releaseBeforeStamp, "acme/widgets", 916, start.Add(2*time.Minute), releaseBeforeRule)
+		if got := readWholeReadRow(t, ctx, pool, 916); got.rule != releaseBeforeRule || !offered(t, ctx, pool, 916) {
+			t.Errorf("#916 after the release before's stamp = %+v, want it at rule %d and offered once more", got, releaseBeforeRule)
 		}
 	})
 
@@ -306,7 +351,9 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	})
 	t.Run("upsertPullRequestRow", func(t *testing.T) {
 		storedDelivery(923)
-		exec("the release before completes with cut keys", releaseBeforeUpsertInputs, "acme/widgets", 923, []string{other}, []string{other})
+		exec("the release before completes with cut keys", releaseBeforeUpsertInputs, "acme/widgets", 923, "the work", "", "octocat",
+			nil, start, nil, nil, nil, nil, false, nil, []string{}, false,
+			[]string{}, []string{}, []string{}, []string{other}, []string{}, []string{other}, "acme/widgets", false)
 		if !unread(t, ctx, pool, 923) {
 			t.Error("#923's delivery row after the release before's completion with cut keys is not read again whole")
 		}
@@ -903,11 +950,13 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 }
 
 // TestTheReconcileReachesEveryUnprovenRow: every open or merged row 20261223050002 leaves unproven,
-// an at-risk source and no marker, complete before it or not, is listed by
-// ListStalePullRequestHeads, by its unread arm or its rule arm, over as many passes as
-// RejudgedHeadsPerPass takes, each listed row stamped as a pass's refresh stamps it. The rule arm
-// offers the incomplete rows first; it offers no row of a safe source that rule 16 judged, and no
-// closed row.
+// an at-risk source and no marker, complete before it or not, a merged parent row read and stamped
+// before it among them, is listed by ListStalePullRequestHeads, by its unread arm or its rule arm,
+// over as many passes as RejudgedHeadsPerPass takes, and each pass's head refresh reads each listed
+// row. The rule arm offers the incomplete rows first; it offers no row of a safe source that rule 16
+// judged, and no closed row. GitHub answers each pull request of acme/widgets not found, so the
+// refresh stamps it read; it answers the parent's pull request only to the fork's installation
+// token, and with its whole history, so the refresh proves the parent row and keeps its read_via.
 func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -975,11 +1024,44 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 		}
 		older[number] = true
 	}
+	// A pull request of the fork's parent, read through the fork's commit, merged, credited complete
+	// by a commit and read three days ago under the release before's rule.
+	const (
+		parentNumber = 77
+		parentHead   = "7777777777777777777777777777777777777701"
+		parentMerge  = "7777777777777777777777777777777777777702"
+	)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, read_via, event_at, checked_at, attribution_rule, attribution_complete, merge_commit_sha, merged_at)
+		values ($1, $2, $3, 'fix', 'main', 'merged', 'ACME-1', 'commit_message', 'Tidy the popup', $4, $5,
+			'2026-12-11T08:00:00Z', now() - interval '3 days', 16, true, $6, '2026-12-11T08:00:00Z')
+	`, parentRepo, parentNumber, parentHead, parentURL(parentNumber), forkRepo, parentMerge); err != nil {
+		t.Fatalf("seed (%s, %d): %v", parentRepo, parentNumber, err)
+	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	listed := map[int]bool{}
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	merged := parentPullJSON(parentNumber, "Tidy the popup", "fix", parentHead, "closed")
+	merged["merged"], merged["merged_at"], merged["merge_commit_sha"] = true, "2026-12-11T09:00:00Z", parentMerge
+	merged["updated_at"] = "2026-12-11T09:00:00Z"
+	reads := &parentReads{}
+	servePulls(t, fake, reads, map[string]map[string]any{fmt.Sprintf("%s#%d", parentRepo, parentNumber): merged})
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, parentNumber), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: parentHead, Message: "fix: the popup"}}))
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile.log = silentLog
+
+	listed, parentListed := map[int]bool{}, false
 	now := time.Now()
 	for pass := 1; ; pass++ {
 		if pass > 10 {
@@ -993,14 +1075,39 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 			break
 		}
 		for index, head := range heads {
+			if head.Repo == parentRepo && head.Number == parentNumber {
+				parentListed = true
+				continue
+			}
 			if pass == 1 && older[head.Number] {
 				t.Errorf("the first pass offers #%d, a complete row of a safe source, at place %d, before an incomplete row", head.Number, index)
 			}
 			listed[head.Number] = true
-			if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, head.Repo, head.Number, now, nil); err != nil {
-				t.Fatal(err)
-			}
 		}
+		if err := reconcile.reconcilePullRequestHeads(ctx, now); err != nil {
+			t.Fatalf("pass %d's head refresh: %v", pass, err)
+		}
+	}
+	if !parentListed {
+		t.Errorf("(%s, %d), a merged parent row unproven after the migration, is never listed for the reconcile's refresh", parentRepo, parentNumber)
+	}
+	if got := reads.of(fmt.Sprintf("%s#%d", parentRepo, parentNumber)); len(got) != 1 || got[0] != fake.installID {
+		t.Errorf("the head refresh read %s#%d with the installations %v, want once with the fork's, %d", parentRepo, parentNumber, got, fake.installID)
+	}
+	var parent struct {
+		readVia                   *string
+		complete, marked, checked bool
+		rule                      int
+	}
+	if err := pool.QueryRow(ctx, `
+		select read_via, attribution_complete, attribution_whole_read_at is not null, checked_at is not null, attribution_rule
+		from pull_request_heads where repo = $1 and number = $2
+	`, parentRepo, parentNumber).Scan(&parent.readVia, &parent.complete, &parent.marked, &parent.checked, &parent.rule); err != nil {
+		t.Fatalf("read (%s, %d): %v", parentRepo, parentNumber, err)
+	}
+	if parent.readVia == nil || *parent.readVia != forkRepo || !parent.complete || !parent.marked || !parent.checked || parent.rule != AttributionRuleVersion {
+		t.Errorf("(%s, %d) after the passes = %+v, want it read via %s, complete with its marker, read at rule %d",
+			parentRepo, parentNumber, parent, forkRepo, AttributionRuleVersion)
 	}
 	for number := range unproven {
 		if !listed[number] {
@@ -1016,6 +1123,230 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 		if !listed[number] {
 			t.Errorf("#%d, a safe row an older rule judged, is never listed", number)
 		}
+	}
+}
+
+// TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped: the rule arm of the release
+// before's ListStalePullRequestHeads, at its rule 16, offers none of the rows this build's
+// whole-read trigger leaves unproven, so the release before, beside this build in a roll or alone
+// after an image rollback without the down files, does not read such a row and write it back for
+// the trigger to leave unproven again; this build's ListStalePullRequestHeads offers each. The
+// rows: the release before's complete write of an at-risk credit, of a row it inserts and over a
+// row this build proved; its stamp of a row its complete write left incomplete; and this build's
+// stamp (MarkPullRequestHeadChecked) of a complete row with no marker. Control: a row of a safe
+// source that rule 12 judged, which the release before's rule arm offers.
+func TestTheReleaseBeforesRuleArmOffersNoRowThisBuildsTriggerCapped(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 931)
+	other := seedHeadIssue(t, ctx, pool, 932)
+	start := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	keys := &commitKeys{trailers: []string{issue}, mentions: []string{issue}}
+	write := func(why string, head PullRequestHead) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("%s: %v", why, err)
+		}
+	}
+	exec := func(why, statement string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", why, err)
+		}
+	}
+
+	writeHeadAsTheReleaseBefore(t, ctx, pool, "the release before writes #933", historyWrite(933, &issue, sourceTitleBody, "h933", "main", start, nil, false))
+	write("this build proves #934", historyWrite(934, &issue, sourceCommitMessage, "h934", "main", start, keys, true))
+	writeHeadAsTheReleaseBefore(t, ctx, pool, "the release before credits #934 from a cut list",
+		historyWrite(934, &other, sourceCommitMessage, "h934", "main", start.Add(time.Minute), nil, false))
+	writeHeadAsTheReleaseBefore(t, ctx, pool, "the release before writes #935", historyWrite(935, &issue, sourceTitleBody, "h935", "main", start, nil, false))
+	exec("the release before stamps #935", releaseBeforeStamp, "acme/widgets", 935, start.Add(2*time.Minute), releaseBeforeRule)
+	write("this build proves #936", historyWrite(936, &issue, sourceCommitMessage, "h936", "main", start, keys, true))
+	exec("take #936's marker with the trigger off", `alter table pull_request_heads disable trigger pull_request_heads_whole_read`)
+	exec("take #936's marker with the trigger off", `update pull_request_heads set attribution_whole_read_at = null where repo = 'acme/widgets' and number = 936`)
+	exec("take #936's marker with the trigger off", `alter table pull_request_heads enable trigger pull_request_heads_whole_read`)
+	if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 936, start.Add(2*time.Minute), nil); err != nil {
+		t.Fatalf("this build stamps #936: %v", err)
+	}
+	write("this build credits #937 by its branch", historyWrite(937, &issue, sourceBranch, "h937", "main", start, nil, false))
+	exec("judge #937 by rule 12", `update pull_request_heads set attribution_rule = 12 where repo = 'acme/widgets' and number = 937`)
+	capped := []int{933, 934, 935, 936}
+	for _, number := range capped {
+		if got := readWholeReadRow(t, ctx, pool, number); got.complete || got.marked || !got.checked {
+			t.Fatalf("premise: #%d = %+v, want it incomplete with no marker and read", number, got)
+		}
+	}
+
+	rows, err := pool.Query(ctx, releaseBeforeRuleArm, releaseBeforeRule, RejudgedHeadsPerPass)
+	if err != nil {
+		t.Fatalf("the release before's rule arm: %v", err)
+	}
+	offeredBefore := map[int]bool{}
+	var repo string
+	var number int
+	if _, err := pgx.ForEachRow(rows, []any{&repo, &number}, func() error {
+		offeredBefore[number] = repo == "acme/widgets"
+		return nil
+	}); err != nil {
+		t.Fatalf("the release before's rule arm: %v", err)
+	}
+	if !offeredBefore[937] {
+		t.Fatalf("control: the release before's rule arm offers %v, not #937, which rule 12 judged", offeredBefore)
+	}
+	for _, number := range capped {
+		if offeredBefore[number] {
+			t.Errorf("the release before's rule arm at rule %d offers #%d (%+v), which this build's trigger left unproven",
+				releaseBeforeRule, number, readWholeReadRow(t, ctx, pool, number))
+		}
+		if !offered(t, ctx, pool, number) {
+			t.Errorf("this build's ListStalePullRequestHeads does not offer #%d, which its trigger left unproven", number)
+		}
+	}
+}
+
+// TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered: a reconcile pass's read of a merged
+// parent row the whole-read trigger left unproven that does not prove it, a read of its history
+// GitHub does not answer or a read of its pull request that fails, leaves the row unread, or as it
+// stood, and never stamped at this build's rule, so a later pass offers it again and reads it whole
+// once GitHub answers. The head refresh reads a row a read stamped, and the parent pull requests
+// step a row no read stamped. One pass reads the row once: the step runs before the head refresh, so
+// a row the refresh leaves unread waits for the next pass's step. An open parent row due its read
+// that fails either way is stamped read by the pass and falls due again an hour on.
+func TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered(t *testing.T) {
+	t.Parallel()
+	const (
+		number     = 68
+		head       = "6868686868686868686868686868686868686801"
+		merge      = "6868686868686868686868686868686868686802"
+		theHistory = "its history"
+		thePull    = "its pull request"
+	)
+	for _, tc := range []struct {
+		name       string
+		state      string
+		stamped    bool
+		failing    string
+		wantUnread bool
+	}{
+		{"a merged row a read stamped, its history unanswered", "merged", true, theHistory, true},
+		{"a merged row a read stamped, its pull request unread", "merged", true, thePull, false},
+		{"a merged row no read stamped, its history unanswered", "merged", false, theHistory, true},
+		{"a merged row no read stamped, its pull request unread", "merged", false, thePull, true},
+		{"an open row due its read, its history unanswered", "open", true, theHistory, false},
+		{"an open row due its read, its pull request unread", "open", true, thePull, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, number)
+			var checked *time.Time
+			if tc.stamped {
+				at := time.Now().Add(-3 * time.Hour).Truncate(time.Microsecond)
+				checked = &at
+			}
+			mergeCommit, mergedAt := "", (*string)(nil)
+			if tc.state == "merged" {
+				at := "2026-12-11T08:00:00Z"
+				mergeCommit, mergedAt = merge, &at
+			}
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+					title, url, read_via, event_at, checked_at, attribution_rule, attribution_complete, merge_commit_sha, merged_at)
+				values ($1, $2, $3, 'fix', 'main', $4, $5, 'commit_message', 'Tidy the popup', $6, $7,
+					'2026-12-11T08:00:00Z', $8, 16, true, $9, $10::timestamptz)
+			`, parentRepo, number, head, tc.state, issue, parentURL(number), forkRepo, checked, mergeCommit, mergedAt); err != nil {
+				t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
+			}
+			if row, _ := readParentRow(t, ctx, pool, parentRepo, number); row.complete {
+				t.Fatalf("premise: (%s, %d) = %+v, want the trigger to store it incomplete", parentRepo, number, row)
+			}
+
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			pull := parentPullJSON(number, "Tidy the popup", "fix", head, tc.state)
+			if tc.state == "merged" {
+				pull["state"], pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = "closed", true, "2026-12-11T09:00:00Z", merge
+			}
+			pull["updated_at"] = "2026-12-11T09:00:00Z"
+			var answered atomic.Bool
+			reads := &parentReads{}
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, r *http.Request) {
+				reads.add(parentRepo, installationIDFromToken(r))
+				if tc.failing == thePull && !answered.Load() {
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"message":"Server Error"}`)
+					return
+				}
+				mustEncode(t, w, pull)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				if tc.failing == theHistory && !answered.Load() {
+					w.WriteHeader(http.StatusBadGateway)
+					fmt.Fprint(w, `{"message":"Server Error"}`)
+					return
+				}
+				mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: head, Message: "fix: the popup\n\nDispatch: " + issue}}))
+			})
+			reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+			reconcile.log = silentLog
+
+			before := time.Now().Truncate(time.Microsecond)
+			reconcile.runOnce(ctx)
+			after := time.Now()
+			if got := reads.of(parentRepo); len(got) != 1 || got[0] != fake.installID {
+				t.Fatalf("the pass read the pull request with the installations %v, want once with the fork's, %d", got, fake.installID)
+			}
+			row, _ := readParentRow(t, ctx, pool, parentRepo, number)
+			if row.complete || row.readViaText() != forkRepo {
+				t.Fatalf("(%s, %d) after the pass = %+v, want it incomplete, read via %s", parentRepo, number, row, forkRepo)
+			}
+			due := func(at time.Time) bool {
+				t.Helper()
+				heads, err := listDueParentPullRequests(ctx, pool, at.Add(-ParentPullRequestReadEvery), ParentPullRequestBatch)
+				if err != nil {
+					t.Fatalf("list the parent pull requests due a read: %v", err)
+				}
+				return slices.ContainsFunc(heads, func(listed PullRequestHead) bool { return listed.Number == number })
+			}
+			switch {
+			case tc.state == "open":
+				if row.checkedAt == nil || row.checkedAt.Before(before) || row.checkedAt.After(after) {
+					t.Errorf("(%s, %d) after the pass = %+v, want it stamped read by the pass, between %s and %s", parentRepo, number, row, before, after)
+				}
+				if due(after) || !due(after.Add(ParentPullRequestReadEvery+time.Minute)) {
+					t.Errorf("(%s, %d) is due at once %v and an hour on %v, want only an hour on",
+						parentRepo, number, due(after), due(after.Add(ParentPullRequestReadEvery+time.Minute)))
+				}
+				return
+			case tc.wantUnread:
+				if row.checkedAt != nil || !due(after) {
+					t.Errorf("(%s, %d) after the pass = %+v, due %v, want it unread and due the parent pull requests step", parentRepo, number, row, due(after))
+				}
+			default:
+				if row.checkedAt == nil || !row.checkedAt.Equal(*checked) {
+					t.Errorf("(%s, %d) after the pass = %+v, want it read at %s still", parentRepo, number, row, checked)
+				}
+				stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+				if err != nil {
+					t.Fatalf("list the stale heads: %v", err)
+				}
+				if !slices.ContainsFunc(stale, func(offer PullRequestHead) bool { return offer.Repo == parentRepo && offer.Number == number }) {
+					t.Errorf("(%s, %d) after the pass = %+v, want the head refresh offered it again", parentRepo, number, row)
+				}
+			}
+
+			answered.Store(true)
+			reconcile.runOnce(ctx)
+			if got := reads.of(parentRepo); len(got) != 2 || got[1] != fake.installID {
+				t.Errorf("after a later pass the pull request was read with the installations %v, want twice with the fork's, %d", got, fake.installID)
+			}
+			if row, _ := readParentRow(t, ctx, pool, parentRepo, number); !row.complete || row.checkedAt == nil ||
+				creditedTo(row.issueKey) != issue || row.readViaText() != forkRepo {
+				t.Errorf("(%s, %d) after a later pass = %+v, want it complete, read and credited to %s, read via %s",
+					parentRepo, number, row, issue, forkRepo)
+			}
+		})
 	}
 }
 
@@ -1186,7 +1517,7 @@ func finishReleaseBeforeHeadWrite(ctx context.Context, tx pgx.Tx) error {
 	var applied bool
 	if err := tx.QueryRow(ctx, releaseBeforeUpsertHead,
 		"acme/widgets", 1, "h1", "legion/one", "main", "open", "ACME-1", "title_body", "ACME-1: one",
-		"https://github.com/acme/widgets/pull/1", at, at, true, 14, "", (*time.Time)(nil), true, "",
+		"https://github.com/acme/widgets/pull/1", at, at, true, releaseBeforeRule, "", (*time.Time)(nil), true, "", "",
 	).Scan(&applied); err != nil {
 		return fmt.Errorf("write the head of #1: %w", err)
 	}

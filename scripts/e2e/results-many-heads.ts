@@ -29,6 +29,8 @@ import {
   checkBlockOf,
   checkOf,
   checksOfAnswer,
+  type ClientRun,
+  clientTimeoutProblems,
   coldReadControlProblems,
   coldReadProblems,
   coldReadRouteProblems,
@@ -1201,6 +1203,15 @@ function answerOf(read: LoadedRead): JsonValue | undefined {
   return read.answers.at(-1);
 }
 
+function clientRunOf(read: LoadedRead): ClientRun {
+  return {
+    code: read.record.code,
+    stderr: read.stderr,
+    stdout: read.stdout,
+    wall_ms: read.record.wall_ms,
+  };
+}
+
 function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
   const answers = record.answers.map((answer) => {
     if (!answer.complete || answer.status !== 200) return undefined;
@@ -1887,6 +1898,14 @@ async function intakeWidthEvidenceOf(
     compare_pages: pagesOf("compare_history", width.compare_key),
     compare_peak: numberOf(objectOf(requests.peak_in_flight).compare_history) ?? 0,
     complete: complete === "t",
+    failed_read_errors: logLinesOf(readFileSync(stack.server_log, "utf8"))
+      .filter(
+        (line) =>
+          diagnosticFields.failedReadMessages.some((message) => line.msg === message) &&
+          textOf(line.repo).toLowerCase() === manifest.history.repo &&
+          textOf(line.number) === String(width.number)
+      )
+      .map((line) => textOf(line.error)),
     last_history_ms: historyEnds.length === 0 ? null : Math.max(...historyEnds),
     list_pages: pagesOf("pull_commits", width.key),
     number: width.number,
@@ -3349,21 +3368,8 @@ function judge(
       problems.push(...equalityProblems(first, want, j.to, join(dir, "diff.txt")));
     }
   } else if (j.kind === "timeout") {
-    const printed = `${first?.stdout ?? ""}${first?.stderr ?? ""}`;
     if (first === undefined) problems.push("no read");
-    else if (first.record.code === 0) {
-      problems.push(
-        `the negative control read completed in ${first.record.wall_ms} ms with exit 0`
-      );
-    } else if (!printed.includes("The operation timed out.")) {
-      problems.push(
-        `it exited ${first.record.code} without "The operation timed out.": ${printed.trim().slice(0, 300)}`
-      );
-    } else if (first.record.wall_ms < clientBoundMs - 1_000) {
-      problems.push(
-        `it timed out after ${first.record.wall_ms} ms, before the client's ${clientBoundMs}`
-      );
-    }
+    else problems.push(...clientTimeoutProblems(clientRunOf(first), clientBoundMs));
   } else if (j.kind === "fault") {
     const oracleRead = firstReadOf(j.oracle);
     const oracle = oracleRead === undefined ? undefined : answerOf(oracleRead);
@@ -3456,13 +3462,18 @@ function judge(
     );
   } else if (j.kind === "stop-control") {
     const lines = serverLinesOf(dir);
-    const answered =
-      first !== undefined &&
-      first.record.code === 0 &&
-      first.record.wall_ms < clientBoundMs &&
-      answerOf(first) !== undefined;
+    const run =
+      first === undefined
+        ? undefined
+        : {
+            ...clientRunOf(first),
+            whole:
+              first.record.code === 0 &&
+              first.record.wall_ms < clientBoundMs &&
+              answerOf(first) !== undefined,
+          };
     notes.push(...historyStopProblems(lines));
-    problems.push(...stopControlProblems(lines, answered ? (first?.record.wall_ms ?? 0) : null));
+    problems.push(...stopControlProblems(lines, run, clientBoundMs));
   } else if (j.kind === "hang") {
     if (first === undefined || cell.hang === undefined) {
       problems.push("the cell kept no read of a route GitHub never answers");
@@ -4218,10 +4229,10 @@ function negativeControls(
         problem.startsWith(`compare_history peaked at ${intakeHistoryWidth} in flight, where`),
     ],
     [
-      `its last history call ending ${intakeHistoryDeadlineMs - 1} ms after the envelope and every compare page asked`,
+      `its last history call ending ${intakeHistoryDeadlineMs - 1} ms after the envelope and its failed history read's error a status 500 in place of the deadline`,
       (evidence) => ({
         ...evidence,
-        compare_pages: evidence.want_pages,
+        failed_read_errors: ["fetch the comparison: status 500"],
         last_history_ms: evidence.announced_ms + intakeHistoryDeadlineMs - 1,
       }),
       (problem) => problem.includes("nothing shows that deadline stopped its history read"),

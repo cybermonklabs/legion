@@ -506,7 +506,7 @@ func foldHistories() []foldHistory {
 		// A complete row of a source a history can change that holds no whole-read marker; the
 		// request's refresh of it, which GitHub refused, at minute 20. The writer's stamp is an
 		// update, which the whole-read trigger judges: the row ends incomplete at a rule of at most
-		// 14, stamped with the trigger's judgement and no read (pull_request_heads_whole_read), and
+		// 16, stamped with the trigger's judgement and no read (pull_request_heads_whole_read), and
 		// not refused; the read-only stamp must answer the row so.
 		{"a refused read's stamp of a complete row with no marker", []foldStep{
 			unmarked(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),

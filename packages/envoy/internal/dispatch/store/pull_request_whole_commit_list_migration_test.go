@@ -197,8 +197,8 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 				excluded.attribution_commit_keys_head, excluded.attribution_history_decided)`
 
 	exec("the release before writes a complete row of an at-risk source", releaseBeforeUpsert, 20, "h20", "main", "ACME-1", "title_body")
-	if got := read(20); got != (head{rule: 14, issue: "ACME-1", source: "title_body"}) {
-		t.Errorf("#20, the release before's complete write of a title credit, = %+v, want incomplete at rule 14, which this build's rule arm offers", got)
+	if got := read(20); got != (head{rule: 16, issue: "ACME-1", source: "title_body"}) {
+		t.Errorf("#20, the release before's complete write of a title credit, = %+v, want incomplete at rule 16, which this build's rule arm offers and the release before's does not", got)
 	}
 	exec("the release before writes a complete row of a safe source", releaseBeforeUpsert, 21, "h21", "main", "ACME-1", "branch")
 	if got := read(21); got != (head{complete: true, rule: 16, issue: "ACME-1", source: "branch"}) {
@@ -214,8 +214,8 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	}
 	exec("the release before's walk moves the pull request", `
 		update pull_request_heads set issue_key = 'ACME-2', attribution_source = 'title_body' where repo = 'acme/widgets' and number = 22`)
-	if got := read(22); got != (head{rule: 14, issue: "ACME-2", source: "title_body"}) {
-		t.Errorf("#22 after the release before's walk moved it = %+v, want incomplete with no marker at rule 14, offered again", got)
+	if got := read(22); got != (head{rule: 16, issue: "ACME-2", source: "title_body"}) {
+		t.Errorf("#22 after the release before's walk moved it = %+v, want incomplete with no marker at rule 16, offered again", got)
 	}
 	exec("the release before stamps an unproven row", `
 		update pull_request_heads set checked_at = now(), attribution_rule = 16 where repo = 'acme/widgets' and number = 1`)

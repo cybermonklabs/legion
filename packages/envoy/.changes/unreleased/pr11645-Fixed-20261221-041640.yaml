@@ -59,9 +59,13 @@ body: |-
   beside its credit, and takes trust from every open or merged head row of a source a history can
   change, none of which holds it yet. While a release rolls, an older build's write that changes
   such a row's head, base branch, issue, source or completeness takes the mark away, and one that
-  stores such a row complete with no mark is stored incomplete. Migration `20261223050004` adds
-  where an incomplete row records the read that left it so or last stamped it, with that read's
-  error and time; while a release rolls, an older build's write of such a row can clear them.
+  stores such a row complete with no mark is stored incomplete. The delivery reconcile reads each
+  such row again, a merged pull request of a fork's parent included, until a whole read proves its
+  credit or GitHub refuses its history for good; an older build's reconcile does not read again a
+  row stored incomplete this way, so neither a rolling deploy nor a rollback without the down files
+  reads the same rows on every pass. Migration `20261223050004` adds where an incomplete row
+  records the read that left it so or last stamped it, with that read's error and time; while a
+  release rolls, an older build's write of such a row can clear them.
 time: 2026-12-21T04:16:40Z
 custom:
     Issue: pr11645
