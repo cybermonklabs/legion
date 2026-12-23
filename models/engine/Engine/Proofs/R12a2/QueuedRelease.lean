@@ -1868,6 +1868,157 @@ theorem undrainedRunCausal (merge : OpaqueMerge.State) (bad : Bool) :
       | exact ⟨6, Nat.le_refl _, by intro impossible; cases impossible⟩
       | exact ⟨24, Nat.le_refl _, by intro impossible; cases impossible⟩
 
+private theorem finiteBoots (merge : OpaqueMerge.State) (bad : Bool) : Boots (undrainedRun merge bad) := by
+  have atBoot := (finiteBefore merge bad).1 0 (by decide)
+  unfold Boots
+  dsimp only
+  rw [atBoot.1, atBoot.2]
+  exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
+    (by intro _ impossible; cases impossible), rfl, rfl⟩
+
+private theorem finiteOrigin (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (candidate : StartClock)
+    (written : StartWritten (undrainedRun merge bad) n 3 candidate) : n = 4 := by
+  have missing := written.1
+  have allocated := written.2.1
+  by_cases before : n < 26
+  · rw [((finiteBefore merge bad).1 n (by omega)).1] at missing
+    rw [((finiteBefore merge bad).1 (n + 1) (by omega)).1] at allocated
+    finite_index n
+    all_goals first
+      | rfl
+      | omega
+      | (exfalso; change (none : Option StartClock) = some candidate at allocated; cases allocated)
+      | (exfalso; cases bad <;> change some ticket = none at missing <;> cases missing)
+  · let idx := n - 26
+    have shift : n = 26 + idx := by dsimp [idx]; omega
+    let init := finiteTailInitial merge bad
+    have frame := (undrainedPrefix merge bad).joinStateAtTail (finiteTail merge bad)
+      init.1 init.2.1 init.2.2 idx
+    change (undrainedRun merge bad).state (26 + idx) = (finiteTail merge bad).state idx at frame
+    rw [shift, frame] at missing
+    cases bad <;> change some ticket = none at missing <;> cases missing
+
+private theorem finiteMode (merge : OpaqueMerge.State) (bad : Bool) :
+    (project (undrainedRun merge bad) undrainedInputs).attemptMode 3 = 0 := by
+  let r := undrainedRun merge bad
+  let observed := fun epoch => ∃ n candidate x, StartWritten r n 3 candidate ∧
+    (world (r.state n)).dispatch.issues candidate.key.issue = some x ∧ x.modeEpoch = epoch
+  classical
+  change (if h : ∃ epoch, observed epoch then some (Classical.choose h) else none).getD 0 = 0
+  split
+  · rename_i origins
+    obtain ⟨n, candidate, row, written, found, stamp⟩ := Classical.choose_spec origins
+    have atEdge := finiteOrigin merge bad n candidate written
+    subst n
+    have stored := written.2.1
+    change some ticket = some candidate at stored
+    have same := Option.some.inj stored
+    subst candidate
+    change some issue = some row at found
+    have fixed := Option.some.inj found
+    subst row
+    exact stamp.symm
+  · rfl
+
+private theorem finiteOwedAtGap (merge : OpaqueMerge.State) (bad : Bool) :
+    ¬ StartNoLongerOwed (undrainedRun merge bad) (project (undrainedRun merge bad) undrainedInputs) 12 3 key := by
+  rintro (notCurrent | ⟨row, seen, mismatch⟩ | ⟨i, cancelled⟩)
+  · exact notCurrent ⟨issue, rfl, rfl, Or.inl rfl⟩
+  · change some issue = some row at seen
+    have same := Option.some.inj seen
+    subst row
+    exact mismatch (finiteMode merge bad).symm
+  · cases bad <;> cases cancelled
+
+private theorem undrainedRefutes (merge : OpaqueMerge.State) :
+    ¬ ReleaseProgress (undrainedRun merge true) (project (undrainedRun merge true) undrainedInputs) :=
+  undrainedTicketBreaksReleaseProgress (n := 11) (episode := 1) (id := 3) (ticket := ticket)
+    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (finiteOwedAtGap merge true)
+    ⟨13, by decide, (by intro impossible; cases impossible), fun m after before => by
+      have onlySample : m = 12 := by omega
+      subst m
+      exact ⟨(fun sent => by cases sent.1), finiteOwedAtGap merge true⟩⟩
+
+private theorem undrainedFault : SingleFault skipsDrain := by
+  unfold SingleFault
+  left
+  refine ⟨by decide, ?_⟩
+  intro property member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with same | same | same | same | same | same | same <;>
+    subst property <;> exact fun mismatch => mismatch rfl
+
+private def finiteMerge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+private def finiteGood : Runner Original := undrainedRun finiteMerge false
+private def finiteBad : Runner skipsDrain := undrainedRun finiteMerge true
+private def finiteProbe : Nat × SessionId × StartClock := (1, 3, ticket)
+
+private theorem finiteSharedStates :
+    ∀ n ≤ 11, finiteGood.state n = finiteBad.state n ∧ finiteGood.sender n = finiteBad.sender n := by
+  intro n before
+  have within : n ≤ 26 := by omega
+  obtain ⟨a, c⟩ := (finiteBefore finiteMerge false).1 n within
+  obtain ⟨b, d⟩ := (finiteBefore finiteMerge true).1 n within
+  change (undrainedRun finiteMerge false).state n = (undrainedRun finiteMerge true).state n ∧
+    (undrainedRun finiteMerge false).sender n = (undrainedRun finiteMerge true).sender n
+  rw [a, b, c, d]
+  have prefix : n ≤ 12 := by omega
+  simp only [finiteReleaseState, prefix, ite_true, and_self]
+
+private theorem finiteSharedEvents :
+    ∀ n < 11, finiteGood.owner n = finiteBad.owner n ∧ finiteGood.event n = finiteBad.event n ∧
+      finiteGood.senderEvent n = finiteBad.senderEvent n := by
+  intro n before
+  have within : n < 26 := by omega
+  obtain ⟨o, e, s⟩ := (finiteBefore finiteMerge false).2 n within
+  obtain ⟨o', e', s'⟩ := (finiteBefore finiteMerge true).2 n within
+  have same : finiteReleaseEvent false n = finiteReleaseEvent true n := by
+    have prefix : n < 12 := by omega
+    simp only [finiteReleaseEvent, prefix, ite_true]
+  exact ⟨o.trans o'.symm, e.trans (same.trans e'.symm), s.trans s'.symm⟩
+
+private theorem finiteGoodOutcome :
+    ∃ m > 11, StartSent finiteGood m finiteProbe.2.1 finiteProbe.2.2.key ∧
+      ∀ k, 11 < k → k ≤ m → (fleet (finiteGood.state k)).release = .ready finiteProbe.1 := by
+  refine ⟨12, by decide, ⟨rfl, rfl, rfl⟩, ?_⟩
+  intro k after before
+  have sample : k = 12 := by omega
+  subst k; rfl
+
+private theorem finiteBadOutcome :
+    ∃ m > 11, (∃ next, Seen finiteBad m (.beginRelease next)) ∧
+      ∀ k, 11 < k → k ≤ m → PendingStart (finiteBad.state k) finiteProbe.2.1 finiteProbe.2.2 ∧
+        ¬ StartSent finiteBad k finiteProbe.2.1 finiteProbe.2.2.key ∧
+        ¬ StartNoLongerOwed finiteBad (project finiteBad undrainedInputs) k finiteProbe.2.1 finiteProbe.2.2.key := by
+  refine ⟨12, by decide, ⟨2, rfl⟩, ?_⟩
+  intro k after before
+  have sample : k = 12 := by omega
+  subst k
+  exact ⟨⟨rfl, rfl, rfl, rfl⟩, (by intro sent; cases sent.1), finiteOwedAtGap finiteMerge true⟩
+
+/-- Both arms genuinely reach fair, causally matched runs. The universal
+original is supplied by the approved R9 proof, not by this fixture. -/
+theorem undrainedPauseOfReleaseProgress (original : CertifiedOriginal Temporal ReleaseProgress) :
+    r12_13_undrainedPause skipsDrain := by
+  have goodBoot := finiteBoots finiteMerge false
+  have badBoot := finiteBoots finiteMerge true
+  have goodCausal := undrainedRunCausal finiteMerge false
+  have badCausal := undrainedRunCausal finiteMerge true
+  have goodFair := undrainedRunFair finiteMerge false
+  have badFair := undrainedRunFair finiteMerge true
+  have arrive : CausalArrivals finiteGood finiteBad undrainedInputs undrainedInputs :=
+    ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+  exact ⟨undrainedFault, original, finiteGood, finiteBad, undrainedInputs, undrainedInputs, 11, finiteProbe,
+    goodBoot, badBoot, goodCausal, badCausal, rfl, ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => Iff.rfl⟩,
+    arrive, finiteSharedStates, finiteSharedEvents, goodFair, badFair,
+    ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, finiteOwedAtGap finiteMerge false⟩,
+    ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, finiteOwedAtGap finiteMerge true⟩,
+    finiteGoodOutcome, finiteBadOutcome, original finiteGood undrainedInputs goodBoot goodCausal goodFair,
+    undrainedRefutes finiteMerge⟩
+
+#print axioms undrainedPauseOfReleaseProgress
+
 #print axioms undrainedInputs
 #print axioms undrainedRunCausal
 
