@@ -1,5 +1,6 @@
 import { history, undo } from "@milkdown/kit/prose/history";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
+import { readerBlockSchema } from "../../tests/content-shapes-fixture.js";
 import { blockIdOf, setBlockIdGenerator } from "../editor/schema/block-ids.js";
 import { createBlockIdsPlugin } from "../editor/schema/block-ids-plugin.js";
 import { createTypedBlockCommands } from "../lib.js";
@@ -114,7 +115,7 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed 
 });
 
 await test("retypeBlock leaves a block its typed body rule refuses as it is", async () => {
-  // The ask accepts any server block as its content (relaxAskContentCheck), but its rule is
+  // The ask accepts any server block as its content (relaxContentChecks), but its rule is
   // `paragraph+`: a heading must not become an ask.
   const { commands, state } = await commandsFor("# Which transport?", 1);
   const before = state().doc;
@@ -130,6 +131,32 @@ await test("retypeBlock leaves a block its typed body rule refuses as it is", as
     !commands.blockMenuItems().some(({ label }) => label.startsWith("Turn into")),
     `menu labels = ${JSON.stringify(commands.blockMenuItems().map(({ label }) => label))}`
   );
+});
+
+await test("retypeBlock leaves a list as it is rather than make a requirement holding it, a content shape the manifest reads and does not create", async () => {
+  const proof = await createHeadlessProof({
+    blockId: () => "parsed-1",
+    blockSchema: readerBlockSchema,
+  });
+  let state = EditorState.create({
+    schema: proof.schema,
+    doc: proof.parseMarkdown("- First item\n- Second item\n"),
+    plugins: [history(), createBlockIdsPlugin()],
+  });
+  const commands = createTypedBlockCommands({
+    blockSchema: readerBlockSchema,
+    getState: () => state,
+    dispatch: (tr) => {
+      state = state.apply(tr);
+    },
+  });
+  const before = state.doc;
+  assert(before.child(0).type.name === "bullet_list", `source = ${before.child(0).type.name}`);
+  assert(
+    !commands.retypeBlock(blockIdOf(before.child(0)) ?? "", "requirement"),
+    "retypeBlock dispatched for a list"
+  );
+  assert(state.doc.eq(before), "retypeBlock changed the document");
 });
 
 await test("undoing a retypeBlock restores the original plain block and its id", async () => {

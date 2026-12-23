@@ -1,4 +1,5 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
@@ -14,8 +15,20 @@ import {
   type RowWriter,
   readKeptRows,
 } from "../src/pending-edits";
+import { startPendingSync } from "../src/pending-sync";
 import { withFakeIndexedDB } from "./fake-indexeddb";
-import { deleteAsV36, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
+import {
+  allRowsIn,
+  databaseVersions,
+  deleteAsV36,
+  PREVIOUS_DATABASE,
+  putOldFormRow,
+  putPreviousReleaseRow,
+  ROWS_DATABASE,
+  storedRowsIn,
+  storedRowsOf,
+  v36Reach,
+} from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -289,9 +302,8 @@ test("a row is stored under a key that v36.7.0's reads and deletes of the docume
   expect(textOf((await store.restoreRows()).map((row) => row.update))).toBe("kept");
 });
 
-// The same database at the same version holds both forms, and a store reads both: the rows of
-// v36.7.0's tabs, which carry no count, no login and no name, are restored and counted for
-// whoever is signed in, beside the rows of this build.
+// A store reads both forms: the rows of v36.7.0's tabs, which carry no count, no login and no
+// name, are restored and counted for whoever is signed in, beside the rows of this build.
 test("a store reads the rows of both forms, v36.7.0's beside its own", async () => {
   const artifact = artifactId();
   await putOldFormRow({ artifactId: artifact, at: 5, clientId: 51, seq: 1, update: edit(51, "a") });
@@ -421,7 +433,7 @@ test("a key IndexedDB holds and this tab's memory holds parked is listed once an
   const update = edit(84, "kept twice");
   await writer.record(update).written;
   const key = newFormKey(artifact, 84, 1);
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
   const read = await readKeptRows(artifact, "alice");
   const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
@@ -440,7 +452,7 @@ test("a tally read while a Discard runs counts no kept edit once the Discard has
   const update = edit(85, "discarded");
   await writer.record(update).written;
   const key = newFormKey(artifact, 85, 1);
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
   const reader = await open(artifact, 9, 0, alice);
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 
@@ -460,7 +472,7 @@ test("a v36.7.0 row this tab keeps in memory under one login is listed and count
   const update = edit(86, "kept by alice");
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 86, seq: 1, update });
   const key: PendingKey = [artifact, 86, 1];
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
   const read = await readKeptRows(artifact, bob.login);
   const reader = await open(artifact, 9, 0, bob);
@@ -469,9 +481,27 @@ test("a v36.7.0 row this tab keeps in memory under one login is listed and count
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 });
 
+// The lists match this tab's copies to the stored rows and then keep the rows that show to the
+// login, and so does the count: a copy naming the signed-in login, of an edit whose stored row names
+// another login, is counted only as the lists show it.
+test("a tally counts a kept edit as the kept rows list it when this tab's copy names another login than its stored row", async () => {
+  const artifact = artifactId();
+  const byBob = await open(artifact, 87, 0, bob);
+  const update = edit(87, "typed by bob");
+  await byBob.record(update).written;
+  const key = newFormKey(artifact, 87, 1);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
+
+  const read = await readKeptRows(artifact, alice.login);
+  const reader = await open(artifact, 9, 0, alice);
+
+  expect(read).toEqual([]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+});
+
 // A new-form key deletes only its row, and an old-form key that holds a row deletes only that row:
 // two rows of one client and seq under the two forms are two entries.
-test("discarding deletes exactly the keys it is given, in either form", async () => {
+test("discarding by a key that holds a row deletes that row alone, in either form", async () => {
   const artifact = artifactId();
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 1, update: edit(91, "a") });
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 2, update: edit(91, "b") });
@@ -496,6 +526,31 @@ test("discarding deletes exactly the keys it is given, in either form", async ()
     [true, 91, 1],
     [true, 92, 1],
   ]);
+});
+
+// A Discard whose open the browser refuses deletes nothing in IndexedDB: a row only IndexedDB
+// holds stays, so the Discard says it removed nothing rather than resolve as if it had.
+test("a Discard while IndexedDB refuses to open rejects for a row only IndexedDB holds, and the row stays", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 96, 0, alice);
+  await store.record(edit(96, "stored")).written;
+  const key = newFormKey(artifact, 96, 1);
+  const real = globalThis.indexedDB;
+  const refusing = {
+    open() {
+      throw new DOMException("The backing store failed.", "UnknownError");
+    },
+  };
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: refusing });
+  try {
+    await expect(discardPendingEdits([key])).rejects.toThrow("IndexedDB refused to open.");
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: real });
+    logged.mockRestore();
+  }
+
+  expect((await readKeptRows(artifact, "alice")).map((row) => row.key)).toEqual([key]);
 });
 
 // A page reports its count after every row it stores and every row the server acknowledges, so a
@@ -598,12 +653,15 @@ test("a store does not count a row whose write failed", async () => {
 });
 
 // A refusal keeps a row its store refused to write in this tab's memory, parked. A store of
-// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none it could
-// send, since it restores no row from memory.
+// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none there as
+// one it could send, since it restores no row from memory: the unparked row of its login that a
+// store in memory left there is one to send once the next store of IndexedDB in this tab has taken
+// it in.
 test("a store's tally counts this tab's in-memory kept rows of its login", async () => {
   const artifact = artifactId();
   const reader = await open(artifact, 143, 0, alice);
   expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+  setSystemTime(new Date(5000));
   const byAlice = memoryPendingEdits(artifact, 141, 0, alice);
   const byBob = memoryPendingEdits(artifact, 142, 0, bob);
   opened.push(byAlice, byBob);
@@ -615,8 +673,9 @@ test("a store's tally counts this tab's in-memory kept rows of its login", async
   try {
     await byAlice.park([keys[0]]);
     await byBob.park([keys[2]]);
+    await open(artifact, 144, 0, alice);
 
-    expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+    expect(await reader.tally()).toEqual({ count: 1, kept: 1, oldestAt: 5000 });
   } finally {
     await discardPendingEdits(keys);
   }
@@ -756,4 +815,126 @@ test("a tally taken during another store's burst counts the rows stored by then"
   expect((await other.tally()).count).toBe(1);
   await Promise.all(updates.slice(1).map((update) => store.record(update).written));
   expect(await other.tally()).toEqual(await (await open(artifact, 193)).tally());
+});
+
+/** A row of the previous release's form, as its page writes it to its database: keyed by the
+ *  document's id behind "\u0001", naming its count of deletes, login and document. */
+function previousReleaseRow(
+  artifact: string,
+  clientId: number,
+  seq: number,
+  update: Uint8Array,
+  extra: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return {
+    artifactId: newFormKey(artifact, clientId, seq)[0],
+    at: 1,
+    clientId,
+    deletes: 0,
+    document: alice.document,
+    login: "alice",
+    seq,
+    update,
+    ...extra,
+  };
+}
+
+// This release's page keeps its rows in a database no build before it opens, so a reload onto the
+// previous release's page never restores one; that page's own database, which this page reads,
+// gains no row of this page's, the recovery row of a refusal among them, and stays at version 1.
+test("this release's rows live in dispatch-pending-rows, and dispatch-pending-edits stays at version 1", async () => {
+  const artifact = artifactId();
+  await putPreviousReleaseRow(previousReleaseRow(artifact, 201, 1, edit(201, "earlier")));
+  const store = await open(artifact, 202, 0, alice);
+  await store.record(edit(202, "typed")).written;
+  await store.replace({
+    add: [{ kind: "recovery", update: edit(202, "recovered") }],
+    park: [newFormKey(artifact, 202, 1)],
+  });
+
+  expect(
+    (await storedRowsIn(ROWS_DATABASE, artifact)).map((row) => [row.clientId, row.seq, row.kind])
+  ).toEqual([
+    [202, 1, undefined],
+    [202, 2, "recovery"],
+  ]);
+  // Every row of the old database that names the document, under any key form.
+  expect(
+    (await allRowsIn(PREVIOUS_DATABASE))
+      .filter((row) => String(row.artifactId).endsWith(artifact))
+      .map((row) => [row.artifactId, row.clientId])
+  ).toEqual([[newFormKey(artifact, 201, 1)[0], 201]]);
+  expect(await databaseVersions()).toMatchObject({
+    [PREVIOUS_DATABASE]: 1,
+    [ROWS_DATABASE]: 1,
+  });
+});
+
+// In the previous release's database this page changes a row only as that release's page does:
+// it deletes a row the server acknowledged (`drop`, after a restore sent it) or the person
+// discarded, and marks a refused row as one that parks under its own key, with no field that
+// release does not write.
+test("in dispatch-pending-edits an acknowledged row and a discarded row are deleted and a refused row is rewritten as parked, in main's form at version 1", async () => {
+  const artifact = artifactId();
+  const acknowledged = previousReleaseRow(artifact, 211, 1, edit(211, "acknowledged"));
+  const discarded = previousReleaseRow(artifact, 212, 1, edit(212, "discarded"));
+  const refused = previousReleaseRow(artifact, 213, 1, edit(213, "refused"));
+  for (const row of [acknowledged, discarded, refused]) await putPreviousReleaseRow(row);
+  const store = await open(artifact, 214, 0, alice);
+  expect((await store.restoreRows()).map((row) => row.key[1])).toEqual([211, 212, 213]);
+
+  await store.drop([newFormKey(artifact, 211, 1)]);
+  await discardPendingEdits([newFormKey(artifact, 212, 1)]);
+  await store.replace({
+    add: [{ kind: "recovery", update: edit(214, "recovered") }],
+    park: [newFormKey(artifact, 213, 1)],
+  });
+
+  expect(await storedRowsIn(PREVIOUS_DATABASE, artifact)).toEqual([{ ...refused, parked: true }]);
+  expect(await databaseVersions()).toMatchObject({ [PREVIOUS_DATABASE]: 1 });
+  const next = await open(artifact, 215, 0, alice);
+  expect((await next.restoreRows()).map((row) => row.key[1])).toEqual([214]);
+});
+
+/** The row `tests/fixtures/pending-edits-previous-release.json` holds: written once by the deployed
+ *  release's `pending-edits.ts`, with the document it was typed against. */
+const PREVIOUS_RELEASE = JSON.parse(
+  readFileSync(new URL("./fixtures/pending-edits-previous-release.json", import.meta.url), "utf8")
+) as { artifactId: string; base: string; row: Record<string, unknown> & { update: string } };
+
+test("a row the previous release wrote to dispatch-pending-edits is sent by this release's page", async () => {
+  const artifact = artifactId();
+  const { row } = PREVIOUS_RELEASE;
+  const update = Uint8Array.from(Buffer.from(row.update, "base64"));
+  await putPreviousReleaseRow({
+    ...row,
+    artifactId: String(row.artifactId).replace(PREVIOUS_RELEASE.artifactId, artifact),
+    update,
+  });
+  const server = { server: true };
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Buffer.from(PREVIOUS_RELEASE.base, "base64"), server);
+  const writer: RowWriter = { document: undefined, login: String(row.login) };
+  const deleteCount = Number(row.deletes);
+  const sent: Uint8Array[] = [];
+  const sync = startPendingSync({
+    artifactId: artifact,
+    deleteCount,
+    doc,
+    onChange: () => {},
+    remoteOrigin: server,
+    send: (bytes) => sent.push(bytes),
+    store: open(artifact, doc.clientID, deleteCount, writer),
+    writer,
+  });
+  try {
+    sync.authenticated(false);
+    await sync.synced();
+    expect(sent).toEqual([update]);
+    expect(doc.getXmlFragment("prosemirror").toString()).toContain(
+      "Saved text. Typed on the previous release."
+    );
+  } finally {
+    sync.destroy();
+  }
 });

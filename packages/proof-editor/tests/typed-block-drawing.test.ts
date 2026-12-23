@@ -14,6 +14,7 @@ import { expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema, blocks, runs } from "./block-schema-fixture";
+import { corpusFile, readerBlockSchema } from "./content-shapes-fixture";
 import { withMarksEditor } from "./marks-editor";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 
@@ -138,6 +139,23 @@ test("default mode keeps a callout holding a heading typed", async () => {
   expect(blocks(doc.child(0))).toEqual([["heading", "Heading words"]]);
 });
 
+test("default mode keeps a requirement holding a list, whose content shape the schema reads, typed", async () => {
+  const proof = await createHeadlessProof({ blockSchema: readerBlockSchema });
+  const doc = proof.parseMarkdown(corpusFile("requirement", "paragraph-then-list").markdown);
+  expect(blocks(doc).map(([type]) => type)).toEqual(["requirement"]);
+  expect(blocks(doc.child(0)).map(([type]) => type)).toEqual(["paragraph", "bullet_list"]);
+  expect(doc.child(0).attrs[BLOCK_ID_ATTR]).toBe("r-paragraph-then-list");
+  expect(doc.textContent).toContain("late-requirement-1");
+});
+
+test("default mode keeps a requirement holding only a list typed, with no paragraph put before it", async () => {
+  const proof = await createHeadlessProof({ blockSchema: readerBlockSchema });
+  const doc = proof.parseMarkdown(corpusFile("requirement", "list-only").markdown);
+  expect(blocks(doc).map(([type]) => type)).toEqual(["requirement"]);
+  expect(blocks(doc.child(0)).map(([type]) => type)).toEqual(["bullet_list"]);
+  expect(doc.textContent).toContain("late-requirement-2");
+});
+
 test("default mode keeps a valid ask in a block-level mark span typed, under its mark", async () => {
   expectMarkSpanAsk(await defaultParse(MARK_SPAN_VALID_ASK));
 });
@@ -241,6 +259,26 @@ test("the live editor draws a pasted unknown typed block as its lines", async ()
       { blockSchema }
     );
   });
+});
+
+test("the live editor's paste, a write, draws a requirement holding a list as its lines", async () => {
+  const requirement = corpusFile("requirement", "paragraph-then-list");
+  await withMarksEditor(
+    "",
+    ({ view }) => {
+      expect(() =>
+        withHTMLElementGlobal(() => pastePlainText(view, requirement.markdown))
+      ).not.toThrow();
+      expect(nodeTypes(view.state.doc)).not.toContain("requirement");
+      expect(blocks(view.state.doc).at(0)).toEqual([
+        "paragraph",
+        ":::requirement{#r-paragraph-then-list}",
+      ]);
+      expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", ":::"]);
+      expect(view.state.doc.textContent).toContain("late-requirement-1");
+    },
+    { blockSchema: readerBlockSchema }
+  );
 });
 
 test("the live editor draws a pasted ask with a refused attribute as its lines", async () => {
