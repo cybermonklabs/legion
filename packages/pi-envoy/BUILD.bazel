@@ -278,9 +278,9 @@ filegroup(
         ["src/**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "extensions/envoy.ts",
         "extensions/envoy-message-renderer.ts",
         "extensions/envoy-whoami-command.ts",
-        "extensions/envoy.ts",
         "package.json",
         "scripts/role-takeover/claude-client.ts",
         "scripts/role-takeover/clients.sh",

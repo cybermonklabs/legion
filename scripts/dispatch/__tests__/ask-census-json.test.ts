@@ -138,8 +138,20 @@ describe("ask census output", () => {
     expect(report).toMatchObject({
       totals: { asks: 4, decisionBlocks: 1, standaloneQuestions: 2, approvalRequests: 1 },
       issues: [
-        { issue: "TEST-1", asks: 3, decisionBlocks: 1, standaloneQuestions: 1, approvalRequests: 1 },
-        { issue: "TEST-2", asks: 1, decisionBlocks: 0, standaloneQuestions: 1, approvalRequests: 0 },
+        {
+          issue: "TEST-1",
+          asks: 3,
+          decisionBlocks: 1,
+          standaloneQuestions: 1,
+          approvalRequests: 1,
+        },
+        {
+          issue: "TEST-2",
+          asks: 1,
+          decisionBlocks: 0,
+          standaloneQuestions: 1,
+          approvalRequests: 0,
+        },
       ],
       approvalRounds: [
         {
@@ -153,7 +165,12 @@ describe("ask census output", () => {
       ],
       standaloneQuestions: [
         { issue: "TEST-1", ask: "question-a", code: "", question: "Which way for question-a?" },
-        { issue: "TEST-2", ask: "question-b", code: "design", question: "Which way for question-b?" },
+        {
+          issue: "TEST-2",
+          ask: "question-b",
+          code: "design",
+          question: "Which way for question-b?",
+        },
       ],
       codingTotals: { "to-do": 0, design: 1, "may-I-proceed": 0, operations: 0, uncoded: 1 },
       droppedAsks: 1,
