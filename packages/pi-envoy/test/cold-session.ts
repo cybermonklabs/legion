@@ -4,11 +4,6 @@ import { ANSWERS_SENT_ENTRY } from "../src/session-answers-context";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 
-// The pinned Oh My Pi keeps an older entry's fields behind accessors that read its stored record
-// back and parse it on each access (`convertToColdEntry`, `session/cold-entries.ts` at the release
-// `.omp-pin` names): a message keeps its role and the small fields below as data, an entry its tree
-// fields and each small value, and a core custom entry (`tool_execution_start`) only its tree
-// fields and type.
 const MESSAGE_KEPT = new Set([
   "role",
   "timestamp",
@@ -40,10 +35,8 @@ const MESSAGE_IDENTITY = new Set([
 const ENTRY_KEPT = new Set(["type", "id", "parentId", "timestamp", "activeLeafId"]);
 const CORE_CUSTOM = new Set(["tool_execution_start"]);
 
-/** A field of an entry, or of its message, that names it rather than holding a body. */
 export const IDENTITY_FIELDS = new Set(["tag", "details", "data"]);
 
-/** Each accessor read of an entry's stored record, by `<entry id> <field>`. */
 export type Reads = Map<string, number>;
 
 function small(value: unknown): boolean {
@@ -64,7 +57,6 @@ function behindAccessor(holder: Record<string, unknown>, field: string, id: stri
   });
 }
 
-/** `entry` as the pinned Oh My Pi holds an older entry it made cold. */
 function cold(entry: Record<string, unknown>, reads: Reads): Record<string, unknown> {
   const id = String(entry.id);
   const core = entry.type === "custom" && CORE_CUSTOM.has(String(entry.customType));
@@ -86,9 +78,6 @@ function cold(entry: Record<string, unknown>, reads: Reads): Record<string, unkn
 
 const words = (count: number, seed: number) => `${"word ".repeat(count)}${seed}`;
 
-/** A stored session of `steps` tool steps in the owner proxy's shape: a reply and a result each,
- *  Envoy cards with take records, the plugin's own notices, background-job cards, answers
- *  messages, typed turns, compactions and a Stop's withdrawal. */
 export function storedSession(
   steps: number,
   reads: Reads,
@@ -174,7 +163,6 @@ export function storedSession(
         });
       }
     }
-    // The plugin's own notice names no event or message: a digest of its words keys it.
     if (step % 25 === 0)
       card("envoy-message", words(80, step), { ...LOCAL_ENVOY_NOTICE, from: words(80, step) });
     if (step % 4 === 0) {
@@ -194,7 +182,6 @@ export function storedSession(
       });
     }
     if (step % 10 === 0) user(step, `typed-${prefix}${step}`);
-    // A person's typed `/skill:` invocation, which the host stores as a custom message.
     if (step % 20 === 5) {
       put({
         type: "custom_message",
@@ -227,7 +214,6 @@ export function storedSession(
   return entries;
 }
 
-/** The reads since `before`, by field, for the entries `after` grew past it. */
 export function readsSince(before: Reads, after: Reads): Map<string, number> {
   const added = new Map<string, number>();
   for (const [key, count] of after) {

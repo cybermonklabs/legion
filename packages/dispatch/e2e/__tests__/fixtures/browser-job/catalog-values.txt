@@ -1,6 +1,0 @@
-namespace=example-builds
-bucket=example-bucket
-label_domain=example.invalid
-spot_class=example-spot
-on_demand_class=example-on-demand
-runtime_class=example-sandbox
