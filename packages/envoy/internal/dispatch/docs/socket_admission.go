@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type admissionRendering struct {
@@ -241,8 +240,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseSignIn(w, signIn)
 		return
 	}
-	if _, carried := store.SocketReader(r.Context()); !carried {
-		r = r.WithContext(store.WithSocketReader(r.Context(), caller.Actor))
+	if _, carried := model.SocketReader(r.Context()); !carried {
+		r = r.WithContext(model.WithSocketReader(r.Context(), caller.Actor))
 	}
 	id, err := uuid.Parse(room)
 	if err != nil {

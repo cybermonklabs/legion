@@ -123,6 +123,11 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			subscription.cancel()
 		}
 	}()
+	readerCtx, epoch, err := s.socketViewContext(ctx, stream)
+	if err != nil {
+		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+		return
+	}
 	var head int64
 	behind := -1
 	for {
@@ -166,12 +171,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 	}
 
-	readerCtx, epoch, err := s.socketViewContext(ctx, stream)
-	if err != nil {
-		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
-		return
-	}
-	replay, err := s.resolveEventReplay(readerCtx, since, subscription.head, head, replacedFrom, behind)
+	replay, err := s.resolveEventReplay(readerCtx, since, subscription, head, replacedFrom, behind)
 	if err != nil {
 		through := subscription.head
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
@@ -348,7 +348,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFra
 	return nil
 }
 
-var errSocketEventLogChanged = errors.New("the discarded event frames no longer match the event log")
+var errSocketEventLogChanged = errors.New("the event log changed while recovering socket frames")
 
 // eventReplay is what one events subscription is replayed before its live events, or after an
 // overflow (resumeEvents): the events to send, whether they are everything the page lacks
@@ -452,12 +452,13 @@ func (m lagMeasure) String() string {
 // Its lag is what replayThrough counted, or nothing at all (unknown) where no replay was read: a
 // subscription with no since and one from a replaced log. A resume the relay stands behind has
 // no backlog to replay, which it counts as exactly none.
-func (s *server) resolveEventReplay(ctx context.Context, since *int64, published, head, replacedFrom int64, behind int) (eventReplay, error) {
+func (s *server) resolveEventReplay(ctx context.Context, since *int64, subscription relaySubscription, head, replacedFrom int64, behind int) (eventReplay, error) {
+	published := subscription.head
 	if since == nil {
 		if replacedFrom < 0 {
 			return eventReplay{start: published, after: published}, nil
 		}
-		return s.replayThrough(ctx, min(replacedFrom, published), published, false, -1)
+		return s.replayThrough(ctx, min(replacedFrom, published), published, subscription.headAt, false, -1)
 	}
 	resume := *since
 	if resume > published {
@@ -466,7 +467,7 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, published
 		}
 		return eventReplay{start: published, after: published}, nil
 	}
-	return s.replayThrough(ctx, resume, published, true, behind)
+	return s.replayThrough(ctx, resume, published, subscription.headAt, true, behind)
 }
 
 // replayThrough is the bounded replay of (from, published]: every event there, each encoded once,
@@ -480,7 +481,7 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, published
 // fails after the count. A count past maxLiveReplay is a lower bound, and no event is encoded. A
 // backlog past maxLiveReplayBytes has its exact count, and its bytes are a lower bound: the
 // encodings through the first event past that bound. Neither read goes on for a log line.
-func (s *server) replayThrough(ctx context.Context, from, published int64, complete bool, behind int) (eventReplay, error) {
+func (s *server) replayThrough(ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (eventReplay, error) {
 	if behind < 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `
 			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
@@ -494,9 +495,19 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 	lag := replayLag{events: lagExactly(behind)}
 	// The socket reader is carried on ctx. Keep the existing author-independent
 	// rendering of the shared feed: an ask reserved for its author carries no detail here.
-	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
+	// The prior cursor check and this read are separate statements. Bind the
+	// replay to its old head in the same snapshot as the rows, even if a
+	// reset has already reused some of their IDs.
+	missed, err := s.readEventRows(ctx, model.Actor{}, eventSelect+`
+		where e.id > $1 and e.id <= $2
+		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
+		order by e.id asc limit $4
+	`, from, published, publishedAt, maxLiveReplay)
 	if err != nil {
 		return eventReplay{lag: lag}, err
+	}
+	if len(missed) != behind {
+		return eventReplay{lag: lag}, errSocketEventLogChanged
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
 	size := 0
@@ -540,7 +551,7 @@ func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, aft
 	case events.EventLogWasReset(next.head, next.headAt, head, cursorAt):
 		end = eventsEnd{reason: "the event log was reset"}
 	default:
-		caughtUp, err := s.resolveEventReplay(ctx, &after, next.head, head, -1, behind)
+		caughtUp, err := s.resolveEventReplay(ctx, &after, next, head, -1, behind)
 		end = eventsEnd{err: err, lag: caughtUp.lag}
 		switch {
 		case err != nil:

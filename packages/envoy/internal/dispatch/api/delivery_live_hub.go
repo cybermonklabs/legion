@@ -41,11 +41,12 @@ type deliveryLiveConn interface {
 // deliverySubscription carries the authenticated caller and the projects
 // checked by the Legion board's existing guard (Visible).
 type deliverySubscription struct {
-	Sub     string
-	View    DeliveryLiveView
-	Resume  *DeliveryLiveResume
-	Visible []string
-	Caller  model.Actor
+	Sub         string
+	View        DeliveryLiveView
+	Resume      *DeliveryLiveResume
+	Visible     []string
+	Caller      model.Actor
+	readerEpoch <-chan struct{}
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -77,7 +78,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
-	spec.forReader(frame.Caller)
+	spec.forReader(frame.Caller, frame.readerEpoch)
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
@@ -418,9 +419,10 @@ type deliveryLiveSpec struct {
 	visible []string
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
-	issue  string
-	key    string
-	reader *model.Actor
+	issue       string
+	key         string
+	reader      *model.Actor
+	readerEpoch <-chan struct{}
 }
 
 // seenBy holds a legion view to its subscriber's projects, visible: a project visible does not
@@ -436,8 +438,8 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 	return nil
 }
 
-func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
-	spec.reader = nil
+func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{}) {
+	spec.reader, spec.readerEpoch = nil, nil
 	viewer := reader.Viewer
 	if viewer == nil || (viewer.Open && !viewer.AnyPrivate) {
 		return
@@ -446,7 +448,7 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 	// fields and strings, all of which JSON encodes without error.
 	key, _ := json.Marshal(viewer)
 	spec.key += "\x00" + string(key)
-	spec.reader = &reader
+	spec.reader, spec.readerEpoch = &reader, epoch
 }
 
 // legionSubCheck is one sub of a legion view with the projects its caller sees as a recompute read
@@ -527,7 +529,7 @@ func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 	_ = spec.seenBy(viewer.Sees)
 	reader := sub.caller
 	reader.Viewer = &viewer
-	spec.forReader(reader)
+	spec.forReader(reader, nil)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {

@@ -255,22 +255,24 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		}
 		ctx := poolguard.WithTransactionTracking(socket.ctx)
 		var caller model.Actor
+		var readerEpoch <-chan struct{}
 		var err error
 		if kind == legionBoardView {
 			// The board's admission reads the current grants independently of cached views.
+			readerEpoch = s.socketAccess.Epoch()
 			caller = socket.caller
 			var viewer model.Viewer
 			viewer, err = s.viewerOf(ctx, caller)
 			caller.Viewer = &viewer
 		} else {
-			caller, _, err = s.liveSocketReader(ctx, socket)
+			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
 		}
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
 			socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))
 			return
 		}
-		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller}
+		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, readerEpoch: readerEpoch}
 		if kind == legionBoardView {
 			subscription.Visible = caller.Viewer.Sees
 		}

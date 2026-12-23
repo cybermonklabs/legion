@@ -243,13 +243,17 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	// and the loop takes the reply from replies. While the request waits the loop goes on serving
 	// the view's queue (unless it holds it), its ends and its context. The next re-arm is armed only
 	// once the loop has the reply, so no second request is ever in flight.
+	type retryReply struct {
+		replay agentStreamReplay
+		err    error
+	}
 	var retryCtx context.Context
-	var replies chan agentStreamReplay
+	var replies chan retryReply
 	if state != replayAnswered {
 		var cancelRetry context.CancelFunc
 		retryCtx, cancelRetry = context.WithCancel(ctx)
 		defer cancelRetry()
-		replies = make(chan agentStreamReplay, 1)
+		replies = make(chan retryReply, 1)
 	}
 	// The re-arm runs every agentStreamWatchInterval on the server's clock, so the session hears
 	// from this viewer.
@@ -291,8 +295,13 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			if state == replayAnswered {
 				rearm.Next()
 			} else {
-				go func(out chan<- agentStreamReplay) {
-					out <- s.replayAgentStream(retryCtx, source, sessionID)
+				go func(out chan<- retryReply) {
+					readerCtx, _, err := s.socketViewContext(retryCtx, stream)
+					if err != nil {
+						out <- retryReply{err: err}
+						return
+					}
+					out <- retryReply{replay: s.replayAgentStream(readerCtx, source, sessionID)}
 				}(replies)
 			}
 			continue
@@ -305,7 +314,12 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return
 		}
 		if gotReply {
-			if !answer(reply) {
+			if reply.err != nil {
+				stopRelay()
+				s.endAgentAfterFailure(ctx, stream, sub, "renew the socket's reader before replay", reply.err)
+				return
+			}
+			if !answer(reply.replay) {
 				return
 			}
 			rearm.Next()

@@ -121,7 +121,7 @@ type documentSocket interface {
 // credential judged, which the mounted chain never sends, is refused as a credential the socket
 // does not admit, so the service opens no socket the check did not judge. What that credential
 // sees was resolved by the sight gate in front of this (documentSocketViewer) and is carried on
-// the request, so an upgrade resolves it once.
+// the request. If it expires while the room guard runs, admission reads as the renewed viewer.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
@@ -133,7 +133,23 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
-		socket.ServeHTTP(w, r.WithContext(withSocketRequestReader(r.Context(), reader)))
+		ctx := r.Context()
+		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
+			reader.Viewer = read.viewer
+			if read.epoch != s.socketAccess.Epoch() {
+				viewer, err := s.viewerOf(ctx, reader)
+				if err != nil {
+					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
+					socket.RefuseHiddenDocument(w)
+					return
+				}
+				reader.Viewer = &viewer
+			}
+			ctx = model.WithSocketReader(ctx, reader)
+		} else {
+			ctx = withSocketRequestReader(ctx, reader)
+		}
+		socket.ServeHTTP(w, r.WithContext(ctx))
 	}
 }
 
