@@ -362,10 +362,6 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   expect(requests).toHaveLength(1);
 });
 
-// p-plugin-resend: the phase reminder asks the daemon, between the claim's turns, for the task it
-// records for the claim's step (`POST /legion/v1/claims/task`), authenticated as `owed` is. The
-// golden is the Go route's own answer; a delivery id with no task, and an answer with no task, are
-// refused, and the reminder reads either as a read that failed.
 test("task posts the claim's question and reads the task the daemon records through its contract", async () => {
   const recorded = legionApi.LegionClaimTaskResponse.parse(daemonFixture("claim-task.json"));
   const { fetch, requests } = daemon(() => Response.json(recorded));
@@ -398,7 +394,6 @@ test("task posts the claim's question and reads the task the daemon records thro
     await expect(refused.task(question)).rejects.toBeInstanceOf(LegionDaemonContractError);
   }
 
-  // The request is the claim wire's own: a blank field is refused before it leaves the pane.
   await expect(client.task({ ...question, secret: "" })).rejects.toThrow();
   expect(requests).toHaveLength(1);
 });

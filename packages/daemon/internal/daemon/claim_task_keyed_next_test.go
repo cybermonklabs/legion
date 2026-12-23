@@ -37,13 +37,10 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("x")
 	agent := starts["x"].agent
-	// The rig's panes begin a turn as each prompt arrives (stepClaimant.turnsAtArrival). x's prompt
-	// is taken already; y's must reach the session with no turn taking it.
 	agent.turnsAtArrival.Store(false)
 	first, _ := taskStepOf(starts["x"].prompt)
 	r.workStep(agent, first)
 
-	// The plan's next step for k reaches its session, and no turn takes it.
 	prompt := agent.receive()
 	for range 3 {
 		if next, ok := taskStepOf(prompt); ok && next.task == "y" {

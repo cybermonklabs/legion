@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// readOnly runs read in a read-only transaction on pool, as api's claims/task reads the record
-// (ClaimTaskReader), so a write a read makes fails the test.
 func readOnly(t *testing.T, pool *pgxpool.Pool, read func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	ctx := t.Context()
@@ -31,8 +29,6 @@ func readOnly(t *testing.T, pool *pgxpool.Pool, read func(ctx context.Context, t
 	}
 }
 
-// phaseWorkerTaskOf is what PhaseWorkerTask answers token's claim, the tester of silenceIssue's
-// run 1.
 func phaseWorkerTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, token claim.Token) string {
 	t.Helper()
 	var task string
@@ -200,7 +196,6 @@ func TestEachClaimAtAJoinIsAnsweredItsOwnStepsTask(t *testing.T) {
 	}
 }
 
-// ownersStepTaskOf is what OwnersStepTask answers token's claim on key.
 func ownersStepTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, token claim.Token) string {
 	t.Helper()
 	var task string

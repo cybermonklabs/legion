@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// askedDelivery is the phase task these tests deliver: run 3, entry 2 of implementing.
 var askedDelivery = RequestDeliver{Claim: testToken, ID: "outbox:7", Task: "Implement the change.", Phase: phase.Implementing, Generation: 3, Entry: 2}
 
-// promptNoTurnTook brings the claim up ready, delivers askedDelivery, whose prompt Oh My Pi
-// acknowledges, and lets the wait for its turn run out with no turn started (noTurn): the task
-// waits unconfirmed, its prompt still outstanding. It answers the one prompt the daemon sent.
 func promptNoTurnTook(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t)
@@ -69,8 +65,6 @@ func TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore(t *testing.T) {
 	}
 }
 
-// askedTurnRetiresTheTask is the end of an asked task's turn as TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore
-// reads it, once the turn has started and the plugin has said it carries the answered text.
 func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 	t.Helper()
 	if p := h.pending(); p.ID != askedDelivery.ID || p.ConfirmedAt.IsZero() {
@@ -113,7 +107,6 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 	h.must(StreamTurnStart{Claim: h.token})
 	h.store.fail("RetireDelivery", brokenConnection())
 	_ = h.handle(StreamTurnEnd{Claim: h.token})
-	// The retirement stays failing through the refused report (below).
 	h.m.mu.Lock()
 	owed := h.m.owedWrite != nil && h.m.owedWrite.retire == askedDelivery.ID
 	h.m.mu.Unlock()

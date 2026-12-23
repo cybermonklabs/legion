@@ -63,7 +63,6 @@ interface Harness {
   readonly drained: () => Promise<void>
   readonly daemonPaths: readonly string[]
   readonly inbox: readonly string[]
-  /** The delivery id each inbox line named as the answered task it is (`carried`), in order. */
   readonly inboxCarried: readonly (string | undefined)[]
   readonly published: readonly PublishInput[]
   readonly reports: readonly ActivityInput[]
@@ -1196,8 +1195,6 @@ test(
       claim: implementer,
       owed: owed.route,
       activity: activity.route,
-      // The read the bound cuts off arms the next timer at the reminder's interval
-      // (p-plugin-resend P2); this case is about the `Stop` alone, so that timer is put past it.
       env: { LEGION_STALL_REMINDER_MS: "600000" },
     })
     try {
@@ -2021,14 +2018,9 @@ test("a session holding no claim, as the bridge's seeding /rename turn does, is 
   }
 })
 
-/** What a timer writes with a task the daemon records for the claim: one lead line, then the task
- * as the daemon wrote it (`@legion/pi-shared/phase-reminder`). */
 const recordedTask = (task: string) =>
   `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`
 
-// p-plugin-resend P4 on the Claude Code host: an architect's `Stop` settles the reminder, which
-// arms the architect's timer, and the timer writes the task the daemon records for the architect.
-// The owed route is never asked for an architect, and nothing is counted.
 test("an architect's session is never asked what it owes, and its timer writes the task the daemon records for it", async () => {
   jest.useFakeTimers()
   const ownerTask = "Accept LEGION-208: read its record and sign off or send it back."
@@ -2052,9 +2044,6 @@ test("an architect's session is never asked what it owes, and its timer writes t
   }
 })
 
-// p-plugin-resend: the Claude Code host wires the task read (`readTask`). A worker whose resume
-// timer finds that it owes its phase is written the task the daemon records for its step, as the
-// Oh My Pi host steers it in.
 test("the Claude Code host writes the task the daemon records for a worker's step from its resume timer", async () => {
   jest.useFakeTimers()
   const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
@@ -2076,9 +2065,6 @@ test("the Claude Code host writes the task the daemon records for a worker's ste
   }
 })
 
-// The daemon confirms an answered delivery only on the plugin's word that a turn carries its text.
-// On the Claude Code host that turn is the `UserPromptSubmit` of the line this endpoint wrote: it
-// names the delivery to the daemon as `carried`, once. A prompt of another input names nothing.
 test("the Claude Code host names a written task's delivery when its line starts a turn, and no other prompt does", async () => {
   jest.useFakeTimers()
   const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
@@ -2101,7 +2087,6 @@ test("the Claude Code host names a written task's delivery when its line starts 
     jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
     await drained()
     expect(inbox).toEqual([recordedTask(task)])
-    // The line names the delivery it is, so the bridge's report of the turn it starts names it.
     expect(inboxCarried).toEqual(["outbox:42"])
     expect(
       await endpoint.handle({ event: "UserPromptSubmit", prompt: "Look at the CI run." }),
@@ -2118,11 +2103,6 @@ test("the Claude Code host names a written task's delivery when its line starts 
   }
 })
 
-// A turn Claude Code starts on its own, as a background task's result does, can start while the
-// resume timer reads the task. The line the timer would write waits behind that turn as a turn of
-// its own (the inbox queues it), and that turn's end ends the answer's mark, so the text's turn
-// would confirm nothing and the daemon would send the task again. The answer is named back to the
-// daemon as `forget` instead: no line is written, and no turn is named as carrying it.
 test("a pending delivery read while Claude Code starts a turn of its own is named back to forget, and no line is written", async () => {
   jest.useFakeTimers()
   const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
@@ -2166,10 +2146,6 @@ test("a pending delivery read while Claude Code starts a turn of its own is name
   }
 })
 
-// R42 on the Claude Code host: an empty answer does not end the asking while the session is
-// between turns. An architect's timer that finds no task recorded, and a worker's that the daemon
-// answers owes nothing (as a worker a merge forward holds), each asks again at the reminder's
-// interval; once the daemon records the task, with no turn between, the next timer writes it.
 test("a timer whose answer is empty asks again, and writes the task once the daemon records it", async () => {
   const ownerTask = "Accept LEGION-208: read its record and sign off or send it back."
   const workerTask = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."

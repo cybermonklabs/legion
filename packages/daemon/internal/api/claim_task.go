@@ -78,8 +78,6 @@ type ClaimTaskReader interface {
 	OwnersStepTask(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (task, head string, err error)
 }
 
-// The rule of claimTask that answered a request, as its log entry names it, and that entry's
-// message (claimTaskLogLine): each rule is the one of that name in the route's doc.
 const (
 	taskRuleWait     = "D2"
 	taskRulePending  = "D3"
@@ -89,80 +87,7 @@ const (
 	claimTaskLogLine = "api: answered a claim's ask for its task"
 )
 
-// claimTask is a live role's session asking, between its agent's turns while the agent holds no
-// task, what task the agent should start (the Legion plugin's phase reminder,
-// packages/pi-shared/src/phase-reminder.ts). The daemon keeps the record of each open step and
-// its task, and answers from it: the plugin, not the daemon, hands the agent its task again, so a
-// missed delivery is recovered without a new attempt and nothing is sent because an agent is
-// silent (dispatch://INFRA-3570, R42 of its spec). It answers, in this order:
-//
-//   - D1. The refusals and the answers to a retired or failed claim claims/owed gives
-//     (askingClaim): an unknown claim, a wrong secret and a session the claim does not record
-//     claim.InvalidSecret, a stale plugin the stale-contract 409, and no task to a retired or
-//     failed claim's recorded session. A body with no claim, session or secret, or a blank one,
-//     is undecodable (ClaimTaskRequest.UnmarshalJSON) and gets the 400 every such body gets.
-//   - D2. No task while a wait the claim declared on its run stands (claimRun), before the time it
-//     named: the agent that declared a wait is told nothing again before that time.
-//   - D3. The claim's pending task of its issue's current run and phase that no turn has
-//     confirmed, as the daemon's next send of it would carry it, with its delivery id, only where
-//     the daemon would send it now (supervise.Machine.AskTask, which says which): a task the
-//     daemon holds back is answered by the rules after this one. The phase is where the task of
-//     the claim's own open run stands (completionPosition.ownPhase), the run the delivery's start
-//     opened, not the run of the entry the claim serves: a keyed claim whose next task's
-//     delivery no turn has confirmed still serves the entry before it. The answer is the
-//     same attempt as the daemon's prompt of that task: the turn whose input is the answered
-//     text, as the plugin names it (ClaimTaskRequest.Carried), is taken as that task's turn, the
-//     task is retired at that turn's end, its completion is taken at its run and entry, and the
-//     daemon sends no prompt of it while the answer stands.
-//   - D4. For a phase worker that owes the phase the issue stands in (owedBy's reading, whose
-//     kind owedOf answers owedPhase: not a look and not a retro), the resume task of the step it
-//     works, while it is level with its entry, between turns and holding no task
-//     (ClaimTaskReader.PhaseWorkerTask), with no start row, no delivery and no run. It is the
-//     resume the daemon's silence sweep sends such a worker (workflow's repairSilence) with no
-//     `legion working-copy` start line: the daemon decides nothing about where a task starts or
-//     on which base (INFRA-3570's owner, Dispatch ask 2bc37ed4), which the sweep's send still does.
-//   - D5. For the issue's own architect owing the owner step of an open acceptance, the text of
-//     that step (ClaimTaskReader.OwnersStepTask), as the sweep's re-tell of a silent owner tells
-//     it.
-//   - D6. Otherwise no task: the controller, which works no phase; an architect on a daemon that
-//     reads no issue record (a phase worker is answered 500 there, as claims/owed answers it); a
-//     claim whose issue the record does not hold; and every claim no rule above answers. A daemon
-//     with no workflow (Options.ClaimTasks nil) answers D6 in place of D4 and D5.
-//
-// Each request D2 to D5 answers writes one Info entry, "api: answered a claim's ask for its task"
-// (claimTaskLogLine), the receipt a staging check of the plugin's asks reads; a D6 answer, nothing
-// to start, which every idle claim's plugin is given every reminder interval, writes the same
-// entry at Debug. Its fields:
-// claim, the asking claim; session, the asking session, the one the claim was held to;
-// task_attempt, the claim's run at its issue's generation as the route reads it (claimRun,
-// taskAttempt), "" where it runs none; head, the head the answered task names, "" where it names
-// none; delivery, the delivery id of a D3 answer, "" for every other rule; rule, D2 to D6; and at,
-// the daemon's clock when the answer is written (Options.Now). The head of a D3 answer is the one
-// its delivery records: the merged head the `legion working-copy` line its task opens with names
-// (supervise.AskedTask.Head); a delivery that starts nothing records no head, so its answer names
-// none. The head of a D4 or D5 answer is the commit of the report of the step before, which the
-// resume task carries (ClaimTaskReader); a first step, a default step and a report with no commit
-// name none, and D2 and D6 answer no task, so they name none. The D1 refusals write their own
-// lines, as on every claim route, and the answers to a retired or failed claim write none.
-//
-// The D3 mark binds only the turn whose input is the answered text, and only on the plugin's word
-// naming the delivery: a request that names it as carried (ClaimTaskRequest.Carried), which the
-// plugin sends when it sees the answered text start or join a turn, confirms the delivery by that
-// turn and is answered no task, with no entry (supervise.Machine.AskCarried, which logs it). A
-// turn that names nothing and that the plugin says nothing of is another input's: it confirms
-// nothing, and the mark ends at its end, so the daemon's own sends of the task go on. A request
-// that ended while the daemon decided (its decision runs on past it, server.decision) leaves no
-// mark: AskTask reads the request's end in the locked section that would leave one
-// (supervise.Machine.AskTask's askerGone), and the request goes on to the rules after D3. A
-// request that names a delivery to forget (ClaimTaskRequest.Forget), sent by a plugin that could
-// not put that answer in front of its agent, ends the ask's mark of it and is answered no task,
-// with no entry (supervise.Machine.ForgetAsk, which logs it). Either way the task stays pending
-// and unconfirmed, for the next ask and for the daemon's own sends.
 func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
-	// A request its asker has already ended is written nothing; one that ends while the route
-	// reads or decides is written nothing, logs no failure for a read that failed with that end
-	// (no fault of the daemon's), and leaves no mark (AskTask's askerGone). The body's reading and
-	// askingClaim's refusals are written as on every claim route.
 	ended := func() bool { return r.Context().Err() != nil }
 	if ended() {
 		return
@@ -243,9 +168,6 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deciding, decided := s.decision(r, c.Token)
-	// c is the claim as askingClaim authenticated this request; AskTask answers nothing where the
-	// live claim has moved since (a relaunch, another session, a rotated secret), and leaves no mark
-	// where this request has ended by the time it would.
 	asked, err := m.AskTask(deciding, c, issue.Generation, position.ownPhase, func() bool { return r.Context().Err() != nil })
 	decided()
 	if err != nil {
@@ -254,7 +176,6 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	// The rules after D3 run on the request's context, so one its asker ended stops here.
 	if ended() {
 		return
 	}
@@ -294,10 +215,6 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	answer(rule, run, head, ClaimTaskResponse{Task: task})
 }
 
-// taskAttempt is run's identity as claimTask's log entry names it (task_attempt): its issue, the
-// issue's generation, its task, the kind of its step (step, retro or merge), the step's position in
-// the task and the count of starts of that place that began the run (record.StepRef), joined by
-// slashes, "LEGION-208/1/default/step/3/1"; "" for no run.
 func taskAttempt(run *record.Run) string {
 	if run == nil {
 		return ""

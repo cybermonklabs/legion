@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tests of claims/task's answers from the record, through the workflow's own engine
-// (Options.ClaimTasks, newWorkflowHarness).
-
-// betweenTurns ends the turn c is in, which retires the task it held: c is up between turns,
-// holding no task.
 func (c liveClaim) betweenTurns(t *testing.T) {
 	t.Helper()
 	if err := machineOf(t, c).Handle(context.Background(), supervise.StreamTurnEnd{Claim: c.token}); err != nil {
@@ -31,8 +26,6 @@ func (c liveClaim) betweenTurns(t *testing.T) {
 	}
 }
 
-// resumeTaskOf is the resume task engine composes for the worker of key's phase as the record
-// holds the issue now (workflow.Engine.ResumeTask), read in a transaction it rolls back.
 func resumeTaskOf(t *testing.T, h *harness, engine *workflow.Engine, key string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -88,7 +81,6 @@ func TestClaimTaskIsTheResumeTaskOfALevelPhaseWorkerWithNoTask(t *testing.T) {
 	}
 }
 
-// ownerStepReasons is the reason of every owner-step notice LEGION-208's outbox holds.
 func ownerStepReasons(t *testing.T, h *harness) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select payload->>'reason' from outbox

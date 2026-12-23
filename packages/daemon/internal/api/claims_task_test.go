@@ -19,25 +19,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tests of POST /legion/v1/claims/task (claimTask, dispatch://INFRA-3570): the Legion plugin
-// asks it for its agent's task when the agent is between turns with no task, and the daemon
-// answers from its record. They speak the route's wire as a plugin writes and reads it, so each is
-// red where the daemon serves no such route.
-
-// taskAnswer is the body the route answers, read strictly: a key it does not name fails the read.
 type taskAnswer struct {
 	Task       string `json:"task"`
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// askTask posts the route's body as the caller names it, so a refusal can be asked for.
 func askTask(h *harness, token claim.Token, session, secret string) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/claims/task",
 		map[string]string{"claimToken": string(token), "sessionId": session, "secret": secret}, nil)
 }
 
-// task is what c's own session is answered, asked with the secret its registration issued it.
 func (c liveClaim) task(t *testing.T) taskAnswer {
 	t.Helper()
 	recorder := askTask(c.h, c.token, c.session, c.secret)
@@ -49,9 +41,6 @@ func (c liveClaim) task(t *testing.T) taskAnswer {
 	return answer
 }
 
-// taskHarness is a route harness whose machines run on a clock that fires the wait for an
-// acknowledged prompt's turn when the test says (turnClock), with LEGION-208 recorded in testing
-// and its tester's claim live, its own first turn over: between turns, holding no task.
 func taskHarness(t *testing.T) (*harness, *turnClock, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -68,9 +57,6 @@ func taskHarness(t *testing.T) (*harness, *turnClock, liveClaim) {
 	return h, clock, tester
 }
 
-// promptRanNoTurn hands c the testing phase's task over a connection of its own, which
-// acknowledges the prompt, and lets the wait for its turn run out with no turn started: the
-// delivery the agent never turned on. It answers that connection and the one prompt it carried.
 func promptRanNoTurn(t *testing.T, h *harness, clock *turnClock, c liveClaim, id string) (*fake.Conn, fake.Prompt) {
 	t.Helper()
 	machine := machineOf(t, c)
@@ -277,9 +263,6 @@ func TestClaimTaskIsThePendingTaskAPromptOfItRanNoTurnFor(t *testing.T) {
 	}
 }
 
-// askerGone is a request context whose Done channel never closes, so every read the route makes
-// before its decision runs, and whose Err reports the request cancelled: the asker gave up while
-// the daemon decided (the decision runs on past it, server.decision).
 type askerGone struct{ context.Context }
 
 func (askerGone) Err() error { return context.Canceled }
@@ -329,8 +312,6 @@ func TestClaimTaskMarkIsLeftByNoAnswerTheAgentDidNotGet(t *testing.T) {
 			req := httptest.NewRequestWithContext(askerGone{context.Background()}, http.MethodPost, "/legion/v1/claims/task", bytes.NewReader(encoded))
 			recorder := httptest.NewRecorder()
 			h.handler.ServeHTTP(recorder, req)
-			// A request its asker already ended is a quiet no-op: nothing is written to it and
-			// no failure is logged for it.
 			if recorder.Body.Len() != 0 {
 				t.Fatalf("the ended ask was written %d %s, want nothing", recorder.Code, recorder.Body)
 			}
@@ -352,8 +333,6 @@ func TestClaimTaskMarkIsLeftByNoAnswerTheAgentDidNotGet(t *testing.T) {
 	}
 }
 
-// standingRunWait declares a wait waking at wakeAt on c's own open run, as claims/wait records
-// one, and answers the run it is on.
 func standingRunWait(t *testing.T, h *harness, c liveClaim, id string, wakeAt time.Time) record.Run {
 	t.Helper()
 	var run record.Run

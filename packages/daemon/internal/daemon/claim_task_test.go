@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimTaskAnswer is the body POST /legion/v1/claims/task answers, read strictly.
 type claimTaskAnswer struct {
 	Task       string `json:"task"`
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// registerSecret registers the claim of issue's role again on the session it records, issuing it
-// secret, as the agent's own registration does, so the claim routes authenticate that session by
-// it. The claim keeps its state.
 func (r *fleetRig) registerSecret(issue string, role claim.Role, secret string) {
 	r.t.Helper()
 	c := r.claimOf(issue, role)
@@ -31,10 +27,6 @@ func (r *fleetRig) registerSecret(issue string, role claim.Role, secret string) 
 		SessionFile: c.SessionFile, CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()})
 }
 
-// askTask is the plugin of issue's role asking the daemon's own route for its agent's task, as
-// that claim's session with secret: the status, and the answer where the status is 200. carried,
-// where not empty, is the plugin's word that the text of the answer naming that delivery started
-// its agent's turn (the request's `carried`), which asks for no task.
 func (r *fleetRig) askTask(issue string, role claim.Role, secret, carried string) (int, claimTaskAnswer) {
 	r.t.Helper()
 	c := r.claimOf(issue, role)

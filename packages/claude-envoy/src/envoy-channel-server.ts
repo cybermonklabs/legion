@@ -280,9 +280,6 @@ export interface ChannelNotification {
   readonly dispatchMessageId?: string
   readonly take?: TakenMessage
   readonly blocks?: readonly ModContentBlock[]
-  /** The delivery id of a task the daemon answered the claim's own plugin, where this line is that
-   *  task's text (the phase hook's resend): the bridge names it in the turn-outcome report of the
-   *  turn the line starts or joins (claudebridge's InboxDelivery.Carried). */
   readonly carried?: string
 }
 

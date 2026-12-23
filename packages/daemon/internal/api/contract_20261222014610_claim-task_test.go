@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The test rows of the claim-task entry (dispatch://INFRA-3570): the request of the route it adds,
-// a row of pluginRequests, and the answer's fixture, a row of answerFixtures, whose body carries
-// both keys of a ClaimTaskResponse, the claim-task.json golden's own value.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: claimTaskContract,
@@ -22,8 +19,6 @@ func init() {
 	})
 }
 
-// claimTaskGolden is the claim-task.json golden's value: a claim answered its pending task, which
-// carries every key of a ClaimTaskResponse.
 var claimTaskGolden = ClaimTaskResponse{Task: "Test LEGION-208's head.", DeliveryID: "outbox:42"}
 
 // The answer this entry adds, written from the body its answer row above records: claim-task.json

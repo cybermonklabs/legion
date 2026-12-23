@@ -98,9 +98,6 @@ export interface PhaseHookDeps {
   readonly firstTurnStarted: () => void
   readonly sessionStateDirectory: () => string
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
-  /** The task the daemon records for this session's claim's step (`LegionDaemonClient.task`),
-   * which a due timer sends (`PhaseReminderDeps.readTask`), aborted with `signal` once the task
-   * read's bound passes. */
   readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
@@ -577,9 +574,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             keepReading(claim, { ...before, unreported })
             armOwedBound()
           }
-          // This endpoint's own line taking its turn: where it is a task the daemon answered with
-          // its delivery id, the daemon is told this turn carries it. Not awaited: Claude Code
-          // waits on this hook, and the word's read has a bound of its own.
           if (prompt === lastReminder) {
             void reminder.inputStarted(prompt)
             return {}

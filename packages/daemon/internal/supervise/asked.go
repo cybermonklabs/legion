@@ -21,14 +21,6 @@ type AskedTask struct {
 	Head       string
 }
 
-// askedTask is the mark an answered ask leaves (Machine.asked): the delivery it answered and the
-// news of the approved design the answered text carried, which the confirmation of the turn that
-// carries that text credits (turnAnswers, turnByAsk), and whether the session has said, between
-// turns, that the answered text is the input of its agent's next turn (carried, AskCarried). The
-// mark binds only the turn whose input is the answered text: a turn start that names the
-// delivery, or a turn the session said carries the text (AskCarried, before the turn or in it). A
-// turn that names nothing and that the session has said nothing of is another input's, and is
-// taken for nothing (beginTurn); the mark stands through it and ends at its end (turnEnded).
 type askedTask struct {
 	delivery string
 	news     []byte
@@ -184,12 +176,6 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 	return m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) })
 }
 
-// askTakeBack is the task a refused turn-outcome report r takes back, or askBackNone: only a
-// report of the claim's own generation that names, as the delivery its turn carried (Carried),
-// either the pending delivery an asked turn confirmed (askConfirmed: askBackPending) or the copy
-// such a turn's end retired, while no task is pending (askRetired: askBackRetired). A refusal of
-// any other turn, which names no delivery or another, takes nothing back. It is the one selection
-// both the check and the action read (unpromptedTurnEnded, takeBackAsked).
 func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 	if r.Generation != m.claim.Generation || r.Carried == "" {
 		return askBackNone
@@ -206,7 +192,6 @@ func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 	return askBackNone
 }
 
-// askBack is what askTakeBack selected.
 type askBack int
 
 const (
@@ -215,15 +200,6 @@ const (
 	askBackRetired
 )
 
-// takeBackAsked takes back the task askTakeBack selected for a refused report, as a refused
-// prompt's result takes its task back (providerErrored): the refusal reaches the daemon only in
-// the turn's turn-outcome report, which comes before or after the turn's end. Before it, the
-// pending delivery the asked turn confirmed loses its confirmation and stays pending
-// (takeBackPending), so the turn's end does not retire it. After it, the copy the turn's end
-// retired comes back as the pending delivery, unconfirmed and written with the claim; where that
-// retirement did not land and is owed (owedWrite.retire names the delivery), the owed retirement
-// and its completion go, so the repair writes the restored task rather than retiring it. Either
-// way the daemon's own sends of it go on.
 func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 	switch back {
 	case askBackPending:
@@ -243,10 +219,6 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 	return nil
 }
 
-// askerMoved is whether live, the claim as its machine holds it now, has moved since the route
-// authenticated asker, a snapshot of it: another launch generation, a session live records and
-// asker does not hold, or another capability hash (a re-registration rotated the secret). A
-// request of such a snapshot is not of the process whose turns the machine's mark binds.
 func askerMoved(live, asker Claim) bool {
 	return live.Generation != asker.Generation || (live.Session != "" && !live.HoldsSession(string(asker.Session))) ||
 		!bytes.Equal(live.CapabilityHash, asker.CapabilityHash)

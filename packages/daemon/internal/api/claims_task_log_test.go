@@ -16,18 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The tests of the log entry claims/task writes for each request it answers (claimTask), the
-// receipt a staging check of the plugin's asks reads (v-silence-sweep).
-
-// claimTaskLogMessage is the message of that entry.
 const claimTaskLogMessage = "api: answered a claim's ask for its task"
 
-// claimTaskEntryFields is every field the entry carries, each of which every entry names, empty or
-// not.
 var claimTaskEntryFields = []string{"claim", "session", "task_attempt", "head", "delivery", "rule", "at"}
 
-// answeredOnce posts c's ask and answers the one entry that ask wrote, each field by its key
-// (statusLines), failing the test where the ask wrote none or more than one.
 func answeredOnce(t *testing.T, c liveClaim) map[string]string {
 	t.Helper()
 	before := len(statusLines(t, c.h, claimTaskLogMessage))
@@ -39,9 +31,6 @@ func answeredOnce(t *testing.T, c liveClaim) map[string]string {
 	return entries[before]
 }
 
-// attemptPrefix is how the task attempt of c's entry starts, its issue and that issue's
-// generation, where c runs a run there as the store holds it (record.Store.RunOfClaim), and ""
-// where it runs none, whose entry names no attempt.
 func attemptPrefix(t *testing.T, c liveClaim) string {
 	t.Helper()
 	generation := issueGeneration(t, c.h, c.issue)
@@ -58,10 +47,6 @@ func attemptPrefix(t *testing.T, c liveClaim) string {
 	return fmt.Sprintf("%s/%d/", c.issue, generation)
 }
 
-// wantEntry holds one entry to every field it must name and to the values this ask gave it: the
-// asking claim and session, the rule that answered, the delivery it names, a task attempt of the
-// claim's run where it runs one (attemptPrefix), a time, and its level: Debug for D6, nothing to
-// start, which every idle claim's plugin is given every reminder interval, and Info for D2 to D5.
 func wantEntry(t *testing.T, entry map[string]string, c liveClaim, rule, delivery string) {
 	t.Helper()
 	for _, field := range claimTaskEntryFields {
@@ -133,17 +118,11 @@ func TestClaimTaskWritesOneEntryNamingEveryFieldForEachAnswer(t *testing.T) {
 	})
 }
 
-// The commits the steps of seedOwnersLine's plan reported, each distinct, so an entry naming any
-// but the one it should fails.
 const (
 	implementedHead = "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
 	testedHead      = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
 )
 
-// seedOwnersLine gives key, before it is seeded at a phase of the line, its owner's plan at
-// generation 1: one task a whose steps are implementer, tester and the owner's acceptance, each
-// step its role's own agent's, so each step after the first resumes with the report of the step
-// before it.
 func seedOwnersLine(t *testing.T, h *harness, key string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -161,8 +140,6 @@ func seedOwnersLine(t *testing.T, h *harness, key string) {
 	}
 }
 
-// reportedStep records role's completion of step place of task a of key at commit, the row of
-// that step the completion route writes.
 func reportedStep(t *testing.T, h *harness, key string, role claim.Role, place int, commit string) {
 	t.Helper()
 	token, err := claim.NewToken(testProject, key, role)

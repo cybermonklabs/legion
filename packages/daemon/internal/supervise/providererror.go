@@ -49,13 +49,6 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 		next: "the last of them ran no prompt of the daemon's (a phase reminder, an Envoy message or a " +
 			"background job's result), so the daemon sends no task again for it",
 	}
-	// A turn that carried a task its plugin was answered (an asked turn: turnByAsk, AskCarried)
-	// ran that task with no prompt of the daemon's, so the refused report that names that delivery
-	// as its turn's (Carried) takes the task back, before or after the turn's end, and the task goes
-	// on the ladder as a refused prompt's task does (askTakeBack, takeBackAsked,
-	// providerErrorClears). A refusal of any other turn takes nothing back, and neither does one
-	// numbered before a clean report already held (beforeClean): that clean turn came later, so the
-	// asked turn's work stands.
 	back := askBackNone
 	if !beforeClean {
 		back = m.askTakeBack(r)

@@ -129,8 +129,6 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 	unread := map[string]any{"note": nulText}
 	noString := nulRow{unread, `json: unknown field "note"`}
 	noBody := nulRow{unread, ""}
-	// The claims/task request requires its claim, session and secret when it is decoded
-	// (ClaimTaskRequest.UnmarshalJSON), so its body carries all three and the NUL rides one.
 	taskReads := nulRow{
 		map[string]any{"claimToken": "legion-legion-1-implementer", "sessionId": nulText, "secret": "secret"},
 		nulError("sessionId", 2),

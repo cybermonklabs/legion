@@ -225,8 +225,6 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	return work, err
 }
 
-// resumeTaskNamingFrom is resumeTaskFrom with the head the task names (resumeTaskNaming), which
-// a claim's ask for its task logs beside the task it is answered (PhaseWorkerTask).
 func (e *Engine) resumeTaskNamingFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, string, error) {
 	work, head, err := e.resumeTaskNaming(ctx, tx, s, rows, taskPull{})
 	if err != nil {
@@ -241,9 +239,6 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	return task, err
 }
 
-// resumeTaskNaming is resumeTaskOn with the head the task names: the commit of the report of the
-// step before it that the task carries (startReport's `Handoff commit:`), and "" where it names
-// none: a default step's resume, a task's first step, and a report that named no commit.
 func (e *Engine) resumeTaskNaming(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
