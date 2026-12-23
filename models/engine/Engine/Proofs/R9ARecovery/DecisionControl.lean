@@ -73,7 +73,7 @@ private theorem cannotEnqueue (merge : OpaqueMerge.State) :
 private theorem canEnqueue (merge : OpaqueMerge.State) :
     commitDuty.effect.ready (world (authored (R9.dutyDepartureState merge 10) 0)) := by
   exact ⟨_, _, _, rfl, rfl, rfl, rfl,
-    ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩, rfl, rfl⟩
+    ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩, rfl, rfl⟩
 
 /-- Changing only the report in the authored payload disables submission without
 blocking authorship. The issue stays in its original run and no request exists
@@ -212,7 +212,7 @@ theorem endedAuthorAndFencedWorkHaveDifferentOutcomes (merge : OpaqueMerge.State
       cases kind <;> cases impossible
   have ready : commitDuty.effect.ready (world ended) :=
     ⟨_, _, _, rfl, rfl, rfl, rfl,
-      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩, rfl, rfl⟩
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩, rfl, rfl⟩
   have queueEdge : RuleRunner.Step Original ended .daemon (.fleet (.base enqueueAction)) sent := by
     have m : TimedFleet.Step ended.fleet .daemon (.base enqueueAction) sent.fleet :=
       .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 6 commitDuty ready rfl rfl
@@ -292,7 +292,7 @@ theorem installedReplacementSupersedesAuthoredAuthority (merge : OpaqueMerge.Sta
     .receiveRunning _ 7 ⟨key, .architect, .pending⟩ _ rfl rfl rfl rfl rfl
   refine ⟨ended, pending, sent, ready, rfl, started, sentEdge, readyEdge, rfl, rfl, rfl, rfl,
     ⟨_, _, _, rfl, rfl, rfl, rfl,
-      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩, rfl, rfl⟩, ?_, ?_⟩
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩, rfl, rfl⟩, ?_, ?_⟩
   · rintro ⟨_, row, updated, _, _, _, _, _, _, wrote⟩
     change V3.writeWork row.row 7 3 request (decision 0).work _ = some updated at wrote
     simp [V3.writeWork] at wrote
@@ -372,7 +372,8 @@ theorem sameReportKeyDoesNotAliasWorkTransport (merge : OpaqueMerge.State) :
     { signed.fleet.work with requests := put signed.fleet.workRequests 6 (some commitDuty) })
   have queue : TimedFleet.Step signed .daemon (.base (.work (.enqueue 6 commitDuty))) queued := by
     have ready : commitDuty.effect.ready w :=
-      ⟨_, row, _, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩, rfl, rfl⟩
+      ⟨_, row, _, rfl, rfl, rfl, rfl,
+        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩, rfl, rfl⟩
     exact .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 6 commitDuty ready rfl rfl
       (fun _ impossible => by cases impossible)) trivial) trivial trivial
   let updated := put (w.dispatch.work 0) request (some (decision 0).work)
@@ -385,7 +386,7 @@ theorem sameReportKeyDoesNotAliasWorkTransport (merge : OpaqueMerge.State) :
   have accepted : TimedFleet.Step queued .dispatch (.base (.work (.answer 6))) applied := by
     have core : Move w .dispatch (.workCommitted 4 (decision 0)) committed :=
       .commitWork w 4 (decision 0) _ row updated rfl rfl rfl rfl
-        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩ rfl rfl
+        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩ rfl rfl
     exact .base _ _ _ _ (.work _ _ _ _ (.execute _ 6 commitDuty _ rfl rfl core) trivial) trivial trivial
   have separate (id : Nat) : queued.fleet.workRequests id ≠ some secondDuty := by
     intro both
