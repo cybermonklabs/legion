@@ -74,36 +74,36 @@ private def daemonTimed (e : TimedFleet.Event) : Prop :=
 private def dispatchTimed (e : TimedFleet.Event) : Prop :=
   DispatchHandler e ∨ (match e with | .base (.engine (.engine (.commitAsk _))) => True | _ => False)
 
+attribute [local simp] daemonSelected dispatchSelected daemonTimed dispatchTimed DaemonHandler DispatchHandler
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
+attribute [local simp] RuleRunner.EligibilityVerdict.event
+
 private theorem daemonBase {n : Nat} {action : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step (fleet (idle n)) .daemon action next) (guard : (idle n).fleet.baseGuard action)
     (selected : daemonTimed (.base action)) : False := by
-  cases action <;> simp [daemonTimed, DaemonHandler] at selected
+  cases action <;> try simp at selected
   case admission action =>
-    cases action <;> simp [DaemonHandler] at selected
+    cases action <;> try simp at selected
     case reserve =>
       cases move
-      rename_i admission _ _
-      cases admission
+      cases ‹Admission.Step _ _ _ _›
       exact noCandidate n _ _ _ (by assumption)
     case release =>
       cases move
-      rename_i admission _ _
-      cases admission
+      cases ‹Admission.Step _ _ _ _›
       have member : ∃ res, res ∈ (fleet (idle n)).occupied := ⟨_, by assumption⟩
       obtain ⟨_, listed⟩ := member
       cases listed
   case work action =>
-    cases action <;> simp [DaemonHandler] at selected
+    cases action <;> try simp at selected
     cases move
-    rename_i work _
-    cases work
+    cases ‹WorkStep _ _ _ _›
     exact noWorkReady n _ (by assumption)
   case engine action =>
-    cases action <;> simp [DaemonHandler] at selected
+    cases action <;> try simp at selected
     case enqueue =>
       cases move
-      rename_i engine _ _
-      cases engine <;> (first
+      cases ‹V7.Step _ _ _ _› <;> (first
         | have h : ∃ key time, (fleet (idle n)).engine.eligibleSince key = some time := ⟨_, _, by assumption⟩
           obtain ⟨_, _, absent⟩ := h
           cases absent
@@ -111,16 +111,14 @@ private theorem daemonBase {n : Nat} {action : Fleet.Action} {next : Fleet.State
           obtain ⟨_, _, absent⟩ := h
           cases absent)
     case engine event =>
-      cases event <;> simp [DaemonHandler] at selected
+      cases event <;> try simp at selected
       case wakePersonWait =>
         obtain ⟨_, _, _, missing, _⟩ := guard
         cases missing
       case nudgeArchitect =>
         cases move
-        rename_i engine _ _
-        cases engine
-        rename_i core _
-        cases core
+        cases ‹V7.Step _ _ _ _›
+        cases ‹Move _ _ _ _›
         have h : ∃ id d, (world (idle n)).dispatch.obligations id = some d := ⟨_, _, by assumption⟩
         obtain ⟨_, _, absent⟩ := h
         cases absent
@@ -152,7 +150,7 @@ private theorem noDaemonTimed {n : Nat} {e : TimedFleet.Event} {t : TimedFleet.S
     have h : ∃ actor, (idle n).fleet.releaseActor = some actor := ⟨_, by assumption⟩
     obtain ⟨_, impossible⟩ := h
     cases impossible
-  all_goals simp [daemonTimed, DaemonHandler] at selected
+  all_goals simp at selected
 
 private theorem grantAlreadyAnswered (n : Nat) (id : Nat) (res : Admission.Reservation)
     (recorded : (fleet (idle n)).grants id = some res) : (fleet (idle n)).grantReplies id ≠ none := by
@@ -173,43 +171,41 @@ private theorem terminalAlreadyAnswered (n : Nat) (id : Nat) (req : TerminalRequ
   · change put (fun _ : Nat => none) 4 (some stopRequest) id = some req at recorded
     simp [put, same] at recorded
 
+private theorem noWorkOutbox (n : Nat) (id : Nat) (duty : DispatchDuty) :
+    (fleet (idle n)).workRequests id ≠ some duty := by
+  intro found
+  change none = some duty at found
+  cases found
+
 private theorem dispatchBase {n : Nat} {action : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step (fleet (idle n)) .dispatch action next) (selected : dispatchTimed (.base action)) : False := by
-  cases action <;> simp [dispatchTimed, DispatchHandler] at selected
+  cases action <;> try simp at selected
   case admission action =>
-    cases action <;> simp [DispatchHandler] at selected
+    cases action <;> try simp at selected
     cases move
-    rename_i admission _ _
-    cases admission
+    cases ‹Admission.Step _ _ _ _›
     exact grantAlreadyAnswered n _ _ (by assumption) (by assumption)
   case work action =>
-    cases action <;> simp [DispatchHandler] at selected
+    cases action <;> try simp at selected
     cases move
-    rename_i work _
-    cases work <;> (have h : ∃ id d, (fleet (idle n)).workRequests id = some d := ⟨_, _, by assumption⟩
-                    obtain ⟨_, _, absent⟩ := h
-                    cases absent)
+    cases ‹WorkStep _ _ _ _› <;> exact noWorkOutbox n _ _ (by assumption)
   case terminal action =>
-    cases action <;> simp [DispatchHandler] at selected
+    cases action <;> try simp at selected
     cases move
-    rename_i terminal _
-    cases terminal <;> exact terminalAlreadyAnswered n _ _ (by assumption) (by assumption)
+    cases ‹TerminalStep _ _ _ _› <;> exact terminalAlreadyAnswered n _ _ (by assumption) (by assumption)
   case engine action =>
-    cases action <;> simp [DispatchHandler] at selected
+    cases action <;> try simp at selected
     case engine event =>
-      cases event <;> simp at selected
+      cases event <;> try simp at selected
       cases move
-      rename_i engine _ _
-      cases engine
-      rename_i core _
-      cases core
+      cases ‹V7.Step _ _ _ _›
+      cases ‹Move _ _ _ _›
       have h : ∃ id intent, (world (idle n)).agents.personAskIntents id = some intent := ⟨_, _, by assumption⟩
       obtain ⟨_, _, impossible⟩ := h
       cases impossible
     all_goals
       cases move
-      rename_i engine _ _
-      cases engine <;> first
+      cases ‹V7.Step _ _ _ _› <;> first
         | (have h : ∃ key d, (fleet (idle n)).engine.pending key = some d := ⟨_, _, by assumption⟩
            obtain ⟨_, _, absent⟩ := h
            cases absent)
@@ -245,7 +241,9 @@ private theorem nativeFleetTrace {s t : RuleRunner.State} {p e}
     cases move with
     | native step => exact Or.inl step
     | observed step => exact observedIsTimed step
-    all_goals contradiction
+    | missesProtectedVerdict => contradiction
+    | ignoresGrantRevision => contradiction
+    | startsWithoutReservation => contradiction
   | parent move _ _ _ _ _ =>
     cases move with
     | native step _ => exact Or.inl step
@@ -281,9 +279,9 @@ private theorem rawDaemonQuiet {n : Nat} {e t}
     rcases nativeFleetTrace move with timedMove | rfl
     · exact noDaemonTimed timedMove (daemonFleetSelected selected)
     · exact (daemonFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
-  cases move <;> try (exact raw ⟨_, rfl⟩) <;>
-    try (simp [daemonSelected, timedEvent, RuleRunner.Event.capturedFleet, DaemonHandler,
-      RuleRunner.EligibilityVerdict.event] at selected)
+  cases move
+  all_goals try (exact raw ⟨_, rfl⟩)
+  all_goals try (simp at selected)
   case gap =>
     have h : ∃ cursor, (idle n).gap = some cursor := ⟨_, by assumption⟩
     obtain ⟨_, absent⟩ := h
@@ -297,10 +295,11 @@ private theorem rawDaemonQuiet {n : Nat} {e t}
     cases ‹NativeWorker.Step _ _ _ _ _ .daemon _ _ _› <;> exact noRunning n _ _ .worker (by assumption)
   case replaceSilent =>
     have h : ∃ id d, (world (idle n)).dispatch.obligations id = some d := ⟨_, _, by assumption⟩
-    obtain ⟨_, absent⟩ := h
+    obtain ⟨_, d, absent⟩ := h
+    change none = some d at absent
     cases absent
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp [timedEvent, DaemonHandler] at selected
+    cases ‹NativeDuties.Duty› <;> simp at selected
   case duties =>
     cases ‹NativeDuties.Step _ _ _ .daemon _ _ _ _›
     assumption
@@ -314,9 +313,9 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
     rcases nativeFleetTrace move with timedMove | rfl
     · exact noDispatchTimed timedMove (dispatchFleetSelected selected)
     · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
-  cases move <;> try (exact raw ⟨_, rfl⟩) <;>
-    try (simp [dispatchSelected, timedEvent, RuleRunner.Event.capturedFleet, DispatchHandler,
-      RuleRunner.EligibilityVerdict.event] at selected)
+  cases move
+  all_goals try (exact raw ⟨_, rfl⟩)
+  all_goals try (simp at selected)
   case gap =>
     have h : ∃ cursor, (idle n).gap = some cursor := ⟨_, by assumption⟩
     obtain ⟨_, absent⟩ := h
@@ -332,10 +331,9 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
     obtain ⟨_, _, _, absent⟩ := h
     cases absent
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp [timedEvent, DispatchHandler] at selected
+    cases ‹NativeDuties.Duty› <;> simp at selected
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ .dispatch _ _ _ _› <;>
-      try (simp [timedEvent, NativeDuties.Event.timedEvent, DispatchHandler] at selected)
+    cases ‹NativeDuties.Step _ _ _ .dispatch _ _ _ _› <;> try simp at selected
     case finalized =>
       have h : ∃ key result, (idle n).native.finalization.outcomes key = some result := by
         have step : ∃ key result f z, NativeFinalization.Step (idle n).native.finalization
@@ -353,6 +351,15 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
     have h : ∃ key result, (idle n).native.finalization.recorded key = some result := ⟨_, _, by assumption⟩
     obtain ⟨_, _, absent⟩ := h
     cases absent
+  case drain =>
+    cases ‹NativeDrain.Event› <;> try simp at selected
+    have boot : ∃ issue next f, NativeDrain.Step (idle n).native.drain (idle n).fleet
+        .dispatch (.boot issue) next f := ⟨_, _, _, by assumption⟩
+    obtain ⟨issue, _, _, boot⟩ := boot
+    cases boot
+    have crashed : (settled.native.drain.ledger settled.fleet issue).process = .crashed := by assumption
+    rw [settledDrainRunning issue] at crashed
+    cases crashed
 
 private theorem offerAlreadyReceived {n : Nat} {req : RequestRef}
     (durable : DurableReply (idle n) req ≠ none) : settledSender.reply req ≠ none := by

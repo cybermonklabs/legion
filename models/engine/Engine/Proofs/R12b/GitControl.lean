@@ -7,7 +7,12 @@ namespace Engine.V7.Proofs.R12b.GitTrace
 open Engine.V6 Contracts
 
 private theorem fairRun (reads : Bool) : Temporal (run reads) := by
-  apply temporalFromQuietTail (finish := 17) (clock := runClock reads)
+  have noRelease : ReleaseOperatorService (run reads) := by
+    intro n episode active _
+    change (fleet (stateAt n)).release = .active episode at active
+    rw [releaseStaysReady] at active
+    cases active
+  apply temporalFromQuietTail (finish := 17) (clock := runClock reads) (release := noRelease)
   intro k later
   obtain ⟨n, rfl⟩ := Nat.exists_eq_add_of_le later
   rw [Nat.add_comm 17 n]

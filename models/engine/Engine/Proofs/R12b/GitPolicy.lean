@@ -30,7 +30,7 @@ private theorem swapGitRule {s t : RuleRunner.State} {p : Part} {e : RuleRunner.
   | applyStop => exact .applyStop _ _ (by assumption)
   | expireQueue =>
     exact .expireQueue _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
-      (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption)
   | workerClock => exact .workerClock _ _ (by assumption) (by assumption) (by assumption)
   | workerDueSource => exact .workerDueSource _ (by assumption) (by assumption)
   | replaceSilent =>
@@ -41,6 +41,7 @@ private theorem swapGitRule {s t : RuleRunner.State} {p : Part} {e : RuleRunner.
   | trainInput => exact .trainInput _ (by assumption) (by assumption)
   | duties => exact .duties _ (by assumption) (by assumption) (by assumption)
   | finalization => exact .finalization _ (by assumption) (by assumption) (by assumption)
+  | releaseEndInput => exact .releaseEndInput _ _
   | eligibility verdict authorized publish payload applied mode drain =>
     exact .eligibility _ verdict authorized publish payload applied mode drain
 

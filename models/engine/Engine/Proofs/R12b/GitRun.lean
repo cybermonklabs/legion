@@ -33,7 +33,7 @@ theorem stateAtTail (n : Nat) : stateAt (n + 17) = atClock settled n := by
 
 theorem senderAtTail (n : Nat) : senderAt (n + 17) = settledSender := by
   unfold senderAt
-  rw [ite_eq_right (by omega : ¬ n + 17 < 12)]
+  rw [ite_eq_right (by omega : ¬ n + 17 < 12)] <;> rfl
 
 def senderEventAt : Nat → Option SenderAction
   | 11 => some (.offer grantRef)

@@ -52,7 +52,7 @@ private theorem fitScript (reads : Bool) : FitsInputs (run reads) sharedInput :=
   · intro n episode
     trace_index n <;> simp_all [Seen]
   · intro n episode
-    trace_index n <;> simp_all [Seen]
+    trace_index n <;> simp_all
   · intro n id
     trace_index n <;> simp_all
   · intro n

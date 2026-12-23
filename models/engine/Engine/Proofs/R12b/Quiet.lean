@@ -22,7 +22,7 @@ def dispatchSelected (e : RuleRunner.Event) : Prop :=
   (∃ id, timedEvent e = some (.base (.engine (.engine (.commitAsk id))))) ∨
   match e with
   | .duties (.session ..) | .workerDueSource (.commit ..) | .duties (.finalized ..)
-  | .finalization (.publish ..) | .request (.publish _) => True
+  | .finalization (.publish ..) | .request (.publish _) | .drain (.boot _) => True
   | _ => False
 
 def senderSelected : SenderAction → Prop
@@ -78,8 +78,8 @@ private theorem quietDispatch {rules : Rules} {r : Runner rules} {finish : Nat}
 recurring-enabled antecedent, even for a handler enabled in the prefix. -/
 theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
     (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
-    (clock : ClockRuns r) : Temporal r := by
-  refine ⟨?_, ?_, ?_, clock⟩
+    (clock : ClockRuns r) (release : ReleaseOperatorService r) : Temporal r := by
+  refine ⟨?_, ?_, ?_, clock, release⟩
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDaemon quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
@@ -107,7 +107,7 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
       exact quietDaemon quiet (fun _ ⟨id, hit⟩ => Or.inr (Or.inr (Or.inl ⟨id, duty, hit⟩)))
     · intro key attempt
       exact dutyOfQuiet quiet (.parent key) attempt
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDispatch quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
     · intro id
@@ -119,6 +119,8 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
     · intro key outcome
       exact quietDispatch quiet (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr trivial))
     · intro key outcome
+      exact quietDispatch quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro issue
       exact quietDispatch quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro id
@@ -180,7 +182,8 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
   have nativeFrame : s.native.captureFleet before.fleet .tick after.fleet = s.native := by
     cases configured : s.native.limits.isSome <;>
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
-        Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet, metering, drainFrame] <;> rfl
+        Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
+        RuleRunner.NativeState.captureReleasePendingTick, metering, drainFrame] <;> rfl
   let next : RuleRunner.State := {
     before with
     fleet := after.fleet
