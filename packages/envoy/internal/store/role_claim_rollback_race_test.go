@@ -164,7 +164,7 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 // loss answers before, the record both claimants read: the read a bucket of more than one copy can
 // answer at once after it refused a write while the write that beat it was still being replicated,
 // since its leader stores that write only once a quorum holds it
-// (testnats.Cluster.HoldReplicatingWrite). Every other call is the bucket's own; leader is the
+// (testnats.Cluster.HoldRace). Every other call is the bucket's own; leader is the
 // bucket's handle, which every other leader read goes to.
 type unstoredWinKeyValue struct {
 	natsgo.KeyValue

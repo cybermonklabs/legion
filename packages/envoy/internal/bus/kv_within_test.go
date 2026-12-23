@@ -506,8 +506,6 @@ func TestABoundWriteNoStreamTakesStopsAtTheResendLimitUnderALongCaller(t *testin
 	}
 }
 
-// IsCASConflict answers for nothing but a lost conditional write: no error, a key that is not
-// there, a stream that is not there, and a request nobody answered are no conflicts.
 func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 	t.Parallel()
 	for _, err := range []error{nil, nats.ErrKeyNotFound, nats.ErrStreamNotFound, nats.ErrTimeout, errors.New("nats: no responders available for request")} {

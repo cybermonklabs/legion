@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -57,15 +59,35 @@ func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testin
 // If this test fails because it is brittle, delete it.
 func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
-	client, counted := ciCountedClient(t)
-	began := time.Now()
-	_, err := client.PublishCI(context.Background(), ciTestEnvelope)
-	took, sent := time.Since(began), counted.messages()
+	acknowledgements := clocktest.New(time.Now())
+	bound := acknowledgements.Now().Add(ciPublishBound)
+	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(movedAtTheGiveUp(t, acknowledgements)))
+	var armed []time.Time
+	counted.after = func(n int, _ error) {
+		if n == 1 {
+			armed = acknowledgements.Armed()
+		}
+	}
+	// The bound passes at the stream read after the second send, once the publish holds that send's
+	// answer: a move within the send could end its request before the answer is taken.
+	counted.read = func(sent int) {
+		if sent == 2 {
+			acknowledgements.Set(bound)
+		}
+	}
+	// The stream read waits for its answer rather than its first read limit, whose miss would send
+	// a third time.
+	ctx := context.WithValue(rowWait(t), firstReadLimitKey{}, time.Hour)
+	_, err := client.PublishCI(ctx, ciTestEnvelope)
+	sent := counted.messages()
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("a CI publish no stream takes = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 	}
-	if took > ciPublishBound+500*time.Millisecond || len(sent) < 2 || len(sent) > 5 {
-		t.Fatalf("the publish took %s and %d sends, want at most %s and two to five sends", took, len(sent), ciPublishBound)
+	if !slices.Contains(armed, bound) {
+		t.Fatalf("the publish's first send went out with %v armed on the acknowledgement clock, want its bound at %s, ciPublishBound (%s) after the publish began", armed, bound, ciPublishBound)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("the publish made %d sends, want 2: its bound passed after the second", len(sent))
 	}
 }
 
