@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "recipients_test",
+    size = "small",
     srcs = ["arms_test.go"],
     deps = [":recipients"],
 )
