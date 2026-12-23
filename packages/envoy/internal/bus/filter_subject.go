@@ -49,9 +49,6 @@ func SubjectContains(pattern, subject string) bool {
 	return TokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
 }
 
-// TokensContain is SubjectContains on two subjects already split into their tokens, for a caller
-// that weighs each subject against many others and splits it once: the reduction of a consumer's
-// filters here, and natsgrant.ForCallout's weighing of a grant's entries against the stream calls.
 func TokensContain(patternTokens, subjectTokens []string) bool {
 	for index, patternToken := range patternTokens {
 		if patternToken == ">" {
@@ -90,7 +87,6 @@ func TokensContain(patternTokens, subjectTokens []string) bool {
 // (reduceFilterPairs). SessionConsumerReduction makes the same reduction, through the same body
 // (reduceFilters), and says which subjects fed each filter.
 func ReduceFilterSubjects(subjects []string) []string {
-	// An empty list reduces to itself, given back nil or empty as it came.
 	if len(subjects) == 0 {
 		return slices.Clone(subjects)
 	}
@@ -102,14 +98,6 @@ func ReduceFilterSubjects(subjects []string) []string {
 	return filters
 }
 
-// reduceFilters is the reduction ReduceFilterSubjects makes of subjects, which are not empty, with
-// the provenance of each filter when fedBy is given: fedBy[i] is what subjects[i] stands for, and
-// a filter's fed holds the fedBy of each subject it stands for, its own where it is that subject
-// as it came, and every one each merge that made it took in, through each merge before it. A
-// subject another contains is dropped with its provenance, since nothing of it went into the
-// filter that contains it, and two equal subjects are kept once with the provenance of both
-// (compactFilters). With a nil fedBy every fed stays nil, and the reduction allocates nothing for
-// it.
 func reduceFilters(subjects []string, fedBy []int) []filterSubject {
 	reduced := make([]filterSubject, 0, len(subjects))
 	for index, subject := range subjects {
@@ -127,16 +115,12 @@ func reduceFilters(subjects []string, fedBy []int) []filterSubject {
 	return reduced
 }
 
-// filterSubject is one subject ReduceFilterSubjects weighs, with its tokens and, where its caller
-// asks for it, its provenance (reduceFilters).
 type filterSubject struct {
 	subject string
 	tokens  []string
 	fed     []int
 }
 
-// compactFilters keeps each subject of subjects, which are sorted, once, with the provenance of
-// every copy of it on the one kept. It changes subjects in place.
 func compactFilters(subjects []filterSubject) []filterSubject {
 	kept := 0
 	for _, subject := range subjects {
@@ -153,27 +137,6 @@ func compactFilters(subjects []filterSubject) []filterSubject {
 	return subjects[:kept]
 }
 
-// reduceFilterPairs weighs the pairs of subjects, which are sorted and each held once, in order:
-// it drops each subject another contains, and at the first pair that overlaps without either
-// containing the other it merges that pair, with the provenance of both, and reports true, or
-// reports false when it reaches the last pair with no merge. It changes subjects in place.
-//
-// It reports beside them how many pairs it weighed, which reduceFilters drops and
-// TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce reads. That number is the
-// pass's work counted the same way on every machine: a clock reads the machine the test ran on as
-// much as the reduction, and a count of allocations misses a scan that weighs pairs again on tokens
-// already split, which allocates nothing.
-//
-// A pair that does not overlap is weighed by that test alone, which settles most pairs: a subject
-// that contains another overlaps it, so such a pair is neither a drop nor a merge.
-//
-// A drop does not restart the scan. Every pair before the one that dropped a subject was weighed
-// and holds no overlap, and a drop changes no other subject and keeps the rest in their order, so
-// a scan from the first pair would weigh those pairs again to the same end. The scan goes on at
-// the dropped subject's place instead: with the same first subject when the second went, and with
-// the subject that follows when the first went. A merge does restart it, from a sorted list: the
-// merged subject is new, so every subject must be weighed against it, and it takes its own place
-// in the order.
 func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	weighed := 0
 	for i := 0; i < len(subjects); i++ {
@@ -209,8 +172,6 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	return subjects, false, weighed
 }
 
-// namedOnlyTokens cover every subject under each kind of GitHub's lane a subscriber gets only by
-// naming it (contracts.GithubKindNamedOnly): the CI copies' and the Event Streams events'.
 var namedOnlyTokens = func() [][]string {
 	var named [][]string
 	for _, kind := range contracts.GithubTopicKinds {
@@ -221,22 +182,10 @@ var namedOnlyTokens = func() [][]string {
 	return named
 }()
 
-// takesNamedOnly reports whether a filter of tokens takes a subject of a kind a subscriber gets
-// only by naming it (namedOnlyTokens).
 func takesNamedOnly(tokens []string) bool {
 	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return TokensOverlap(tokens, named) })
 }
 
-// mergeTokens is what a and b, two filters that overlap with neither containing the other, merge
-// into: their longest common prefix followed by `>`, one filter. Two filters that both name a kind
-// a subscriber gets only by naming it (contracts.NamesGithubNamedOnlyKind) merge into their
-// generalization (generalTokens), which keeps the kind and the tokens after it they share. Where
-// the common prefix would take a subject of such a kind (namedOnlyTokens), neither a nor b takes
-// one, and their generalization is a filter of GitHub's lane, it is that generalization's filters
-// of every other kind of the lane (contracts.GithubSessionTopics): a session that names those
-// kinds nowhere gets none of their subjects from a merge, as it gets none from a topic of its own
-// (cmd/listener sessionFilter). A pair whose generalization is no filter of GitHub's lane, such as
-// one with a wildcard where the lane's name goes, merges into the common prefix and `>`.
 func mergeTokens(a, b filterSubject) [][]string {
 	if contracts.NamesGithubNamedOnlyKind(a.subject) && contracts.NamesGithubNamedOnlyKind(b.subject) {
 		return [][]string{generalTokens(a.tokens, b.tokens)}
@@ -261,10 +210,6 @@ func mergeTokens(a, b filterSubject) [][]string {
 	return split
 }
 
-// generalTokens is the least filter that contains both a and b, two filters that overlap: at each
-// place the token they share, or `*` where they differ, up to the first `>` of either, which ends
-// it. Two filters that overlap differ in a place only where one has `*` there, and are as long
-// as each other unless one ends in `>`.
 func generalTokens(a, b []string) []string {
 	general := make([]string, 0, max(len(a), len(b)))
 	for index := 0; index < len(a) && index < len(b); index++ {
@@ -283,9 +228,6 @@ func generalTokens(a, b []string) []string {
 	return general
 }
 
-// commonTokenPrefix is the tokens a and b begin with alike, up to the first that differs or is `>`,
-// none when their first tokens differ. It is a's own leading tokens with no room past them, so an
-// append to it copies them rather than writing over a.
 func commonTokenPrefix(a, b []string) []string {
 	index := 0
 	for index < len(a) && index < len(b) && a[index] == b[index] && a[index] != ">" {

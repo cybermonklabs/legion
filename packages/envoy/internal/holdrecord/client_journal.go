@@ -152,9 +152,6 @@ func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs
 	})
 }
 
-// withStopRecords is inputs with each stop entry's record of what its command left (Entry.Left),
-// keyed by the stop's index in the journal, in the format Entry.Left reads (leftInputPrefix); any
-// key of inputs' under that prefix is dropped.
 func withStopRecords(inputs map[string]string, d Done) map[string]string {
 	out := make(map[string]string, len(inputs))
 	for k, v := range inputs {
@@ -178,9 +175,6 @@ func withStopRecords(inputs map[string]string, d Done) map[string]string {
 	return out
 }
 
-// appendEntry writes one `done` or `stop` entry of command, which change makes given the row it
-// reads and verifies (the row the entry names), at the record's gen, when the command's latest
-// entry is its intent, and reads and writes again after a write that came between.
 func (c *Client) appendEntry(ctx context.Context, holdID, command string, change func(*Done, Row) error) error {
 	for attempt := 1; ; attempt++ {
 		d, gen, err := c.Journal(ctx, holdID)
@@ -210,10 +204,8 @@ func (c *Client) appendEntry(ctx context.Context, holdID, command string, change
 	}
 }
 
-// rowRef names row, the row a journal entry is written under.
 func rowRef(row Row) *RowRef { return &RowRef{Gen: row.Gen, SignedAt: row.SignedAt} }
 
-// writeJournal writes d as the hold's `done` record at expectedGen.
 func (c *Client) writeJournal(ctx context.Context, holdID string, expectedGen uint64, d Done) error {
 	if d.Ops == nil {
 		d.Ops = []Operation{}
@@ -226,7 +218,6 @@ func (c *Client) writeJournal(ctx context.Context, holdID string, expectedGen ui
 	return err
 }
 
-// moved reports whether err is a record write refused because the record moved since its read.
 func moved(err error) bool {
 	var refusal *RouteError
 	return errors.As(err, &refusal) && refusal.Code == codeGenMismatch

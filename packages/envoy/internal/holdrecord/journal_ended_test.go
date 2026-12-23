@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// savedJournal is one version of a hold's done record as the table held it, for a database writer
-// to put back (putJournalBack).
 type savedJournal struct {
 	value     string
 	gen       int64
@@ -50,7 +48,8 @@ func putJournalBack(t *testing.T, r rig, holdID string, j savedJournal) {
 // entry naming it, at any gen, while the journal shows hold release's or hold abort's intent as
 // that command's latest entry and no other intent pending (strictEndRows); a later hold's prepare
 // shows nothing (forkRows). A hold_mismatch names only a hold a verified row or log entry names.
-func endedHoldRows(t *testing.T) {
+func TestHoldJournalEndedHoldRestore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	stored := func(t *testing.T, r rig) (int64, string) {
 		t.Helper()
@@ -69,7 +68,6 @@ func endedHoldRows(t *testing.T) {
 		}
 		return mismatch.RestoreGen
 	}
-	// cutRelease runs a hold to its release's row move, without the release's done entry.
 	cutRelease := func(t *testing.T, c *holdrecord.Client, holdID string) holdrecord.Row {
 		t.Helper()
 		held := hold(t, c, holdID, holdrecord.WorkflowCutover, nil)
@@ -92,9 +90,6 @@ func endedHoldRows(t *testing.T) {
 	}
 
 	t.Run("a release cut before its done entry, then a later hold, then a lost row: the released restore stores", func(t *testing.T) {
-		// Claude's round-7 reproducer: the cut hold's journal shows hold set done and no end, but
-		// the log shows its released entry. Fails while only the log's latest entry exempts a
-		// hold: every released restore is refused.
 		r := newRig(t)
 		c := r.client(t)
 		cutRelease(t, c, "h-cut-release")
@@ -109,12 +104,6 @@ func endedHoldRows(t *testing.T) {
 	})
 
 	t.Run("a release cut before its done entry, its released entry deleted, then a later hold: refused, naming the hand repair", func(t *testing.T) {
-		// A later hold's prepare says nothing about the cut hold (N-E: gen order and signing order
-		// disagree across histories), so with its released entry deleted, which takes a database
-		// writer, the cut hold's journal holds every released restore, and no held restore of it
-		// is admitted either: the refusal names the hold and the hand repair. Fails while the
-		// later prepare ends the cut hold (released is stored), or while the refusal advises the
-		// held restore the route refuses.
 		r := newRig(t)
 		c := r.client(t)
 		released := cutRelease(t, c, "h-cut-unlogged")
@@ -139,12 +128,6 @@ func endedHoldRows(t *testing.T) {
 	})
 
 	t.Run("an earlier hold's journal from mid-hold put back after a restart: refused, naming the older journal", func(t *testing.T) {
-		// TN's S8: hold A's journal from while it was held, put back after A and B ended. After a
-		// restart the route cannot tell it from an idle live hold whose released entry another
-		// history put back (TN deep's R10-1), so a released entry ends a hold only while its
-		// journal shows that end admitted, and this is a writer's residual infra/README.md lists.
-		// Fails while a released entry ends any hold with no intent pending, as at 886868daac:
-		// released is stored.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-a", holdrecord.WorkflowStreamsUpdate, nil)
@@ -169,11 +152,6 @@ func endedHoldRows(t *testing.T) {
 	})
 
 	t.Run("an older version of an ended hold's journal on the replica that saw the newer one is unknown: 409 below_floor", func(t *testing.T) {
-		// Claude's swap, with no restart: the record floor saw A's newer journal. Every journal is
-		// judged against the floor and its signature before any log entry ends its hold, so the
-		// older version is refused, a database writer's residual infra/README.md lists. Fails
-		// while the log's released entry skips A's journal first, as at e481b26500: released is
-		// stored.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-swap-a", holdrecord.WorkflowCutover, nil)
@@ -196,9 +174,6 @@ func endedHoldRows(t *testing.T) {
 	})
 
 	t.Run("an older version of a held hold's journal is unknown: 409 below_floor", func(t *testing.T) {
-		// The log shows the hold held, not ended, so its journal is judged: against the record
-		// floor, which saw a newer version. Fails while an older version stands as the hold's
-		// record: 400 bad_transition.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-older", holdrecord.WorkflowCutover, nil)
@@ -222,8 +197,6 @@ func endedHoldRows(t *testing.T) {
 	})
 
 	t.Run("a journal of a hold the log never names that does not verify is unknown: 409 below_floor", func(t *testing.T) {
-		// A writer adds a done record under a hold id of its own, unsigned. Fails while a journal
-		// other than the named hold's is skipped when it does not verify: released is stored.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-real", holdrecord.WorkflowBucketsRestore, nil)
@@ -248,9 +221,6 @@ func endedHoldRows(t *testing.T) {
 	})
 
 	t.Run("a completed hold's journal put back from prepare does not admit the cohort delete: 409 below_floor", func(t *testing.T) {
-		// P3-3: the older version shows prepare (hold set's intent alone), which the released row's
-		// cohort delete admits. Fails while the route reads that version as it is: the completed
-		// hold's cohort is deleted.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-cohort-older"
@@ -289,8 +259,6 @@ func endedHoldRows(t *testing.T) {
 	})
 
 	t.Run("a hold_mismatch against a row that does not verify names no hold", func(t *testing.T) {
-		// TN's S12: a writer puts an unsigned row naming a hold of its choice. Fails while the
-		// refusal's hold id comes from that row: "chosen".
 		r := newRig(t)
 		c := r.client(t)
 		current := row(t, c)
@@ -309,7 +277,6 @@ func endedHoldRows(t *testing.T) {
 	})
 }
 
-// refusalHoldID is the refusal's hold id, "" for none.
 func refusalHoldID(r *holdrecord.RouteError) string {
 	if r == nil {
 		return ""

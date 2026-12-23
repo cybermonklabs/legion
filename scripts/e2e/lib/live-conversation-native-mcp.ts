@@ -58,6 +58,5 @@ for await (const line of createInterface({ input: process.stdin })) {
     else written.resolve();
   });
   await written.promise;
-  // Mark readiness only after the real stdio response has been written.
   if (request.method === "resources/list") await writeFile(listed, "", { mode: 0o600 });
 }

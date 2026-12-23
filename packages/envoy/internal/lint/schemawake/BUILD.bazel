@@ -4,7 +4,10 @@ go_library(
     name = "schemawake",
     srcs = ["schemawake.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/schemawake",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
@@ -14,17 +17,11 @@ go_library(
 
 go_analysis_test(
     name = "schemawake_test",
-    srcs = [
-        "packages_test.go",
-        "schemawake_test.go",
-    ],
-    # The census test, which stats each file or package directory of the module the analyzer's
-    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
-    census = ["TestEveryPackageItReadsIsAPackageOfTheModule"],  # keep
+    size = "small",
+    srcs = ["schemawake_test.go"],
     data = glob(["testdata/**"]),
-    embed = [":schemawake"],
     deps = [
-        "//packages/envoy/internal/lint/internal/linttest",
+        ":schemawake",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

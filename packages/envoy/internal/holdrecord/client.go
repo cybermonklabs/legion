@@ -80,9 +80,7 @@ type Config struct {
 // Client is the operator's client of the broker's /v1/nats-hold routes. Each method signs its
 // write with the configuration's SigningKey and verifies its answer against VerifyKeys.
 type Client struct {
-	cfg Config
-	// seenMu guards seenGen, the highest gen of a hold row this client has verified, read or
-	// written: the row floor it has seen, which bounds the restore_gen RestoreRow follows.
+	cfg     Config
 	seenMu  sync.Mutex
 	seenGen uint64
 }
@@ -131,13 +129,12 @@ type CutoverRow struct {
 // (serverwait.Read), and 0 when it names none: on an `issuer_unavailable`, the spacing of the
 // broker's reads of the issuer's key set. The client sends no call again by itself.
 type RouteError struct {
-	Status     int
-	Code       string
-	Row        *Row
-	HoldID     string
-	Message    string
-	RetryAfter time.Duration
-	// The request's method and route, which Error names.
+	Status       int
+	Code         string
+	Row          *Row
+	HoldID       string
+	Message      string
+	RetryAfter   time.Duration
 	method, path string
 }
 
@@ -210,15 +207,11 @@ func Barrier(ctx context.Context, js jetstream.JetStream, bucket, holdID string)
 		return errors.New("holdrecord: the barrier needs a JetStream context")
 	}
 	for name, token := range map[string]string{"bucket": bucket, "hold id": holdID} {
-		// Each is one subject token: the operator's held grant covers $KV.<bucket>.hold.barrier
-		// alone, and holdID is the non-empty token stored as the barrier's value.
 		if token == "" || strings.ContainsAny(token, ".*> \t\r\n") {
 			return fmt.Errorf("holdrecord: the barrier's %s %q is not one subject token", name, token)
 		}
 	}
 	subject := "$KV." + bucket + ".hold.barrier"
-	// Publish returns with the stream's acknowledgement, which the stream's leader sends once it
-	// has stored the put; every read of the bucket the command makes after that reads past it.
 	if _, err := js.Publish(ctx, subject, []byte(holdID)); err != nil {
 		return fmt.Errorf("holdrecord: the barrier put to %s: %w", subject, err)
 	}
@@ -324,15 +317,12 @@ func (c *Client) RestoreRow(ctx context.Context, gen uint64, phase natsgrant.Ope
 	return row, err
 }
 
-// seen is the highest hold-row gen this client has verified, 0 for none.
 func (c *Client) seen() uint64 {
 	c.seenMu.Lock()
 	defer c.seenMu.Unlock()
 	return c.seenGen
 }
 
-// bounded is whether a restore at gen may be sent: only one above the highest row gen this client
-// has verified, when it has verified one.
 func (c *Client) bounded(gen uint64) error {
 	seen := c.seen()
 	if seen == 0 || gen == seen+1 {
@@ -355,9 +345,6 @@ func (c *Client) Bootstrap(ctx context.Context) error {
 	return err
 }
 
-// restore sends one restore of the row at gen, once gen is bounded by the client's seen gen
-// (bounded), and answers the row stored, a RestoreGenError for a gen_mismatch naming restore_gen,
-// or the route's other refusal.
 func (c *Client) restore(ctx context.Context, gen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
 	if err := c.bounded(gen); err != nil {
 		return Row{}, err
@@ -408,8 +395,6 @@ func (c *Client) Records(ctx context.Context, holdID, kind string) ([]Record, er
 	}
 	out := make([]Record, 0, len(answer.Records))
 	for _, wire := range answer.Records {
-		// The list answers each record's key, value, gen and signature; its hold id and kind are
-		// the query's, and a record of another hold or kind does not verify under them.
 		wire.HoldID, wire.Kind = holdID, kind
 		record, err := c.verifyRecord(wire)
 		if err != nil {
@@ -455,9 +440,6 @@ func (c *Client) DeleteCohort(ctx context.Context, holdID string) error {
 	if len(c.cfg.SigningKey) == 0 {
 		return errNoSigningKey
 	}
-	// The route deletes a record only at the gen its delete is signed over, so each cohort record
-	// is read and verified first, and its delete signed over the gen read: a write between the two
-	// answers gen_mismatch, and the operator runs the abort again.
 	records, err := c.Records(ctx, holdID, CohortKind)
 	if err != nil {
 		return err
@@ -499,9 +481,6 @@ func (c *Client) PutCutover(ctx context.Context, family, state, holdID string) (
 	if len(c.cfg.SigningKey) == 0 {
 		return CutoverRow{}, errNoSigningKey
 	}
-	// The row is signed over the hold row's gen, which the route stores as its hold_gen, so the
-	// command reads and verifies the hold row just before its write; a row moved between the two
-	// answers bad_signature, and the command reads again.
 	current, err := c.Row(ctx)
 	if err != nil {
 		return CutoverRow{}, err
@@ -533,8 +512,6 @@ const (
 	CohortKind  = "cohort"
 )
 
-// The routes, the journal's record key and how many times a journal write is tried against
-// writes that come between its read and its write.
 const (
 	holdPath         = "/v1/nats-hold"
 	restorePath      = "/v1/nats-hold/restore"
@@ -544,14 +521,9 @@ const (
 	codeGenMismatch  = "gen_mismatch"
 	codeBelowFloor   = "below_floor"
 	maxJournalWrites = 16
-	// maxAnswer bounds the answer body the client reads: the largest is a hold's records of one
-	// kind, a journal of some hundreds of entries.
-	maxAnswer = 16 << 20
+	maxAnswer        = 16 << 20
 )
 
-// routeCodes are the codes a refusal of the hold's routes carries: each hold route's own, in the
-// `error` field beside its `message` (the broker's holdRefusal), and the broker's own failures
-// any route answers, in the `code` field beside its `error` text (the broker's writeError).
 var routeCodes = struct{ hold, broker map[string]bool }{
 	hold: map[string]bool{"bad_request": true, "too_large": true, "bad_signature": true, "bad_transition": true,
 		"not_operator": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, "row_exists": true, codeBelowFloor: true,
@@ -561,7 +533,6 @@ var routeCodes = struct{ hold, broker map[string]bool }{
 
 var errNoSigningKey = errors.New("holdrecord: the configuration holds no signing key, so this client only reads")
 
-// rowPhase refuses a phase the row cannot hold.
 func rowPhase(phase natsgrant.OperatorPhase) error {
 	switch phase {
 	case natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld:
@@ -570,9 +541,6 @@ func rowPhase(phase natsgrant.OperatorPhase) error {
 	return fmt.Errorf("holdrecord: the row holds released, prepare or held, not %q", phase)
 }
 
-// signRow signs the hold row at gen, with the time it signs it at. Postgres keeps a timestamp to
-// the microsecond, so the time is truncated there, and the row the route stores verifies with the
-// signed_at it gives back.
 func (c *Client) signRow(gen uint64, phase natsgrant.OperatorPhase, holdID string) (time.Time, string, error) {
 	if len(c.cfg.SigningKey) == 0 {
 		return time.Time{}, "", errNoSigningKey
@@ -585,7 +553,6 @@ func (c *Client) signRow(gen uint64, phase natsgrant.OperatorPhase, holdID strin
 	return signedAt, sig, nil
 }
 
-// rowWire is the hold row as the routes answer it.
 type rowWire struct {
 	Gen      uint64 `json:"gen"`
 	Phase    string `json:"phase"`
@@ -594,9 +561,6 @@ type rowWire struct {
 	Sig      string `json:"sig"`
 }
 
-// verifyRow is the row an answer holds, or ErrUnknown when it does not verify, comes without its
-// signature or holds a phase outside the row's three. A row that verifies moves the client's seen
-// gen (followable).
 func (c *Client) verifyRow(wire rowWire) (Row, error) {
 	signedAt, err := time.Parse(time.RFC3339Nano, wire.SignedAt)
 	if err != nil {
@@ -615,7 +579,6 @@ func (c *Client) verifyRow(wire rowWire) (Row, error) {
 	return Row{Gen: wire.Gen, Phase: phase, HoldID: wire.HoldID, SignedAt: signedAt}, nil
 }
 
-// writtenRow is the verified row a write answers, or ErrUnknown when it is not the row written.
 func (c *Client) writtenRow(wire rowWire, want Row) (Row, error) {
 	got, err := c.verifyRow(wire)
 	if err != nil {
@@ -627,7 +590,6 @@ func (c *Client) writtenRow(wire rowWire, want Row) (Row, error) {
 	return got, nil
 }
 
-// recordWire is one hold record as the routes answer it.
 type recordWire struct {
 	HoldID string          `json:"hold_id"`
 	Kind   string          `json:"kind"`
@@ -644,7 +606,6 @@ func (c *Client) verifyRecord(wire recordWire) (Record, error) {
 	return Record{HoldID: wire.HoldID, Kind: wire.Kind, Key: wire.Key, Gen: wire.Gen, Value: wire.Value}, nil
 }
 
-// cutoverWire is one family's cutover row as the routes answer it.
 type cutoverWire struct {
 	Family  string `json:"family"`
 	State   string `json:"state"`
@@ -660,7 +621,6 @@ func (c *Client) verifyCutover(wire cutoverWire) (CutoverRow, error) {
 	return CutoverRow{Family: wire.Family, State: wire.State, HoldID: wire.HoldID, HoldGen: wire.HoldGen}, nil
 }
 
-// call sends one request and decodes a 2xx answer into answer, or returns the route's refusal.
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body, answer any) error {
 	status, header, data, err := c.exchange(ctx, method, path, query, body)
 	if err != nil {
@@ -682,10 +642,6 @@ func decodeAnswer(method, path string, data []byte, answer any) error {
 	return nil
 }
 
-// jsonFailure names what json refused by the field's path and the error's class, never by the
-// error's text: a type error quotes the number that does not fit its field ("cannot unmarshal
-// number 1844674407370955161600123456789 into ..."), and a syntax error a character of the input,
-// so a body or a record's value would reach an error that is printed and logged.
 func jsonFailure(err error) string {
 	var typed *json.UnmarshalTypeError
 	var syntax *json.SyntaxError
@@ -701,9 +657,6 @@ func jsonFailure(err error) string {
 	}
 }
 
-// exchange sends one request with the operator's token and returns the answer's status, headers
-// and body. No error it answers carries the request's URL: a DELETE's query holds the operator's
-// signature, and net/http's *url.Error quotes the URL whole (withoutURL).
 func (c *Client) exchange(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
 	target := strings.TrimSuffix(c.cfg.BrokerURL, "/") + path
 	if len(query) > 0 {
@@ -745,9 +698,6 @@ func (c *Client) exchange(ctx context.Context, method, path string, query url.Va
 	return resp.StatusCode, resp.Header, data, nil
 }
 
-// withoutURL is err with every *url.Error in its chain replaced by the error it wraps, so the
-// request's URL, its query and the signature in it, reaches no error; the caller names the method
-// and the route instead. An error with no *url.Error is answered as it is.
 func withoutURL(err error) error {
 	var withURL *url.Error
 	for errors.As(err, &withURL) {
@@ -759,15 +709,6 @@ func withoutURL(err error) error {
 	return err
 }
 
-// refusal is the error a refused request answers: a *RouteError for an answer coded with one of
-// routeCodes, with the verified current row it carries, the broker's message and the wait the
-// answer's header names (RouteError.RetryAfter), and otherwise a plain error naming the method,
-// the route, the status and "an unrecognized body". No text of the body reaches the error, the
-// code apart, and only a code the client knows: an answer it cannot read may hold anything, a
-// record's value among it, and an error is printed and logged. A coded answer's message is kept in
-// RouteError.Message, outside the error's text. A current row that does not verify is ErrUnknown
-// beside the route's code, and so is any `below_floor`, the broker's refusal of a row or record it
-// reads as an older one put back or another at the gen it served.
 func (c *Client) refusal(method, path string, status int, header http.Header, data []byte) error {
 	var answer struct {
 		Error   string   `json:"error"`

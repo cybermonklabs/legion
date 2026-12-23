@@ -170,7 +170,6 @@ const CommandAbort = "hold abort"
 // changed, and the way out is CommandAbort.
 const LeftUnchanged = "unchanged"
 
-// stopLeftKey is the key of a stop's Outputs that holds what its command left.
 const stopLeftKey = "left"
 
 // The three states of a journal entry, as the `done` record stores them in Operation.State.
@@ -230,16 +229,12 @@ func (e Entry) Left() ([]LeftItem, bool) {
 	}
 }
 
-// The format of hold abort's intent's records (Admit, withStopRecords; read by Entry.Left): the key
-// `left.<the stop's index>`, the value `<command>: <left>`, with leftNothing for a stop that
-// recorded nothing. No command's name holds ": ".
 const (
 	leftInputPrefix    = "left."
 	leftInputSeparator = ": "
 	leftNothing        = "nothing recorded, so counted as changed"
 )
 
-// latest is Done.Latest over ops, which may be part of a journal (an epoch's entries, say).
 func latest(ops []Operation, command string, states ...string) (Entry, bool) {
 	for i := len(ops) - 1; i >= 0; i-- {
 		if ops[i].Command == command && (len(states) == 0 || slices.Contains(states, ops[i].State)) {
@@ -249,7 +244,6 @@ func latest(ops []Operation, command string, states ...string) (Entry, bool) {
 	return Entry{}, false
 }
 
-// stopLeft is what a stop entry recorded its command left, "" for nothing recorded.
 func stopLeft(o Operation) string { return o.Outputs[stopLeftKey] }
 
 // Commands returns the workflow's commands, in the table's order.
@@ -377,7 +371,6 @@ func Epoch(d Done) (Operation, []Operation, bool) {
 	return Operation{}, nil, false
 }
 
-// hasDone reports whether the entries hold a `done` entry of the command.
 func hasDone(ops []Operation, command string) bool {
 	for _, o := range ops {
 		if o.Command == command && o.State == StateDone {
@@ -387,8 +380,6 @@ func hasDone(ops []Operation, command string) bool {
 	return false
 }
 
-// pending returns the commands whose latest entry is an `intent`, in the order of their first
-// entry.
 func pending(d Done) []string {
 	latest := map[string]string{}
 	var order []string
@@ -413,7 +404,6 @@ func pending(d Done) []string {
 // cannot record LeftUnchanged (AppendStopLeft refuses it), and hold release does not follow one.
 func (d Done) CutRun(command string) bool { return cutRun(d.Ops, command) }
 
-// cutRun is Done.CutRun over ops, which table.unchanged reads for each command.
 func cutRun(ops []Operation, command string) bool {
 	for i, o := range ops {
 		if o.Command != command || o.State != StateIntent {
@@ -426,21 +416,16 @@ func cutRun(ops []Operation, command string) bool {
 	return false
 }
 
-// latestIsStop reports whether command's latest entry in ops is a `stop`.
 func latestIsStop(ops []Operation, command string) bool {
 	e, ok := latest(ops, command)
 	return ok && e.State == StateStop
 }
 
-// stoppedSinceProve reports whether, among the entries after the latest done hold prove (Epoch),
-// some command's latest entry is a stop.
 func stoppedSinceProve(d Done) bool {
 	_, ents, ok := Epoch(d)
 	return ok && anyStopped(ents)
 }
 
-// anyStopped reports whether some command's latest entry is a `stop`: a command that stopped and
-// has not run again since.
 func anyStopped(ops []Operation) bool {
 	latest := map[string]string{}
 	for _, o := range ops {

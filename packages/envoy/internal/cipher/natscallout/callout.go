@@ -125,9 +125,6 @@ const pendingBytes = 64 << 20
 // none. So the decision gets 1.5 s, and the dial, the request's trip here and the answer's trip
 // back get the other 0.5 s. A decision that runs past it is refused naming the step it was in,
 // whatever it decided, so no connection is admitted past its budget.
-//
-// A test can give its replica a larger budget through replicaSettings: at 2.5 s the same blocking
-// stub makes a client fail its connect, which is the control in deadline_test.go.
 const decideBudget = 1500 * time.Millisecond
 
 // budgetRefusal is what a decision that ran past its budget is refused with, naming the step it
@@ -326,8 +323,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err != nil {
 		return nil, fmt.Errorf("natscallout: BROKER_NATS_ISSUER_SEED_FILE: %w", err)
 	}
-	// ClickHouse's issuer must be a key the broker does not hold: the deployment signs ClickHouse's
-	// JWTs with its own seed, and the issuer seed here signs every answer.
 	if deps.ClickHouseIssuer == issuer.public {
 		return nil, errors.New("natscallout: BROKER_NATS_CLICKHOUSE_ISSUER is the public key of BROKER_NATS_ISSUER_SEED_FILE's seed, which signs every answer; name the key whose seed the deployment holds for ClickHouse's JWTs")
 	}
@@ -342,9 +337,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if _, err := config.ReadSeedFile("BROKER_NATS_SEED_FILE", settings.SeedFile, nkeys.PrefixByteUser); err != nil {
 		return nil, err
 	}
-	// The service's own connection is the bus's: its seed by file, its reconnects, its silent-cut
-	// detection, and the hub reached wherever it is, since the broker and the hub are separate
-	// deployments.
 	lookup := func(name string) (string, bool) {
 		switch name {
 		case "NATS_NKEY_SEED_FILE":
@@ -354,13 +346,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		}
 		return "", false
 	}
-	// WithPromptReconnect: every other client of the hub waits on this one. A restart drops the
-	// service's own connection with theirs, and a client that comes back before the service has
-	// resubscribed is refused until it does, so the service redials at once where they wait a
-	// second, and then backs off, capped at 2 s, while the hub stays away or refuses it, as a hub
-	// does whose auth_callout does not list it yet (internal/bus). WithInboxPrefix: its replies
-	// arrive under _INBOX_envoy_auth, which no other client of the hub takes. A test's replica
-	// alone takes WithRedialWait (replicaSettings.redialWait), so no deployment sets it.
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(),
 		bus.WithInboxPrefix(inboxPrefix)}
 	if rs.redialWait != nil {
@@ -396,15 +381,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return nil, fmt.Errorf("natscallout: subscribe %s: %w", authSubject, err)
 	}
 	s.sub.SetClosedHandler(func(string) { close(s.delivered) })
-	// nats.go holds the requests its callback has not taken yet in a list of its own, of 500,000
-	// messages or 64 MiB unless told otherwise (nats.go v1.55.0 defaults, :5944-5948; assignment,
-	// :5222-5224), and past its bound drops each new one and reports a slow consumer, which the bus logs. The
-	// callback takes a request in microseconds, so the list grows only while the callback cannot
-	// run at all, and once it runs again it places no more of what the list holds than maxWaiting
-	// to wait and maxRefusing to be refused, and drops the rest itself. So the list holds those and
-	// the one being delivered, which nats.go counts until its callback returns (:3798-3815); a
-	// request past them, which the callback would drop all the same a moment later, is dropped on
-	// arrival without holding its memory meanwhile.
 	if err := s.sub.SetPendingLimits(s.settings.maxWaiting+s.settings.maxRefusing+1, pendingBytes); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("natscallout: bound the requests held for %s: %w", authSubject, err)
@@ -466,9 +442,6 @@ func (s *Service) deliver(msg *nats.Msg) {
 		return
 	}
 	s.refusing.Add(-1)
-	// Dropped: the hub refuses its client at its authorization timeout. Counted, and logged by the
-	// reporter (reportWhileRunning), not here: a log line is a write, which can block, and past both
-	// bounds it would be a line a request.
 	if s.answer.drops.add(dropPastBounds) {
 		s.answer.drops.note(dropPastBounds, pastBoundsDetail)
 	}
@@ -512,19 +485,12 @@ func (s *Service) close() {
 	close(s.done)
 	<-s.beaten
 	<-s.counted
-	// nats.go's count of the requests it dropped past the pending limits is read while the
-	// subscription still answers it, so what it dropped since the counter's last tick reaches the
-	// metric. What it drops during the drain itself is not counted: once the drain has ended the
-	// subscription answers Dropped with ErrBadSubscription (nats.go v1.55.0, nats.go:6008-6018).
-	// The hub logs each such client's authorization timeout.
 	s.countDrops()
 	if s.conn.IsConnected() {
 		reconnects := s.conn.Stats().Reconnects
 		if s.sub.Drain() == nil {
 			s.awaitDelivered()
 		}
-		// After a drain this removes nothing; after a drain that outran drainBound it is what
-		// keeps the subscription from being sent again.
 		_ = s.sub.Unsubscribe()
 		if s.conn.Stats().Reconnects != reconnects {
 			s.conn.Close()
@@ -534,8 +500,6 @@ func (s *Service) close() {
 	}
 	s.awaitDelivered()
 	s.wait.Wait()
-	// The drops counted while the last requests were answered, which the reporter's last report
-	// then logs.
 	s.countDrops()
 	close(s.stopReport)
 	select {
@@ -548,9 +512,11 @@ func (s *Service) close() {
 // awaitDelivered waits, for drainBound at most, for the subscription's delivery goroutine to end
 // (delivered), which it does once the subscription has ended and its last callback has returned.
 func (s *Service) awaitDelivered() {
+	timer := s.clock.NewTimer(drainBound)
+	defer timer.Stop()
 	select {
 	case <-s.delivered:
-	case <-time.After(drainBound):
+	case <-timer.C():
 	}
 }
 
@@ -615,9 +581,6 @@ func (a *answerer) decideWithin(ctx context.Context, deadline time.Time) settle 
 		}
 		decision, err := a.decide(ctx, a.deps, a.services, req)
 		refused := asRefusal(err)
-		// A decision that ran past the deadline is refused, whatever it decided: the budget is all
-		// of the client's two seconds that the dial and the two trips do not need (decideBudget),
-		// so admitting it there could hand the server a user for a connection no longer waiting.
 		if refused == nil && ctx.Err() != nil {
 			refused = budgetRefusal("the answer")
 		}
@@ -695,10 +658,6 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	var refused *Refusal
 	switch {
 	case serverXKey == "":
-		// The service always holds a curve key, and a hub configured with it seals every request,
-		// so a request in the clear means the hub's callout lost its xkey and every token and proof
-		// is crossing the wire unencrypted. Refused, and said loudly: its refusals are logged at
-		// error (report).
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
 	case a.hubGaveUp(claims, received):
 		if a.drops.add(dropHubGaveUp) {
@@ -713,12 +672,6 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
-	// The answer goes out first, and only then is what happened counted, so nothing a metric or
-	// the reporter's tallies do - the decision counter's lock taken by a scrape while it renders,
-	// a stalled log - delays the answer, and the time it is counted under is the time it took.
-	// Neither holds this request's slot or its place in the refusing bound for longer than that:
-	// a scrape holds no metric's lock while it writes to its client (metrics.Registry.Handler),
-	// and the reporter alone writes the log.
 	a.send(msg, req, user, refused, serverXKey)
 	a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received))
 	if refused != nil {

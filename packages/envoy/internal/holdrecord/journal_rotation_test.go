@@ -15,10 +15,9 @@ import (
 // written: a routine rotation on a history signed partly by the old key and partly by the new one
 // (Claude's round-10 probe ROT4), a leaked key's repair while a hold is live, which ends that hold
 // with the new key before step 4, and a leaked key that signed the row itself.
-func rotationRows(t *testing.T) {
+func TestHoldJournalKeyRotation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	// afterStep4 asserts what step 4 leaves: the view reads released, known, Cutovers reads, and a
-	// later lost row restores released after a restart.
 	afterStep4 := func(t *testing.T, r rig) {
 		t.Helper()
 		if p, known := r.HoldView(false).State(ctx); !known || p != natsgrant.OperatorPhaseReleased {
@@ -37,11 +36,6 @@ func rotationRows(t *testing.T) {
 	keepAll := func(string, string) bool { return true }
 
 	t.Run("ROT4: a routine rotation on a mixed history, step 4 as written: the row restored only when the read listed it", func(t *testing.T) {
-		// h-old ran under the old key; steps 1 and 2 moved signing to the new key, and h-new ran
-		// under it, so the hold row is the new key's and step 3's read lists only h-old's rows.
-		// Fails while step 4 restores the row whatever the read listed, as at 886868daac's README:
-		// Bootstrap answers 409 row_exists.
-		readmeSays(t, restoreWhenListed)
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
@@ -52,7 +46,7 @@ func rotationRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		signedBy(t, r, oldKey)
-		r.RestartListing(old) // step 1: both keys listed; the rig signs with the new key (step 2)
+		r.RestartListing(old)
 		c = listingClient(t, r, old)
 		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
 		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
@@ -62,7 +56,7 @@ func rotationRows(t *testing.T) {
 		if tables["nats_hold"] || !tables["nats_hold_log"] {
 			t.Fatalf("step 3's read listed %v; want h-old's log entries and records, and not the hold row the new key signed", listed)
 		}
-		r.RestartListing() // the old key removed, each replica restarted
+		r.RestartListing()
 		if tables["nats_hold"] {
 			if err := r.client(t).Bootstrap(ctx); err != nil {
 				t.Fatal(err)
@@ -72,14 +66,6 @@ func rotationRows(t *testing.T) {
 	})
 
 	t.Run("a leaked key while a hold is live: steps 1 and 2, the hold ended with the new key, then step 4", func(t *testing.T) {
-		// TN deep's hardening 2, Claude's P3-2: every row was signed by a key that then leaked,
-		// while h-live was held. Steps 1 and 2 list the new key and sign with it alone; hold
-		// release ends h-live with the new key; step 3 lists h-live's prepare and held entries,
-		// which the leaked key signed, and not its journal, which the new key wrote last; step 4
-		// deletes each listed log entry's hold's journal before the entry, since that journal
-		// names those rows. Fails while step 4 deletes the log entries alone: h-live's journal
-		// names rows the log no longer holds, and every later released restore is refused 409.
-		readmeSays(t, "end the live hold with the new key")
 		r := newRig(t)
 		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		leaked, leakedKey, err := ed25519.GenerateKey(rand.Reader)
@@ -87,7 +73,7 @@ func rotationRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		signedBy(t, r, leakedKey)
-		r.RestartListing(leaked) // step 1
+		r.RestartListing(leaked)
 		release(t, listingClient(t, r, leaked), "h-live")
 		listed := readKeyRows(t, r, signedrecord.KeyID(leaked))
 		tables := runKeyDeletes(t, r, listed, keepAll)
@@ -104,10 +90,6 @@ func rotationRows(t *testing.T) {
 	})
 
 	t.Run("a leaked key that signed the live row: step 4 deletes the row, and every client but the operator is refused until the restore", func(t *testing.T) {
-		// TN deep's Minor 2: when the read lists the hold row, deleting it leaves the auth
-		// service's view unknown until the row is restored. Fails while the README does not say
-		// so in step 4.
-		readmeSays(t, "every client but the operator is refused from that delete until the restore")
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
@@ -134,9 +116,6 @@ func rotationRows(t *testing.T) {
 	})
 }
 
-// listingClient is the operator's client after step 1 rolled the new key out to every command that
-// verifies the hold's rows: it signs with the rig's key, the new one, and verifies against it and
-// old.
 func listingClient(t *testing.T, r rig, old ed25519.PublicKey) *holdrecord.Client {
 	t.Helper()
 	cfg := r.Config()

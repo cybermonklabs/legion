@@ -10,8 +10,11 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +71,60 @@ func wantBases(t *testing.T, what string, check afterMergeCheck, want ...afterMe
 // branchBasis is a branch basis of the issue's own repository, with the merge it must hold.
 func branchBasis(branch, merge string) afterMergeBasis {
 	return afterMergeBasis{Kind: "branch", Branch: branch, MergeCommit: merge}
+}
+
+func TestAfterMergeResultsUseTheRepositoryTokenSourceWithoutAnAppKey(t *testing.T) {
+	t.Parallel()
+	var refuse atomic.Bool
+	var refused atomic.Int32
+	rig := newAfterMergeRigWithSource(t, func(_ context.Context, owner, repo string) (string, int64, time.Time, error) {
+		if owner != "acme" || repo != "widgets" {
+			return "", 0, time.Time{}, fmt.Errorf("unexpected result repository %s/%s", owner, repo)
+		}
+		if refuse.Load() {
+			refused.Add(1)
+			return "", 0, time.Time{}, errors.New("repository token source refused the read")
+		}
+		return afterMergeReadToken, 77, time.Now().Add(time.Hour), nil
+	})
+	issue := rig.issue(t, "A merged change with a results-only GitHub reader", afterMergeChecks)
+	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 70, afterMergeH1, issue, "main", afterMergeM)
+	rig.github.carry("main", afterMergeM, afterMergeC0, afterMergeC1)
+	rig.github.hold(afterMergeM, afterMergeC1)
+
+	early := rig.record(t, issue, "k5", "tester", "pass", afterMergeC0)
+	earlyRead := rig.read(t, issue)["k5"]
+	got := earlyRead.result(t, early).CommitStands
+	if got.Answer != "other_commit" {
+		t.Fatalf("the result before the merge stands at %+v, want other_commit", got)
+	}
+	wantStands(t, "a pass before the merge", earlyRead.PassStands, "no", "no_result", nil, "")
+
+	later := rig.record(t, issue, "k5", "tester", "pass", afterMergeC1)
+	if called := rig.github.comparesOf(afterMergeC1, afterMergeM); called != 0 {
+		t.Fatalf("GitHub compared the later result before the results read: %d calls", called)
+	}
+	refuse.Store(true)
+	blocked := rig.read(t, issue)["k5"]
+	refuse.Store(false)
+	if refused.Load() == 0 || blocked.result(t, later).CommitStands.Answer != "unknown" || blocked.PassStands.Answer == "yes" {
+		t.Fatalf("the refused token source qualified the fresh pass or was not reached: refusals=%d check=%+v", refused.Load(), blocked)
+	}
+	if branchCalls, mergeCalls := rig.github.comparesOf("main", afterMergeC1), rig.github.comparesOf(afterMergeC1, afterMergeM); branchCalls != 0 || mergeCalls != 0 {
+		t.Fatalf("GitHub received compares for the refused result: branch=%d merge=%d", branchCalls, mergeCalls)
+	}
+	read := rig.read(t, issue)["k5"]
+	wantBases(t, "the results-only GitHub reader", read, branchBasis("main", afterMergeM))
+	wantStands(t, "a pass after the merge", read.PassStands, "yes", "", []string{later}, afterMergeC1)
+	if called := rig.github.comparesOf(afterMergeC1, afterMergeM); called != 1 {
+		t.Fatalf("the results read compared the later commit with the merge %d times, want one", called)
+	}
+
+	response := agentRequest(t, rig.handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
+	body := decodeBody[map[string]string](t, response)
+	if response.Code != http.StatusServiceUnavailable || body["code"] != "GITHUB_APP_UNCONFIGURED" {
+		t.Fatalf("the App installation route with only the comparison reader: status=%d body=%s", response.Code, response.Body.String())
+	}
 }
 
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An

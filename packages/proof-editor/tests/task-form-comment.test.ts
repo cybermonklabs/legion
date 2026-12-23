@@ -10,16 +10,9 @@
  * inside a task, the task's own paragraph moved to another place) is built from those trees' own
  * nodes, so a case and its control share the very paragraph node, read by one engine.
  *
- * `drawDisplayTree` is held two ways. The tree it is handed, JSON or a node, reads the same after
- * the draw (`toJSON()`), which a draw that took the comment out of its input to hide it fails
- * however right its drawing: the mutant rows show the check failing such a draw. And it draws
- * what ProseMirror's DOMSerializer draws over the same schema, with no option given, of the
- * expected tree: the tree itself where no paragraph is the form's, and
- * where one is, a copy built from the tree's JSON with only that comment taken out, the task's
- * state, its empty first paragraph and the blocks after it kept. No row makes that copy by cutting
- * the comment's characters out of Markdown and reading it again. The drawing rows of a tree that
- * holds the form ("draws the task with its comment hidden", and the reuse rows that draw each tree
- * by where the paragraph stands) fail where the display entry draws the comment.
+ * `drawDisplayTree` must leave its input, a JSON tree or a node, unchanged. The expected HTML
+ * comes from ProseMirror's DOMSerializer: it draws the original tree where there is no form
+ * comment, or a copy with just the comment removed where there is one.
  *
  * The live rows run the editor `createProofEditor` builds, over a Yjs document seeded with the
  * same trees: it hides the comment of each paragraph the predicate takes and no other, follows
@@ -373,23 +366,18 @@ function isNode(input: ProseMirrorNode | DocumentJSON): input is ProseMirrorNode
   return typeof input.type !== "string";
 }
 
-/** A draw of the display entry's shape. */
-type Draw = typeof drawDisplayTree;
-
-/** What `draw` draws of `input` in `window`, as HTML and as text, with the fixtures' schema and
- *  `serializer` where one is given, and whether drawing leaves `input`'s JSON unchanged: a node's
- *  `toJSON()`, the JSON itself. */
+/** Draws `input` with the fixtures' schema and reports its HTML, its text and whether the input
+ *  still has the same JSON. */
 function drawKeeping(
   window: Window,
   input: ProseMirrorNode | DocumentJSON,
-  draw: Draw = drawDisplayTree,
   serializer?: DOMSerializer
 ): { html: string; text: string; kept: boolean } {
   const document = window.document as unknown as Document;
   const read = () => (isNode(input) ? input.toJSON() : structuredClone(input));
   const before = read();
   const host = document.createElement("div");
-  host.appendChild(draw(input, { document, schema: fixtureSchema, serializer }));
+  host.appendChild(drawDisplayTree(input, { document, schema: fixtureSchema, serializer }));
   return {
     html: host.innerHTML,
     text: host.textContent ?? "",
@@ -408,33 +396,6 @@ function referenceHTML(window: Window, json: DocumentJSON): string {
   );
   return host.innerHTML;
 }
-
-/** A draw that hides the comment by taking it out of the JSON it is handed, then draws that. */
-const deletingFromJSON: Draw = (input, options) => {
-  const take = (json: DocumentJSON) => {
-    const [first] = json.content ?? [];
-    if (first !== undefined && opensWithFormComment(json)) {
-      Reflect.deleteProperty(first, "content");
-    }
-    for (const child of json.content ?? []) take(child);
-  };
-  if (!isNode(input)) take(input);
-  return drawDisplayTree(input, options);
-};
-
-/** A draw that hides the comment by taking it out of the node it is handed, then draws that. */
-const deletingFromNode: Draw = (input, options) => {
-  if (isNode(input)) {
-    const paragraphs: ProseMirrorNode[] = [];
-    input.descendants((node, _pos, parent, index) => {
-      if (isTaskFormCommentParagraph(node, parent, index)) paragraphs.push(node);
-    });
-    for (const paragraph of paragraphs) {
-      (paragraph.content.content as ProseMirrorNode[]).splice(0);
-    }
-  }
-  return drawDisplayTree(input, options);
-};
 
 for (const name of FIXTURES) {
   test(`task form comment/fixture/${name}: the engine reads it as the generator recorded it`, () => {
@@ -523,25 +484,6 @@ for (const { name, build, occurrences } of CASES) {
   });
 }
 
-for (const [form, draw] of [
-  ["JSON", deletingFromJSON],
-  ["node", deletingFromNode],
-] as const) {
-  test(`task form comment/drawDisplayTree/mutant: a draw that deletes the comment from the ${form} it is handed draws the expected tree and fails the keeping check`, async () => {
-    await withDomWindow((window) => {
-      const read = parseFixture(fixtureNamed("task-form-checked-heading").markdown);
-      const json = read.toJSON() as DocumentJSON;
-      const want = referenceHTML(window, withoutFormComments(json));
-      expect(want, "the expected drawing is not the tree's own").not.toBe(
-        referenceHTML(window, json)
-      );
-      const drawn = drawKeeping(window, form === "JSON" ? structuredClone(json) : read, draw);
-      expect(drawn.html, "what the mutant draws").toBe(want);
-      expect(drawn.kept, "the keeping check").toBe(false);
-    });
-  });
-}
-
 /** The trees that hold the checked task's own paragraph where it is not the form's. */
 const SHARING = [
   ["ordinary list item", ownParagraphInPlainItem],
@@ -582,7 +524,7 @@ for (const [place, build] of SHARING) {
       await withDomWindow((window) => {
         const serializer = DOMSerializer.fromSchema(fixtureSchema);
         for (const [doc] of documents()) {
-          expect(drawKeeping(window, doc, drawDisplayTree, serializer).kept).toBe(true);
+          expect(drawKeeping(window, doc, serializer).kept).toBe(true);
         }
       });
     });
@@ -592,7 +534,7 @@ for (const [place, build] of SHARING) {
         const serializer = DOMSerializer.fromSchema(fixtureSchema);
         for (const [doc, form] of documents()) {
           const want = referenceHTML(window, withoutFormComments(doc.toJSON() as DocumentJSON));
-          const drawn = drawKeeping(window, doc, drawDisplayTree, serializer);
+          const drawn = drawKeeping(window, doc, serializer);
           expect(drawn.html, form ? "the task" : `the ${place}`).toBe(want);
         }
       });

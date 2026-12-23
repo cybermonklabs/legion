@@ -63,7 +63,7 @@ import (
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage and
 // LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml),
-// the scratch image of the release this module links and the clustered hub runs. CI's test-arm64
+// the scratch image of the upstream release of the version this module requires. CI's test-arm64
 // and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
 // (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
 // mid-run; keep it a single-line string constant.
@@ -99,11 +99,6 @@ var (
 	sharedCleanup *sharedTB
 )
 
-// init runs in every test binary that imports this package, whichever helper its tests use. Every
-// server these helpers start has no nkey user unless a test configures one, and nats.go refuses an
-// nkey when the server sends no nonce ("nats: nkeys not supported by the server"), so an
-// operator's NATS_NKEY_SEED or NATS_NKEY_SEED_FILE never reaches the tests' clients. A test that
-// means to pass a seed sets it itself.
 func init() {
 	for _, name := range []string{seedVariable, "NATS_NKEY_SEED_FILE"} {
 		if err := os.Unsetenv(name); err != nil {
@@ -153,11 +148,6 @@ func URL(t testing.TB) string {
 	return sharedServer(t).url(t)
 }
 
-// sharedServer is the package's shared server, started by the first test that asks for it. A
-// start that fails fails the test that asked, with its own reason, and leaves nothing behind: the
-// next test that asks starts the server afresh. Under load a JetStream start can fail where a
-// later one succeeds, and a failed start once failed every later test of the binary that asked,
-// with no reason of its own (TestALaterTestStartsTheSharedServerAnEarlierStartFailedToStart).
 func sharedServer(t testing.TB) *accountServer {
 	t.Helper()
 	sharedMu.Lock()
@@ -167,8 +157,6 @@ func sharedServer(t testing.TB) *accountServer {
 	}
 	attempt := &sharedTB{TB: t}
 	started := false
-	// A failed start ends this goroutine (t.Fatalf), so what it set up is torn down here, before
-	// the lock is let go.
 	defer func() {
 		if !started {
 			attempt.run()
@@ -180,25 +168,14 @@ func sharedServer(t testing.TB) *accountServer {
 	return server
 }
 
-// startShared starts the shared server: startAccountServer, which a row of this package's tests
-// replaces to have a start fail.
 var startShared = startAccountServer
 
-// sharedTB stands in for the test that asks for the package's shared server and starts it, or for
-// the test that starts a server of StartUnbound. That server outlives the test, so the cleanup
-// start registers on it runs from Main (or from the caller of StartUnbound's stop), after the last
-// test, and what the cleanup reports goes to stderr and the exit code: a t.Errorf on a test that
-// has already ended panics. A start that fails runs its cleanups at once instead (sharedServer,
-// StartUnbound).
 type sharedTB struct {
 	testing.TB
-	cleanups []func()
-	failed   bool
-	// afterTests is set once the cleanups run after the last test (runAfterTests), when m.Run has
-	// turned testing's alarm off: then their waits end at the test binary's deadline (Deadline).
+	cleanups   []func()
+	failed     bool
 	afterTests bool
-	// report is where Errorf writes: stderr when nil, or what a row of this package reads.
-	report io.Writer
+	report     io.Writer
 }
 
 func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
@@ -240,53 +217,32 @@ func (s *sharedTB) Deadline() (time.Time, bool) {
 	return testwait.DeadlineGivingUpAt(deadline), true
 }
 
-// run runs the cleanups the shared server registered, the most recent first, as testing does.
 func (s *sharedTB) run() {
 	for i := len(s.cleanups) - 1; i >= 0; i-- {
 		s.cleanups[i]()
 	}
 }
 
-// runAfterTests runs the cleanups as run does, once the last test has ended (MainRun, and
-// StartUnbound's stop, which a TestMain runs after m.Run). Their waits then end at the test
-// binary's deadline rather than a margin before it (Deadline), so a shutdown that ends between
-// the two, as one may where the last test ended near that deadline, fails nothing.
 func (s *sharedTB) runAfterTests() {
 	s.afterTests = true
 	s.run()
 }
 
-// accountServer is a NATS server that hands each test a JetStream account no earlier test used.
-//
-// A hand-out changes no configuration: it registers the next account on the running server, and
-// the server admits that account's user through users, an authentication of this process
-// (accountUsers), so nothing reloads the server. A reload that changes the accounts closes every
-// client whose CONNECT the server has not yet processed, whichever test it belongs to, with
-// "Authorization Violation" (reloadAuthorization: each client isClientAuthorized refuses,
-// server/reload.go:2354-2360 in v2.15.1), and the relay holds what every other client sends until
-// the reload ends (Server.Reload), past a connect's own timeout when the reload is long. The
-// accounts live in the running server alone, which nothing stops before its test ends.
 type accountServer struct {
 	srv   *Server
 	host  string
 	users *accountUsers
 
-	mu sync.Mutex
-	// handedOut is how many accounts the server has handed to a test. It only grows: an account
-	// is never handed out twice.
+	mu        sync.Mutex
 	handedOut int
-	// holders maps each test holding an account to that account's URL.
-	holders map[string]string
+	holders   map[string]string
 }
 
-// startAccountServer starts a server with JetStream that has handed out no account, removed when t
-// ends.
 func startAccountServer(t testing.TB) *accountServer {
 	t.Helper()
 	return startAccountServerWithConfig(t, "")
 }
 
-// startAccountServerWithConfig is startAccountServer with the given server configuration.
 func startAccountServerWithConfig(t testing.TB, config string) *accountServer {
 	t.Helper()
 	users := &accountUsers{accounts: map[string]*natsserver.Account{}}
@@ -299,7 +255,6 @@ func startAccountServerWithConfig(t testing.TB, config string) *accountServer {
 	}
 }
 
-// url is URL on s.
 func (s *accountServer) url(t testing.TB) string {
 	t.Helper()
 	s.mu.Lock()
@@ -313,8 +268,6 @@ func (s *accountServer) url(t testing.TB) string {
 		t.Fatalf("add the NATS account of user %s: %v", user, err)
 	}
 	uri := fmt.Sprintf("nats://%s:%s@%s", user, user, s.host)
-	// Wait for the account to answer a JetStream API request, so no test has the account's URL
-	// before the account serves JetStream.
 	Connect(t, uri).Close()
 	name := t.Name()
 	s.holders[name] = uri
@@ -327,9 +280,6 @@ func (s *accountServer) url(t testing.TB) string {
 	return uri
 }
 
-// accountUsers is an account server's authentication (nats-server's CustomClientAuthentication):
-// it admits the user tn, whose password is its name, into the account Tn once the server has
-// handed that account out, and refuses every other client.
 type accountUsers struct {
 	mu       sync.Mutex
 	accounts map[string]*natsserver.Account
@@ -349,11 +299,6 @@ func (u *accountUsers) Check(c natsserver.ClientAuthentication) bool {
 	return true
 }
 
-// add registers the account of user on srv, the running server, with JetStream and no limits, as a
-// configuration's `jetstream: enabled` gives an account, and admits user into it from then on.
-// EnableJetStream makes the account's store and its imports of the JetStream API before it
-// returns (enableJetStream), on a server whose JetStream is on, as Start turns it on before it
-// accepts a client.
 func (u *accountUsers) add(srv *natsserver.Server, user string) error {
 	if srv == nil {
 		return errors.New("the NATS server is stopped")
@@ -371,13 +316,6 @@ func (u *accountUsers) add(srv *natsserver.Server, user string) error {
 	return nil
 }
 
-// enableJetStream turns JetStream on for account with no limits, through the method of
-// nats-server's Account this build links. v2.15.1 takes the limits and a queue its recovery of the
-// account's streams runs on, `EnableJetStream(limits map[string]JetStreamAccountLimits, tq chan<-
-// func()) error`, and a nil queue recovers them on the calling goroutine (server/jetstream.go:1192
-// and :1710-1714); v2.10.29 takes the limits alone, `EnableJetStream(limits
-// map[string]JetStreamAccountLimits) error` (server/jetstream.go:1050). scripts/forced-order.sh
-// -server builds this package against v2.10.29, so the call names neither signature directly.
 func enableJetStream(account *natsserver.Account) error {
 	switch enabler := any(account).(type) {
 	case interface {
@@ -392,29 +330,11 @@ func enableJetStream(account *natsserver.Account) error {
 	return fmt.Errorf("nats-server %s's Account has neither EnableJetStream this package calls", natsserver.VERSION)
 }
 
-// deleteStreams deletes every stream in the account uri names, as its test ends.
-// The listing and deletes share one context bounded by the end of the test's waits
-// on a server's own fact (Context, testDeadline). Without an explicit deadline,
-// nats.go gives a JetStream request five seconds of its own (v1.55.0). A server can
-// answer later than that.
-//
-// The jetstream client exposes a failed listing through StreamNames' Err method.
-// The legacy listing returns only a channel and discards the listing error. A
-// listing failure therefore fails the test, as a delete failure does, rather than
-// leaving the account's streams in place without reporting the failure.
-// A request cut off by the context's deadline names that end as an RFC 3339 time:
-// "no answer by <end>, short of the test's deadline".
-//
-// The server answers a delete before its background goroutines remove the
-// stream's files and, after the account's last stream, the account's directories
-// (filestore.go:12246 and stream.go:8927-8931 in nats-server v2.15.1).
-// No step here waits for them because URL never reuses the account.
 func deleteStreams(t testing.TB, uri string) {
 	t.Helper()
 	deleteStreamsOn(t, Connect(t, uri))
 }
 
-// deleteStreamsOn deletes the account's streams and closes conn before returning.
 func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
 	defer conn.Close()
@@ -447,7 +367,6 @@ func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
 	}
 }
 
-// serverIDs distinguishes servers that share this process's pid, including pool members.
 var serverIDs atomic.Uint64
 
 // Server is a nats-server running in this test process, reached through a relay this process owns.
@@ -456,36 +375,23 @@ var serverIDs atomic.Uint64
 type Server struct {
 	id string
 
-	// store is the server's JetStream store, configPath its configuration file and args the
-	// arguments it was started with: a restart and a reload read the configuration again from that
-	// file, so a Reload the server took is the configuration a later start serves.
-	store      string
-	configPath string
-	args       []string
-	// authentication decides which clients the server admits, in place of the configuration's
-	// users, at every start and reload, or is nil (startAuthenticated).
-	authentication natsserver.Authentication
-	log            *logCapture
-	relay          *relay
-	url            string
-	// host is the server's own loopback address (testport.LoopbackIP): the relay listens there,
-	// and so do the server's own client and monitoring listeners, which a client that knows their
-	// port could reach as well as the relay's. keepMonitorHost moves the monitoring listener to
-	// the host its configuration names instead (KeepMonitorHost), and keepShortFirstPing keeps the
-	// short first PING of a server with an auth callout on (KeepShortFirstPing).
+	store              string
+	configPath         string
+	args               []string
+	authentication     natsserver.Authentication
+	log                *logCapture
+	relay              *relay
+	url                string
 	host               string
 	keepMonitorHost    bool
 	keepShortFirstPing bool
-	// name is the server_name StartCluster gives a member, "" for a lone server.
-	name string
+	name               string
 
 	mu        sync.Mutex
 	srv       *natsserver.Server
 	jetStream bool
 	monitor   string
-	// started is when srv's Start began, so a sign of life another member saw before then is not
-	// one of this run's (Cluster.metaReady).
-	started time.Time
+	started   time.Time
 }
 
 // URL is the server's client URL, which stays the same across every Stop and Start: it names the
@@ -529,23 +435,29 @@ func (s *Server) Stop(t testing.TB) {
 	s.stop(t)
 }
 
-// stop shuts the running server down and waits for the shutdown to end, up to the moment every
-// wait for a fact gives up: the test binary's deadline less testwait's margin (testwait.GiveUpAt),
-// or the deadline itself after the last test, when testing's alarm no longer runs
-// (sharedTB.runAfterTests). Where no wait has an end, under -timeout 0 with no bazel/sh/deadline.sh
-// budget (LEGION_DEADLINE_END), whether tests still run or not, it waits for as long as the
-// shutdown takes.
-// nats-server's Shutdown waits for every goroutine of the server's own, each client's read loop
-// among them, with no bound: on a loaded machine a shutdown that ends takes as long as the machine
-// gives it, and one that never returns would hold the test to go test's alarm. At that moment
-// stop fails t with Errorf, naming the server and its store and how long it waited, with every
-// goroutine's stack, and returns while the shutdown goes on; the margin left is for the test's
-// report and its other cleanups. A shutdown that ended beside the timer counts as ended. It calls
-// no method of t that ends the test, so a caller may run it on a goroutine of its own. Such a
-// caller waits for its return before the test ends, in a cleanup if a failure can end the test
-// first: its report can come as late as the give-up, and testing panics at a failure reported to a
-// test that has ended.
 func (s *Server) stop(t testing.TB) {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	s.stopBy(t, end, bounded, "when every wait for a fact gives up")
+}
+
+func (s *Server) cleanup(t testing.TB) {
+	t.Helper()
+	if _, shared := t.(*sharedTB); shared {
+		s.stop(t)
+		return
+	}
+	end := time.Now().Add(testwait.CleanupShare)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare)
+		if latest.Before(end) {
+			end = latest
+		}
+	}
+	s.stopBy(t, end, true, "when its cleanup allowance ended")
+}
+
+func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {
 	t.Helper()
 	srv := s.detach()
 	if srv == nil {
@@ -559,7 +471,7 @@ func (s *Server) stop(t testing.TB) {
 	}()
 	began := time.Now()
 	var expired <-chan time.Time
-	if end, bounded := testwait.GiveUpAt(t); bounded {
+	if bounded {
 		timer := time.NewTimer(time.Until(end))
 		defer timer.Stop()
 		expired = timer.C
@@ -582,16 +494,13 @@ func (s *Server) stop(t testing.TB) {
 		stacks := make([]byte, size)
 		n := runtime.Stack(stacks, true)
 		if n < len(stacks) {
-			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, when every wait for a fact gives up; every goroutine:\n%s",
-				name, s.store, time.Since(began).Round(time.Millisecond), stacks[:n])
+			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s; every goroutine:\n%s",
+				name, s.store, time.Since(began).Round(time.Millisecond), cutoff, stacks[:n])
 			return
 		}
 	}
 }
 
-// detach takes the running nats-server off s and returns it, or nil when none runs, for the caller
-// to shut down: from then on the relay refuses every new connection, as it does for a stopped
-// server, and Start treats the server as stopped.
 func (s *Server) detach() *natsserver.Server {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -785,11 +694,6 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	if err != nil {
 		return err
 	}
-	// ReloadOptions refuses an Options whose listening ports differ from the ones the server was
-	// started with ("config reload not supported for HTTPPort: old=-1, new=52544"), so the new
-	// options carry what the server was started with, which serverOptions imposes, and never a
-	// port read back from the running server. The configuration file and JetStream are the
-	// server's as well: a reload can neither move the one nor turn the other on or off.
 	opts.ConfigFile = s.configPath
 	opts.JetStream = jetStream
 	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
@@ -801,19 +705,9 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	return nil
 }
 
-// reloadHeld has srv take opts with its clients held still (Reload) and returns the server's
-// refusal; the relay's waits end at end. ConfigureOptions and ReloadOptions meet over
-// natsserver.FlagSnapshot, a package-level variable of nats-server, so the reload takes flagsMu,
-// which every server start and reload in the process takes too (serverOptions). Any other server's
-// reload keeps that lock for as long as the reload takes, which can be longer than a test's request
-// waits, so the clients are never held while the reload waits for it: when another goroutine holds
-// the lock once the clients are still, the reload lets them go, takes the lock while they send,
-// and then holds them still again under it.
 func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
 	t.Helper()
 	locked := false
-	// A failed hold, barrier or awaitServed ends this goroutine through t.Fatalf; this lets the
-	// lock taken below go then.
 	defer func() {
 		if locked {
 			flagsMu.Unlock()
@@ -821,8 +715,6 @@ func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserv
 	}()
 	for {
 		release, err := s.relay.hold(t, end)
-		// barrier and awaitServed fail t when end comes, which ends this goroutine before the
-		// release below; this one runs then, and is a no-op after it (sync.OnceFunc).
 		defer release()
 		if err == nil {
 			err = s.relay.barrier(t, end)
@@ -846,17 +738,6 @@ func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserv
 	}
 }
 
-// awaitServed returns once srv has served every request its clients sent before the relay's
-// barrier (Server.Reload), with each read it made while serving them ordered before what the
-// caller does next as the race detector sees it, or answers why it could not tell. It reads every
-// client of srv (Connz), which takes each client's lock (monitor.go:405 and :457 in v2.15.1): the
-// client's read loop serves what the client sent in order, and took that lock to answer the
-// relay's PING (processPing, client.go:2805) after the requests it served before it, the direct
-// gets among them. Then it waits until the JetStream API has no request in flight, until end
-// (until): the read loop counts a request in before it queues it for the API's pool (apiDispatch,
-// jetstream_api.go:1015), and the pool counts it out with an atomic add once it has served it
-// (processJSAPIRoutedRequests, :1069), which orders a stream create's reads before the count of
-// zero read here (Jsz). A server without JetStream counts no request.
 func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
 	t.Helper()
 	if _, err := srv.Connz(&natsserver.ConnzOptions{}); err != nil {
@@ -937,8 +818,6 @@ func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) in
 	return before, after
 }
 
-// address is where the server listens for clients at this moment, which the relay dials. A stopped
-// server has none, and the relay ends the connection as a refused dial would.
 func (s *Server) address() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -952,8 +831,6 @@ func (s *Server) address() (string, error) {
 	return addr.String(), nil
 }
 
-// clusterAddress is where the server listens for routes at this moment, which its route relay
-// dials (StartCluster). A stopped server has none, as address says.
 func (s *Server) clusterAddress() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -967,61 +844,32 @@ func (s *Server) clusterAddress() (string, error) {
 	return addr.String(), nil
 }
 
-// natsServer is the running nats-server, or nil while the server is stopped.
 func (s *Server) natsServer() *natsserver.Server {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.srv
 }
 
-// runningSince is the running nats-server and when its Start began, or nil while the server is
-// stopped.
 func (s *Server) runningSince() (*natsserver.Server, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.srv, s.started
 }
 
-// running reports whether the server is running: started and not stopped since.
 func (s *Server) running() bool { return s.natsServer() != nil }
 
-// hostOnlyConfig is the configuration of a server a test starts with none of its own:
-// nats-server warns on an empty configuration file ("config has no values or is empty"), and
-// serverOptions replaces the host it names with the server's own, as it does every
-// configuration's. The file is never empty, so a server started without a configuration can still
-// be reloaded with one.
 const hostOnlyConfig = "host: 127.0.0.1\n"
 
-// start runs a nats-server in this process whose whole configuration is config, with serverArgs as
-// its command line after it (so -js for JetStream, -DV for the protocol trace), behind a relay
-// holding the port of the URL it returns, and returns it once it accepts connections. When the
-// test ends the server is shut down, the relay closed and the server's directory removed; until
-// then AwaitConsumerStored finds the server by the relay address its URL names. It makes the
-// server's directory, which holds its configuration file and its JetStream store, under the test's
-// TEST_TMPDIR when Bazel sets it, and otherwise in the default directory for temporary files
-// (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
 	t.Helper()
 	return startIn(t, "", config, serverArgs, nil)
 }
 
-// startAuthenticated is start with authentication, when it is not nil, deciding which clients the
-// server admits and the account and permissions of each (nats-server's CustomClientAuthentication)
-// in place of any user config declares, at every start and reload of the server.
 func startAuthenticated(t testing.TB, config string, serverArgs []string, authentication natsserver.Authentication) *Server {
 	t.Helper()
 	return startIn(t, "", config, serverArgs, authentication)
 }
 
-// startIn is startAuthenticated with the server's directory made in parent, or, when parent is "",
-// under TEST_TMPDIR when that is set and in the default directory for temporary files otherwise.
-// StartOnMemoryFilesystem and StartClusterOnMemoryFilesystem pass their validated memory filesystem
-// as parent. The optional settings select the listener host, short first PING and announced
-// version (KeepMonitorHost, KeepShortFirstPing, Announcing); omitting them keeps start's defaults.
-// It is the one place a server of this package is made: every helper here is a call on it,
-// through start or startAuthenticated but for StartOnMemoryFilesystem, a cluster's members
-// (startCluster), StartConfig and StartAnnouncing. It writes the server's timing lines
-// (writeTiming) once its first launch has returned.
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings
@@ -1068,7 +916,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
-		server.stop(t)
+		server.cleanup(t)
 		server.relay.Close(t)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)
@@ -1081,30 +929,10 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	return server
 }
 
-// unbounded is no span a test can reach: the bound of a call that takes a span under -timeout 0,
-// where the test binary has no deadline.
 const unbounded = time.Duration(math.MaxInt64)
 
-// startMargin is how long before the test's own deadline (go test's -timeout) a wait of this
-// package on a server's own fact gives up (testDeadline), so a server that never gets there fails
-// its test, naming the wait, rather than the binary panicking with every goroutine's stack. With
-// less than twice that left, the wait gives up halfway to the deadline instead, so a short
-// -timeout still leaves it half of what remains. The shared wait (testwait.GiveUpAt) gives up 30 s
-// before the deadline however little is left, so with less than a minute left it gives up sooner
-// than these waits.
 const startMargin = 30 * time.Second
 
-// testDeadline is the end of a wait of t on a server's own fact: startMargin before t's deadline,
-// or halfway to it when less than twice startMargin is left (as startMargin says), or the deadline
-// itself once it has already passed, never after it, so a stall before the wait begins cannot push
-// the end a failure names past the deadline (the wait gives up at once either way), and none when
-// t names no deadline (bounded false), so the wait lasts as long as the binary does. It reads the
-// wall clock.
-// Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
-// JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
-// seed the server admits (awaitSeed). A server can take longer than a fixed wait
-// allows to become ready. These waits therefore use the test's deadline rather than
-// a fixed setup timeout.
 func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	timed, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {
@@ -1113,29 +941,20 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	if deadline, bounded = timed.Deadline(); !bounded {
 		return time.Time{}, false
 	}
-	// remaining is clamped at zero: a deadline already passed puts the wait's end at the deadline
-	// itself, never after it.
 	remaining := max(time.Until(deadline), 0)
 	return deadline.Add(-min(startMargin, remaining/2)), true
 }
 
-// waitEnd is where a wait of a test on a server's own fact ends (testDeadline), read once, as the
-// wait begins (boundOf): with less than twice startMargin left, testDeadline is halfway to the
-// binary's deadline, so an end read again at each try would move later at each try and never come.
-// With no deadline (bounded false) the wait has no end.
 type waitEnd struct {
 	end     time.Time
 	bounded bool
 }
 
-// boundOf is the end of a wait of t that begins now (testDeadline).
 func boundOf(t testing.TB) waitEnd {
 	end, bounded := testDeadline(t)
 	return waitEnd{end: end, bounded: bounded}
 }
 
-// left is what is left of b from now, at least a millisecond, since nats.go reads a zero timeout
-// as none, and unbounded with no end.
 func (b waitEnd) left() time.Duration {
 	if !b.bounded {
 		return unbounded
@@ -1146,19 +965,8 @@ func (b waitEnd) left() time.Duration {
 // String is the end, as a wait's failure names it.
 func (b waitEnd) String() string { return b.end.Format(time.RFC3339Nano) }
 
-// left is what is left of a wait of t that begins now (boundOf): the bound of a call of
-// nats-server's or nats.go's that takes a span (MaxWait, RequestTimeout, OwnConnectTimeout), where
-// Context gives a context.
 func left(t testing.TB) time.Duration { return boundOf(t).left() }
 
-// until waits until read reports true, and returns what it read then. It is testwait.Until with
-// end, the end of a wait on a server's own fact (boundOf), in place of the shared wait's give-up
-// (testwait.GiveUpAt), which comes earlier when less than a minute is left: it asks read at the
-// shared wait's pace (testwait.Poll) on the wall clock (testwait.Holds), once more after end, and
-// then fails t naming what and printing the last value read (gaveUp). With no end it asks until
-// read reports true. end is a moment on the wall clock (testDeadline), so the wait reads the wall
-// clock in a child that took testwait.SetUpDone too, as receive does, and not the child's step
-// clock, which the shared waits read there.
 func until[T any](t testing.TB, end waitEnd, what string, read func() (T, bool)) T {
 	t.Helper()
 	var value T
@@ -1172,8 +980,6 @@ func until[T any](t testing.TB, end waitEnd, what string, read func() (T, bool))
 	return value
 }
 
-// untilErr keeps an attempt's error only for until's failure output: once read holds, the error
-// is the expected outcome, not a fault for the caller to handle.
 func untilErr(t testing.TB, end waitEnd, what string, read func() (error, bool)) {
 	t.Helper()
 	until(t, end, what, func() (errReading, bool) {
@@ -1186,15 +992,6 @@ type errReading struct{ err error }
 
 func (r errReading) String() string { return fmt.Sprintf("%+v", r.err) }
 
-// receive waits for one receive from ch (a value, or the close of ch, which gives the zero value)
-// and returns it. It is testwait.Receive with end (boundOf) in place of the shared wait's give-up,
-// as until is testwait.Until, and like until it waits on the wall clock, in a child that took
-// testwait.SetUpDone too: end is a wall-clock moment (testDeadline), and the span to it armed on
-// that child's step clock (testwait.Within), which stands at the shared give-up 30 s before the
-// binary's deadline, would land past that deadline whenever more than a minute of it was left, and
-// the step clock would then end the binary with a panic, as go test's alarm does, where this wait
-// fails t by name. A value that came beside the end is taken; with none it fails t naming what
-// (gaveUp). With no end it waits until ch yields.
 func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 	t.Helper()
 	var expired <-chan time.Time
@@ -1208,7 +1005,6 @@ func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 		return value
 	case <-expired:
 	}
-	// The end has passed: take a value that came beside the timer.
 	select {
 	case value := <-ch:
 		return value
@@ -1219,17 +1015,6 @@ func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 	return zero
 }
 
-// selfRecorder is a testing.TB that records a Fatalf of its own instead of printing it
-// (fatalRecorder), so gaveUp need not copy the message to stderr: a control that fails such a
-// handle on each poll (TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline does, through
-// AwaitReady) would otherwise write one stderr line per poll.
-type selfRecorder interface{ recordsOwnFailure() }
-
-// gaveUp fails t for a wait whose end, b, has come: "testnats: <test>: gave up waiting for <what>
-// at <b>, short of the test binary's deadline (testDeadline)", with "; last read: <reading>" for a
-// wait that has a reading, as one line. It writes the text to stderr first, as the shared wait
-// writes its own, since go test's alarm panics without printing a running test's log, unless t
-// records its own failure (selfRecorder), which reads the message itself and needs no stderr copy.
 func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 	t.Helper()
 	text := fmt.Sprintf("testnats: %s: gave up waiting for %s at %s, short of the test binary's deadline (testDeadline)", t.Name(), what, b)
@@ -1237,20 +1022,10 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 		text += "; last read: " + reading
 	}
 	text = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(text)
-	if _, ok := t.(selfRecorder); !ok {
-		_, _ = os.Stderr.WriteString(text + "\n")
-	}
+	_, _ = os.Stderr.WriteString(text + "\n")
 	t.Fatalf("%s", text)
 }
 
-// launch runs a nats-server on the server's configuration and store, and returns once it accepts
-// connections and has logged no fatal error (awaitReady), answering how long each part of the
-// launch took (startTimes), which startIn writes for the server's first launch. It runs again at
-// each Start, Restart and member restart, on the same log, so what an earlier run logged that a
-// launch reads, a fatal error among it, is forgotten first. A launch that ends before the server
-// is set on s shuts that server down, however it ends: by its own t.Fatalf, or by awaitReady's
-// end, which fails t inside the wait (until). Otherwise the server would go on running while
-// start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	began := observeBegin()
@@ -1281,16 +1056,9 @@ func (s *Server) launch(t testing.TB) startTimes {
 		}
 	}()
 	if err := awaitReady(t, srv, s.log); err != nil {
-		// The log as the wait left it, before the shutdown, which has no bound of its own.
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
-	// nats-server says "Server is ready" as its Start returns (server.go, Start: `defer
-	// s.Noticef("Server is ready")`, v2.15.1), after its client listener accepts connections, which
-	// is all awaitReady reads. So a start also waits for Start to return, and the log then holds all
-	// that Start said: a test that read it as soon as the listener accepted could miss that line.
 	receive(t, boundOf(t), "nats-server's Start to return, saying \"Server is ready\"", returned)
-	// Before s.srv is set the relay refuses every connection, so no client request reaches the
-	// server before its system account's response timers are set past any test (responseThreshold).
 	if err := outliveResponseTimers(srv); err != nil {
 		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
 	}
@@ -1312,23 +1080,12 @@ func (s *Server) launch(t testing.TB) startTimes {
 	return timing
 }
 
-// readyProbe is the span awaitReady gives each ask of nats-server's own readiness
-// (ReadyForConnections), which checks the server's listeners once and then, within the span,
-// again every 25 ms: a millisecond is one check. The wait ends at testDeadline (until), and asks
-// at the shared wait's pace.
 const readyProbe = time.Millisecond
 
-// readiness is the part of a nats-server awaitReady asks.
 type readiness interface {
 	ReadyForConnections(time.Duration) bool
 }
 
-// awaitReady returns once srv, just started, accepts connections: the server's own readiness
-// (ReadyForConnections), asked until the end of a wait on a server's own fact (until,
-// testDeadline), whose last reading is the server's log. A server that logged a fatal error, a
-// listener it could not open among them, fails its start at once, whether or not its client
-// listener came up: awaitReady answers that as its error, and the caller fails the test with it.
-// The wait's end and that failure each end launch, which shuts the server down as it ends.
 func awaitReady(t testing.TB, srv readiness, log *logCapture) error {
 	t.Helper()
 	fatal := false
@@ -1346,15 +1103,8 @@ func awaitReady(t testing.TB, srv readiness, log *logCapture) error {
 	return nil
 }
 
-// flagsMu serialises the calls that meet over natsserver.FlagSnapshot: ConfigureOptions sets it and
-// ReloadOptions merges it over the options it is given, whichever server made it.
 var flagsMu sync.Mutex
 
-// rigLameDuck is the lame_duck_duration and rigLameDuckGrace the lame_duck_grace_period of every
-// server whose configuration sets neither: nats-server's two minutes would hold a test that long
-// in each Server.LameDuck, and its configuration file refuses a duration under 30 seconds, so the
-// rig sets them on the options it parsed. Four seconds still spreads the closing of the server's
-// clients over time, after a second in which they hear the server is going.
 const (
 	rigLameDuck      = 4 * time.Second
 	rigLameDuckGrace = time.Second
@@ -1383,19 +1133,6 @@ func ListenOn(opts *natsserver.Options, host string) {
 	}
 }
 
-// serverOptions parses the configuration at path and serverArgs as nats-server parses its own
-// command line, then imposes what this rig owns: host, the server's loopback address, for its
-// client and monitoring listeners, a port for each the server picks, the test's own store, no
-// signal handlers, path as the configuration file, authentication as the server's own
-// (startAuthenticated), and the lame duck's timing when the configuration sets none
-// (rigLameDuck). serverArgs replace nats-server's defaults rather than add to them, as the
-// arguments after the image's own command do. With keepMonitorHost the monitoring listener keeps
-// the host the configuration and serverArgs name (KeepMonitorHost), and where they name none, the
-// one nats-server binds it to for them (setBaselineOptions, server/opts.go): their client host, or
-// every address (natsserver.DEFAULT_HOST) when they name none either. With keepShortFirstPing a
-// server with an auth callout keeps its short first PING (KeepShortFirstPing), which the rig
-// otherwise turns off on such a server. Omitting settings keeps those defaults, including for
-// ServeHub.
 func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication, options ...startSettings) (*natsserver.Options, error) {
 	var settings startSettings
 	if len(options) != 0 {
@@ -1406,9 +1143,6 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	silent := func() {}
 	flagsMu.Lock()
 	opts, err := natsserver.ConfigureOptions(flags, append([]string{"-c", path}, serverArgs...), silent, silent, silent)
-	// ConfigureOptions leaves its parse in natsserver.FlagSnapshot, which every later ReloadOptions
-	// in this process merges over the configuration it is given, whatever server it belongs to.
-	// Each server here carries its own options, so nothing of this parse outlives it.
 	natsserver.FlagSnapshot = nil
 	flagsMu.Unlock()
 	if err != nil {
@@ -1431,34 +1165,15 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
 	}
-	// A server with an auth callout holds a client it sends to the service until the service
-	// answers or its authorization timeout passes (nats-server v2.15.1 server/auth_callout.go:457-464),
-	// and it starts that client's first PING timer before it asks (client.go:2352-2353): two seconds
-	// plus up to a fifth of that (client.go:7136-7142), against the callout's two. So a client the
-	// service never answers is now and then sent a PING before its refusal, and nats.go v1.56.0 and
-	// earlier failed the connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization,
-	// which a test that waits out the hub's timeout for the refusal read as a failure. The nats.go
-	// this module pins answers that PING and waits for the refusal (nats-io/nats.go#2301). The rig
-	// still turns the short first PING off on such a server, so its first PING waits for the ping
-	// interval, two minutes, unless the test keeps it on because that PING racing the callout is
-	// what it checks.
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
-	// nats-server's diffOptions (v2.15.1 through v2.15.4, which this module links) sorts the live
-	// old Routes by URL.String() while routeStillValid reads them without a lock. Order each fresh
-	// parse before the server owns it so the later sort of the rig's small route lists needs no
-	// swaps.
 	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
 		return strings.Compare(a.String(), b.String())
 	})
 	return opts, nil
 }
 
-// logCapture is the server's logger: it keeps every line the server logs, for Server.Log, and
-// when its current run said it was starting JetStream (jetStreamStarting) and, after that, that it
-// listens for clients (clientsListening), for the run's nats-jetstream part (startTimes). A helper
-// process's output (processOutput) keeps every byte the helper prints in one too, through Write.
 type logCapture struct {
 	mu                         sync.Mutex
 	text                       strings.Builder
@@ -1466,9 +1181,6 @@ type logCapture struct {
 	jetStreamFrom, jetStreamTo time.Time
 }
 
-// The two lines of nats-server's Start that bound its JetStream's start: EnableJetStream says
-// the first as it begins, and the accept loop the second once JetStream and each configured
-// account's JetStream are on and the listener is open.
 const (
 	jetStreamStarting = "Starting JetStream"
 	clientsListening  = "Listening for client connections"
@@ -1512,8 +1224,6 @@ func (c *logCapture) Write(p []byte) (int, error) {
 	return c.text.Write(p)
 }
 
-// newRun forgets what an earlier run of the server logged that a launch reads, a fatal error and
-// the JetStream start's two lines, before the next run (launch).
 func (c *logCapture) newRun() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1521,8 +1231,6 @@ func (c *logCapture) newRun() {
 	c.jetStreamFrom, c.jetStreamTo = time.Time{}, time.Time{}
 }
 
-// jetStreamSpan is how long the current run took from its jetStreamStarting line to its
-// clientsListening line, and whether it logged both.
 func (c *logCapture) jetStreamSpan() (time.Duration, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1532,7 +1240,6 @@ func (c *logCapture) jetStreamSpan() (time.Duration, bool) {
 	return c.jetStreamTo.Sub(c.jetStreamFrom), true
 }
 
-// fatalLogged reports whether the server has logged a fatal error.
 func (c *logCapture) fatalLogged() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1561,7 +1268,6 @@ func StartUnbound(t testing.TB) (server *Server, stop func() error) {
 	t.Helper()
 	held := &sharedTB{TB: t}
 	started := false
-	// A failed start ends this goroutine (t.Fatalf), so what it set up is torn down here.
 	defer func() {
 		if !started {
 			held.run()
@@ -1611,7 +1317,6 @@ func StartNkeyUsers(t testing.TB, users ...NkeyUser) (*Server, string) {
 	return startNkeyConfig(t, nkeyUsersConfig(users))
 }
 
-// nkeyUsersConfig is the configuration of a server of StartNkeyUsers.
 func nkeyUsersConfig(users []NkeyUser) string {
 	entries := make([]string, len(users))
 	for index, user := range users {
@@ -1688,8 +1393,6 @@ func SubscribeGrantConfig(user string, allow ...string) string {
 	return grantConfig(user, "subscribe", allow)
 }
 
-// grantConfig is the configuration of a server with JetStream whose one nkey user may use direction
-// (publish or subscribe) only on the subjects allow names.
 func grantConfig(user, direction string, allow []string) string {
 	return nkeyUsersConfig([]NkeyUser{{Public: user, Permissions: fmt.Sprintf("{ %s: { allow: %s } }", direction, quotedList(allow))}})
 }
@@ -1698,9 +1401,6 @@ func nkeyConfig(entry string) string {
 	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", entry)
 }
 
-// startNkeyConfig runs a NATS server with JetStream and the debug and protocol trace in its log,
-// whose configuration is config: StartConfig with the arguments -DV -js. config must declare the
-// users it enforces.
 func startNkeyConfig(t testing.TB, config string) (*Server, string) {
 	t.Helper()
 	return StartConfig(t, config, []string{"-DV", "-js"}, false)
@@ -1793,15 +1493,6 @@ func AwaitSeed(seed string) StartOption {
 // the binary against. A test whose rows differ by release reads it to know which row it runs.
 func ServerVersion() string { return natsserver.VERSION }
 
-// awaitAuth waits for the server at uri to answer a connection with no credential the way its
-// configuration says: to admit it when admit is set, as a server with a no_auth_user does, and
-// otherwise to refuse it with its own authorization violation, the proof it enforces its nkey
-// users. Either answer also proves it speaks the client protocol. A server can answer a dial
-// before the NATS protocol handshake, and a dial then ends in EOF or a refusal that says nothing
-// about the server's users, so that is retried until the wait's end (until, testDeadline); each
-// connect's dial carries that end (endDial). The opposite answer fails the test at once: a server
-// that admits the connection enforces no users, and every refusal a test expects of it would pass
-// for the wrong reason; one that refuses it has no no_auth_user.
 func awaitAuth(t testing.TB, uri string, admit bool) {
 	t.Helper()
 	what := fmt.Sprintf("NATS at %s to refuse a client with no credential with its authorization violation", uri)
@@ -1841,16 +1532,6 @@ func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo
 	return natsgo.Connect(uri, append(options, opts...)...)
 }
 
-// connectSeedTimeout is ConnectSeed's connect timeout (natsgo.Timeout): half of what is left of
-// the test's wait (left), since nats.go spends it once on the try's dial, through the net.Dialer it
-// builds from it, and again on its handshake (nats.go v1.55.0 nats.go:2017-2021, 2944), so a try at
-// one server ends by the end of the wait; with no deadline (-timeout 0) it is no bound a test can
-// reach. A fixed bound such as one second ends a connect on a loaded runner with "i/o timeout"
-// before the server's answer comes, and a test then reads that timeout as the answer: the callout
-// cluster test as an admission, the loopback test's control as a dial that did not reach its
-// server, and the grant test as an admin the server would not take. A try at each of several
-// servers takes it anew, so a list of servers that each give no answer can hold a connect past the
-// wait.
 func connectSeedTimeout(t testing.TB) time.Duration { return left(t) / 2 }
 
 // SeedOption has a connection present the nkey user whose seed is seed, as a server started with
@@ -1868,8 +1549,6 @@ func SeedOption(t testing.TB, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
-// seedOptions is the option that signs a connect as the nkey user whose seed is seed
-// (SeedOption), or none when seed is "".
 func seedOptions(t testing.TB, seed string) []natsgo.Option {
 	t.Helper()
 	if seed == "" {
@@ -1905,41 +1584,15 @@ func AwaitConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*n
 	return dial.conn, dial.err
 }
 
-// timedOut reports whether a connect ended on a timeout of its own: its dial ran past the dialer's
-// timeout, or a read or write of its handshake past the deadline nats.go set on the socket. nats.go
-// returns the socket's error as it is (createConn and processConnectInit, nats.go v1.55.0
-// nats.go:2538-2546 and :2944-2968), and wrapped in ErrTLS for a TLS handshake (makeTLSConn,
-// :2602).
 func timedOut(err error) bool {
 	var timeout net.Error
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
-// endDial is the dial of each connect a wait on a server's own fact makes (connectAs, which
-// Connect and Cluster.AwaitReady call, awaitAuth, AwaitConnectSeed, and awaitSeed in callout.go):
-// a dial with nats.go's default timeout, as nats.go's own dialer makes it (nats.go v1.55.0
-// nats.go:2017-2020), whose connection carries end, the wait's end (testDeadline), as its
-// deadline. nats.go runs a wss:// URL's TLS handshake on the
-// dialled connection (createConn, wsInitHandshake and makeTLSConn: nats.go:2549-2550,
-// ws.go:598-603, nats.go:2600-2601) before it sets its connect's own deadline (processConnectInit,
-// nats.go:2944), so with no deadline from the dial a server that accepts and sends nothing would
-// hold the connect, and the wait asking it, past end, to go test's timeout panic; with it the
-// handshake ends at end, and the wait fails naming the connect. A dial begun later than nats.go's
-// default timeout before end, the one more ask a wait makes once end has passed among them, carries
-// that timeout from the dial instead, so that ask is still answered. The deadline bounds the
-// connect alone: processConnectInit sets its own over it before its first read or write of a
-// nats:// URL, and clears both before the connect returns (nats.go:2944-2945), and with
-// NoReconnect, which each such connect sets, no later dial is made. Under -timeout 0, where a wait
-// has no end, the connection carries no deadline.
-//
-// The dial and its deadline read the wall clock, as testDeadline does. The connection keeps the
-// deadline its dial gave it, and the read deadline it carries now (deadlineConn), for a row to
-// read.
 func endDial(end waitEnd) natsgo.Option {
 	return natsgo.SetCustomDialer(endDialer{end: end})
 }
 
-// endDialer is endDial's dialer.
 type endDialer struct{ end waitEnd }
 
 func (d endDialer) Dial(network, address string) (net.Conn, error) {
@@ -1962,11 +1615,6 @@ func (d endDialer) Dial(network, address string) (net.Conn, error) {
 	return dialed, nil
 }
 
-// deadlineConn is a connection endDialer dialed. It keeps the moment its dial was made and the
-// deadline the dial gave it, and the read deadline the connection carries now, which nats.go sets
-// and clears through it (SetDeadline, SetReadDeadline): what a row reads of the deadline a
-// connection a wait made is left with, as a value rather than through a read that would fail only
-// once that deadline came. Everything else is the connection's own.
 type deadlineConn struct {
 	net.Conn
 	dialedAt, deadline time.Time
@@ -1989,15 +1637,12 @@ func (c *deadlineConn) SetReadDeadline(t time.Time) error {
 	return c.Conn.SetReadDeadline(t)
 }
 
-// readDeadline is the read deadline c carries now, on the wall clock, or the zero time for none.
 func (c *deadlineConn) readDeadline() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.read
 }
 
-// dialAttempt is one dial of Connect's wait, so the failure of a wait that ran out prints the
-// server's answer to its last dial rather than a nil connection.
 type dialAttempt struct {
 	conn *natsgo.Conn
 	err  error
@@ -2025,8 +1670,6 @@ func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 	return connectAs(t, uri, "", opts...)
 }
 
-// connectAs is Connect as the nkey user whose seed is seed, or with no credential when seed is "",
-// with opts after the wait's dial options and the credential.
 func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	end := boundOf(t)
@@ -2124,8 +1767,6 @@ func Context(t testing.TB) context.Context {
 	return shown
 }
 
-// waitForJetStream retries a real JetStream operation until the end of a wait on a server's own
-// fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	untilErr(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {
@@ -2134,8 +1775,6 @@ func waitForJetStream(t testing.TB, check func() error) {
 	})
 }
 
-// nats-server answers a stream create it could not make a file store for with streamStoreFailed,
-// under the stream-create error code; RecreateKeyValue retries that answer.
 const (
 	streamStoreFailed     = "error creating store for stream"
 	streamCreateErrorCode = natsgo.ErrorCode(10049)
@@ -2169,9 +1808,6 @@ func RecreateKeyValue(t testing.TB, js natsgo.JetStreamContext, config *natsgo.K
 	return kv
 }
 
-// retryStreamStoreFailure runs create again while it fails with the server's stream store
-// failure, until the end of a wait on a server's own fact (until, testDeadline), and returns its
-// first other answer.
 func retryStreamStoreFailure(t testing.TB, create func() error) error {
 	t.Helper()
 	return until(t, boundOf(t), "a stream create the NATS server answers with other than its stream store failure", func() (error, bool) {
