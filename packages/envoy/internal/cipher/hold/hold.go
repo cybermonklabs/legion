@@ -75,8 +75,7 @@ var errAdmissionAskBudget = errors.New("hold: the request ran out of time to che
 type checkMode uint8
 
 const (
-	ordinaryCheck checkMode = iota
-	waitingCheck
+	waitingCheck checkMode = iota
 	admissionCheck
 )
 
@@ -198,15 +197,14 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 	}
 	var answer projectaccess.PersonAnswer
 	var err error
-	waitForAsk := mode != ordinaryCheck
 	if bound <= 0 {
-		answer, err = g.ask(projectaccess.CachedOnly(ctx), person, waitForAsk)
+		answer, err = g.access.PersonWaitingForAsk(projectaccess.CachedOnly(ctx), person, g.clock, askTimeout)
 		if _, pending := err.(*projectaccess.PendingPersonAsk); !pending && errors.Is(err, projectaccess.ErrNotCached) {
 			err = errNoTimeToAsk
 		}
 	} else {
 		askCtx, cancel := g.clock.WithTimeout(ctx, bound)
-		answer, err = g.ask(askCtx, person, waitForAsk)
+		answer, err = g.access.PersonWaitingForAsk(askCtx, person, g.clock, askTimeout)
 		cancel()
 	}
 	switch {
@@ -219,13 +217,6 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 		g.logNoHeld(person, err)
 	}
 	return g.unasked(ctx, person, err, mode, pendingUntil)
-}
-
-func (g *Gate) ask(ctx context.Context, person string, waitForAsk bool) (projectaccess.PersonAnswer, error) {
-	if waitForAsk {
-		return g.access.PersonWaitingForAsk(ctx, person, g.clock, askTimeout)
-	}
-	return g.access.Person(ctx, person)
 }
 
 // notHeld is the check of a not-held answer for person whose deadline is until (the zero time for

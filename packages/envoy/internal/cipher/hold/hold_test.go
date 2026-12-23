@@ -597,26 +597,9 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	}
 }
 
-// TestAHangingDispatchServesALaterCheckAtOnce: while Dispatch hangs, the client holds one call per
-// person open for its ten seconds. The first check starts that call and waits its own bound; a
-// later check, once the call has run the client's failureTTL, does not join and wait — it is
-// answered from the kept row at once, and asks Dispatch no second question. ada, kept not held, is
-// served both times.
-//
-// Three fake clocks stay apart: the rig's clock times the client's failureTTL, the ask clock
-// (hold.Config.Clock, set a century on) bounds each check's ask of Dispatch, and the call clock
-// (projectaccess.NewOn, never moved) bounds the client's requestTimeout so the hanging call stays
-// in flight while the row runs. Each check's deadline is a real context's, calloutBudget on from
-// the ask clock's present, so the wall clock never reaches it and the gate reads calloutBudget
-// left. The first check ends once its question reaches Dispatch and the ask clock advances to its
-// deadline less hold.ReadReserve; awaiting the call clock's arm proves the hanging call's timeout
-// is on that clock. After moving the rig's clock past failureTTL, the later check is received with
-// no clock moved.
-//
-// Control: with the failureTTL case removed from projectaccess.personAnswer, the later check joins
-// the hanging call, whose timeout stands on a clock nothing moves and whose ask bound stands on an
-// ask clock nothing moves, so it never returns and the row fails at its receive.
-func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
+// At the original three-second cutoff, later readers use the saved answer
+// without starting a second network call, even if the transport is still hung.
+func TestAHangingDispatchServesALaterCheckAtTheOriginalDeadline(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	asOf := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	_ = newRig(answering(t, http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"held":false,"as_of":%[2]q}`, ada, asOf.Format(time.RFC3339Nano))),
@@ -640,8 +623,8 @@ func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 	}
 	r.call.AwaitArmed(t, "the hanging call's requestTimeout on the call clock", 1)
 	r.clock.Advance(3 * time.Second)
-	if err := testwait.Receive(t, "the later check of "+ada+" once the call has hung past failureTTL, with no clock moved", callout()); err != nil {
-		t.Fatalf("Check(%s) once the call has hung past failureTTL = %v, want nil, served at once", ada, err)
+	if err := testwait.Receive(t, "the later check at the original ask deadline", callout()); err != nil {
+		t.Fatalf("Check(%s) at the original ask deadline = %v, want saved not-held", ada, err)
 	}
 	if got := calls(); got != 1 {
 		t.Fatalf("the later check asked the hanging Dispatch again (%d calls in all), want it answered from the kept row with no new call", got)
@@ -1083,6 +1066,77 @@ func TestAnAnswerThatHoldsAPersonIsNotLostWhileItsSaveWaits(t *testing.T) {
 		t.Fatalf("the timely held answer became %v while its save waited, want a held refusal", got.Kind)
 	}
 	t.Logf("the timely held answer refused at the ask deadline with the save still blocked: %v", got.Kind)
+}
+
+type holdTestTransport func(*http.Request) (*http.Response, error)
+
+func (f holdTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type holdJoinClock struct {
+	*clocktest.Fake
+	joined chan time.Time
+}
+
+func (c holdJoinClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Fake.WithDeadline(ctx, at)
+	c.joined <- at
+	return ctx, cancel
+}
+
+func TestADirectAdmissionWaitsForATimelyHeldAnswer(t *testing.T) {
+	refresh := time.Now()
+	clk := holdJoinClock{clocktest.New(refresh.Add(15*time.Second - time.Millisecond)), make(chan time.Time, 1)}
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
+	started, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	var second sync.Once
+	var warm bool
+	client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: holdTestTransport(func(r *http.Request) (*http.Response, error) {
+		if warm {
+			second.Do(func() { close(started) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})})
+	client.UseClock(clk.Now)
+	client.Keep(storetest.Open(t), slog.New(slog.DiscardHandler), nil)
+	gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk})
+	if v := gate.Decide(t.Context(), ada); v.Kind != hold.Served {
+		t.Fatalf("the warm check gave %v, want not held", v.Kind)
+	}
+	warm = true
+	dispatch.SetHeld(ada, true)
+	clk.Set(refresh.Add(54 * time.Second))
+	first, joined := make(chan hold.Verdict, 1), make(chan hold.Verdict, 1)
+	go func() { first <- gate.Decide(t.Context(), ada) }()
+	testwait.Receive(t, "the first ask at R+54s", (<-chan struct{})(started))
+	clk.Set(refresh.Add(56*time.Second + 100*time.Millisecond))
+	go func() { joined <- gate.Decide(t.Context(), ada) }()
+	select {
+	case v := <-joined:
+		t.Fatalf("the direct check admitted on the saved answer before the timely held reply: verdict %v", v.Kind)
+	case until := <-clk.joined:
+		if want := refresh.Add(57 * time.Second); !until.Equal(want) {
+			t.Fatalf("the joining check waits until R+%s, want R+%s", until.Sub(refresh), want.Sub(refresh))
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("the direct check neither joined the question nor returned a verdict")
+	}
+	clk.Set(refresh.Add(56*time.Second + 500*time.Millisecond))
+	finish()
+	for _, result := range []<-chan hold.Verdict{first, joined} {
+		if v := testwait.Receive(t, "the held verdict", result); v.Kind != hold.Held {
+			t.Fatalf("the timely reply gave %v, want held", v.Kind)
+		}
+	}
+	if got := dispatch.Calls(); got != 2 {
+		t.Fatalf("Dispatch got %d asks, want the warm check and one shared ask", got)
+	}
 }
 
 // TestHoldGateRemembersNoFailureOfACallerThatHungUp: an ask that ends because its own caller hung
