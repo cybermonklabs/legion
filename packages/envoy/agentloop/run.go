@@ -46,6 +46,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	c, err := newCaller(callSpec{
 		model: req.Model, system: req.System, history: req.History, input: req.Input,
 		noCache: req.NoCache, final: req.Final, outputTokens: req.Bounds.OutputTokens, time: req.Bounds.Time,
+		cacheSystem: req.CacheSystem, session: req.Session,
 		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
 		onText: req.OnText, onPartial: req.OnPartial, onStep: req.OnStep, onWait: req.OnWait,
 		log: req.Log, clock: req.Clock, base: req.base,
@@ -292,6 +293,8 @@ type callSpec struct {
 	system         string
 	history, input []Message
 	noCache        bool
+	cacheSystem    bool
+	session        string
 	final          json.RawMessage
 	outputTokens   int
 	time           time.Duration
@@ -398,6 +401,7 @@ func newCaller(spec callSpec) (*caller, error) {
 	// retry, whose pause runs on it and which reads the time left from end on it.
 	clk := cmp.Or[Clock](spec.clock, clock.Real())
 	transport := newModelTransport(spec.model.Endpoint, spec.final, spec.log, clk, clk.Now().Add(spec.time))
+	transport.session = spec.session
 	if spec.base != nil {
 		transport.base = spec.base
 	}
@@ -406,10 +410,17 @@ func newCaller(spec callSpec) (*caller, error) {
 	if err != nil {
 		return nil, err
 	}
+	cacheSystem := spec.cacheSystem && !spec.noCache && anthropicKind(kind)
 	if !spec.noCache {
 		switch {
 		case anthropicKind(kind):
-			markAnthropicHistory(messages, len(history))
+			// Reserve one of Anthropic's four marks for the newest message
+			// and, when requested, one for the system prompt.
+			historyMarks := 3
+			if cacheSystem {
+				historyMarks--
+			}
+			markAnthropicHistory(messages, len(history), historyMarks)
 		case kind == OpenAIResponses:
 			markOpenAIHistory(messages, len(history))
 		}
@@ -442,7 +453,11 @@ func newCaller(spec callSpec) (*caller, error) {
 	if c.raw {
 		c.opts = append(c.opts, aisdk.WithIncludeRawChunks())
 	}
-	if spec.system != "" {
+	if spec.system != "" && cacheSystem {
+		c.opts = append(c.opts, aisdk.WithSystemMessages(aisdk.SystemModelMessage{
+			Content: spec.system, ProviderOptions: withOption(nil, anthropicSDK().CacheMark()),
+		}))
+	} else if spec.system != "" {
 		c.opts = append(c.opts, aisdk.WithSystem(spec.system))
 	}
 	if spec.final != nil {

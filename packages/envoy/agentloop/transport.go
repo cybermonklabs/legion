@@ -44,6 +44,8 @@ type modelTransport struct {
 	kind  Kind
 	token func(context.Context) (string, error)
 	query url.Values
+	// session is the run's Request.Session, sent as the x-litellm-session-id header where set.
+	session string
 	// endpoint is the configured base URL, and posted the URL of the last request the
 	// transport carried, as the SDK or Decide built it: a model call's failure is printed
 	// over both (failure).
@@ -313,6 +315,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if betas != "" {
 			r.Header.Set("anthropic-beta", betas)
+		}
+		if t.session != "" {
+			r.Header.Set("X-Litellm-Session-Id", t.session)
 		}
 		if len(t.query) > 0 {
 			q := r.URL.Query()
