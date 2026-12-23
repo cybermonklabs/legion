@@ -62,7 +62,7 @@ theorem Frame.tick (f : Frame) (rules : Rules) :
   have step : RuleRunner.Step rules s .daemon (.fleet .tick)
       { s with fleet := t.fleet, native := s.native.captureFleet s.fleet .tick t.fleet } :=
     .fleet _ (.native (.tick _)) (by intro _ missing; cases missing) rfl trivial
-      (Or.inr (by cases rules.parent <;> trivial)) ⟨trivial, trivial⟩ allowed
+      (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule])) ⟨trivial, trivial⟩ allowed
   have same : s.native.captureFleet s.fleet .tick t.fleet = t.native := by
     simp [s, t, Frame.state, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
       NativeDrain.captureBlank (e := .tick) .tick, NativeDuties.State.captureFleet, NativeChoice.observesFleet]

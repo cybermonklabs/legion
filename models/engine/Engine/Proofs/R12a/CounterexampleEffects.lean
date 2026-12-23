@@ -57,12 +57,12 @@ theorem prematureTimeoutBreaksReadyService {rules : Rules} {r : Runner rules} {b
     (kept : ∀ k, arrival ≤ k → k ≤ timeout → ¬ Seen r k (.connected id) ∧ ¬ StartNoLongerOwed r b k id ticket.key) :
     ¬ SessionRecovery r b := by
   intro recovers
-  obtain ⟨settled, after, outcome, protected⟩ :=
+  obtain ⟨settled, after, outcome, frame⟩ :=
     recovers.2.2.1 send arrival id ticket written sent causal ready timely unsettled current
   by_cases before : settled ≤ timeout
   · obtain ⟨notConnected, notCancelled⟩ := kept settled after before
     exact outcome.elim notConnected notCancelled
-  · exact (protected timeout afterArrival (by omega)).1.1 expired
+  · exact (frame timeout afterArrival (by omega)).1.1 expired
 
 theorem fleetOnlyFault (variant : Audit.Variant) (notOriginal : variant ≠ .original) :
     SingleFault { fleet := variant } := by
