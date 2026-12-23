@@ -498,16 +498,20 @@ private theorem reachablePrefix (merge : OpaqueMerge.State) (n : Nat) (beforeEnd
 
 private def stepTarget {s t : State} {p : Part} {e : Event} (_ : Step {} s p e t) : State := t
 
-/-- The old runner can nudge a fenced duty even though the same live reader
-has lost native ownership. Both branches use the same boot-reachable debt. -/
-theorem postFenceNudgeBeforeGuard (merge : OpaqueMerge.State) :
-    ∃ due fenced activeNudge fencedNudge : State,
+/-- The same due work row can be nudged before the real fence, but not
+after the reader has lost native ownership. The replay route uses that
+same ownership guard. -/
+theorem fenceRejectsOldArchitectNudge (merge : OpaqueMerge.State) :
+    ∃ due fenced nudged : State,
       Path {} (grantLaunchState merge 0) due ∧
       Step {} due .dispatch (.drain (.fence 0 .a1)) fenced ∧
-      Step {} due .daemon (.fleet nudgeLabel) activeNudge ∧
-      Step {} fenced .daemon (.fleet nudgeLabel) fencedNudge ∧
+      Step {} due .daemon (.fleet nudgeLabel) nudged ∧
+      (NativeDuties.world nudged.fleet).daemon.nudged 4 = some 1 ∧
+      (NativeDuties.world fenced.fleet).dispatch.obligations 4 = some ⟨key, 0, 1⟩ ∧
+      (NativeDuties.world fenced.fleet).daemon.attempts 3 = some ⟨key, .architect, .running⟩ ∧
       (NativeDuties.world fenced.fleet).daemon.nudged 4 = none ∧
-      (NativeDuties.world fencedNudge.fleet).daemon.nudged 4 = some 1 := by
+      (∀ t, ¬ Step {} fenced .daemon (.fleet nudgeLabel) t) ∧
+      (∀ f, ¬ Rules.permitsNativeGap {} fenced (.fleet nudgeLabel) f) := by
   let s := Contracts.Proofs.R9.dutyDepartureState merge 10
   let next : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
   let due : State := { s with fleet := next, native := s.native.captureFleet s.fleet .tick next }
@@ -525,14 +529,25 @@ theorem postFenceNudgeBeforeGuard (merge : OpaqueMerge.State) :
     (.fence _ _ 0 issue .a2 .a1 rfl (show Process.running ≠ .crashed by decide) rfl rfl rfl (by decide))
     (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
   let fenced := stepTarget fence
-  obtain ⟨active, activeStep, _⟩ := quietNudge (s := due) ⟨key, 0, 1⟩
-    rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl fun _ => ⟨trivial, trivial⟩
-  obtain ⟨later, laterStep, wrote⟩ := quietNudge (s := fenced) ⟨key, 0, 1⟩
-    rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl fun _ => ⟨trivial, trivial⟩
-  exact ⟨due, fenced, active, later, .next (reachablePrefix merge 10 (by decide)) tick,
-    fence, activeStep, laterStep, rfl, wrote⟩
+  have owner : due.nativeStampedArchitect key 3 :=
+    ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+  obtain ⟨active, activeStep, wrote⟩ := quietNudge (s := due) ⟨key, 0, 1⟩
+    rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl fun _ =>
+      ⟨trivial, ⟨⟨key, 0, 1⟩, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, trivial⟩
+  have blocked : ∀ f, ¬ Rules.permitsNativeFleet {} fenced nudgeLabel f := by
+    intro f guard
+    obtain ⟨_, ⟨owed, _, stored, _, _, _, owns⟩, _⟩ := guard
+    have exactOwed : owed = ⟨key, 0, 1⟩ := Option.some.inj (stored.symm.trans rfl)
+    subst owed
+    obtain ⟨_, _, _, _, native, _⟩ := owns.1
+    have draining : (fenced.native.drain.ledger fenced.fleet 0).phase = .draining .a2 .a1 := rfl
+    exact OpaqueModeDrain.Phase.noConfusion (draining.symm.trans native)
+  refine ⟨due, fenced, active, .next (reachablePrefix merge 10 (by decide)) tick, fence,
+    activeStep, wrote, rfl, rfl, rfl, ?_, blocked⟩
+  intro t step
+  cases step <;> exact blocked _ (by assumption)
 
-#print axioms postFenceNudgeBeforeGuard
+#print axioms fenceRejectsOldArchitectNudge
 
 #print axioms proposedCarryStopsWithoutSuccessor
 #print axioms staleReaderDoesNotConsumeCarriedDuty

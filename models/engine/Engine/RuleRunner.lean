@@ -280,11 +280,13 @@ structure Rules where
   wakesAfterFence : Bool := false
   authorsWaitAfterFence : Bool := false
 
-def Rules.permitsSilentReplacement (rules : Rules) (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
-  (nativeDeciderOwns s.native.drain s.fleet key ∧
+def State.nativeStampedArchitect (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
+  nativeDeciderOwns s.native.drain s.fleet key ∧
     (s.native.drain.rows key.issue).effects (.start, id) =
-      some ⟨id, .start, .a2, (s.native.drain.ledger s.fleet key.issue).epoch⟩) ∨
-  rules.replacesAfterFence = true
+      some ⟨id, .start, .a2, (s.native.drain.ledger s.fleet key.issue).epoch⟩
+
+def Rules.permitsSilentReplacement (rules : Rules) (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
+  s.nativeStampedArchitect key id ∨ rules.replacesAfterFence = true
 
 /-- Waking clears the exact answered registration. Only its current native
 decider can make that write; it does not need a live architect. -/
@@ -297,10 +299,7 @@ def Rules.permitsWake (rules : Rules) (s : State) (issue : IssueId) : Prop :=
 /-- Ask and wait authoring use the acting attempt's installed native stamp.
 Deferred registration does not reauthorize the old author. -/
 def Rules.permitsWaitWriter (rules : Rules) (s : State) (key : EscalationKey) (attempt : SessionId) : Prop :=
-  (nativeDeciderOwns s.native.drain s.fleet key ∧
-    (s.native.drain.rows key.issue).effects (.start, attempt) =
-      some ⟨attempt, .start, .a2, (s.native.drain.ledger s.fleet key.issue).epoch⟩) ∨
-  rules.authorsWaitAfterFence = true
+  s.nativeStampedArchitect key attempt ∨ rules.authorsWaitAfterFence = true
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -424,9 +423,13 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
     | .base (.engine (.engine (.wakePersonWait issue))) => rules.permitsWake s issue
     | .base (.engine (.engine (.nudgeArchitect id))) =>
-      if rules.fleet = .renudgesAfterRetention then
-        s.fleet.fleet.engine.world.daemon.nudged id = none ∨ RetainedNudge s limits id
-      else True
+      let w := s.fleet.fleet.engine.world
+      (∃ owed attempt, w.dispatch.obligations id = some owed ∧ w.dispatch.decided id = none ∧
+        s.fleet.current owed.key ∧ w.currentArchitect owed.key attempt ∧
+        s.nativeStampedArchitect owed.key attempt) ∧
+      (if rules.fleet = .renudgesAfterRetention then
+        w.daemon.nudged id = none ∨ RetainedNudge s limits id
+      else True)
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
     | .base (.work (.rejectDecision obligation _)) =>
