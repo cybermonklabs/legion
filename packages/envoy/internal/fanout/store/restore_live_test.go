@@ -685,31 +685,13 @@ func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *te
 func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 	const wakeBody = `{"source":"envoy","payload":""}`
 	r := startRestoreRig(t)
-	ctx := testnats.Context(t)
-	// ENVOY_NOTIFICATIONS' provisioning row (nativeaccounts.NotificationsSubjects), which the rig
-	// makes the stream from and the writer's grant crosses, does not carry the broker's wake lane,
-	// so the operator adds the lane and stores each wake.
-	ops := r.ops.JetStream(bus.Stream)
-	notifications, err := ops.Stream(ctx, bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	cfg := notifications.CachedInfo().Config
-	cfg.Subjects = append(slices.Clone(cfg.Subjects), native.BrokerWakePrefix+">")
-	if _, err := ops.UpdateStream(ctx, cfg); err != nil {
-		t.Fatalf("add the broker's wake lane to %s: %v", bus.Stream, err)
-	}
 	subject, err := native.BrokerWakeSubject(sid(0))
 	if err != nil {
 		t.Fatal(err)
 	}
 	storeWake := func(msgID string) uint64 {
 		t.Helper()
-		ack, err := ops.PublishMsg(ctx, &natsgo.Msg{Subject: subject, Header: natsgo.Header{jetstream.MsgIDHeader: {msgID}}, Data: []byte(wakeBody)})
-		if err != nil || ack.Stream != bus.Stream || ack.Duplicate {
-			t.Fatalf("store the wake %s on %s: %+v, %v; want it stored in %s", msgID, subject, ack, err, bus.Stream)
-		}
-		return ack.Sequence
+		return r.publishMsg(t, &natsgo.Msg{Subject: subject, Header: natsgo.Header{jetstream.MsgIDHeader: {msgID}}, Data: []byte(wakeBody)})
 	}
 
 	a, aw := r.owner(t, 0, holderA)
