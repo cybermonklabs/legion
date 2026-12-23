@@ -1,4 +1,18 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The known-session store's tests that each take over 5 s alone under -race on two CPUs. Their waits
+# end at the test's give-up, 30 s before the binary's deadline, which session_test's 60 s deadline
+# leaves too short for them. session_known_store_test runs them together in session_test's race
+# binary, where they took 56 s, under a deadline whose give-up leaves that run 2.5 times its time.
+_KNOWN_STORE_SLOW = [
+    "TestATouchOfARecordInChunksKeepsEveryTopic",
+    "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+    "TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore",
+    "TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord",
+    "TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore",
+    "TestAStopEndsTheStoresRetry",
+    "TestAMoveThatSucceedsEndsTheStoresRetry",
+]
 
 # gazelle:exclude known_memory_test.go
 
@@ -94,6 +108,10 @@ go_test(
         "stop_scope_test.go",
         "stopwatch_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_KNOWN_STORE_SLOW),
+    ],  # keep
     deadline = 60,  # keep
     embed = [":session"],
     race = "on",  # keep
@@ -118,6 +136,18 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test_part(
+    name = "session_known_store_test",
+    of = "session_test",
+    args = [
+        "-test.run",
+        anchored(_KNOWN_STORE_SLOW),
+    ],
+    deadline = 180,
+    shared = True,
 )
 
 # keep
