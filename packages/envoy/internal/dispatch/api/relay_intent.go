@@ -338,12 +338,22 @@ type settledAttempt struct {
 // the batch marks delivery_intents settled with intentState and notifies, and the fence and the
 // commit follow as they do for every other settle.
 //
+// A settle that writes the attempt holds the post's owner from before it begins
+// (beginHolding), as every other writer of the post's attempts holds it through its commit, so
+// its LockOwners is granted at once and it waits for another process's write of the post with
+// no transaction open.
+//
 // A store-writer call site (store/storetest/lockstep/sites.go): LockOwners runs before the
 // attempt update, and the receipt append and QueueReached run in one WriteBatch.
 func (s *server) settleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.begin(ctx)
+	hold := store.HoldOwners()
+	if in.updateAttempt {
+		event := attempt.ownerEvent()
+		hold = owner{IssueKey: event.IssueKey, ArtifactID: event.ArtifactID, ProjectKey: event.ProjectKey}.hold()
+	}
+	tx, err := s.beginHolding(ctx, hold)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
