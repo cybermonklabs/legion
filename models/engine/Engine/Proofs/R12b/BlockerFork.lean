@@ -394,6 +394,53 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
 
 #print axioms answerStoppedReservation
 
+/-- Releasing a refused reservation removes the held slot, not the
+record of the request or Dispatch's reply to it. -/
+theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
+    (res : Admission.Reservation) (reason : Admission.Refusal)
+    (held : res ∈ (fleet s).occupied) (refused : (fleet s).grantReplies res.id = some (.refused reason))
+    (unattached : s.modeIssue = none) (ungapped : s.gap = none) (unbuffered : s.native.pendingInput = none) :
+    ∃ t, RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release res.id)))) t ∧
+      res ∉ (fleet t).occupied ∧ (fleet t).grants = (fleet s).grants ∧
+      (fleet t).grantReplies res.id = some (.refused reason) := by
+  let e : TimedFleet.Event := .base (.admission (.release res.id))
+  let w := { (world s) with daemon := { (world s).daemon with
+    slots := (world s).daemon.slots.filter (· != res.key.issue) } }
+  let f : TimedFleet.State := { s.fleet with fleet := {
+    (fleet s) with
+    engine := { (fleet s).engine with world := w }
+    occupied := (fleet s).occupied.filter (fun q => q.key.issue != res.key.issue) } }
+  let t : RuleRunner.State := {
+    s with
+    fleet := f
+    native := s.native.captureFleet s.fleet e f }
+  have actual : TimedFleet.Step s.fleet .daemon e f :=
+    .base _ _ _ _ (.admission _ _ _ _ (.release _ res held (Or.inl ⟨reason, refused⟩)) trivial trivial)
+      trivial trivial
+  have native : rules.permitsNativeFleet s e f := by
+    cases configured : s.native.limits <;>
+      simp [RuleRunner.Rules.permitsNativeFleet, configured, e, RuleRunner.Rules.allowsNormal, unbuffered]
+  have drain : rules.permitsDrainFleet s e f := by
+    cases configured : s.native.limits with
+    | none => simp [RuleRunner.Rules.permitsDrainFleet, configured]
+    | some limits =>
+      simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+      refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+      · rintro i ⟨kind, id⟩ effect captured
+        cases kind <;> cases captured
+      · rintro i ⟨kind, id⟩ captured
+        cases kind <;> cases captured
+  refine ⟨t, .fleet s (.native actual) ?_ ungapped trivial
+    (Or.inr (by simp [e, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused⟩
+  · intro _ attached
+    rw [unattached] at attached
+    cases attached
+  · intro held
+    have impossible := (List.mem_filter.mp held).2
+    simpa using impossible
+
+#print axioms releaseRefusedReservation
+
 #print axioms typedBlockerAdmissionOutcomes
 #print axioms typedBlockerEditFork
 
