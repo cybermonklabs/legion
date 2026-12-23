@@ -7,4 +7,4 @@ body: |-
   tests, retaining every check and keeping its decisions-step tick third.
 time: 2026-12-23T17:00:00Z
 custom:
-  Issue: INFRA-8087
+  Issue: ACME-8087
