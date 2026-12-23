@@ -2384,4 +2384,35 @@ check "the secondary lookup does not unshallow the staging checkout" \
   "$(is "$(git -C "$step_dir/checkout" rev-parse --is-shallow-repository)" true)"
 train_limit=$saved_train_limit
 
+echo "case: a closed staged PR does not block a group's last merge"
+stage_with_dropped=$(real_commit "$real_tree_b" -p "$real_stage_b" -p "$real_c" -m 'Merge #303 into the group')
+printf '%s\n' "$stage_with_dropped" > "$step_dir/train-head"
+jq --arg head "$stage_with_dropped" --arg tree "$real_tree_b" '.head_sha = $head | .head_commit.tree_id = $tree' \
+  "$step_dir/train-run.json" > "$step_dir/train-run.next"
+mv "$step_dir/train-run.next" "$step_dir/train-run.json"
+real_merge_records "$real_contiguous_a" "$real_contiguous_b"
+jq '.data.repository.p303 = {state:"CLOSED",baseRefName:"main",mergedAt:null,mergeCommit:null}' \
+  "$step_dir/prior-pulls.json" > "$step_dir/prior-pulls.next"
+mv "$step_dir/prior-pulls.next" "$step_dir/prior-pulls.json"
+real_step "$real_contiguous_a" "$real_base" "$real_msg_a" "$real_a" 301
+check "a closed member does not make a continuous intermediate unverified" "$(is "$dispatched" "")"
+real_step "$real_contiguous_b" "$real_contiguous_a" "$real_msg_b" "$real_b" 302
+check "the last remaining member dispatches on a different tree" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$real_contiguous_a")"
+
+echo "case: the octopus roster preserves each exact numbered parent"
+octopus_subject=$(printf 'train(cutover): 3 approved pull requests in one merge\n\n- #301 at %.12s: member A\n- #302 at %.12s: member B\n- #303 at %.12s: member C' \
+  "$real_a" "$real_b" "$real_c")
+octopus_head=$(real_commit "$real_tree_b" -p "$real_base" -p "$real_a" -p "$real_b" -p "$real_c" -m "$octopus_subject")
+printf '%s\n' "$octopus_head" > "$step_dir/train-head"
+jq --arg head "$octopus_head" '.head_sha = $head' "$step_dir/train-run.json" > "$step_dir/train-run.next"
+mv "$step_dir/train-run.next" "$step_dir/train-run.json"
+jq '.data.repository.p303 = {state:"OPEN",baseRefName:"main",mergedAt:null,mergeCommit:null}' \
+  "$step_dir/prior-pulls.json" > "$step_dir/prior-pulls.next"
+mv "$step_dir/prior-pulls.next" "$step_dir/prior-pulls.json"
+real_step "$real_contiguous_a" "$real_base" "$real_msg_a" "$real_a" 301
+check "all cutover parents reach the production roster reader" "$(is "$(jq -r --arg a "$real_a" --arg b "$real_b" --arg c "$real_c" '
+  map([.number,.head]) == [["301",$a],["302",$b],["303",$c]]
+' "$step_dir/runner/staged-members.json")" true)"
+
 summary "the main bypass check's decision"

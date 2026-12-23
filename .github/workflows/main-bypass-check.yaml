@@ -312,6 +312,7 @@ jobs:
               [$roster[0][] | $pulls["p\(.number)"] as $p |
                 if $p.baseRefName != "main" then "unknown"
                 elif $p.state == "OPEN" and $p.mergedAt == null and $p.mergeCommit == null then "open"
+                elif $p.state == "CLOSED" and $p.mergedAt == null and $p.mergeCommit == null then "dropped"
                 elif $p.state != "MERGED" or ($p.mergedAt | type) != "string" or $p.mergedAt == "" or
                   (($p.mergeCommit.oid // "") | if type == "string" then test("^[0-9a-f]{40}$") | not else true end) then "unknown"
                 elif $index[$p.mergeCommit.oid] != null or ($p.mergeCommit.oid | IN($future[0].older[])) then "landed"
@@ -441,7 +442,7 @@ jobs:
           # The cutover's octopus merge lists each PR and its pinned parent in the body.
           cutover_members() {
             local commit=$1 parents=$2
-            git show -s --format=%B "$commit" | jq -nRe --arg parents "$parents" '
+            git show -s --format=%B "$commit" | jq -nRer --arg parents "$parents" '
               ($parents | split(" ") | .[1:]) as $heads |
               [inputs | capture("^- #(?<pr>[1-9][0-9]*) at (?<prefix>[0-9a-f]{7,40}): ")] |
               map(. as $member | {number: .pr, matches: [$heads[] | select(startswith($member.prefix))]}) |

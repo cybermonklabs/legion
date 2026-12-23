@@ -69,7 +69,8 @@ The final-member check does not require those earlier commits to have train trai
 A member is pending only if it is still open against main or its merge is proved later on main's first-parent history.
 The extra main-history read uses its own shallow repository and stops at 3,200 commits.
 A merge outside the history the workflow can prove cannot defer CI.
-A closed pull request or an off-main merge cannot defer main CI.
+A pull request closed without merging is removed from the members the group waits for.
+An off-main merge cannot defer main CI.
 The last landing dispatches if the landing sequence was interrupted or its tree differs from the tested tree.
 If a group stops early, the next train dispatches unless it tested from that main tip.
 If the evidence cannot be read or the proof reaches its eight-minute deadline, the bypass logs why and dispatches main CI.
