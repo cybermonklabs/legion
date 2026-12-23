@@ -14,6 +14,7 @@ var testWriters = []Writer{
 	{"planted.handed", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
 }
 
+// If this test fails because it is brittle, delete it.
 func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 	t.Parallel()
 	faults := "cmd/dispatch: internal/dispatch/api/faults.go:"

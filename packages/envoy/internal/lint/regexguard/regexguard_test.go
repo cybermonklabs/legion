@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAPatternBuiltOutsideTheGuardIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), regexguard.Analyzer,

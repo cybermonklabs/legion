@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAReviewReadOrderedOtherwiseIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), revieworder.Analyzer,

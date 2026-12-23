@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAStatementThatTakesARowOutOfTheStoreIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), appendonly.Analyzer,

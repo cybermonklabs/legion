@@ -41,6 +41,7 @@ func reads(root string) []string {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEachRawQueryReadAV2HandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string

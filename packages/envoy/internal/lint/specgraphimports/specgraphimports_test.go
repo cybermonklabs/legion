@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAnImportThatReachesAStoreIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), specgraphimports.Analyzer,

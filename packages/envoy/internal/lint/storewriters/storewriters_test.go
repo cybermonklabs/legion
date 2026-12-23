@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAStoreWriterOffTheRegisterIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), storewriters.Analyzer,

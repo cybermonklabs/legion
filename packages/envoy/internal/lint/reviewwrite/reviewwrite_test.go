@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAWriteOfTheReviewsOutsideQueueReviewIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), reviewwrite.Analyzer,

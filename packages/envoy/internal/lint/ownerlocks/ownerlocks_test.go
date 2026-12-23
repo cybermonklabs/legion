@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestARefusedLockOfAnOwnerRowIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), ownerlocks.Analyzer,

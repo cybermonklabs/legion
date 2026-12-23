@@ -23,6 +23,7 @@ var testSites = []string{
 	"store/storetest/send_request_key_column.go#(package level) insert messages",
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnUnlistedWriteIntoAThreadIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), newAnalyzer(testSites), apiPackage,

@@ -14,11 +14,13 @@ var packages = []string{
 	"github.com/sjawhar/envoy/cmd/dispatch",
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAHandleOfTheSchemaChannelIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), schemawake.Analyzer, packages...)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEachOtherBranchIsReported(t *testing.T) {
 	t.Parallel()
 	for _, tree := range []string{"handles", "stale", "plant", "twice", "two"} {

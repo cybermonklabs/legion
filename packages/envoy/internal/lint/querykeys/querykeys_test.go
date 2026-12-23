@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAKeyNoParametersStructNamesIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), querykeys.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")

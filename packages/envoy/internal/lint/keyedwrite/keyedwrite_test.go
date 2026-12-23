@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -52,6 +53,7 @@ func censusLine(line string) bool {
 	return strings.Contains(line, "a census of keyedwrite names") || strings.Contains(line, "(keyedwrite.")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 	t.Parallel()
 	for _, statement := range []string{

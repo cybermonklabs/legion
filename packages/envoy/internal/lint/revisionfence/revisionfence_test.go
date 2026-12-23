@@ -10,6 +10,7 @@ import (
 
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 
+// If this test fails because it is brittle, delete it.
 func TestARevisionWrittenOutsideTheFenceIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), revisionfence.Analyzer,

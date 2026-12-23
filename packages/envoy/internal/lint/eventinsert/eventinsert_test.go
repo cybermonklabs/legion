@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), eventinsert.Analyzer,

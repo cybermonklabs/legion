@@ -29,6 +29,7 @@ var census = Census{
 
 var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/refs", "github.com/sjawhar/envoy/internal/tested"}
 
+// If this test fails because it is brittle, delete it.
 func TestEveryHeldWriteIsCoveredByAStoreWrite(t *testing.T) {
 	t.Parallel()
 	helper := "internal/tested [internal/tested.test]: internal/helper/helper.go:7: projectionwrites: "

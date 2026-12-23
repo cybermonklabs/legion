@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestTheServerProgramImportsNoFixtureWriter(t *testing.T) {
 	t.Parallel()
 	plant := "fixtureimports: the server program imports internal/dispatch/delivery/deliveryseed/sub, which declares functions in the directory of internal/dispatch/delivery/deliveryseed/deliveryseed.go"

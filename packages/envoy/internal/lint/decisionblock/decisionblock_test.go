@@ -27,6 +27,7 @@ func unchecked(root string, line int, route string) string {
 	return fmt.Sprintf("%s: internal/dispatch/api/routes_table.go:%d: decisionblock: %s takes a body string a person reads and never reaches api.blockBoundError(itemblocks.Check(...)), so it stores an ask block unrefused", root, line, route)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string

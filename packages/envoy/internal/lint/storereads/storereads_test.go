@@ -11,6 +11,7 @@ import (
 
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 
+// If this test fails because it is brittle, delete it.
 func TestAReadNeitherCensusHoldsIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), storereads.Analyzer, refsPackage)
