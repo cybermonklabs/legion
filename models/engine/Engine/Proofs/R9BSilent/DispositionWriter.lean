@@ -54,12 +54,14 @@ private theorem nativeWritesDisposition {s t : NativeDrain.State} {f g : TimedFl
   case transfer =>
     expose_names
     have same : issue = i := by
-      by_contra neq
+      apply Classical.byContradiction
+      intro neq
       apply diff
       simp [NativeDrain.State.setRows, neq]
     subst issue
     have exactAddress : address = a := by
-      by_contra neq
+      apply Classical.byContradiction
+      intro neq
       apply diff
       simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, neq]
     subst address
