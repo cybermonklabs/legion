@@ -43,7 +43,7 @@ _TESTS = {
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
-    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
+    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"tags": ["block-network", "x86_64"]}),
 }
 
 def audit_control(name, library, test, filter, message, patch = None, **kwargs):
