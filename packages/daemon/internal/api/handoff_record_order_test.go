@@ -29,11 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The completion route writes a completion's handoff record to Dispatch only once the workflow core
-// has judged that it takes the completion (answerCompletion): a completion the core refuses for
-// what the issue holds when it is sent leaves no record in Dispatch, which every refusal's "nothing
-// was recorded" says.
-
 // A tester's fail that names a step its task cannot return to is refused RETURN_REFUSED, its key
 // spent, and Dispatch takes no record of its report. The same fail without returnTo, a new key, is
 // taken, and Dispatch holds that completion's record alone, which the tester's row names.
@@ -296,11 +291,8 @@ func TestARefusalAfterTheRecordNamesTheRecordAndLogsIt(t *testing.T) {
 	}
 }
 
-// refusedAfterRecordLine is the message of the line the route logs for a completion the workflow
-// refused after the route wrote its handoff record.
 const refusedAfterRecordLine = "api: the workflow refused a completion after its handoff record was written"
 
-// implementsWithPullRequest records LEGION-208 in implementing with its pull request open at head.
 func implementsWithPullRequest(t *testing.T, h *harness) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -314,9 +306,6 @@ func implementsWithPullRequest(t *testing.T, h *harness) {
 	}
 }
 
-// enterTestingAgain is the tester's move back to implementing and the implementer's next round,
-// which takes LEGION-208 into testing again, on its next entry, while the tester's claim still
-// serves the entry before it.
 func enterTestingAgain(t *testing.T, h *harness, engine *workflow.Engine, implementer liveClaim) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -330,8 +319,6 @@ func enterTestingAgain(t *testing.T, h *harness, engine *workflow.Engine, implem
 	assertIssuePhase(t, h, phase.Testing)
 }
 
-// testingEntered is LEGION-208's implementer's round, which takes it into testing, and its tester
-// taking that entry's task. It answers the harness, the engine, the implementer and the tester.
 func testingEntered(t *testing.T) (*harness, *workflow.Engine, liveClaim, liveClaim) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -346,8 +333,6 @@ func testingEntered(t *testing.T) (*harness, *workflow.Engine, liveClaim, liveCl
 	return h, engine, implementer, tester
 }
 
-// handoffWrites is each handoff record of word on issue the harness's Dispatch holds, in the order
-// it took them.
 func handoffWrites(h *harness, issue, word string) []writtenHandoff {
 	var of []writtenHandoff
 	for _, w := range h.handoffs.written {
@@ -358,7 +343,6 @@ func handoffWrites(h *harness, issue, word string) []writtenHandoff {
 	return of
 }
 
-// recordsNamed is the handoff record each of role's phases rows on key names, those that name one.
 func recordsNamed(t *testing.T, h *harness, key string, role claim.Role) []string {
 	t.Helper()
 	var named []string

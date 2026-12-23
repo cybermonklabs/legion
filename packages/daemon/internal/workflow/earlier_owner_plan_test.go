@@ -36,8 +36,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		fact.GivenBy = by
 		mustTake(t, fmt.Sprintf("version %d of %s at generation %d by %s", version, key, generation, by), applyFacts(t, pool, engine)(planID(key, generation, version), fact))
 	}
-	// passedOver fails unless the first step logged the one line of a version passed over and told
-	// the one plan-not-taken notice whose reason is reason.
 	passedOver := func(t *testing.T, pool *pgxpool.Pool, logged string, line, reason string) {
 		t.Helper()
 		if strings.Count(logged, notTaken) != 1 || !strings.Contains(logged, line) {
@@ -48,8 +46,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)
 		}
 	}
-	// kept fails unless the first step told and logged nothing of a plan not taken, and key holds
-	// rows after it.
 	kept := func(t *testing.T, pool *pgxpool.Pool, logged, key string, rows [3]int) {
 		t.Helper()
 		if strings.Contains(logged, notTaken) {

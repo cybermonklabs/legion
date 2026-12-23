@@ -19,7 +19,6 @@ import (
 func TestWorkingCopyNamesTheDirectoryOfItsName(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
-	// question is one call of the stand-in: the working copy's name and the repository.
 	type question struct {
 		name string
 		repo ghrepo.Repository
@@ -29,8 +28,6 @@ func TestWorkingCopyNamesTheDirectoryOfItsName(t *testing.T) {
 		asked = append(asked, question{name, on})
 		return "/workspaces/" + name
 	}
-	// askedOnce fails unless workflow called the stand-in exactly once since the last check, with
-	// want.
 	askedOnce := func(what string, want question) {
 		t.Helper()
 		if len(asked) != 1 || asked[0] != want {

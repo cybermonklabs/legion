@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// movingWorkflow is the workflow a route's fact reaches, with move committed first: a fact that
-// landed between the route's acts on its claim and the fact the route applies. It runs move in the
-// fact's own transaction, once, before the engine reads the record, as a fact serialized before
-// this one would have left it.
 type movingWorkflow struct {
 	engine *workflow.Engine
 	move   func(ctx context.Context, tx pgx.Tx) error
@@ -41,9 +37,6 @@ func (w *movingWorkflow) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return w.engine.Apply(ctx, tx, fact)
 }
 
-// testerStarts is the entry each start of the tester LEGION-209's outbox holds carries, oldest
-// first: the start a phase's restart queues hands the entry the tester's row names to the claim of
-// the agent on that step (workflow.Engine.restart), so its entry says whose step it starts.
 func testerStarts(t *testing.T, h *harness) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select coalesce(payload->>'entry', '') from outbox
@@ -87,9 +80,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// at is where the later entry lands: "" for the control, "act" before the request's first
-		// act on the claim, "fact" after the acts and before the phase's restart.
-		at string
+		at   string
 	}{
 		{name: "control: nothing moves the step while the fresh session runs"},
 		{name: "a later entry of the step lands before the request's first act on the claim", at: "act"},
@@ -215,16 +206,12 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// role is the role the body names, the tester's where it is "".
-		role claim.Role
-		// named is the claim the body names, as a function of the tester's own claim and key a's.
-		named func(own, keyed claim.Token) string
-		code  int
-		// refusal is the refusal's code the answer carries, "" for an answer that is no refusal.
+		name    string
+		role    claim.Role
+		named   func(own, keyed claim.Token) string
+		code    int
 		refusal string
-		// fresh is the claim the request brings back in a new session, "" for none.
-		fresh func(own, keyed claim.Token) claim.Token
+		fresh   func(own, keyed claim.Token) claim.Token
 	}{
 		{name: "the tester's own claim, by its token", named: func(own, _ claim.Token) string { return string(own) },
 			code: http.StatusOK, fresh: func(own, _ claim.Token) claim.Token { return own }},

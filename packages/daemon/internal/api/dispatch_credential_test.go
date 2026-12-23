@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// dispatchCredentialServed is the `dispatchCredential` of a state body, as the plugin's reader sees
-// it, and whether the key is on the wire at all.
 func dispatchCredentialServed(t *testing.T, body []byte) (map[string]any, bool) {
 	t.Helper()
 	raw, carried := keysOf(t, body)["dispatchCredential"]

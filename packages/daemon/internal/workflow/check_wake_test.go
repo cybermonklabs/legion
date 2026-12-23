@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// checkWakeRows is issue's check_wake rows, oldest first, with the wake each carries.
 func checkWakeRows(t *testing.T, pool *pgxpool.Pool, issue string) []outboxRow {
 	t.Helper()
 	return issueOutboxOf(t, pool, issue, "check_wake")
 }
 
-// decodeWake is the wake a check_wake row carries.
 func decodeWake(t *testing.T, row outboxRow) record.CheckWakeDue {
 	t.Helper()
 	var due record.CheckWakeDue
@@ -32,7 +30,6 @@ func decodeWake(t *testing.T, row outboxRow) record.CheckWakeDue {
 	return due
 }
 
-// onlyWake is the one check_wake row issue has, failing the test where it has another count.
 func onlyWake(t *testing.T, pool *pgxpool.Pool, issue string) outboxRow {
 	t.Helper()
 	rows := checkWakeRows(t, pool, issue)
@@ -328,7 +325,6 @@ func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 			})
 		})
 		rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-		// A person closes the merged child, which opens its check of the later merge.
 		rig.closeChild()
 		rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy has not carried the merge",
 			WakeAt: new(checkOpened.Add(time.Hour))})
@@ -344,15 +340,11 @@ func TestAWakeRowWithNoLookToStartStartsNoneAndIsNotQueuedAgain(t *testing.T) {
 		if check := productionCheck(t, rig.pool, "LEGION-209"); check.Looks != 2 || !check.LookOpen {
 			t.Fatalf("the check at its bound = %+v, want look 2 open", check)
 		}
-		// Look 1's own wake row, left over when the bound started look 2.
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Reason: "the agent's own wake"})
-		// And a row of the look the check stands at, which is already open.
 		assertWakeStartsNothing(t, rig, "LEGION-209", intake.CheckWakeDue{Issue: "LEGION-209", Look: 2, OpenedAt: checkOpened, Reason: "the agent's own wake"})
 	})
 }
 
-// assertWakeStartsNothing applies due to issue and holds the record to what it was: no look
-// started, and no wake row queued in its place.
 func assertWakeStartsNothing(t *testing.T, rig checkRig, issue string, due intake.CheckWakeDue) {
 	t.Helper()
 	before := productionCheck(t, rig.pool, issue)

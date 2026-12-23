@@ -115,15 +115,12 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"}
 	closed := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"}
 	for _, tc := range []struct {
-		name     string
-		held     bool
-		closedPR bool
-		// wantEnd is the close's end of the merge, stopped; handed is its hand-over.
+		name            string
+		held            bool
+		closedPR        bool
 		wantEnd, handed bool
-		// after is what the pull request does after the close, and wantAfter the result of the
-		// one end the merge step has then ("" for none).
-		after     intake.Fact
-		wantAfter string
+		after           intake.Fact
+		wantAfter       string
 	}{
 		{name: "closed pull request", closedPR: true, wantEnd: true},
 		{name: "held merger", held: true, after: merged, wantAfter: "passed"},
@@ -149,7 +146,6 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			if writes := stepWrites(t, pool, "LEGION-209"); len(writes) != 2 || !isStart(writes[1]) || writes[1].Kind != "merge" {
 				t.Fatalf("before expiry the merge must still be open: %+v", writes)
 			}
-			// The close comes at the linger's deadline, and the engine's clock with it.
 			parked := issueRecord(t, pool, root.Key)
 			engine.cfg.Clock = func() time.Time { return parked.LingerUntil.Add(time.Second) }
 			apply("expire-linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
@@ -178,7 +174,6 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			if tc.after == nil {
 				return
 			}
-			// A second delivery of what the pull request did writes no second end.
 			apply("after-close", tc.after)
 			apply("after-close-again", tc.after)
 			var ends []record.StepRecord

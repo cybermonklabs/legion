@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciEventsAdmits reports whether an entry of publish admits subject, as nats-server matches an
-// allow entry against a published subject.
 func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
@@ -22,6 +20,7 @@ func ciEventsAdmits(publish []string, subject string) bool {
 // stream when it is absent. No entry admits the stream's update, which would let the listener
 // change a stream the topology table owns, nor its stored-message get, delete or purge. The
 // control is a grant of every stream call, which admits each of them.
+// If this test fails because it is brittle, delete it.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream

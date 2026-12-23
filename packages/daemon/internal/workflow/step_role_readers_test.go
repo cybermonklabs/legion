@@ -21,15 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// deploymentChecker is a role the issue's plan defines: no phase of Legion's is its, so a step of
-// it runs as the phase step, and the plan rows name it as the role of the issue's running step
-// (record.Issue.Running).
 const deploymentChecker claim.Role = "checker"
 
-// standAtStep writes issue standing at the phase step, or held from it (a failed claim's hold,
-// which keeps the phase it left), with the plan `implementer checker` of task a, placed at step 2
-// over that plan (seedAt), so the running role read with the issue is the checker. It answers the
-// issue as the store reads it.
 func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = phase.Step, nil
@@ -43,9 +36,6 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 	return issue
 }
 
-// checkerRunning is the running steps of issue, standing at step or held from it, as the store
-// reads them from the plan rows standAtStep writes (record.RunningOf): the checker's step 2 of
-// task a.
 func checkerRunning(issue record.Issue) []record.RunningStep {
 	return record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true,
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})

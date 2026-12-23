@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// slotsReadingServed is what a served state body carries of the slots reading: whether it carries
-// `admission.slots`, and how many issues carry a `rank`, a `rootRank`, and a slot with a `state`
-// or a `since`.
 func slotsReadingServed(t *testing.T, body []byte) (slots bool, ranked, stated int) {
 	t.Helper()
 	var state struct {
@@ -39,10 +36,6 @@ func slotsReadingServed(t *testing.T, body []byte) (slots bool, ranked, stated i
 	return slots, ranked, stated
 }
 
-// withoutSlotsReadingKeys takes off a decoded state body the five keys slotsReadingContract added:
-// `admission.slots`, each issue's `rank` and `rootRank`, and each slot's `state` and `since`. It is
-// what the tests that compare a narrowed body with the whole one take off the whole one for a
-// caller below that contract.
 func withoutSlotsReadingKeys(body map[string]any) {
 	if admission, ok := body["admission"].(map[string]any); ok {
 		delete(admission, "slots")

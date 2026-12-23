@@ -76,4 +76,14 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 			}
 		})
 	}
+	t.Run("foreign or absent head repositories are acknowledged rather than terminated", func(t *testing.T) {
+		const subject = "notifications.github.sjawhar.legion.pr.42"
+		for _, head := range []any{"contributor/legion", noHeadRepo{}} {
+			payload := headRepositoryPayload(t, "sjawhar/legion", "opened", head)
+			requireDroppedAck(t, subject, envelopeJSON(t, "dropped-head", "github", string(payload)), 1)
+		}
+		payload := headRepositoryPayload(t, "sjawhar/legion", "opened", "contributor/legion")
+		payload = []byte(strings.Replace(string(payload), "legion/LEGION-208", "contributor-change", 1))
+		requireDroppedAck(t, subject, envelopeJSON(t, "other-branch", "github", string(payload)), 1)
+	})
 }
