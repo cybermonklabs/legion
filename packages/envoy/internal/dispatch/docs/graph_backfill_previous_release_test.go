@@ -2,18 +2,14 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -336,95 +332,6 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 		})
 	}
 }
-
-var markingStatementDigests = map[int]string{
-	1: "e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c",
-}
-
-type namedStatement struct{ name, sql string }
-
-func markingStatements(t *testing.T) []namedStatement {
-	t.Helper()
-	ctx := context.Background()
-	statements := []namedStatement{
-		{"docs.readEventPage", readEventPage},
-		{"docs.markVersionedDocuments", markVersionedDocuments},
-	}
-	read := &recordedQueries{}
-	if _, err := refs.CommentsNamingNoNode(ctx, read, []string{"00000000-0000-0000-0000-000000000001"}, []int64{1}); !errors.Is(err, errRecorded) {
-		t.Fatalf("read refs.CommentsNamingNoNode's statement: %v", err)
-	}
-	if len(read.sql) != 1 {
-		t.Fatalf("refs.CommentsNamingNoNode sent %d statements, want its one read", len(read.sql))
-	}
-	statements = append(statements, namedStatement{"refs.CommentsNamingNoNode", read.sql[0]})
-	author := model.Actor{Kind: "user", ID: "alice"}
-	at := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	node, tuples := graphstore.CommentFacts(nil, "00000000-0000-0000-0000-000000000001", author, at, 1, "CORE-1", "CORE-1", "CORE", nil)
-	write := refs.CommentWrite{Nodes: []graphstore.Node{node}, Tuples: tuples}
-	if authors, facts, named := graphstore.AuthorFacts(graphstore.KindComment, node.ID, author, at, 1); named {
-		write.Nodes = append(write.Nodes, authors...)
-		write.Tuples = append(write.Tuples, facts...)
-	}
-	sent := &recordedBatch{}
-	if err := store.RunWrite(ctx, sent, func(b *store.WriteBatch) error {
-		write.Queue(b)
-		return nil
-	}); err != nil {
-		t.Fatalf("read refs.CommentWrite.Queue's statements: %v", err)
-	}
-	if len(sent.sql) == 0 {
-		t.Fatalf("refs.CommentWrite.Queue queued no statement")
-	}
-	for index, sql := range sent.sql {
-		statements = append(statements, namedStatement{fmt.Sprintf("refs.CommentWrite.Queue %d", index), sql})
-	}
-	return append(statements,
-		namedStatement{"graphcensus.BlockRowsStatement", graphcensus.BlockRowsStatement},
-		namedStatement{"graphcensus.HeldBlockRowsStatement", graphcensus.HeldBlockRowsStatement},
-		namedStatement{"graphcensus.BlockBatchMarkStatement", graphcensus.BlockBatchMarkStatement},
-		namedStatement{"graphcensus.StaleDocumentsStatement", graphcensus.StaleDocumentsStatement},
-		namedStatement{"graphcensus.StaleBatchMarkStatement", graphcensus.StaleBatchMarkStatement},
-		namedStatement{"docs.oweDocumentIndexStatement", oweDocumentIndexStatement},
-		namedStatement{"refs.RebuildMarkStatement", refs.RebuildMarkStatement},
-		namedStatement{"refs.OwedMarkListed", refs.OwedMarkListed("b", "$1::integer")},
-		namedStatement{"refs.RevisionFenceStatement", refs.RevisionFenceStatement},
-	)
-}
-
-var errRecorded = errors.New("recorded, not run")
-
-type recordedQueries struct{ sql []string }
-
-func (r *recordedQueries) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	r.sql = append(r.sql, sql)
-	return nil, errRecorded
-}
-
-func (r *recordedQueries) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
-	r.sql = append(r.sql, sql)
-	return recordedRow{}
-}
-
-type recordedRow struct{}
-
-func (recordedRow) Scan(...any) error { return errRecorded }
-
-type recordedBatch struct {
-	pgx.Tx
-	sql []string
-}
-
-func (r *recordedBatch) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
-	for _, queued := range batch.QueuedQueries {
-		r.sql = append(r.sql, queued.SQL)
-	}
-	return recordedResults{}
-}
-
-type recordedResults struct{ pgx.BatchResults }
-
-func (recordedResults) Close() error { return nil }
 
 func restateAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document string) int {
 	t.Helper()

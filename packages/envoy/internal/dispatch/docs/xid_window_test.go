@@ -47,8 +47,6 @@ func xidDeps(database *store.Store) Deps {
 	}
 }
 
-var xidRigWindow = xidwindowtest.XidWindowOf(4, "the rig transaction's insert, its two reads and its COMMIT")
-
 const rigInjectedGap = xidwindowtest.XidFaultGap
 
 // The rig sees a gap inside the window: the same transaction with Go work between its write and

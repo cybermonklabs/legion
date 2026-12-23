@@ -88,12 +88,6 @@ type pageCheckRow struct {
 	decoder    bool
 }
 
-func pageChange(change func(*testing.T, *crdt.Doc, *crdt.Transaction)) func(*testing.T, *crdt.Doc) []byte {
-	return func(t *testing.T, doc *crdt.Doc) []byte {
-		return docspeer.Transact(doc, func(tx *crdt.Transaction) { change(t, doc, tx) })
-	}
-}
-
 func pageChild(parent, child string) func(*testing.T, *crdt.Doc) []byte {
 	return func(t *testing.T, doc *crdt.Doc) []byte {
 		fragment := doc.GetXmlFragment(fragmentName)

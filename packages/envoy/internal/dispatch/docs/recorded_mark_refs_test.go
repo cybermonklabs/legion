@@ -160,22 +160,6 @@ func TestRecordedMarkRefsReadsThroughTheAnchorIndexes(t *testing.T) {
 	}
 }
 
-type recordedMarksTx struct {
-	pgx.Tx
-	sent []string
-}
-
-func (tx *recordedMarksTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	tx.sent = append(tx.sent, sql)
-	return recordedMarksNoRows{}, nil
-}
-
-type recordedMarksNoRows struct{ pgx.Rows }
-
-func (recordedMarksNoRows) Next() bool { return false }
-func (recordedMarksNoRows) Err() error { return nil }
-func (recordedMarksNoRows) Close()     {}
-
 func insertRecordedMarkRow(t *testing.T, service *Service, statement string, args ...any) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), statement, args...); err != nil {
