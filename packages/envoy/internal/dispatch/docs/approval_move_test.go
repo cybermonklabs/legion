@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A settlement's version move keeps an approval request with the person when the document waits on
-// the person and the new version stores byte for byte the text of the version the request names:
-// the request names the new version at requested_version too, and its ask.edited is quiet, since
-// the text the person was asked about did not change. A version of another text then moves the
-// request onto its agent as every move does, and wakes its asker, being the first move since the
-// request waited on the person. A version of that same text again, while the request already waits
-// on its agent, keeps it there and is quiet: only a document that waits on the person keeps a turn
-// so. Every move here is a settlement's (bySettlement); a route's version of the named text moves
-// the request to its agent (api's TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson).
 func TestAnApprovalRequestKeepsItsTurnOverAVersionOfTheTextThePersonWasAskedAbout(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
