@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -17,19 +20,22 @@ func TestEngineFeedProjectsTheCurrentStatus(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	const project = "TEST"
+	const subject = "notifications.dispatch.engine.TEST.TEST-215.issue.status_changed"
+	w := &workflowRuntime{pool: pool, dispatchProject: project}
+	var watermark int64
 	status := func(event, revision, epoch int, mode, status string) []byte {
 		return fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":"issue.status_changed","issue_key":"TEST-215","project":"TEST","revision":%d,"run_epoch":%d,"mode":%q,"mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"old_status":"backlog","new_status":%q,"writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":1}}`, event, event, revision, epoch, mode, status)
 	}
 	apply := func(ctx context.Context, wire []byte) {
 		t.Helper()
-		if _, err := applyEngineFeedEvent(ctx, pool, project, wire); err != nil {
+		if err := w.consumeEngineDelivery(ctx, &watermark, subject, wire); err != nil {
 			t.Fatal(err)
 		}
 	}
-	apply(ctx, status(4, 6, 2, "a2", "todo"))
-	apply(ctx, status(5, 5, 1, "a1", "backlog"))
+	apply(ctx, status(1, 6, 2, "a2", "todo"))
+	apply(ctx, status(2, 5, 1, "a1", "backlog"))
 	got, found, err := record.ReadEngineIssue(ctx, pool, "TEST-215")
-	if err != nil || !found || got.Mode != "a2" || got.Status != "todo" || got.RunEpoch != 2 || got.AppliedEventSeq != 4 {
+	if err != nil || !found || got.Mode != "a2" || got.Status != "todo" || got.RunEpoch != 2 || got.AppliedEventSeq != 1 || watermark != 2 {
 		t.Fatalf("typed status projection = %+v, found %t, error %v", got, found, err)
 	}
 }
@@ -42,13 +48,23 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 	key := createScratchDispatchIssue(t, dispatch.base)
 	const project = "LEGION"
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	brokerEnv := make(map[string]string)
+	for _, entry := range sharedScratchBroker().withDaemonIdentity(nil) {
+		key, value, _ := strings.Cut(entry, "=")
+		brokerEnv[key] = value
+	}
+	client, err := EngineReadClient(config.Config{Project: project, DispatchURL: dispatch.base, DispatchTokenBroker: true},
+		func(key string) string { return brokerEnv[key] }, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
 	start := func() func() {
 		t.Helper()
 		consumer, err := openEngineFeed(ctx, js, project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := &workflowRuntime{pool: pool, dispatchProject: project, engineFeed: consumer, log: quietLogger()}
+		w := &workflowRuntime{pool: pool, dispatchProject: project, engineFeed: consumer, log: quietLogger(), dispatch: client}
 		running, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts)) }()
@@ -92,13 +108,13 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 	}
 	stop()
 	changeStatus("backlog")
-	if row, found, err := record.ReadEngineIssue(ctx, pool, key); err != nil || !found || row != original {
+	if row, found, err := record.ReadEngineIssue(ctx, pool, key); err != nil || !found || !reflect.DeepEqual(row, original) {
 		t.Fatalf("the stopped feed projected a later fact: %+v, found %v, error %v", row, found, err)
 	}
 
 	start()
 	recovered := awaitStatus("backlog")
-	if recovered.RunEpoch != original.RunEpoch || recovered.Mode != original.Mode ||
+	if recovered.RunEpoch != original.RunEpoch+1 || recovered.Mode != original.Mode ||
 		recovered.AppliedEventSeq <= original.AppliedEventSeq || recovered.Revision <= original.Revision {
 		t.Fatalf("recovered Dispatch status did not move forward: before %+v, after %+v", original, recovered)
 	}

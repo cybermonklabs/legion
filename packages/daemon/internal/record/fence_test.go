@@ -401,6 +401,8 @@ var openTables = map[string]string{
 	"dispatch_claims":             "the copy of Dispatch's claims, by issue key, that a Dispatch read writes",
 	"engine_issues":               "the Dispatch engine issue projection, ordered by issue revision and project event sequence",
 	"engine_obligations":          "the Dispatch engine obligation projection, ordered by project event sequence",
+	"engine_watermarks":           "one cursor per Dispatch project, advanced with each committed projection",
+	"engine_rank":                 "one rank per Dispatch project, ordered by Dispatch's rank revision",
 	"session_attempts":            "engine-owned session intents; the attempt row fences the launch and its receipt",
 	"declared_waits":              "engine-owned waits serialized by the session attempt row",
 	"blocker_merge_reads":         "the evidence a blocker's Dispatch and GitHub reads write, by project and blocker; the daemon's own record of an issue is issues'",
