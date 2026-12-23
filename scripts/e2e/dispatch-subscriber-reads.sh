@@ -28,8 +28,8 @@
 #                         negative control names one built at the pull request's base, whose
 #                         subscriber routes read the whole session list, and the run fails naming
 #                         that read
-#   LEGION_E2E_NATS_BIN   a nats-server; unset, the run fetches the release the nats-server row of
-#                         .github/ci-tools.yaml pins (v2.15.4, the version packages/envoy pins)
+#   LEGION_E2E_NATS_BIN   a nats-server; unset, the run builds the nats-server packages/envoy/go.mod
+#                         links (v2.15.4) into its own work directory
 #   DISPATCH_SUBSCRIBER_READS_EVIDENCE_DIR   default a fresh directory under TMPDIR; kept and
 #                         printed: the transcript, every service's log and the recorded requests
 #
@@ -53,12 +53,13 @@ for variable in $(compgen -e); do
   esac
 done
 
-# The nats-server the run fetches when the caller names none: the version packages/envoy/go.mod
-# pins. The Envoy listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0
-# (packages/envoy/natsversion).
+# The nats-server the run builds when the caller names none (require_nats_server): the version
+# packages/envoy/go.mod pins. The Envoy listener refuses a nats-server below v2.11.12, v2.12.4 or
+# v2.14.0 (packages/envoy/natsversion).
 nats_version=v2.15.4
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+nats_envoy=$root/packages/envoy
 started=$SECONDS
 evidence=${evidence:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-subscriber-reads-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
@@ -134,16 +135,8 @@ done
 database=legion_e2e_subscriber_reads_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "the run creates and drops a database there" || fail "$database_url"
-nats_bin=${LEGION_E2E_NATS_BIN:-}
-if [ -z "$nats_bin" ]; then
-  nats_bin=$work/bin/nats-server
-  mkdir -p "$work/bin"
-  note "LEGION_E2E_NATS_BIN names none; fetching nats-server $nats_version into $work/bin"
-  fetch_nats_release "$nats_version" "$nats_bin" ||
-    fail "could not fetch nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
-fi
-[ -x "$nats_bin" ] || fail "LEGION_E2E_NATS_BIN names $nats_bin, which is not an executable file"
-note "nats-server $("$nats_bin" --version); LEGION_TEST_PG_DSN set (not printed)"
+require_nats_server
+note "LEGION_TEST_PG_DSN set (not printed)"
 
 # ---- builds ------------------------------------------------------------------------------------------
 check=builds
