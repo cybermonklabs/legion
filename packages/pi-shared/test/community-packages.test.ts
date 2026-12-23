@@ -5,20 +5,6 @@ import path from "node:path";
 import { COMMUNITY_PACKAGES, everyRowSkills } from "../src/role-skills";
 import { REPO_ROOT } from "./skills-guard";
 
-// The community packages Legion ships (`../src/role-skills.ts`): each pinned to one release in
-// @sjawhar/pi-legion's `dependencies`, which it bundles, and claude-envoy's `devDependencies`,
-// from which its build copies each role's skills; each pin resolved to one commit in bun.lock; and
-// no file of a package copied into a tree Legion packages text from (`PACKAGED_TEXT`).
-
-/**
- * Every tree of this repository a Legion artifact takes skill, agent or prompt text from: the
- * skills both Oh My Pi plugins stage and claude-envoy's build copies (`skills/`; the entries of
- * `packages/claude-envoy/skills/` are links into it, so it holds no text of its own), each
- * package's own `agents/` (the task agents pi-legion ships and claude-envoy converts), and the role
- * prompts the daemon embeds (the Markdown of its prompts tree). A copy of a community package's
- * text anywhere else ships in no artifact. The CI gate of this package's tests names the same
- * trees, so a change anywhere else selects no run of it.
- */
 const PACKAGED_TEXT = [
   "skills",
   ":(glob)packages/*/agents/**",
@@ -26,12 +12,10 @@ const PACKAGED_TEXT = [
   ":(glob)packages/daemon/internal/prompts/**/*.md",
 ];
 
-/** The manifest of the workspace package in `packages/<dir>`. */
 function manifest(dir: string): Record<string, unknown> {
   return JSON.parse(readFileSync(path.join(REPO_ROOT, "packages", dir, "package.json"), "utf8"));
 }
 
-/** A manifest field that maps names to specs, or an empty record when the field is absent. */
 function specs(record: Record<string, unknown>, field: string): Record<string, string> {
   const value = record[field];
   if (value === undefined) return {};
@@ -43,11 +27,6 @@ function specs(record: Record<string, unknown>, field: string): Record<string, s
   );
 }
 
-/**
- * Why `spec` pins no release, or undefined when it does: a GitHub repository at a release tag (a
- * tag holding a version, `v7.0.2` or `compound-engineering-v3.39.0`) or at a whole commit. A range,
- * a branch and a repository with no ref name no one release.
- */
 function pinRefusal(spec: string): string | undefined {
   const match = /^github:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#(.+)$/.exec(spec);
   if (match === null) return `${spec} names no GitHub repository at a ref`;
@@ -115,8 +94,6 @@ test("every skill a row names is in the package each plugin installs", () => {
   }
 });
 
-/** The `SKILL.md` and agent definitions a package ships: every `SKILL.md` under its `skills/`,
- *  and every Markdown file under its `agents/`. */
 function shippedTexts(root: string): string[] {
   const found: string[] = [];
   for (const [dir, keep] of [
@@ -134,8 +111,6 @@ function shippedTexts(root: string): string[] {
 }
 
 test("no SKILL.md or agent definition of a community package is a file Legion packages", () => {
-  // Each shipped text by its size and then its digest: a tracked file is read only when its size
-  // is one of theirs.
   const shipped = new Map<number, Map<string, string>>();
   const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
   for (const name of COMMUNITY_PACKAGES) {
@@ -147,7 +122,6 @@ test("no SKILL.md or agent definition of a community package is a file Legion pa
       shipped.set(size, bySize);
     }
   }
-  // Not vacuous: the packages ship texts to look for, and each packaged tree has files to look in.
   expect([...shipped.values()].reduce((count, bySize) => count + bySize.size, 0)).toBeGreaterThan(
     20
   );
