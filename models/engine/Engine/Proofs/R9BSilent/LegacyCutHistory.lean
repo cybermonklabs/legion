@@ -194,7 +194,7 @@ theorem todoLegacyFenceCutEmpty (s : NativeDutyDrain.State) (f : TimedFleet.Stat
             decide (row.key issue = source.key ∧ row.active)))
     have changeAt : (s.fence f issue .a1 epoch).legacyWorkerCuts (issue, epoch, .work id) =
         (s.legacyWorkerCuts (issue, epoch, .work id)).orElse (fun _ => (s.workerNudges (issue, id)).filter keep) := by
-      simp only [NativeDutyDrain.State.fence, if_pos (And.intro rfl rfl)] <;> rfl
+      rfl
     rw [changeAt, empty]
     cases s.workerNudges (issue, id) <;> simp [keep, found, todo, Issue.active]
   | refusal _ | parent _ => simp [NativeDutyDrain.State.fence, empty]
