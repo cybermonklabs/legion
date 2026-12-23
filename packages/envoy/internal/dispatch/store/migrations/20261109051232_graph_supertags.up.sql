@@ -39,8 +39,8 @@
 -- so every tuple it writes carries the `source_event` sentinel 0, whose rows the two repeat keys
 -- of 20261109013400 leave alone.
 --
--- Each later change to a type is a migration of its own. The store applies pending migrations
--- in version order, and each type migration names the earlier type migration it requires.
+-- Each later change to a type is a migration of its own, which the store applies after this one,
+-- in version order (Store.Migrate).
 --
 -- The body's comment above the seed's insert into graph_nodes (`with seed as`) is out of date in
 -- two places. It cites "pmdoc/schemanodes/schemanodestest.StoreName": the function is

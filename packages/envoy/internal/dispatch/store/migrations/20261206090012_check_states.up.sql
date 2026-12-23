@@ -29,13 +29,9 @@
 --   check_state_serials  one row per issue: how many check.state_changed events it holds, the
 --                        serial the newest one carries.
 --
--- A later release (PR #9655) withheld check.state_changed, since its rollback target knew no such
--- type: its settler appended no such event, stored event_seq 0 on every check_states and
--- check_state_sets row it wrote, and wrote no row to check_state_serials.
---
--- A later release (PR #10060) appended check.state_changed again: its settler published each row a
--- withholding release had stored and stored in it the seq of the event that carried it, and
--- 20261217070053 and 20261217070054 index the rows still at event_seq 0.
+-- A check_states or check_state_sets row whose event_seq is 0 holds a state no check.state_changed
+-- event carried, which the settler has yet to publish (api/check_states.go says which release
+-- stores such a row).
 --
 -- check_states_owe(p_issue) marks an issue owed and notifies dispatch_check_states_owed, which
 -- Postgres delivers at the writer's commit and never for a rollback, and which wakes the settler.

@@ -51,11 +51,11 @@
 -- That check still covers the `plan_task/owner` node as this file writes it in every field but its
 -- position, since the file still declares `owner` so. 20261222135642 places `attests` at 2 and
 -- moves this node from position 4 to 5, and the check holds it to 5, its place in the file now. It
--- does not cover the type nodes this file moves to version 8: each later type migration writes
--- them again, and no test holds them to the version-8 file. So the body's comment above the
--- updates of graph_nodes, that requireEveryBlockTypeCarriesTheFilesVersion "fails naming a type
--- that does not", no longer holds for a type this file would leave out: 20261129030553 moves every
--- block type again.
+-- does not cover the type nodes this file moves to version 8: each later type migration that moves
+-- the version writes them again, and no test holds them to the version-8 file. So the body's
+-- comment above the updates of graph_nodes, that requireEveryBlockTypeCarriesTheFilesVersion
+-- "fails naming a type that does not", no longer holds for a type this file would leave out:
+-- 20261129030553 moves every block type again.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
