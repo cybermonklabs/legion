@@ -57,7 +57,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 		} {
 			t.Run(run.name+"/"+row.name, func(t *testing.T) {
 				pool := migratedPool(t)
-				admission, _ := readmittedAdmission(t, 1)
+				admission := quiet(t, 1)
 				readmittedTree(t, pool, admission, false)
 				if row.held != "" {
 					seedMirrorChild(t, pool, rmOpenChild, "backlog", row.held)
@@ -111,7 +111,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			const newChild = "LEGION-311"
 			pool := migratedPool(t)
-			admission, _ := readmittedAdmission(t, 1)
+			admission := quiet(t, 1)
 			readmittedTree(t, pool, admission, false)
 			admission.HoldForCatchUp(rmRoot)
 			// A mid-phase member that was already waiting stays there through re-admission.

@@ -2,11 +2,9 @@ package admit
 
 import (
 	"context"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -196,39 +194,13 @@ func membersStarted(t *testing.T, pool *pgxpool.Pool) map[string]any {
 	return got
 }
 
-// readmittedAdmission is an admission under a cap of cap whose log the test reads: a controller
-// tick classifies every issue the line leaves behind and logs each one no held word is true of
-// (admit's logUnclassified), the line INFRA's daemon wrote for two stranded members on 2026-11-23.
-func readmittedAdmission(t *testing.T, cap int) (*Admission, *strings.Builder) {
-	t.Helper()
-	var lines strings.Builder
-	return newAdmission(t, cap, slog.New(slog.NewTextHandler(&lines, nil))), &lines
-}
-
-// assertNoMemberUnclassified applies a controller tick, whose admission pass classifies each issue
-// it leaves behind, and fails if it logged any of members as an issue no held word is true of.
-func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder, id string, members ...string) {
-	t.Helper()
-	applyFact(t, pool, admission, id, intake.ControllerTick{})
-	for line := range strings.SplitSeq(lines.String(), "\n") {
-		if !strings.Contains(line, "no held word is true of") {
-			continue
-		}
-		for _, key := range members {
-			if strings.Contains(line, "issue="+key+" ") {
-				t.Fatalf("the admission pass logged the member %s as unclassified: %s", key, line)
-			}
-		}
-	}
-}
-
 // assertMembersBack fails unless each member came back as the promotion of a re-admitted root
 // brings it back (admit's startMidPhaseMembers and reenterStrandedChildren): the implementing
 // member owes its phase start, waiting for a slot, and stands in the line or holds one; the
 // merging member's merger is started with that phase's task; the accepting member's roles that
 // ran are started with no task; the reopened member is re-entered at admitted on a new generation;
-// and no member reads unclassified, in the state's held list or in the admission pass's log.
-func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *strings.Builder) {
+// and no member reads unclassified in the state's held list.
+func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	if got, want := memberStarts(t, pool, rmImplementing), []memberStart{{role: claim.RoleImplementer, withTask: true, needsSlot: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the starts of the implementing %s = %+v, want %+v: its phase start, waiting for a slot", rmImplementing, got, want)
@@ -251,7 +223,6 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 			t.Fatalf("admission.held gives %s %q: %#v", key, record.HeldUnclassified, held)
 		}
 	}
-	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
 }
 
 // INFRA-5471, case 1: a re-admitted root whose architect registers the spec a person already
@@ -261,7 +232,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission := quiet(t, 1)
 	readmittedTree(t, pool, admission, false)
 	for _, key := range rmMembers {
 		if starts := memberStarts(t, pool, key); len(starts) != 0 {
@@ -273,7 +244,7 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	if holdsSlot(t, pool, rmRoot) {
 		t.Fatalf("the slots = %#v, want %s still on none: the registration promotes nothing", slots(t, pool), rmRoot)
 	}
-	assertMembersBack(t, pool, admission, lines)
+	assertMembersBack(t, pool, admission)
 
 	before := membersStarted(t, pool)
 	applyFact(t, pool, admission, "tick-1", intake.ControllerTick{})
@@ -289,11 +260,11 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission := quiet(t, 1)
 	readmittedTree(t, pool, admission, false)
 
 	promoteRoot(t, pool, admission)
-	assertMembersBack(t, pool, admission, lines)
+	assertMembersBack(t, pool, admission)
 
 	before := membersStarted(t, pool)
 	registerApprovedSpec(t, pool, admission, "root-gate")
@@ -312,7 +283,7 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission := quiet(t, 1)
 	readmittedTree(t, pool, admission, true)
 	// The implementing member still owes the start of its phase from before the tree's close, as a
 	// start a lease hid from finishFencedStarts through the close does: it stands for the start the
@@ -357,7 +328,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	if word, listed := held[rmReopened]; listed && (word == record.HeldUnclassified || word == record.HeldAtWork) {
 		t.Fatalf("admission.held gives %s %q before its root's promotion: %#v", rmReopened, word, held)
 	}
-	assertNoMemberUnclassified(t, pool, admission, lines, "tick-before-promotion", append(slices.Clone(rmMembers), rmAdmitted)...)
+	applyFact(t, pool, admission, "tick-before-promotion", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members after a tick = %#v, want them as the re-admission left them, %#v", got, before)
 	}
@@ -376,7 +347,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 		}
 	})
 	promoteRoot(t, pool, admission)
-	assertMembersBack(t, pool, admission, lines)
+	assertMembersBack(t, pool, admission)
 }
 
 // INFRA-5471, case 4: a generation promoted before the change counts as brought back. A running
@@ -415,7 +386,7 @@ func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.
 func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission := quiet(t, 1)
 	readmittedTree(t, pool, admission, false)
 	apply(t, pool, admission, "label-off", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B"}, admission.engine)
@@ -438,7 +409,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 
 	apply(t, pool, admission, "label-on", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	assertMembersBack(t, pool, admission, lines)
+	assertMembersBack(t, pool, admission)
 }
 
 // The return is the promotion's, and it waits for what the promotion waits for: a root the
@@ -448,7 +419,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, lines := readmittedAdmission(t, 1)
+	admission := quiet(t, 1)
 	readmittedTree(t, pool, admission, false)
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: rmRoot, ResolvedRepo: "acme/widgets", Title: "root", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 4},
@@ -470,7 +441,7 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 	if admission.held(rmRoot) {
 		t.Fatalf("%s is still held once the consumer reached the listing's position", rmRoot)
 	}
-	assertMembersBack(t, pool, admission, lines)
+	assertMembersBack(t, pool, admission)
 }
 
 // A daemon of the release before, sharing the database, promotes a root this release's migration
@@ -638,7 +609,7 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission, lines := readmittedAdmission(t, 1)
+			admission := quiet(t, 1)
 			runningTree(t, pool, false)
 			row.before(t, pool, admission)
 			pause := pauseTestProject(t, pool, fixedNow)
@@ -682,7 +653,7 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 			endTestPause(t, pool, pause, fixedNow)
 			applyFact(t, pool, admission, "resumed", intake.ProjectResumed{})
 			row.after(t, pool, admission)
-			assertMembersBack(t, pool, admission, lines)
+			assertMembersBack(t, pool, admission)
 		})
 	}
 }

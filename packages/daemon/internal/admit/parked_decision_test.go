@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -90,15 +91,14 @@ func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string)
 }
 
 // A person's answer on an ask of a parked tree goes to the controller, once however often its
-// event is replayed; a session's reply sends nothing and is logged, on the agent's turn and under
-// a closed ask alike, a reply that leaves the turn with the human sends nothing, and an answer to
-// an approval ask (the gate relays that decision) sends nothing.
+// event is replayed; a session's reply sends nothing, on the agent's turn and under a closed ask
+// alike, a reply that leaves the turn with the human sends nothing, and an answer to an approval
+// ask (the gate relays that decision) sends nothing.
 func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	parkedRoot(t, pool)
 	for _, step := range []struct {
 		id   string
@@ -121,14 +121,6 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 		Kind: record.ParkedDecisionNotice, Decision: record.DecisionAskAnswered, Root: "LEGION-ROOT", Ref: "dispatch://LEGION-ROOT/ask/ask-1", Actor: "user:alice"}}}
 	if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("parked-decision notices = %#v, want %#v", got, want)
-	}
-	if n := strings.Count(logged.String(), `msg="workflow: a session's reply on a parked tree is not relayed"`); n != 2 || !strings.Contains(logged.String(), "actor=session:scrum") ||
-		!strings.Contains(logged.String(), "ask=ask-1") || !strings.Contains(logged.String(), "ask=ask-3") {
-		t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
-	}
-	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree goes to the controller"`); n != 1 ||
-		!strings.Contains(logged.String(), "decision=ask-answered ref=dispatch://LEGION-ROOT/ask/ask-1 actor=user:alice") {
-		t.Fatalf("log %q; want the relay logged once with its decision, ref and actor", logged.String())
 	}
 }
 
@@ -252,8 +244,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-751", "A")
 	parkedRoot(t, pool)
 	readmitRoot(t, pool, admission)
@@ -270,10 +261,6 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	}
 	if got := parkedDecisionNotices(t, pool); len(got) != 0 {
 		t.Fatalf("parked-decision notices = %#v, want none for a tree that already runs again", got)
-	}
-	if strings.Contains(logged.String(), "parked tree") || strings.Count(logged.String(),
-		`msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
-		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
 	}
 	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
 		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)

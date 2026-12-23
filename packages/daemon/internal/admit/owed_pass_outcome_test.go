@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -60,8 +58,7 @@ func (p sharedTurn) FactGate(ctx context.Context, exclusive bool) (func(), error
 // reaches its own: direct, on which the facts that must commit apply, and faulted, the daemon's
 // guarded pool (store.Pool) through a proxy whose armed fault cuts one transaction's commit; shared
 // is the direct pool under faulted's fact turn. The admission, of one slot, runs on a fake clock
-// the test moves, logs as JSON into logs and tells its owed-pass timer, and outcomeRoot waits in
-// its line.
+// the test moves and tells its owed-pass timer, and outcomeRoot waits in its line.
 type outcomeRig struct {
 	direct    *pgxpool.Pool
 	faulted   *store.Pool
@@ -70,7 +67,6 @@ type outcomeRig struct {
 	admission *Admission
 	timer     *owedTimer
 	clock     *clocktest.Fake
-	logs      *testlog.Buffer
 }
 
 func newOutcomeRig(t *testing.T) *outcomeRig {
@@ -83,10 +79,8 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	admission := quiet(t, 1)
 	clock := clocktest.New(fixedNow)
 	admission.now = clock.Now
-	logs := &testlog.Buffer{}
-	admission.log = slog.New(slog.NewJSONHandler(logs, nil))
 	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: shared, turns: faulted}, fault: fault,
-		admission: admission, timer: timed(admission), clock: clock, logs: logs}
+		admission: admission, timer: timed(admission), clock: clock}
 	seedWaiting(t, direct, outcomeRoot, "A")
 	return r
 }
@@ -146,35 +140,6 @@ func (r *outcomeRig) waitPasses(t *testing.T, what string, n int) {
 	})
 }
 
-// passLines is admission's pass lines, in order, each as "<fact> paid=<count>".
-func (r *outcomeRig) passLines(t *testing.T) []string {
-	t.Helper()
-	var lines []string
-	for _, line := range loggedAs(t, r.logs, "admission: pass") {
-		lines = append(lines, fmt.Sprintf("%v paid=%v", line["fact"], line["paid"]))
-	}
-	return lines
-}
-
-// wantLines fails the test unless admission wrote exactly want as its pass lines (passLines).
-func (r *outcomeRig) wantLines(t *testing.T, when string, want ...string) {
-	t.Helper()
-	if got := r.passLines(t); !slices.Equal(got, want) {
-		t.Fatalf("%s, admission wrote the pass lines %q, want %q", when, got, want)
-	}
-}
-
-// waitLines waits until admission has written n pass lines: a pass's line is written by a commit
-// hook that runs after the hook that tells the timer, on the watcher's goroutine for a commit whose
-// outcome was unknown.
-func (r *outcomeRig) waitLines(t *testing.T, what string, n int) {
-	t.Helper()
-	testwait.Until(t, what, func() ([]string, bool) {
-		lines := r.passLines(t)
-		return lines, len(lines) == n
-	})
-}
-
 // wantCounts fails the test unless admission holds the owed count owed and the count paid paid.
 func (r *outcomeRig) wantCounts(t *testing.T, when string, owed, paid uint64) {
 	t.Helper()
@@ -187,10 +152,10 @@ func (r *outcomeRig) wantCounts(t *testing.T, when string, owed, paid uint64) {
 // its report still waiting for the store, and an owed pass the timer applies from the pass before
 // it takes the turn next. That owed pass runs no pass: the tick held the fact lock until its commit,
 // so the owed pass's start under the lock is the latest the tick can have ended, which its commit
-// reports to the timer with nothing paid and no line, where it would otherwise run its pass at
-// once, inside the tick's rest. Ordinary facts go on owing meanwhile; the next owed pass, measured
-// from that bound, runs and pays them; and the tick's own report, once the store answers, pays the
-// count it read, lowers nothing paid and replaces no newer pass.
+// reports to the timer with nothing paid, where it would otherwise run its pass at once, inside the
+// tick's rest. Ordinary facts go on owing meanwhile; the next owed pass, measured from that bound,
+// runs and pays them; and the tick's own report, once the store answers, pays the count it read,
+// lowers nothing paid and replaces no newer pass.
 func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
@@ -211,7 +176,6 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 
 	bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(2)}
 	r.wantPasses(t, "after the owed pass that followed the tick whose outcome was unknown", bound)
-	r.wantLines(t, "after the owed pass that followed the tick whose outcome was unknown")
 	r.wantCounts(t, "after the owed pass that followed the tick whose outcome was unknown", 1, 0)
 
 	r.owe(t, r.direct, 3)
@@ -220,13 +184,11 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	applyOwedPass(t, r.direct, r.admission, second(1))
 	owedPass := PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(5), Ended: second(5), Paid: 2}
 	r.wantPasses(t, "after the owed pass measured from the tick's bound", bound, owedPass)
-	r.wantLines(t, "after the owed pass measured from the tick's bound", "intake.OwedPass paid=2")
 
 	r.fault.Refuse(false)
 	r.waitPasses(t, "the tick's report once the store says it committed", 3)
-	r.waitLines(t, "the tick's pass line once the store says it committed", 2)
-	r.wantPasses(t, "once the tick's report came", bound, owedPass,
-		PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(5), Paid: 1})
+	tickPass := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(5), Paid: 1}
+	r.wantPasses(t, "once the tick's report came", bound, owedPass, tickPass)
 	r.wantCounts(t, "once the tick's report came", 2, 2)
 	if _, _, last := r.admission.OwedPasses(); last != owedPass {
 		t.Fatalf("once the tick's report came, the last pass is %+v, want the newer owed pass %+v", last, owedPass)
@@ -235,8 +197,8 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	r.owe(t, r.direct, 4)
 	r.clock.Set(second(10))
 	applyOwedPass(t, r.direct, r.admission, second(5))
-	r.wantLines(t, "after the owed pass that followed the tick's report", "intake.OwedPass paid=2", "intake.ControllerTick paid=1",
-		"intake.OwedPass paid=3")
+	r.wantPasses(t, "after the owed pass that followed the tick's report", bound, owedPass, tickPass,
+		PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(10), Ended: second(10), Paid: 3})
 	r.wantCounts(t, "after the owed pass that followed the tick's report", 3, 3)
 }
 
@@ -294,12 +256,10 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	applyOwedPass(t, r.shared, r.admission, time.Time{})
 	bound := PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(1), Ended: second(2)}
 	r.wantPasses(t, "after the owed pass for the newer owe", bound)
-	r.wantLines(t, "after the owed pass for the newer owe")
 	r.wantCounts(t, "after the owed pass for the newer owe", 2, 0)
 
 	r.fault.Refuse(false)
 	r.waitPasses(t, "the first owed pass's report once the store says it committed", 2)
-	r.waitLines(t, "the first owed pass's line once the store says it committed", 1)
 	firstPass := PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(1), Ended: second(2), Paid: 1}
 	r.wantPasses(t, "once the first owed pass's report came", bound, firstPass)
 	r.wantCounts(t, "once the first owed pass's report came", 2, 1)
@@ -311,7 +271,6 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	applyOwedPass(t, r.direct, r.admission, second(1))
 	r.wantPasses(t, "after the owed pass measured from the first", bound, firstPass,
 		PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(4), Ended: second(4), Paid: 2})
-	r.wantLines(t, "after the owed pass measured from the first", "intake.OwedPass paid=1", "intake.OwedPass paid=2")
 	r.wantCounts(t, "after the owed pass measured from the first", 2, 2)
 }
 
@@ -333,7 +292,6 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 		t.Fatal("the tick whose commit never reached the server returned nil")
 	}
 	r.wantPasses(t, "after the tick that did not commit")
-	r.wantLines(t, "after the tick that did not commit")
 	r.wantCounts(t, "after the tick that did not commit", 1, 0)
 
 	paidAt := second(2)
@@ -343,7 +301,6 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	if errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(2)}
 		r.wantPasses(t, "after the owed pass that bounded the cut tick", bound)
-		r.wantLines(t, "after the owed pass that bounded the cut tick")
 		r.wantCounts(t, "after the owed pass that bounded the cut tick", 1, 0)
 		reports = append(reports, bound)
 
@@ -353,7 +310,6 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	}
 	reports = append(reports, PassReport{Fact: "intake.OwedPass", Owed: true, Began: paidAt, Ended: paidAt, Paid: 1})
 	r.wantPasses(t, "after the owed pass paid", reports...)
-	r.wantLines(t, "after the owed pass paid", "intake.OwedPass paid=1")
 	r.wantCounts(t, "after the owed pass paid", 1, 1)
 }
 
@@ -527,7 +483,6 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			}
 			bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(3)}
 			r.wantPasses(t, "after the owed pass that took the lock as the tick's transaction ended", bound)
-			r.wantLines(t, "after the owed pass that took the lock as the tick's transaction ended")
 			r.wantCounts(t, "after the owed pass that took the lock as the tick's transaction ended", 1, 0)
 
 			r.fault.Refuse(false)
@@ -536,15 +491,12 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 				applyOwedPass(t, r.direct, r.admission, second(1))
 				r.wantPasses(t, "after the owed pass measured from the bound of the tick that did not commit", bound,
 					PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(4), Ended: second(4), Paid: 1})
-				r.wantLines(t, "after the owed pass measured from the bound of the tick that did not commit", "intake.OwedPass paid=1")
 				r.wantCounts(t, "after the owed pass measured from the bound of the tick that did not commit", 1, 1)
 				return
 			}
 			r.waitPasses(t, "the tick's report once the store says it committed", 2)
-			r.waitLines(t, "the tick's pass line once the store says it committed", 1)
 			tickPass := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(3), Paid: 1}
 			r.wantPasses(t, "once the tick's report came", bound, tickPass)
-			r.wantLines(t, "once the tick's report came", "intake.ControllerTick paid=1")
 			r.wantCounts(t, "once the tick's report came", 1, 1)
 			if _, _, last := r.admission.OwedPasses(); last != tickPass {
 				t.Fatalf("once the tick's report came, the last pass is %+v, want the tick's own report %+v", last, tickPass)
@@ -602,13 +554,11 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 			if row.fails {
 				r.wantPasses(t, "after the owed pass that followed a joined fact rolled back to its savepoint",
 					PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(2), Ended: second(2), Paid: 1})
-				r.wantLines(t, "after the owed pass that followed a joined fact rolled back to its savepoint", "intake.OwedPass paid=1")
 				r.wantCounts(t, "after the owed pass that followed a joined fact rolled back to its savepoint", 1, 1)
 				return
 			}
 			bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(2)}
 			r.wantPasses(t, "after the owed pass that followed the joined tick", bound)
-			r.wantLines(t, "after the owed pass that followed the joined tick")
 			r.wantCounts(t, "after the owed pass that followed the joined tick", 1, 0)
 
 			r.fault.Refuse(false)

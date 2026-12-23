@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -48,32 +49,71 @@ func passCounted(t *testing.T, cap int) (*Admission, *passReads) {
 	return admission, reads
 }
 
-// A GitHub fact whose transaction writes no record of the project runs no admission pass: a push
-// to an issue branch no pull request records, and a push to a base no recorded pull request is
-// on. A root waits in the line with a slot free, so any pass would admit it; after the push no
-// read of a pass has run and the slot is still free. Before, every fact ran the whole pass under
-// the one fact lock, so a repository's pushes and workflow runs queued every consumer's facts
-// behind passes that decided nothing new.
-func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
+// A fact whose transaction writes no record of the project runs no admission pass and judges no
+// admission block, though the state events are on (publishingStore): a push to an issue branch no
+// pull request records, a push to a base no recorded pull request is on, and the Envoy listener's
+// report of a message published to a working claim's role topic, which marks that claim for the
+// message in the fact's own transaction (workflow's listenerWake) and writes nothing else, since a
+// claim is no such record (record.RecordsWritten). A root waits in the line with a slot free, so
+// any pass would admit it and any judgement would queue the project's first block; after the fact
+// no read of a pass has run, no state_admission row is queued and the slot is still free. Before,
+// every fact ran the whole pass under the one fact lock, so a repository's pushes and workflow runs
+// queued every consumer's facts behind passes that decided nothing new.
+func TestAFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		fact intake.Fact
+		// apply writes what the case's fact needs and applies the fact as the daemon applies it.
+		apply func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
-		{name: "a push to a branch no issue records", fact: intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-UNRECORDED",
-			Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}},
-		{name: "a push to a base no recorded pull request is on", fact: intake.BasePush{Repo: "acme/widgets", Branch: "main",
-			After: "3333333"}},
+		{name: "a push to a branch no issue records", apply: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-UNRECORDED",
+				Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
+		}},
+		{name: "a push to a base no recorded pull request is on", apply: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			applyAsTheDaemon(t, pool, admission, "github", "push", intake.BasePush{Repo: "acme/widgets", Branch: "main",
+				After: "3333333"}, admission.engine)
+		}},
+		{name: "the listener's report of a message to a working claim's role", apply: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			const worker = "LEGION-103"
+			token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking, "")
+			// The report is applied by an engine that holds the daemon's pod tables
+			// (workflow.Config.Pods), as the daemon's engine does: an engine with no pod tables
+			// applies no listener report at all.
+			claims := claimStore(t, pool)
+			pods, err := claims.PodRecordsOf(testProject)
+			if err != nil {
+				t.Fatalf("the pod records of %s: %v", testProject, err)
+			}
+			listener := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods},
+				slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+			applyAsTheDaemon(t, pool, admission, "wake", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
+				Role: string(token), At: fixedNow, Report: "role-message"}, listener)
+
+			stored, found, err := claims.ClaimOfProject(t.Context(), testProject, token)
+			if err != nil || !found {
+				t.Fatalf("read the claim %s: found %t, %v", token, found, err)
+			}
+			if !stored.MessageMarkAt.Equal(fixedNow) {
+				t.Fatalf("the claim %s holds the message mark %s after the listener's report, want %s: the report marks the claim it names",
+					token, stored.MessageMarkAt, fixedNow)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission, reads := passCounted(t, 1)
+			reads.Store = publishingStore()
 			seedWaiting(t, pool, "LEGION-ROOT", "A")
 
-			applyAsTheDaemon(t, pool, admission, "github", "push", tc.fact, admission.engine)
+			tc.apply(t, pool, admission)
 
 			if reads.live != 0 {
-				t.Fatalf("the push read the project's live records %d times, want 0: a fact that writes no record runs no pass", reads.live)
+				t.Fatalf("the fact read the project's live records %d times, want 0: a fact that writes no record runs no pass", reads.live)
+			}
+			if events := admissionEvents(t, pool); len(events) != 0 {
+				t.Fatalf("the fact queued %d admission events, want none: a fact that writes no record judges no block", len(events))
 			}
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{"LEGION-ROOT"})

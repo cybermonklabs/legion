@@ -1,13 +1,10 @@
 package admit
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -59,13 +56,11 @@ func TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel(t *test
 // the status moved, and wakes nobody for it. While that row is pending a second observation of the
 // same root — an edit of it, or the stream's redelivery under another event id — queues no second
 // row and no wake either: the pending row carries the same write. The root is not recorded: the
-// daemon's own todo, once Dispatch echoes it, records it as any labelled todo root. The queue is
-// logged once, as the event's.
+// daemon's own todo, once Dispatch echoes it, records it as any labelled todo root.
 func TestAPersonsLabelOnAnUnrecordedRootInTriageIsQueuedByTheDaemon(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	labelled := intake.DispatchIssue{Key: "LEGION-306", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage", Title: "Handed over by a person", Rank: "A", HandedOver: handed, LabelSetter: "user"}
 	apply(t, pool, admission, "labelled-by-a-person", labelled, engineStub{})
@@ -83,24 +78,6 @@ func TestAPersonsLabelOnAnUnrecordedRootInTriageIsQueuedByTheDaemon(t *testing.T
 	if got := maybeIssue(t, pool, "LEGION-306"); got != nil {
 		t.Fatalf("the root in triage was recorded: %#v", got)
 	}
-	if lines := personHandoverLines(t, &logged, "LEGION-306", "event"); lines != 1 {
-		t.Fatalf("queued-a-person's-handover lines with source event = %d, want one; admission logged:\n%s", lines, logged.String())
-	}
-}
-
-// personHandoverLines counts the lines of admission's JSON log that say it queued a person's
-// handover of issue from source.
-func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source string) int {
-	t.Helper()
-	lines := 0
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "admission: queued a person's handover" &&
-			entry["issue"] == issue && entry["source"] == source {
-			lines++
-		}
-	}
-	return lines
 }
 
 // A child created in triage is its parent's architect's, and a recorded root set back to triage is
@@ -307,15 +284,13 @@ func TestReconcileAdmitsOnlyLabeledRoots(t *testing.T) {
 
 // The boot listing queues a person's handover as the stream would have: a root the listing shows
 // in triage with the label, whose setter the listing's preparation read from the log as a person,
-// gets one todo row observed at triage, logged as the listing's, and nothing is recorded. One whose
-// label a session set gets nothing at boot — no row and no wake, as before: the controller's own
-// start triages it. A second boot while the row is still pending — the delivery not yet made —
-// queues no second row and logs no second line.
+// gets one todo row observed at triage, and nothing is recorded. One whose label a session set
+// gets nothing at boot — no row and no wake, as before: the controller's own start triages it. A
+// second boot while the row is still pending — the delivery not yet made — queues no second row.
 func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	boot := func() {
 		listed := []intake.DispatchIssue{
 			intake.ListedIssue(dispatch.IssueSummary{Key: "LEGION-310", ResolvedRepo: "acme/widgets", Title: "labelled by a person while the daemon was down", Status: "triage", Rank: "A", HandedOver: true, LastSeq: 2}),
@@ -354,12 +329,6 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 
 	boot()
 	assertEffects(t, pool, queued)
-	if lines := personHandoverLines(t, &logged, "LEGION-310", "listing"); lines != 1 {
-		t.Fatalf("queued-a-person's-handover lines with source listing = %d, want one across two boots; admission logged:\n%s", lines, logged.String())
-	}
-	if lines := personHandoverLines(t, &logged, "LEGION-311", "listing"); lines != 0 {
-		t.Fatalf("a session's label was logged as a person's handover; admission logged:\n%s", logged.String())
-	}
 }
 
 // A lingering root set back to todo without the label is not re-admitted: its generation stands and

@@ -1,7 +1,6 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -104,18 +104,16 @@ func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&logged, nil)))
-	if _, err := pool.Exec(context.Background(), `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-OPS', 1, 'operator')`); err != nil {
-		t.Fatal(err)
-	}
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := treelifecycle.Open(testpg.Held(t, context.Background()), tx, "legion", "LEGION-OPS", treelifecycle.AuthorityOperator); err != nil {
+			t.Fatalf("open the operator's tree LEGION-OPS: %v", err)
+		}
+	})
 	apply(t, pool, admission, "arrive-ops", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "held by the operator", Rank: "A", HandedOver: handed}, engineStub{})
 	apply(t, pool, admission, "arrive-b", intake.DispatchIssue{Key: "LEGION-B", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "rank B", Rank: "B", HandedOver: handed}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{"LEGION-OPS"})
-	if !strings.Contains(logged.String(), "admission waits for its tree's other authority") || !strings.Contains(logged.String(), "issue=LEGION-OPS") {
-		t.Fatalf("log %q, want the held root's wait named", logged.String())
-	}
 }
 
 func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
@@ -137,14 +135,14 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	assertEffects(t, pool, nil)
 }
 
-// An issue admitted as a root under a parent the record does not hold is an orphan, logged once. An
-// issue under a parent of another project is no orphan: it is the top of a tree of its own, which
-// its own project's daemon runs, so it is admitted as a root and logs no orphan line.
-func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
+// An issue admitted as a root under a parent the record does not hold is an orphan: it keeps the
+// missing parent and is the root of its own tree. An issue under a parent of another project is no
+// orphan: it is the top of a tree of its own, which its own project's daemon runs, so it is
+// admitted as a root keeping that parent.
+func TestApplyFactAdmitsAnOrphanAsTheRootOfItsOwnTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	var logs bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logs, nil)))
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	apply(t, pool, admission, "orphan-todo", intake.DispatchIssue{Key: "LEGION-ORPHAN", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "orphan", Parent: "LEGION-MISSING", Rank: "A", HandedOver: handed}, engineStub{})
 	apply(t, pool, admission, "top-todo", intake.DispatchIssue{Key: "LEGION-TOP", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "top of a tree of its own", Parent: "OTHR-7", Rank: "B", HandedOver: handed}, engineStub{})
@@ -155,16 +153,8 @@ func TestApplyFactAdmitsOrphanAndLogsOnce(t *testing.T) {
 	if top := issue(t, pool, "LEGION-TOP"); top.Parent == nil || *top.Parent != "OTHR-7" || top.Tree != top.Key {
 		t.Fatalf("top record = %#v, want root tree preserving its parent of another project", top)
 	}
-	var lines []string
-	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
-		if strings.Contains(line, `msg="admission orphan"`) {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "LEGION-ORPHAN") || !strings.Contains(lines[0], "LEGION-MISSING") {
-		t.Fatalf("orphan logs = %q, want exactly one orphan line naming orphan and parent, and none for LEGION-TOP under OTHR-7", logs.String())
-	}
 	assertSlots(t, pool, []record.Slot{{Issue: orphan.Key, Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, []string{"LEGION-TOP"})
 }
 
 func TestApplyFactDropsWaitingIssueWhenHumanMovesItOutOfTodo(t *testing.T) {

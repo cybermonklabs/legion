@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The merge-read branch of a re-admitted root (the setup is readmittedTree and readmittedAdmission,
+// The merge-read branch of a re-admitted root (the setup is readmittedTree,
 // readmitted_members_test.go, with cleaned false and true): a
 // re-admitted root a person closes before its promotion, and then asks new work of, waits for the
 // read of its earlier merge, under the linger its close armed (workflow.RouteRequest, RequestWaits;
@@ -32,7 +32,7 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			admission, _ := readmittedAdmission(t, 1)
+			admission := quiet(t, 1)
 			readmittedTree(t, pool, admission, row.cleaned)
 
 			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",

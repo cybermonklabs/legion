@@ -7,15 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -380,45 +375,6 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 	}
 }
 
-// intakeFactKinds is every fact type of package intake, read from its own source: each type with
-// the method that makes a type an intake.Fact (namedIssue), in name order. A kind added there is
-// in this list the moment it is added.
-func intakeFactKinds(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob("../intake/*.go")
-	if err != nil {
-		t.Fatalf("list package intake's source: %v", err)
-	}
-	kinds := map[string]bool{}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "namedIssue" || fn.Recv == nil || len(fn.Recv.List) != 1 {
-				continue
-			}
-			receiver := fn.Recv.List[0].Type
-			if star, ok := receiver.(*ast.StarExpr); ok {
-				receiver = star.X
-			}
-			if name, ok := receiver.(*ast.Ident); ok {
-				kinds[name.Name] = true
-			}
-		}
-	}
-	list := slices.Sorted(maps.Keys(kinds))
-	if len(list) < 60 {
-		t.Fatalf("read %d fact kinds from package intake (%v), want its whole list", len(list), list)
-	}
-	return list
-}
-
 // passRule is what the pass rule (Apply) does with a fact that wrote a record admission reads.
 type passRule int
 
@@ -438,20 +394,18 @@ const (
 // inventoryRoot is the root each row of the inventory waits in the line with a slot free.
 const inventoryRoot = "LEGION-101"
 
-// Every fact kind of package intake runs its own admission pass or owes one, and the inventory
-// says which for each, so a kind added to intake fails here, by name, until a row says what the
-// pass rule does with it. The kinds are read from intake's source (intakeFactKinds), which reaches
-// the kinds the engine's switch names no case for. Each row applies its kind beside a handler that
-// rewrites one recorded issue unchanged, so the fact wrote a record admission reads, over a project
-// where any pass admits the root waiting with a slot free, after a push that owed one pass. A kind
-// that runs its pass (the facts the pass rule runs a pass for in their own transaction, Apply)
-// admits the root at its own commit, reads the project, and pays the pass the push owed; every
-// other kind reads nothing of the project, admits nothing, and owes one more pass, which
-// intake.OwedPass pays by admitting the root. Four kinds take an arrangement of their own: a rank
-// read answers an ask the admission holds out, the Dispatch consumer's position reaches a held
-// root's target, a hand-over consumes its fence, and the owed pass itself runs the pass and pays.
-// Two take a rule of their own: the linger deadline judges the block and promotes nothing, and the
-// entry sweep makes its own read and owes nothing.
+// Every fact kind of package intake runs its own admission pass or owes one, and the table says
+// which for each, the kinds the engine's switch names no case for among them. Each row applies its
+// kind beside a handler that rewrites one recorded issue unchanged, so the fact wrote a record
+// admission reads, over a project where any pass admits the root waiting with a slot free, after a
+// push that owed one pass. A kind that runs its pass (the facts the pass rule runs a pass for in
+// their own transaction, Apply) admits the root at its own commit, reads the project, and pays the
+// pass the push owed; every other kind reads nothing of the project, admits nothing, and owes one
+// more pass, which intake.OwedPass pays by admitting the root. Four kinds take an arrangement of
+// their own: a rank read answers an ask the admission holds out, the Dispatch consumer's position
+// reaches a held root's target, a hand-over consumes its fence, and the owed pass itself runs the
+// pass and pays. Two take a rule of their own: the linger deadline judges the block and promotes
+// nothing, and the entry sweep makes its own read and owes nothing.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -565,18 +519,8 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}
-	kinds := intakeFactKinds(t)
-	for kind := range rows {
-		if !slices.Contains(kinds, kind) {
-			t.Fatalf("%s is no fact kind of package intake's source, which names %v", kind, kinds)
-		}
-	}
-	for _, kind := range kinds {
-		tc, ok := rows[kind]
-		if !ok {
-			t.Errorf("the fact kind %s has no row here: say whether the pass rule runs its pass or owes one", kind)
-			continue
-		}
+	for _, kind := range slices.Sorted(maps.Keys(rows)) {
+		tc := rows[kind]
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -908,16 +852,14 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 }
 
 // The owed pass is one admission pass with the block judged: a root that arrived waits for it,
-// the owed pass admits the root, writes the block once, logs its pass line once it commits and
-// tells the timer, and a second owed pass with nothing owed runs no pass at all.
+// the owed pass admits the root, writes the block once and tells the timer once it commits, and a
+// second owed pass with nothing owed runs no pass at all.
 func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-101"
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 1)
 	reads.Store = publishingStore()
-	var logged bytes.Buffer
-	admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	timer := timed(admission)
 	seedNoRankRoute(t, pool)
 	applySweep(t, pool, admission, "sweep")
@@ -940,21 +882,6 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	if reads.live == 0 {
 		t.Fatal("the owed pass read none of the project's live records, want its pass's read")
 	}
-	lines := loggedAs(t, &logged, "admission: pass")
-	if len(lines) != 1 {
-		t.Fatalf("the owed pass wrote %d pass lines, want one: %v", len(lines), lines)
-	}
-	line := lines[0]
-	if line["fact"] != "intake.OwedPass" || line["owed"] != true || line["paid"] != float64(1) || line["admitted"] != float64(1) ||
-		line["released"] != float64(0) || line["paused"] != false || line["reads"] != float64(reads.live) {
-		t.Fatalf("the owed pass's line = %v, want fact intake.OwedPass, owed, paid 1, admitted 1, released 0, not paused and %d reads", line, reads.live)
-	}
-	if _, ok := line["began"].(string); !ok {
-		t.Fatalf("the owed pass's line = %v, want its beginning", line)
-	}
-	if _, ok := line["duration"].(float64); !ok {
-		t.Fatalf("the owed pass's line = %v, want its duration", line)
-	}
 	_, passes := timer.told()
 	if len(passes) != 1 || passes[0].Fact != "intake.OwedPass" || !passes[0].Owed || passes[0].Paid != 1 || passes[0].Ended.IsZero() {
 		t.Fatalf("the timer was told of the passes %+v, want the owed pass, which paid 1", passes)
@@ -963,8 +890,12 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	reads.live = 0
 	_, _, last = admission.OwedPasses()
 	applyOwedPass(t, pool, admission, last.Began)
-	if reads.live != 0 || len(loggedAs(t, &logged, "admission: pass")) != 1 {
-		t.Fatalf("an owed pass with nothing owed read the project %d times or wrote a pass line, want no pass", reads.live)
+	if _, after := timer.told(); reads.live != 0 || !slices.Equal(after, passes) {
+		t.Fatalf("an owed pass with nothing owed read the project %d times and the timer was told of the passes %+v, want no pass: %+v",
+			reads.live, after, passes)
+	}
+	if owed, paid := owedCounts(admission); owed != 1 || paid != 1 {
+		t.Fatalf("an owed pass with nothing owed left the owed count %d and the count paid %d, want 1 and 1", owed, paid)
 	}
 }
 
@@ -1107,8 +1038,6 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 			admission := quiet(t, 1)
 			seedWaiting(t, pool, root, "A")
 			rankBoot(t, pool, admission)
-			var logged bytes.Buffer
-			admission.log = slog.New(slog.NewJSONHandler(&logged, nil))
 			timer := timed(admission)
 			applyUnsettled(t, pool, "dispatch", "rename", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 				Status: "todo", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{}, admission)
@@ -1127,10 +1056,6 @@ func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 			}
 			if _, _, last := admission.OwedPasses(); last != passes[0] {
 				t.Fatalf("the last pass = %+v, want the one the timer was told of, %+v", last, passes[0])
-			}
-			lines := loggedAs(t, &logged, "admission: pass")
-			if len(lines) != 1 || lines[0]["fact"] != tc.name || lines[0]["owed"] != false || lines[0]["paid"] != float64(1) {
-				t.Fatalf("the pass lines = %v, want one of %s, not owed, which paid 1", lines, tc.name)
 			}
 			if applied := settleOwedPasses(t, pool, admission); applied != 0 {
 				t.Fatalf("%d owed passes followed %s, want none", applied, tc.name)

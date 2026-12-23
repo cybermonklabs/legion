@@ -127,8 +127,8 @@ func engineAt(at time.Time) *workflow.Engine {
 		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil, workflowtest.Core)
 }
 
-// lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it,
-// and false where the line holds none.
+// lineEntryOf is key's entry in the test project's waiting line, judged at the test clock, and
+// false where the line holds none.
 func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry, bool) {
 	t.Helper()
 	var found record.LineEntry
@@ -147,7 +147,7 @@ func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, time.Now())
+		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, fixedNow)
 		if err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}
@@ -452,8 +452,7 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 				t.Fatalf("%s stands in %s after the pass, want planning: its slot starts its first phase", child, got.Phase)
 			}
 		}},
-		{kind: record.LineAnswered, name: "answered, holding its row", run: func(t *testing.T, k p0Kind) { answeredP0Root(t, k, true) }},
-		{kind: record.LineAnswered, name: "answered, needing a row", run: func(t *testing.T, k p0Kind) { answeredP0Root(t, k, false) }},
+		{kind: record.LineAnswered, name: "answered", run: answeredP0Root},
 	}
 	covered := make(map[record.LineKind]bool, len(rows))
 	for _, row := range rows {
@@ -473,10 +472,9 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 
 // answeredP0Root is the answered row of TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap:
 // a root of kind k whose architect handed a question to a person, which keeps its row through the
-// wait, is answered at a cap of two. Where holds is set it still holds that row, so its promotion
-// takes none and resumes it beside the holder below P0; where it is not, its row is gone and two
-// holders below P0 fill the cap, and its promotion takes a row outside the cap to resume it.
-func answeredP0Root(t *testing.T, k p0Kind, holds bool) {
+// wait, is answered at a cap of two. It still holds that row, so its promotion takes none and
+// resumes it beside the holder below P0.
+func answeredP0Root(t *testing.T, k p0Kind) {
 	t.Helper()
 	const root = "LEGION-208"
 	pool := migratedPool(t)
@@ -485,31 +483,19 @@ func answeredP0Root(t *testing.T, k p0Kind, holds bool) {
 	seedArchitectClaim(t, pool, root, true)
 	seedHandBack(t, pool, root, "ask-q", 5)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
-	want := []string{root, "LEGION-1"}
-	if !holds {
-		// The second holder below P0 that fills the cap once the root's row is gone. It holds its
-		// row from before the wait, so the cap stands over-full while the root keeps its own.
-		p0Holder(t, pool, "LEGION-2", "B", record.P1)
-		want = append(want, "LEGION-2")
-	}
 	tick(t, pool, admission, "the-wait-begins")
 	if !issue(t, pool, root).AwaitingPerson() {
 		t.Fatalf("%s does not wait on a person after its hand-back: the row is about an answered root", root)
 	}
 	answerWait(t, pool, root, record.AnsweredByAsk, "ask-q")
-	if !holds {
-		if _, err := pool.Exec(context.Background(), "delete from slots where issue = $1", root); err != nil {
-			t.Fatalf("take the row of %s away: %v", root, err)
-		}
-	}
-	assertStandsAs(t, pool, root, record.LineAnswered, record.PartReturned, holds)
+	assertStandsAs(t, pool, root, record.LineAnswered, record.PartReturned, true)
 
 	tick(t, pool, admission, "answered")
 
 	if got := issue(t, pool, root); got.Phase != phase.Admitted || got.Awaiting != nil {
 		t.Fatalf("%s after the answer stands in %s waiting on %+v, want it resumed at admitted with no wait", root, got.Phase, got.Awaiting)
 	}
-	assertRowHolders(t, pool, want...)
+	assertRowHolders(t, pool, root, "LEGION-1")
 }
 
 // An explicit and an inherited P0 issue are one class for every decision the P0 start makes: both

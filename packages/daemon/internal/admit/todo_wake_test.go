@@ -280,7 +280,6 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 				wantPasses++
 			}
 			r.waitPasses(t, "all payment reports including the older late hook", wantPasses)
-			r.waitLines(t, "all payment log hooks", wantPasses)
 			if !payBeforeHook {
 				assertTodoWakeRow(t, r.direct, "LEGION-NEWER", second(35), record.TodoHeldAt)
 				r.clock.Set(second(37))
@@ -388,11 +387,9 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	newest := assertTodoWakeRow(t, r.direct, "LEGION-NEWEST", second(70), record.TodoHeldAt)
 	laterFault.Refuse(false)
 	r.waitPasses(t, "the second payment's hook before the first", 1)
-	r.waitLines(t, "the second payment's log hook", 1)
 	assertTodoWakeRow(t, r.direct, "LEGION-NEWEST", second(70), record.TodoHeldAt)
 	r.fault.Refuse(false)
 	r.waitPasses(t, "the first payment's hook after the second", 2)
-	r.waitLines(t, "both late payment log hooks", 2)
 	r.wantCounts(t, "after both late hooks", 3, 2)
 	assertTodoWakeRow(t, r.direct, "LEGION-NEWEST", second(70), record.TodoHeldAt)
 	r.clock.Set(second(71))

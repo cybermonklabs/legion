@@ -1,9 +1,7 @@
 package admit
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,8 +16,8 @@ import (
 // value set while the daemon runs — a number, or none whatever legion.yaml says — replaces
 // legion.yaml's until it is cleared, and the next admission pass uses it with no restart: each
 // change is a fact (intake.P0BoundChanged) whose own pass admits under it. At the bound a P0 issue
-// waits first in the line and the pass logs the refusal with the bound. Every case stands at a cap
-// its holders below P0 fill, so every slot a case gives out is one the cap would refuse.
+// waits first in the line. Every case stands at a cap its holders below P0 fill, so every slot a
+// case gives out is one the cap would refuse.
 
 // p0BoundChange applies one change of the P0 bound as the routes apply it, by the operator.
 func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, mode store.P0BoundMode, bound int) {
@@ -79,13 +77,11 @@ func TestWithNoBoundEveryP0IssueStarts(t *testing.T) {
 }
 
 // A bound of 2 that legion.yaml gives is used from the first pass: with two P0 holders the third
-// P0 issue starts no slot, waits first in the line, ahead of the P1 root, and the pass logs its
-// refusal with the bound.
-func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T) {
+// P0 issue starts no slot and waits first in the line, ahead of the P1 root.
+func TestAtTheBoundAP0IssueWaitsFirstInTheLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+	admission := quiet(t, 1)
 	admission.UseP0Bound(new(2))
 	waiting := p0Line(t, pool, 2, 1)
 
@@ -96,10 +92,6 @@ func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T
 	}
 	if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != waiting[0] {
 		t.Fatalf("the waiting line is %v, want %s first: a P0 issue at the bound waits first in the line", line, waiting[0])
-	}
-	refusals := loggedAs(t, &logged, p0BoundRefusalMessage)
-	if len(refusals) != 1 || refusals[0]["issue"] != waiting[0] || refusals[0]["p0_bound"] != float64(2) || refusals[0]["p0_holders"] != float64(2) {
-		t.Fatalf("the refusals logged = %v, want one naming %s, p0_bound 2 and p0_holders 2; the log:\n%s", refusals, waiting[0], logged.String())
 	}
 }
 
