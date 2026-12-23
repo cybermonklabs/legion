@@ -153,8 +153,10 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 				return fmt.Errorf("%w: %w", session.ErrPrincipalUnrecorded, err)
 			}
 			switch state {
-			case principalUnavailable, principalUnrecorded:
+			case principalUnavailable:
 				return session.ErrPrincipalUnrecorded
+			case principalUnrecorded:
+				return session.ErrEdgeNotBound
 			case principalRecorded:
 				if principal != edgeTokenPrincipalPrefix+caller.TokenID {
 					return session.ErrEdgeNotBound

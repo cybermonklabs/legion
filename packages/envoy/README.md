@@ -374,8 +374,9 @@ a listener of an earlier release does not check the binding. An agent token can 
 own session IDs. One person can have at most 16 live edge sessions across their tokens.
 
 Before a first registration writes its binding, the listener checks the session's previous
-registration. If the store is unavailable or an existing record has no recorded identity, the
-listener writes no binding and answers `503 session_principal_unanswered` with `Retry-After: 1`.
+registration. If the store is unavailable, the listener answers `503 session_principal_unanswered`
+with `Retry-After: 1`. An existing record without a recorded identity gets `403 session_not_bound`,
+as a record that belongs to another credential does. Neither refusal writes a binding.
 
 The edge trusts the forwarded caller address only from Google's load balancer or a peer in
 `ENVOY_TRUSTED_PROXY_RANGES`, using the second-to-last entry of the one `X-Forwarded-For` line.

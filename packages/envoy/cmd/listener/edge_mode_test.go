@@ -87,9 +87,13 @@ func TestEdgeFirstRegistrationRequiresAnAnsweredKnownPrincipal(t *testing.T) {
 				requireStatus(t, result, http.StatusOK, "an authoritative absence allows first registration")
 				return
 			}
-			requireEdgeRefusal(t, result, http.StatusServiceUnavailable, "session_principal_unanswered", scenario)
-			if result.Header().Get("Retry-After") != "1" {
-				t.Fatalf("%s: Retry-After = %q, want 1", scenario, result.Header().Get("Retry-After"))
+			if scenario == "unrecorded principal" {
+				requireEdgeRefusal(t, result, http.StatusForbidden, "session_not_bound", scenario)
+			} else {
+				requireEdgeRefusal(t, result, http.StatusServiceUnavailable, "session_principal_unanswered", scenario)
+				if result.Header().Get("Retry-After") != "1" {
+					t.Fatalf("%s: Retry-After = %q, want 1", scenario, result.Header().Get("Retry-After"))
+				}
 			}
 			if _, found, err := rig.deps.sessions.StoredByWriter(t.Context(), id); err != nil || found {
 				t.Fatalf("%s: session record found=%t err=%v; no reservation may be written", scenario, found, err)
