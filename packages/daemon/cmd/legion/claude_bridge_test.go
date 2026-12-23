@@ -103,8 +103,8 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	}
 }
 
-// Claude Code ends a turn and exits while the shim reads slowly: the bridge waits for the shim to
-// read every frame, the turn's agent_end among them, whole, and exits as Claude Code did.
+// Claude Code ends a turn and exits before the shim has read any of it: the bridge waits for the
+// shim to read every frame, the turn's agent_end among them, whole, and exits as Claude Code did.
 func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 	t.Parallel()
 	turn := filepath.Join(t.TempDir(), "turn")
@@ -126,16 +126,14 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 		`printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"`+"\n"+
 		"cat "+shellprefix.Literal(turn)+"\n", stdout)
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: "go"})
-	// A shim that reads, slowly: 4 KiB every 25 ms, so the 256 KiB frame takes it over 1.5 s.
+	// The shim reads nothing until the bridge has logged Claude Code's exit, so the turn's frames,
+	// the 256 KiB one more than a pipe holds, are still unread when Claude Code has gone.
+	p.await("the bridge logging Claude Code's exit", func() bool {
+		return strings.Contains(p.logged(), "Claude Code exited with status 0")
+	})
 	var read bytes.Buffer
-	chunk := make([]byte, 4<<10)
-	for {
-		n, err := shim.Read(chunk)
-		read.Write(chunk[:n])
-		if err != nil {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
+	if _, err := read.ReadFrom(shim); err != nil {
+		t.Fatalf("read the bridge's frames: %v", err)
 	}
 	state, left := p.exit("Claude Code's exit")
 	if code := state.ExitCode(); code != 0 {

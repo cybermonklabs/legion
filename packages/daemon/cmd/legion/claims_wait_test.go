@@ -91,24 +91,34 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 // The bound covers the whole call, not each request of it: a suspend the daemon answers 202 and
 // then holds is refused once the command's own minute-or-less is gone, counted from its first
 // request rather than restarted by each list it makes. The lists it made say so without a clock:
-// one every suspendPoll, so a call held to its 400 ms makes at most 400 ms / suspendPoll of them
-// and the two at its ends, and a slow machine makes fewer, never more; a call held to a later
-// bound, such as the one-minute default, makes more.
-//
-//nolint:paralleltest // its call has 400 ms to list the claims and be refused as still working, time the load of tests running beside it could use up, which ends the call as unanswered instead.
+// one every suspendPoll of the call's own clock, whose every wait returns at once (steppedClock),
+// so a call held to its 10 s makes 10 s / suspendPoll of them, no more and no fewer. The
+// refusal names the claim's state and why a held suspension can outlast the stop timeout.
 func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
+	t.Parallel()
 	port, lists := heldSuspendDaemon(t, heldWorking)
-
-	answer := answerOf(t, "legion claims suspend with --wait 400ms while its suspension stays held", []string{"legion", "claims", "suspend",
-		"--port", port, "--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", "400ms"})
-
-	if answer.code == 0 {
-		t.Fatalf("suspend exited 0 while its suspension stayed held; stdout %q", answer.out)
+	var out, errb bytes.Buffer
+	var suspend action
+	cmd := claimsCommand("suspend", "", func(c *claimsCall) action {
+		c.clock = &steppedClock{now: time.Now()}
+		suspend = claimsSuspend(c)
+		return suspend
+	}, &out, &errb)
+	if err := cmd.ParseFlags([]string{"--port", port, "--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", "10s"}); err != nil {
+		t.Fatalf("the flags were refused: %v", err)
 	}
-	if !strings.Contains(answer.errb, "--wait bound of 400ms") {
-		t.Fatalf("stderr is %q, want a refusal naming the --wait bound", answer.errb)
+	done := make(chan int, 1)
+	go func() { done <- suspend(context.Background(), nil) }()
+
+	code := testwait.Receive(t, "legion claims suspend with --wait 10s while its suspension stays held", done)
+
+	if code != 1 || out.String() != "" {
+		t.Fatalf("suspend exited %d printing %q while its suspension stayed held, want 1 and nothing printed", code, out.String())
 	}
-	if got, most := lists(), int(400*time.Millisecond/suspendPoll)+2; got < 1 || got > most {
-		t.Fatalf("the command listed the claims %d times, want at least once and at most %d, the lists a call held to its 400 ms makes", got, most)
+	if want := "is still working after the --wait bound of 10s, its suspension held"; !strings.Contains(errb.String(), want) {
+		t.Fatalf("suspend said %q, want %q", errb.String(), want)
+	}
+	if got, want := lists(), int(10*time.Second/suspendPoll); got != want {
+		t.Fatalf("the command listed the claims %d times, want %d, one every suspendPoll of its 10 s", got, want)
 	}
 }

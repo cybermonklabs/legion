@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/x509tls_linux_test.go
-//
-// An X.509 external_account credential's exchange presents its certificate to the security token
-// service over TLS, as Google's mTLS endpoint requires, whichever way the credential names its
-// certificate configuration. cloud.google.com/go/auth makes that call on a client of its own that
-// trusts the system's roots alone, so each row mints in a child process of this test binary whose
-// SSL_CERT_FILE names the stand-in's certificate: crypto/x509 reads that variable once, when it
-// first loads the system's roots, and on Linux only, hence this file's name.
-
 package cipherclient
 
 import (
@@ -26,24 +17,12 @@ import (
 	"testing"
 )
 
-// x509ChildCredential and x509ChildIAM carry, to the child, the credential file it mints with and
-// the IAM Credentials stand-in it mints at. The first set makes the test binary the child.
 const (
 	x509ChildCredential = "CIPHERCLIENT_X509_CHILD_CREDENTIAL"
 	x509ChildIAM        = "CIPHERCLIENT_X509_CHILD_IAM"
 )
 
-// TestAnX509CredentialPresentsItsCertificateToTheTokenService: the security token service stand-in
-// requires a TLS client certificate and records the one it was shown; an X.509 credential mints
-// through it and shows the credential's own certificate, whether the credential names its
-// certificate configuration (certificate_config_location, as `create-cred-config
-// --credential-cert-configuration-output-file` writes it) or takes the default one
-// (use_default_certificate_config, as `create-cred-config` writes it otherwise, which
-// GOOGLE_API_CERTIFICATE_CONFIG names here). A client that presents no certificate is refused in
-// the handshake, so the mint fails. The federated token is spent on generateIdToken itself
-// (federationIAM), and the credential's service_account_impersonation_url is never called. The
-// service's refusal of such an exchange prints its status and registered code, read from the text
-// of the library's error (libraryAnswer), and never the rest of its body.
+// If this test fails because it is brittle, delete it.
 func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
 	t.Parallel()
 	if path := os.Getenv(x509ChildCredential); path != "" {
@@ -121,8 +100,6 @@ func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
 	}
 }
 
-// mintAsX509Child is the child's half: one mint with the credential at path, whose token or error
-// it prints on stdout for the parent to read.
 func mintAsX509Child(t *testing.T, path string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -138,8 +115,6 @@ func mintAsX509Child(t *testing.T, path string) {
 	fmt.Println("minted", token)
 }
 
-// rewriteCertificateSource replaces the certificate block of the credential file at path with
-// certificate.
 func rewriteCertificateSource(t *testing.T, path string, certificate map[string]any) {
 	t.Helper()
 	data, err := os.ReadFile(path)

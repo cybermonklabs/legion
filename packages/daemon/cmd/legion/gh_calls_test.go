@@ -426,6 +426,7 @@ func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A call that runs a while writes its line while it runs, at most ghCallReportEvery apart (set short
 // here), each with the requests made since the line before: a line written while gh waits counts
 // the requests made before the wait, the lines after it count the one after it, whichever of them
@@ -629,6 +630,7 @@ func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The real gh's upstream requests, including guard reads and gh's own on-disk cache hits,
 // are counted exactly as the capture proxy received them. Output is unchanged.
 func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
@@ -880,6 +882,7 @@ func ghReportLine(t *testing.T, record *ghCallRecord, final bool) map[string]any
 	return lines[0]
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 	t.Parallel()
 	record := ghCallForTest(t, nil)

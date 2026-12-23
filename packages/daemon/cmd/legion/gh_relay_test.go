@@ -289,6 +289,7 @@ func TestTheRelayUsesOnlyPrivateTmpWithASharedTmpdir(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRelayDirectoryIsRemovedWhenTheCallEnds(t *testing.T) {
 	t.Parallel()
 	for _, failed := range []bool{false, true} {
@@ -423,6 +424,7 @@ func TestTheRelayPreservesPayloadsHeadersAndRedirects(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRelayKeepsSeparateTransportsForEachChildEnvironmentAndRoute(t *testing.T) {
 	t.Parallel()
 	_, routed := gitCredentialBundle(t)

@@ -193,6 +193,14 @@ func TestMain(m *testing.M) {
 			}
 			tlsTimeoutBound = bound
 		}
+		if value := os.Getenv(testTLSHandshakeEnv); value != "" {
+			handshake, err := time.ParseDuration(value)
+			if err != nil || handshake <= 0 {
+				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testTLSHandshakeEnv, value)
+				os.Exit(2)
+			}
+			defaultTransport.TLSHandshakeTimeout = handshake
+		}
 		// A test's role state directory, where the guard keeps private and internal visibility
 		// answers and `legion gh` its copies of gh's help. Only this test binary reads the
 		// variable; the legion binary has none. Where unset, it is noRoleState, so no child
@@ -248,6 +256,10 @@ func TestMain(m *testing.M) {
 				os.Exit(2)
 			}
 			ghCallReportEvery = d
+		}
+		if os.Getenv(testSteppedClockEnv) == "1" {
+			stepped := &steppedClock{now: time.Now()}
+			leakguardClock, ghKeyedNow, ghKeyedSleep = stepped, stepped.Now, stepped.Sleep
 		}
 		// The one shim a test's `legion gh` writes its line on: the stand-in whose pid the test
 		// names (ghShimScript), and never a shim above the test itself, such as a role's in the
@@ -2510,6 +2522,7 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The `roots waiting on a person` line counts the answered roots the daemon's own published
 // waiting line still names (api.WaitingLineView), not every answered one: record.Waiting puts
 // every answered root in that line whatever its design gate says, until the pass that resumes

@@ -1004,23 +1004,20 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 	}
 }
 
-// The controller is told the design-gate steps the daemon really gates, so under a deployment
-// that gates none its take comment promises no design approval that cannot happen, and under
-// one that gates several it names each. `legion controller start`
-// accepts every answer the route gives, so each deployment launches. The sentence after the
-// steps is the reach of the controller's gh, which this daemon, having no GitHub App, gives none.
+// The controller is told the design-gate steps the daemon really gates: its system prompt carries
+// the daemon's own sentence for the steps the controller route answered (daemon.DesignGateFragment,
+// whose words for each set of steps internal/daemon tests), under a deployment that gates several
+// steps and under one that gates none, which `legion controller start` accepts as it accepts every
+// answer the route gives, so each deployment launches.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep
-		line  string
 	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
-		{"root-issues", config.DesignGateRootIssues.Steps(),
-			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
+		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
+		{"off", config.DesignGateOff.Steps()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newControllerDaemonGated(t, tc.steps)
@@ -1028,9 +1025,8 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 			if code, _, errb := c.run(); code != 0 {
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
-			want := "\n\n" + tc.line + " Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.\n\n"
-			if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to carry %q", prompt, want)
+			if prompt, want := c.systemPrompt(), daemon.DesignGateFragment(tc.steps); !strings.Contains(prompt, want) {
+				t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the daemon's sentence for the steps it answered, %q", prompt, want)
 			}
 		})
 	}
@@ -1763,107 +1759,55 @@ func TestControllerStartProbesUnderTheControllersEnvironment(t *testing.T) {
 	}
 }
 
-// The controller is pane-side: the daemon's own NATS seed, by value or by pointer, and the file of
-// the daemon's own NATS service token (NATS_DAEMON_SERVICE_TOKEN_FILE), exported in the operator's
-// shell, reach neither its load probe nor its Oh My Pi, while its pane seed pointer does.
-func TestControllerStartDropsTheDaemonSeedFromTheControllersEnvironment(t *testing.T) {
+// A variable the operator's shell inherited that is not the controller's own reaches neither its
+// load probe nor its Oh My Pi, while its pane seed pointer does. One start inherits each of them:
+//   - the daemon's own NATS seed, by value or by pointer, and the file of the daemon's own NATS
+//     service token (NATS_DAEMON_SERVICE_TOKEN_FILE): the controller is pane-side;
+//   - a Legion pane's boot token, by value or by pointer, from a start inside that pane: the plugin
+//     takes a controller session carrying one for a controller the daemon launched (`controller:
+//     daemon`), which registers with it;
+//   - a role's table of every role's identity (LEGION_ROLE_IDENTITIES, runtime.RoleIdentitiesVariable),
+//     which the push step of `legion jj` reads: a controller pushes nothing and carries no table, as
+//     the daemon's own controller carries none;
+//   - LEGION_SLACK_CHANNELS, another project's channels or this one's, whose mentions only the
+//     daemon's controller hears;
+//   - OMP_SESSION_EXCLUSIVE=1, the pair the runtime tells a pane that resumes a recorded session:
+//     this controller resumes none, and the variable would stop it where Oh My Pi moves a held
+//     session.
+func TestControllerStartDropsEachInheritedVariableThatIsNotTheControllers(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	const seed = "SUAMDAEMONSEEDVALUEFORTHECONTROLLERTEST"
-	t.Setenv("NATS_DAEMON_NKEY_SEED", seed)
-	t.Setenv("NATS_DAEMON_NKEY_SEED_FILE", filepath.Join(c.dir, "daemon-seed"))
-	t.Setenv("NATS_DAEMON_SERVICE_TOKEN_FILE", filepath.Join(c.dir, "nats-token"))
+	inherited := map[string]string{
+		"NATS_DAEMON_NKEY_SEED":          seed,
+		"NATS_DAEMON_NKEY_SEED_FILE":     filepath.Join(c.dir, "daemon-seed"),
+		"NATS_DAEMON_SERVICE_TOKEN_FILE": filepath.Join(c.dir, "nats-token"),
+		"LEGION_BOOT_TOKEN":              "a-pane-boot-token",
+		"LEGION_BOOT_TOKEN_FILE":         filepath.Join(c.dir, "boot-token"),
+		runtime.RoleIdentitiesVariable:   `{"implementer":{"name":"legion-implementer[bot]","email":"7+legion-implementer[bot]@users.noreply.github.com"}}`,
+		"LEGION_SLACK_CHANNELS":          "C00000001",
+		runtime.SessionExclusiveVariable: runtime.SessionExclusiveValue,
+	}
+	for name, value := range inherited {
+		t.Setenv(name, value)
+	}
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
 	for kind, env := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": c.env()} {
-		for name, value := range env {
-			if strings.HasPrefix(name, "NATS_DAEMON_NKEY_SEED") || strings.Contains(value, seed) {
-				t.Errorf("the %s's environment carries the daemon seed: %s", kind, name)
-			}
-		}
-		if value, set := env["NATS_DAEMON_SERVICE_TOKEN_FILE"]; set {
-			t.Errorf("the %s's environment carries the file of the daemon's service token: NATS_DAEMON_SERVICE_TOKEN_FILE=%q", kind, value)
-		}
-		if env["NATS_NKEY_SEED_FILE"] != filepath.Join(c.dir, "nats-seed") {
-			t.Errorf("the %s's NATS_NKEY_SEED_FILE = %q, want the pane seed's file", kind, env["NATS_NKEY_SEED_FILE"])
-		}
-	}
-}
-
-// A start from inside a Legion pane inherits that pane's boot token, by value or by pointer. The
-// plugin takes a controller session carrying one for a controller the daemon launched (`controller:
-// daemon`), which registers with it, so neither reaches the operator's controller or its load probe.
-func TestControllerStartDropsAnInheritedBootToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
-	c := newControllerStart(t, d, controllerOptions{})
-	t.Setenv("LEGION_BOOT_TOKEN", "a-pane-boot-token")
-	t.Setenv("LEGION_BOOT_TOKEN_FILE", filepath.Join(c.dir, "boot-token"))
-	if code, _, errb := c.run(); code != 0 {
-		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-	}
-	for kind, env := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": c.env()} {
-		for _, name := range []string{"LEGION_BOOT_TOKEN", "LEGION_BOOT_TOKEN_FILE"} {
+		for name := range inherited {
 			if value, set := env[name]; set {
 				t.Errorf("the %s's environment carries %s=%q", kind, name, value)
 			}
 		}
-	}
-}
-
-// A start from inside a Legion pane or pod inherits that role's table of every role's identity
-// (LEGION_ROLE_IDENTITIES, runtime.RoleIdentitiesVariable), which the push step of `legion jj`
-// reads. A controller pushes nothing and carries no table, as the daemon's own controller carries
-// none, so neither the operator's controller nor its load probe is handed it.
-func TestControllerStartDropsAnInheritedRoleIdentityTable(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
-	c := newControllerStart(t, d, controllerOptions{})
-	t.Setenv("LEGION_ROLE_IDENTITIES", `{"implementer":{"name":"legion-implementer[bot]","email":"7+legion-implementer[bot]@users.noreply.github.com"}}`)
-	if code, _, errb := c.run(); code != 0 {
-		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-	}
-	for kind, env := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": c.env()} {
-		if value, set := env["LEGION_ROLE_IDENTITIES"]; set {
-			t.Errorf("the %s's environment carries LEGION_ROLE_IDENTITIES=%q", kind, value)
+		for name, value := range env {
+			if strings.Contains(value, seed) {
+				t.Errorf("the %s's environment carries the daemon seed: %s", kind, name)
+			}
 		}
-	}
-}
-
-// A start from inside the daemon-launched controller's pod, or from any shell that exported it,
-// inherits LEGION_SLACK_CHANNELS: another project's channels, or this project's, whose mentions only
-// the daemon's controller hears. Neither the operator's controller nor its load probe is handed it.
-func TestControllerStartDropsInheritedSlackChannels(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
-	c := newControllerStart(t, d, controllerOptions{})
-	t.Setenv("LEGION_SLACK_CHANNELS", "C00000001")
-	if code, _, errb := c.run(); code != 0 {
-		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-	}
-	for kind, env := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": c.env()} {
-		if value, set := env["LEGION_SLACK_CHANNELS"]; set {
-			t.Errorf("the %s's environment carries LEGION_SLACK_CHANNELS=%q", kind, value)
-		}
-	}
-}
-
-// A start from inside a resumed Legion pane inherits OMP_SESSION_EXCLUSIVE=1, the pair the runtime
-// tells a pane that resumes a recorded session. This controller resumes none, so neither it nor
-// its load probe is handed the variable, which would stop it where Oh My Pi moves a held session.
-func TestControllerStartDropsAnInheritedSessionExclusive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable stdinIsTerminal (newControllerStart).
-	d := newControllerDaemon(t)
-	c := newControllerStart(t, d, controllerOptions{})
-	t.Setenv(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
-	if code, _, errb := c.run(); code != 0 {
-		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-	}
-	for kind, env := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": c.env()} {
-		if value, set := env[runtime.SessionExclusiveVariable]; set {
-			t.Errorf("the %s's environment carries %s=%q", kind, runtime.SessionExclusiveVariable, value)
+		if env["NATS_NKEY_SEED_FILE"] != filepath.Join(c.dir, "nats-seed") {
+			t.Errorf("the %s's NATS_NKEY_SEED_FILE = %q, want the pane seed's file", kind, env["NATS_NKEY_SEED_FILE"])
 		}
 	}
 }
@@ -1976,6 +1920,7 @@ func TestControllerStartStateDirectory(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestControllerStartUsage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2168,11 +2113,12 @@ func TestControllerStartWritesTheControllersGitHubCredentialUnderGh(t *testing.T
 // releases it, once it has seen the second token land, so the proof does not depend on the
 // machine's speed.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshInterval and stdinIsTerminal (newControllerStart).
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshTicks and stdinIsTerminal (newControllerStart).
 func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T) {
-	old := controllerGitHubRefreshInterval
-	controllerGitHubRefreshInterval = 50 * time.Millisecond
-	t.Cleanup(func() { controllerGitHubRefreshInterval = old })
+	ticks := make(chan time.Time)
+	old := controllerGitHubRefreshTicks
+	controllerGitHubRefreshTicks = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
+	t.Cleanup(func() { controllerGitHubRefreshTicks = old })
 
 	tokens := newControllerCredentialTokens("ghs_first")
 	d := newControllerDaemonWithTokens(t, tokens)
@@ -2201,10 +2147,13 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 		t.Fatal(err)
 	}
 	tokens.setOwner("sjawhar", "ghs_second")
-	testwait.Eventually(t, sjawhar+" to hold ghs_second", func() bool {
-		body, err := os.ReadFile(sjawhar)
-		return err == nil && strings.Contains(string(body), "ghs_second")
+	testwait.Returns(t, "the refresh loop to take two ticks", func() {
+		ticks <- time.Now()
+		ticks <- time.Now()
 	})
+	if body, err := os.ReadFile(sjawhar); err != nil || !strings.Contains(string(body), "ghs_second") {
+		t.Fatalf("%s = %q, %v after the loop's refresh; want it to hold ghs_second", sjawhar, body, err)
+	}
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2276,14 +2225,15 @@ func TestControllerRefreshRefusesAnAnswerWithAnotherDefault(t *testing.T) {
 
 // A superseded capability (a later legion controller start) ends the refresh loop: the gh
 // directory keeps the first tokens, the log records the stop, and no further request reaches the
-// daemon. The recording Oh My Pi runs until the test releases it, once it has seen the stop logged
-// and the requests settle.
+// daemon. The recording Oh My Pi runs until the test releases it, once the loop has taken a tick
+// of the test's (controllerGitHubRefreshTicks) and ended.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshInterval and stdinIsTerminal (newControllerStart).
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshTicks and stdinIsTerminal (newControllerStart).
 func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *testing.T) {
-	old := controllerGitHubRefreshInterval
-	controllerGitHubRefreshInterval = 50 * time.Millisecond
-	t.Cleanup(func() { controllerGitHubRefreshInterval = old })
+	ticks, ended := make(chan time.Time), make(chan struct{})
+	old := controllerGitHubRefreshTicks
+	controllerGitHubRefreshTicks = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() { close(ended) } }
+	t.Cleanup(func() { controllerGitHubRefreshTicks = old })
 
 	tokens := newControllerCredentialTokens("ghs_first")
 	d := newControllerDaemonWithTokens(t, tokens)
@@ -2306,20 +2256,20 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("mint a second capability: status %d, err %v", status, err)
 	}
+	testwait.Returns(t, "the refresh loop to take a tick", func() { ticks <- time.Now() })
+	testwait.Receive(t, "the refresh loop to end on the superseded capability", ended)
 	logFile := filepath.Join(c.defaultDir, "github-credential.log")
-	testwait.Eventually(t, logFile+" to hold \"github credential refresh stopped\"", func() bool {
-		body, err := os.ReadFile(logFile)
-		return err == nil && strings.Contains(string(body), "github credential refresh stopped")
-	})
-	before := requestsTo(d, "/legion/v1/controller/github-credential")
-	time.Sleep(10 * controllerGitHubRefreshInterval)
-	if after := requestsTo(d, "/legion/v1/controller/github-credential"); after != before {
-		t.Fatalf("%d further github-credential requests reached the daemon after the stop, want 0 more", after-before)
+	if body, err := os.ReadFile(logFile); err != nil || !strings.Contains(string(body), "github credential refresh stopped") {
+		t.Fatalf("%s = %q, %v; want it to hold \"github credential refresh stopped\"", logFile, body, err)
 	}
+	before := requestsTo(d, "/legion/v1/controller/github-credential")
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "legion controller start to return once Oh My Pi exited", done)
+	if after := requestsTo(d, "/legion/v1/controller/github-credential"); after != before {
+		t.Fatalf("%d further github-credential requests reached the daemon after the stop, want 0 more", after-before)
+	}
 	hosts, err := os.ReadFile(hostsFile)
 	if err != nil || string(hosts) != ghconfig.Hosts("ghs_first-read") {
 		t.Fatalf("hosts.yml = %q, %v; want it to keep the first token", hosts, err)

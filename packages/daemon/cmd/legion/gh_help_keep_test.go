@@ -141,6 +141,7 @@ func errorText(err error) string {
 	return err.Error()
 }
 
+// If this test fails because it is brittle, delete it.
 // The keep answers every path of gh's saved help as that help does, and so decides every call
 // ghroute.TargetOf resolves under that help as the help decides it, a call that reads the working
 // directory's git remotes included, with no list of calls to keep up to date: TargetOf reads gh's

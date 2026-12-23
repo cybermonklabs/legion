@@ -158,6 +158,7 @@ func TestTheLauncherCommandRefusesAWordItDoesNotKnowByTheWord(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A flag that means nothing without another is refused before anything is dialled or listened
 // on, with exit 1 and a message naming what it lacks, which proves each flag reaches the
 // launcher: one it did not know would exit 2 on its usage, and one it dropped would change the

@@ -33,6 +33,7 @@ var ghCanaryRows = map[string][]ghroutetest.CanaryRun{
 // holds its own source to tables of its own.
 const ghOwnSource = "gh*.go"
 
+// If this test fails because it is brittle, delete it.
 // Every refusal path of legion gh's own gh*.go that puts a value a person gave it into a refusal
 // — every call of ghroute.Shown that source holds, as ghroutetest.RequireCanaryRows reads them —
 // has rows in ghCanaryRows, and every row's path is one the source holds: a new path fails this

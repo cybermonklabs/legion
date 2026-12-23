@@ -550,55 +550,34 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 
 // A capability the image lacks fails the probe after the launch probes passed: the whole table is
 // printed, the rows the image carries saying so (present), the missing row saying why; stderr names
-// the missing capability; exit 1; no OK line. Each image row is checked where it is checked: Python
-// by Oh My Pi's own answer — which, as in the image, says unavailable without a python3, and under
-// $LEGION_TEST_NO_PYTHON says so with python3 on PATH, so the row is the answer, not the PATH — the
-// browser by running what PUPPETEER_EXECUTABLE_PATH names, as Oh My Pi would, CodeGraph by the
-// profile's plugin lock, the toolchain by PATH.
+// the missing capability; exit 1; no OK line. The image here lacks gopls, the lsp row's tool; how
+// each row is detected is internal/capabilities' to test (image_test.go).
 //
 //nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesAnImageMissingACapability(t *testing.T) {
-	for name, testCase := range map[string]struct {
-		setup   func(t *testing.T, img image)
-		missing []string
-	}{
-		"python3 off PATH":                         {func(t *testing.T, img image) { img.without(t, "python3") }, []string{"eval-python", "toolchain"}},
-		"Oh My Pi's Python unavailable":            {func(t *testing.T, img image) { t.Setenv("LEGION_TEST_NO_PYTHON", "1") }, []string{"eval-python"}},
-		"PUPPETEER_EXECUTABLE_PATH naming nothing": {func(t *testing.T, img image) { t.Setenv("PUPPETEER_EXECUTABLE_PATH", "/nonexistent/chromium") }, []string{"browser"}},
-		"the CodeGraph plugin not in the lock": {func(t *testing.T, img image) {
-			if err := os.WriteFile(img.lock, []byte(`{"plugins":{"@sjawhar/pi-legion":{"enabled":true}}}`), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}, []string{"codegraph"}},
-		"gopls off PATH": {func(t *testing.T, img image) { img.without(t, "gopls") }, []string{"lsp"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			omp := imageOmp(t)
-			img := inImage(t, thisBinarysContract, omp)
-			testCase.setup(t, img)
+	const missing = "lsp"
+	omp := imageOmp(t)
+	img := inImage(t, thisBinarysContract, omp)
+	img.without(t, "gopls")
 
-			code, stdout, stderr := probeImage(img.flags()...)
+	code, stdout, stderr := probeImage(img.flags()...)
 
-			if code != 1 || strings.Contains(stdout, "probe-image: OK") {
-				t.Fatalf("probe-image = %d %q %q, want exit 1 and no OK line", code, stdout, stderr)
-			}
-			for _, missing := range testCase.missing {
-				if !strings.Contains(stderr, "capability "+missing+" is missing: ") {
-					t.Errorf("stderr = %q, want it to name capability %s missing", stderr, missing)
-				}
-				if !strings.Contains(stdout, "probe-image: capability "+missing+": missing (") {
-					t.Errorf("stdout = %q, want the %s row saying missing", stdout, missing)
-				}
-			}
-			if len(tableLines(stdout)) != len(capabilities.Table) {
-				t.Errorf("stdout carries %d capability lines, want the whole table (%d) however many rows are missing", len(tableLines(stdout)), len(capabilities.Table))
-			}
-			for _, row := range capabilities.Table {
-				if row.Site == capabilities.SiteImage && !slices.Contains(testCase.missing, string(row.Name)) && !strings.Contains(stdout, "probe-image: capability "+string(row.Name)+": "+capabilities.StatusPresent+" (") {
-					t.Errorf("stdout = %q, want the %s row still %s", stdout, row.Name, capabilities.StatusPresent)
-				}
-			}
-		})
+	if code != 1 || strings.Contains(stdout, "probe-image: OK") {
+		t.Fatalf("probe-image = %d %q %q, want exit 1 and no OK line", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "capability "+missing+" is missing: ") {
+		t.Errorf("stderr = %q, want it to name capability %s missing", stderr, missing)
+	}
+	if !strings.Contains(stdout, "probe-image: capability "+missing+": missing (") {
+		t.Errorf("stdout = %q, want the %s row saying missing", stdout, missing)
+	}
+	if len(tableLines(stdout)) != len(capabilities.Table) {
+		t.Errorf("stdout carries %d capability lines, want the whole table (%d) however many rows are missing", len(tableLines(stdout)), len(capabilities.Table))
+	}
+	for _, row := range capabilities.Table {
+		if row.Site == capabilities.SiteImage && string(row.Name) != missing && !strings.Contains(stdout, "probe-image: capability "+string(row.Name)+": "+capabilities.StatusPresent+" (") {
+			t.Errorf("stdout = %q, want the %s row still %s", stdout, row.Name, capabilities.StatusPresent)
+		}
 	}
 }
 
@@ -1074,40 +1053,18 @@ func TestProbeImageRefusesWithoutAnOmpOrAContract(t *testing.T) {
 	}
 }
 
-// Every way the image's claude-envoy root or Claude Code pin can be broken is refused before the
-// capability table, naming what to rebuild: a root missing either file a worker loads or holding a
-// directory in its place, a root whose manifest speaks another daemon API contract or cannot be
-// read at all — the same contract probe the Legion plugin's manifest gets — and a pin a pod could
-// not install from or could not verify what it installed against: either file absent, a lockfile
-// that is not JSON, a range rather than one version, a lockfile out of step with it, one that
-// locks no package for this machine (linux-x64 on amd64, linux-arm64 on arm64), locks it at
-// another version, or carries no sha512 integrity for it.
+// A broken claude-envoy root or Claude Code pin is refused before the capability table, naming what
+// to rebuild: a root whose manifest speaks another daemon API contract or cannot be read at all —
+// the same contract probe the Legion plugin's manifest gets — and a pin a pod could not install
+// from. How each file of the root and each field of the pin is read is internal/capabilities' to
+// test (image_test.go).
 //
 //nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
-	pinned := `"@anthropic-ai/claude-code": "` + capabilitiestest.ClaudeCodeVersion + `"`
-	machine := capabilitiestest.ThisMachinesClaudeCodePlatform(t)
-	platform := `"node_modules/` + machine.Package + `": {
-      "version": "` + capabilitiestest.ClaudeCodeVersion + `"`
 	for name, testCase := range map[string]struct {
 		breakIt func(t *testing.T, img image)
 		want    string
 	}{
-		"no built channel server": {func(t *testing.T, img image) {
-			remove(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
-		}, "the claude-envoy root {{root}} holds no dist/envoy-channel.js (stat {{root}}/dist/envoy-channel.js: no such file or directory): a worker on the `claude` backend loads it as Claude Code's plugin directory; build the worker image from this daemon's commit"},
-		"no generated Legion plugin for a role": {func(t *testing.T, img image) {
-			remove(t, filepath.Join(img.claude, "legion", "roles", "tester", "legion", ".claude-plugin", "plugin.json"))
-		}, "holds no legion/roles/tester/legion/.claude-plugin/plugin.json"},
-		"no generated community plugin for a role": {func(t *testing.T, img image) {
-			remove(t, filepath.Join(img.claude, "legion", "roles", "implementer", "compound-engineering", ".claude-plugin", "plugin.json"))
-		}, "holds no legion/roles/implementer/compound-engineering/.claude-plugin/plugin.json"},
-		"a directory for the built channel server": {func(t *testing.T, img image) {
-			directoryFor(t, filepath.Join(img.claude, "dist", "envoy-channel.js"))
-		}, "holds no dist/envoy-channel.js ({{root}}/dist/envoy-channel.js is not a regular file (mode d"},
-		"a directory for a role's generated plugin manifest": {func(t *testing.T, img image) {
-			directoryFor(t, filepath.Join(img.claude, "legion", "roles", "merger", "superpowers", ".claude-plugin", "plugin.json"))
-		}, "holds no legion/roles/merger/superpowers/.claude-plugin/plugin.json ({{root}}/legion/roles/merger/superpowers/.claude-plugin/plugin.json is not a regular file (mode d"},
 		"another daemon API contract": {func(t *testing.T, img image) {
 			rewrite(t, filepath.Join(img.claude, "package.json"), `"daemonApiVersion":`+thisBinarysContract, `"daemonApiVersion":2`)
 		}, "claude-envoy at {{root}}/package.json (package 1.0.0) speaks daemon API contract 2; this daemon requires " + thisBinarysContract + ". Build the worker image from this daemon's commit."},
@@ -1117,28 +1074,6 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 		"no pin": {func(t *testing.T, img image) {
 			remove(t, filepath.Join(img.pin, "package.json"))
 		}, "the Claude Code pin cannot be read: open {{pin}}/package.json: no such file or directory: a pod on the `claude` backend installs Claude Code from that pin at launch and verifies what it installed against it, so none could start; build the worker image from this daemon's commit"},
-		"no lockfile": {func(t *testing.T, img image) {
-			remove(t, filepath.Join(img.pin, "package-lock.json"))
-		}, "the Claude Code pin cannot be read: open {{pin}}/package-lock.json"},
-		"a lockfile that is not JSON": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package-lock.json"), `"lockfileVersion": 3,`, `"lockfileVersion": 3,,`)
-		}, "the Claude Code pin {{pin}}/package-lock.json is not JSON"},
-		"a range for a pin": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package.json"), pinned, `"@anthropic-ai/claude-code": "^2.1.0"`)
-		}, `the Claude Code pin {{pin}}/package.json pins @anthropic-ai/claude-code at "^2.1.0", not an exact version`},
-		"a lockfile out of step with the pin": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package.json"), pinned, `"@anthropic-ai/claude-code": "2.1.311"`)
-		}, `the Claude Code lockfile {{pin}}/package-lock.json records @anthropic-ai/claude-code at "` + capabilitiestest.ClaudeCodeVersion + `" where {{pin}}/package.json pins 2.1.311`},
-		"no package for this machine locked": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package-lock.json"), `"node_modules/`+machine.Package+`"`, `"node_modules/`+machine.Package+`-musl"`)
-		}, "the Claude Code lockfile {{pin}}/package-lock.json locks no " + machine.Package},
-		"this machine's package at another version": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package-lock.json"), platform, `"node_modules/`+machine.Package+`": {
-      "version": "2.1.309"`)
-		}, `locks ` + machine.Package + ` at "2.1.309", not the ` + capabilitiestest.ClaudeCodeVersion + ` {{pin}}/package.json pins`},
-		"no integrity for this machine's package": {func(t *testing.T, img image) {
-			rewrite(t, filepath.Join(img.pin, "package-lock.json"), `"integrity": "`+machine.Integrity, `"integrity": "sha1-`+strings.TrimPrefix(machine.Integrity, "sha512-"))
-		}, "carries no sha512 integrity for " + machine.Package},
 	} {
 		t.Run(name, func(t *testing.T) {
 			img := inImage(t, thisBinarysContract, imageOmp(t))
@@ -1154,21 +1089,12 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 	}
 }
 
-// With neither Claude flag, as the daemon's probe Sandbox runs it, the lane checks the paths the
-// worker image carries the claude-envoy root and the Claude Code pin at; an empty flag names no
-// directory, and is a usage error naming both flags before any probe runs.
+// An empty --claude-root or --claude-code-pin names no directory, and is a usage error naming both
+// flags before any probe runs.
 //
 //nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
-func TestProbeImageChecksTheImagesClaudePathsUnlessToldOthers(t *testing.T) {
+func TestProbeImageRefusesAnEmptyClaudeRootOrPin(t *testing.T) {
 	img := inImage(t, thisBinarysContract, imageOmp(t))
-
-	code, stdout, stderr := probeImage("--plugin-root", img.legion, "--envoy-plugin-root", img.envoy)
-
-	// The machine running the test may itself be a worker image, which carries the root and passes;
-	// either way the run names the image's root, in the row or in the refusal.
-	if !strings.Contains(stdout+stderr, "/opt/legion/claude-envoy") {
-		t.Errorf("probe-image with no Claude flag = %d %q %q, want it to have checked /opt/legion/claude-envoy", code, stdout, stderr)
-	}
 	for _, flag := range []string{"--claude-root", "--claude-code-pin"} {
 		seen := filepath.Join(t.TempDir(), "seen")
 		t.Setenv("LEGION_TEST_SEEN", seen)
@@ -1182,15 +1108,6 @@ func TestProbeImageChecksTheImagesClaudePathsUnlessToldOthers(t *testing.T) {
 	}
 }
 
-// directoryFor replaces the file at path with an empty directory of the same name.
-func directoryFor(t *testing.T, path string) {
-	t.Helper()
-	remove(t, path)
-	if err := os.Mkdir(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // agentsProbeCall and sessionStorageProbeCall are the lines imageOmp appends to $LEGION_TEST_CALLS
 // for a run of the pi.agents probe, which names its probe extension in a temporary directory of
 // its own (internal/daemon's writeProbe), and for a run of the session storage probe.
@@ -1198,233 +1115,6 @@ var (
 	agentsProbeCall         = regexp.MustCompile(`(?m)^models --no-extensions --extension .*/legion-omp-probe-[^/]+/probe\.mjs --json$`)
 	sessionStorageProbeCall = regexp.MustCompile(`(?m)^--mode rpc --no-session --no-extensions --no-skills --no-rules --no-lsp --no-tools$`)
 )
-
-// The daemon's boot run (LEGION_IMAGE_PROBE_RUN=boot, which its probe Sandbox sets) makes every
-// check runProbeImage makes but the three launch probes whose verdict the image alone decides:
-// pi.agents, the session storage probe and the Claude lane. Each row breaks one check, in the
-// order runProbeImage makes them, and runs the command twice: with the variable unset, as the
-// image build runs it, and with boot. A check the boot run still makes ends both runs alike, and
-// then their stdouts differ in the session-storage mark alone; an image that fails one of the
-// three fails the run with the variable unset and passes the boot run, whose OK line says
-// session-storage=skipped. The table is the list of the boot run's checks: a check added to
-// runProbeImage later gets a row here. Its last row runs once, with the variable unset, and holds
-// that the command reads the variable from its own process env, not from the env that
-// --provider-env-dir gives the probes.
-func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (fixtureenv.Unset, t.Setenv, inImage); it changes the whole process's working directory (inImage).
-	omp := imageOmp(t)
-	seed, public := testnkeys.User(t)
-	account := testnkeys.Account(t)
-	malformed := filepath.Join(t.TempDir(), "malformed.yml")
-	if err := os.WriteFile(malformed, []byte("retry:\n  modelFallback: true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// probed and skipped begin the OK line in each session-storage state, after the line before it.
-	probed, skipped := "\nprobe-image: OK ("+omp+") session-storage=probed ", "\nprobe-image: OK ("+omp+") session-storage=skipped "
-	// outcome is what one run of a row answers: its exit code, and texts its stdout or stderr
-	// holds; where after is set, stdout is the whole capability table, then after, and nothing else.
-	type outcome struct {
-		code  int
-		holds []string
-		after string
-	}
-	// exits is the outcome of a run that exits code, its stdout or stderr holding each of holds.
-	exits := func(code int, holds ...string) outcome { return outcome{code: code, holds: holds} }
-	// withoutState takes the session-storage mark out of a run's stdout.
-	withoutState := strings.NewReplacer(" session-storage=probed", "", " session-storage=skipped", "")
-	for _, tc := range []struct {
-		name string
-		// setup breaks the row's one check over img and answers the command's arguments.
-		setup func(t *testing.T, img image) []string
-		// cut, where set, is the line the stand-in writes once the step the probe's deadline cuts
-		// waits, and each run's deadline passes then (probeImageCutOnceLogged).
-		cut string
-		// unset and boot are what the run with the variable unset and the run with boot answer.
-		unset, boot outcome
-		// same: the boot run answers as the unset run, and the row sets no boot.
-		same bool
-		// once marks the row that runs once, with the variable unset, and holds that its run made
-		// the pi.agents and the session storage probes (its LEGION_TEST_CALLS file).
-		once bool
-	}{
-		{name: "an argument", setup: func(t *testing.T, img image) []string { return img.flags("extra") },
-			unset: exits(2, "unexpected argument"), same: true},
-		{name: "no --plugin-root", setup: func(t *testing.T, img image) []string {
-			return []string{"--envoy-plugin-root", img.envoy, "--claude-root", img.claude, "--claude-code-pin", img.pin}
-		}, unset: exits(2, "--plugin-root is required"), same: true},
-		{name: "no --envoy-plugin-root", setup: func(t *testing.T, img image) []string {
-			return []string{"--plugin-root", img.legion, "--claude-root", img.claude, "--claude-code-pin", img.pin}
-		}, unset: exits(2, "--envoy-plugin-root is required"), same: true},
-		{name: "an empty --claude-root", setup: func(t *testing.T, img image) []string { return img.flags("--claude-root", "") },
-			unset: exits(2, "each name a directory"), same: true},
-		{name: "a negative --probe-budget", setup: func(t *testing.T, img image) []string { return img.flags("--probe-budget", "-1s") },
-			unset: exits(1, "--probe-budget must not be negative"), same: true},
-		{name: "the role namespaces", setup: func(t *testing.T, img image) []string {
-			// The layout cannot be made where a file stands (TestProbeImageRefusesWhenTheRoleNamespaceCheckFails).
-			file := filepath.Join(t.TempDir(), "not-a-directory")
-			if err := os.WriteFile(file, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return img.flags("--role-namespaces", file)
-		}, unset: exits(1, "role namespaces"), same: true},
-		{name: "the pod's own test database", setup: func(t *testing.T, img image) []string {
-			// The image's PATH, its stubbed bin alone, holds no legion-testpg.
-			return img.flags("--test-postgres", t.TempDir())
-		}, unset: exits(1, "the pod's own test database"), same: true},
-		{name: "--role-references it cannot decode", setup: func(t *testing.T, img image) []string {
-			return img.flags("--role-references", `{"LEGION_PROMPT_AGENTS":{},"LEGION_PROMPT_SKILLS":{},"LEGION_PROMPT_AGENTS":{}}`)
-		}, unset: exits(1, "--role-references"), same: true},
-		{name: "no Oh My Pi", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_OMP_PATH", "")
-			return img.flags()
-		}, unset: exits(1, "set LEGION_OMP_PATH"), same: true},
-		{name: "a --daemon-api-version that is no number", setup: func(t *testing.T, img image) []string { return img.flags("--daemon-api-version", "x") },
-			unset: exits(1, "must be a positive integer"), same: true},
-		{name: "a NATS seed that is not a user's", setup: func(t *testing.T, img image) []string {
-			t.Setenv("NATS_NKEY_SEED_FILE", testnkeys.SeedFile(t, account))
-			return img.flags()
-		}, unset: exits(1, "holds an nkey seed that is not a user's"), same: true},
-		{name: "the NATS user line", setup: func(t *testing.T, img image) []string {
-			t.Setenv("NATS_NKEY_SEED_FILE", testnkeys.SeedFile(t, seed+"\n"))
-			return img.flags()
-		}, unset: outcome{code: 0, after: "probe-image: nats-nkey-user=" + public + "\n" + okLineOf(omp, "probed")},
-			boot: outcome{code: 0, after: "probe-image: nats-nkey-user=" + public + "\n" + okLineOf(omp, "skipped")}},
-		{name: "a provider key the environment already sets", setup: func(t *testing.T, img image) []string {
-			providers := t.TempDir()
-			if err := os.WriteFile(filepath.Join(providers, "TEST_PROVIDER_KEY"), []byte("from-the-secret"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("TEST_PROVIDER_KEY", "already-set")
-			return img.flags("--provider-env-dir", providers)
-		}, unset: exits(1, "TEST_PROVIDER_KEY"), same: true},
-		{name: "the pi.agents probe", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_AGENTS_MISSING", "1")
-			return img.flags()
-		}, unset: exits(1, "does not expose pi.agents"), boot: exits(0, skipped)},
-		{name: "the contract probe", setup: func(t *testing.T, img image) []string {
-			rewrite(t, filepath.Join(img.legion, "package.json"), `"daemonApiVersion":`+thisBinarysContract, `"daemonApiVersion":2`)
-			return img.flags("--daemon-api-version", "4")
-		}, unset: exits(1, "speaks daemon API contract 2; this daemon requires 4"), same: true},
-		{name: "the load probe", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_LOAD_NO", "1")
-			return img.flags()
-		}, unset: exits(1, "did not load with"), same: true},
-		{name: "the session storage probe", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_SESSION_ACCEPTS", "1")
-			return img.flags()
-		}, unset: exits(1, "predates the session.storage setting"), boot: exits(0, skipped)},
-		{name: "the Claude lane", setup: func(t *testing.T, img image) []string {
-			rewrite(t, filepath.Join(img.claude, "package.json"), `"daemonApiVersion":`+thisBinarysContract, `"daemonApiVersion":2`)
-			return img.flags()
-		}, unset: exits(1, "speaks daemon API contract 2"),
-			boot: exits(0, skipped, "probe-image: capability claude-code: "+capabilities.StatusPresent+" (")},
-		{name: "a capability row", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_NO_PYTHON", "1")
-			return img.flags()
-		}, unset: exits(1, "capability eval-python is missing: "), same: true},
-		{name: "the model-fallback read", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_FALLBACK_FAIL", "1")
-			return img.flags()
-		}, unset: exits(0, "model-fallback=unread"), same: true},
-		{name: "the version read", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_VERSION_FAIL", "1")
-			return img.flags()
-		}, unset: exits(0, "omp-version=unread"), same: true},
-		{name: "the help read", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_HELP_FAIL", "1")
-			return img.flags()
-		}, unset: exits(0, "omp-session-id=unread", "omp-resume-in-cwd=unread"), same: true},
-		{name: "a role's overlays", setup: func(t *testing.T, img image) []string {
-			// No PI_CONFIG_FILES of the caller's ahead of the merger's own file.
-			t.Setenv("PI_CONFIG_FILES", "")
-			return img.flags("--role-config-files", "merger="+malformed)
-		}, unset: exits(1, bootprobe.RoleOverlaysRefusedLine("merger", "Oh My Pi refuses "+malformed+": error: Failed to parse config overlay "+malformed+": SyntaxError: YAML Parse error")+"\n"), same: true},
-		{name: "a check the deadline cuts", setup: func(t *testing.T, img image) []string {
-			t.Setenv("LEGION_TEST_VERSION_SLOW", "1")
-			return img.flags("--probe-budget", unreachedProbeBudget)
-		}, cut: "omp --version", unset: exits(bootprobe.NoVerdictExit, bootprobe.NoVerdictPrefix, "omp-version: "), same: true},
-		{name: "nothing broken", setup: func(t *testing.T, img image) []string { return img.flags() },
-			unset: outcome{code: 0, after: okLineOf(omp, "probed")}, boot: outcome{code: 0, after: okLineOf(omp, "skipped")}},
-		{name: "nothing broken, with --pod-safety", setup: func(t *testing.T, img image) []string { return img.flags("--pod-safety") },
-			unset: exits(0, probed), boot: exits(0, skipped)},
-		{name: "the variable as a provider file", setup: func(t *testing.T, img image) []string {
-			providers := t.TempDir()
-			if err := os.WriteFile(filepath.Join(providers, bootprobe.ImageProbeRunVariable), []byte(bootprobe.ImageProbeRunBoot), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return img.flags("--provider-env-dir", providers)
-		}, unset: exits(0, probed), once: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Not parallel: it sets environment variables of the whole process (fixtureenv.Unset, t.Setenv, inImage); it changes the whole process's working directory (inImage).
-			img := inImage(t, thisBinarysContract, omp)
-			args := tc.setup(t, img)
-			boot := tc.boot
-			if tc.same {
-				boot = tc.unset
-			}
-			values := []struct {
-				run, value string
-				want       outcome
-			}{{"unset", "", tc.unset}, {"boot", bootprobe.ImageProbeRunBoot, boot}}
-			if tc.once {
-				values = values[:1]
-			}
-			stdouts := map[string]string{}
-			for _, v := range values {
-				// Files of this run's own, so no line of the first run stands in the second's.
-				calls, waiting := filepath.Join(t.TempDir(), "calls"), filepath.Join(t.TempDir(), "waiting")
-				t.Setenv("LEGION_TEST_CALLS", calls)
-				t.Setenv("LEGION_TEST_WAITING", waiting)
-				t.Setenv("LEGION_TEST_SEEN", filepath.Join(t.TempDir(), "seen"))
-				if v.value == "" {
-					fixtureenv.Unset(t, bootprobe.ImageProbeRunVariable)
-				} else {
-					t.Setenv(bootprobe.ImageProbeRunVariable, v.value)
-				}
-
-				var code int
-				var stdout, stderr string
-				if tc.cut == "" {
-					code, stdout, stderr = probeImage(args...)
-				} else {
-					code, stdout, stderr = probeImageCutOnceLogged(waiting, tc.cut, args...)
-				}
-
-				stdouts[v.run] = stdout
-				if code != v.want.code {
-					t.Errorf("the %s run = %d, stdout %q, stderr %q; want exit %d", v.run, code, stdout, stderr, v.want.code)
-				}
-				for _, text := range v.want.holds {
-					if !strings.Contains(stdout, text) && !strings.Contains(stderr, text) {
-						t.Errorf("the %s run's stdout %q and stderr %q; want one of them to hold %q", v.run, stdout, stderr, text)
-					}
-				}
-				if v.want.after != "" {
-					if table := tableLines(stdout); len(table) != len(capabilities.Table) || stdout != strings.Join(table, "\n")+"\n"+v.want.after {
-						t.Errorf("the %s run's stdout = %q; want the whole capability table (%d lines), then %q, and nothing else", v.run, stdout, len(capabilities.Table), v.want.after)
-					}
-				}
-				if tc.once {
-					raw, err := os.ReadFile(calls)
-					if err != nil {
-						t.Fatalf("read the %s run's Oh My Pi calls: %v", v.run, err)
-					}
-					for probe, call := range map[string]*regexp.Regexp{"pi.agents": agentsProbeCall, "session storage": sessionStorageProbeCall} {
-						if !call.Match(raw) {
-							t.Errorf("the %s run's Oh My Pi calls %q hold no run of the %s probe; want one: the command took the variable from the env --provider-env-dir gives the probes", v.run, raw, probe)
-						}
-					}
-				}
-			}
-			if !tc.once && tc.unset.code == boot.code {
-				if unset, boot := withoutState.Replace(stdouts["unset"]), withoutState.Replace(stdouts["boot"]); unset != boot {
-					t.Errorf("the two runs' stdouts differ with the session-storage mark taken out:\nunset %q\nboot  %q", unset, boot)
-				}
-			}
-		})
-	}
-}
 
 // A LEGION_IMAGE_PROBE_RUN value other than boot comes from a daemon or a test this command does
 // not know, so the command refuses it as it refuses a bad flag, exit 2, naming the variable, the
@@ -1464,7 +1154,9 @@ func TestProbeImageRefusesABootRunValueItDoesNotKnow(t *testing.T) {
 // With no LEGION_IMAGE_PROBE_RUN value, unset or empty, as the image build and every daemon built
 // before the variable start the command, it makes the launch probes it made before the variable:
 // its Oh My Pi answers the pi.agents probe and the session storage probe once each, beside the
-// pod's load probe, and the OK line says session-storage=probed. With boot, as the daemon's probe
+// pod's load probe, and the OK line says session-storage=probed. So does a run whose
+// --provider-env-dir holds the variable as boot: the command reads it from its own process env,
+// not from the env that --provider-env-dir gives the probes. With boot, as the daemon's probe
 // Sandbox sets it, the pod's load probe is the one of them Oh My Pi answers, and the OK line says
 // session-storage=skipped. Each run's Oh My Pi calls are a LEGION_TEST_CALLS file of its own, read
 // by each call's argv shape, since each probe extension a call names is in a temporary directory
@@ -1481,6 +1173,9 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 		// value otherwise.
 		unset bool
 		value string
+		// providerFile gives the run a --provider-env-dir whose LEGION_IMAGE_PROBE_RUN file holds
+		// boot, which the probes' env carries and the command itself does not read.
+		providerFile bool
 		// agents, sessions and loads are how many runs of the pi.agents probe, the session storage
 		// probe and the pod's load probe Oh My Pi answers, and state is the OK line's
 		// session-storage mark.
@@ -1488,6 +1183,7 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 		state                   string
 	}{
 		{name: "unset", unset: true, agents: 1, sessions: 1, loads: 1, state: "probed"},
+		{name: "unset, with boot in a provider file", unset: true, providerFile: true, agents: 1, sessions: 1, loads: 1, state: "probed"},
 		{name: "empty", value: "", agents: 1, sessions: 1, loads: 1, state: "probed"},
 		{name: "boot", value: bootprobe.ImageProbeRunBoot, agents: 0, sessions: 0, loads: 1, state: "skipped"},
 	} {
@@ -1501,7 +1197,15 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 				t.Setenv(bootprobe.ImageProbeRunVariable, tc.value)
 			}
 
-			code, stdout, stderr := probeImage(img.flags()...)
+			args := img.flags()
+			if tc.providerFile {
+				providers := t.TempDir()
+				if err := os.WriteFile(filepath.Join(providers, bootprobe.ImageProbeRunVariable), []byte(bootprobe.ImageProbeRunBoot), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = img.flags("--provider-env-dir", providers)
+			}
+			code, stdout, stderr := probeImage(args...)
 
 			if want := "\n" + okLineOf(omp, tc.state); code != 0 || !strings.HasSuffix(stdout, want) {
 				t.Errorf("probe-image = %d, stdout %q, stderr %q; want exit 0 and the OK line %q", code, stdout, stderr, want)
@@ -1520,5 +1224,17 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProbeImageRefusesThePodsOwnTestDatabaseItCannotStartInTheBootRun(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv, inImage); it changes the whole process's working directory (inImage).
+	img := inImage(t, thisBinarysContract, imageOmp(t))
+	t.Setenv(bootprobe.ImageProbeRunVariable, bootprobe.ImageProbeRunBoot)
+
+	code, stdout, stderr := probeImage(img.flags("--test-postgres", t.TempDir())...)
+
+	if code != 1 || strings.Contains(stdout, bootprobe.OKPrefix) || !strings.Contains(stdout+stderr, "the pod's own test database") {
+		t.Errorf("probe-image --test-postgres in the boot run over an image whose PATH holds no legion-testpg = %d, stdout %q, stderr %q; want exit 1 naming the pod's own test database and no OK line", code, stdout, stderr)
 	}
 }

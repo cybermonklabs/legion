@@ -1280,6 +1280,7 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 			return path
 		},
 	}
+	d := newOperatorDaemon(t)
 	prompt := writeFile(t, "prompt.md", "Reply ready and wait.")
 	for _, sub := range [][]string{
 		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", prompt},
@@ -1293,11 +1294,16 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	} {
 		for name, file := range files {
 			t.Run(sub[0]+"/"+name, func(t *testing.T) {
-				d := newOperatorDaemon(t)
 				path := file(t)
-				args := append(slices.Clone(sub), "--port", strconv.Itoa(d.port), "--operator-token-file", path)
+				args := append(append([]string{"legion", "claims"}, sub...), "--port", strconv.Itoa(d.port), "--operator-token-file", path)
 
-				code, out, errb := d.claims(args...)
+				var stdout, stderr bytes.Buffer
+				code := run(context.Background(), args, &stdout, &stderr)
+				out, errb := stdout.String(), stderr.String()
+
+				if strings.Contains(out+errb, claimsOperatorToken) {
+					t.Fatalf("legion claims %v printed the operator token: stdout %q, stderr %q", args, out, errb)
+				}
 
 				if code != 1 || out != "" {
 					t.Fatalf("exit %d, stdout %q; want 1 and nothing on stdout", code, out)
@@ -1311,10 +1317,10 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 				if strings.Contains(errb, "could not be read") && strings.Contains(errb, path) {
 					t.Fatalf("stderr = %q names the path of a file that could not be read", errb)
 				}
-				d.wantNothingReached()
 			})
 		}
 	}
+	d.wantNothingReached()
 }
 
 // The role prompt is a file too: one that cannot be read fails the spawn naming the path.
