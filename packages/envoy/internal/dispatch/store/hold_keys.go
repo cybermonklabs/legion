@@ -158,8 +158,8 @@ func PersonMarksKey(login string, shared bool) AdvisoryKey {
 
 // A comment list's watermark row (comment_watermarks) is held from its upsert to the commit of
 // every write that marks the list (comment_list_mark), and a write marks a list only under that
-// row. A hold of lists waits for each row outside any transaction and takes them all without
-// waiting in the transaction's first round trip (AwaitingCommentWatermarks).
+// row. A hold of lists takes them all without waiting in the transaction's first round trip, and
+// waits for each row outside any transaction where one is held (AwaitingCommentWatermarks).
 // CommentWatermarkMade makes a list's row at 0, the watermark a missing row reads as, before the
 // wait: with no row the wait finds nothing to wait for, and the transaction's own upsert would wait
 // inside it for another writer's uncommitted insert of the row. CommentWatermarkWait waits for one
@@ -174,9 +174,11 @@ const (
 )
 
 // AwaitingCommentWatermarks is s holding the watermark rows of the comment lists of lists, each an
-// issue's or an artifact's (OwnerIssue, OwnerArtifact): each row made where it is missing and waited
-// for outside the transaction, one row a wait, then every row taken without waiting in the
-// transaction's first round trip (AwaitingEachRow). A list of any other kind holds nothing.
+// issue's or an artifact's (OwnerIssue, OwnerArtifact): every row taken without waiting in the
+// transaction's first round trip, and each row made where it is missing and waited for outside the
+// transaction, one row a wait (AwaitingEachRow). A RunHolding attempt that waited for nothing first
+// makes and waits only where its take locks fewer rows than lists (rowWait.want). A list of any
+// other kind holds nothing.
 func (s HoldStep) AwaitingCommentWatermarks(lists ...Owner) HoldStep {
 	var issues, artifacts []string
 	var rows [][]any
@@ -193,6 +195,9 @@ func (s HoldStep) AwaitingCommentWatermarks(lists ...Owner) HoldStep {
 	if len(rows) == 0 {
 		return s
 	}
-	return s.AwaitingEachRow(CommentWatermarkMade, rows, "").
+	s = s.AwaitingEachRow(CommentWatermarkMade, rows, "").
 		AwaitingEachRow(CommentWatermarkWait, rows, CommentWatermarkRows, issues, artifacts)
+	s.rows[len(s.rows)-1].want = len(slices.Compact(slices.Sorted(slices.Values(issues)))) +
+		len(slices.Compact(slices.Sorted(slices.Values(artifacts))))
+	return s
 }

@@ -230,15 +230,16 @@ func (s *GitHubConnections) writeRefresh(ctx context.Context, claimed GitHubConn
 // refreshStands reads, after the COMMIT of a refresh's write answered an error, whether that write
 // stands: principal's row is connected and holds access, the very sealed access token the write
 // stored, which no other write holds (each seal draws a nonce of its own). A COMMIT whose answer was
-// lost can still be committing, and its transaction holds the row's lock until it ends, so it waits
-// for the row by principal alone, in tries outside any transaction (Pool.RunHolding's wait for its
-// step's rows), and reads it once a try took it: a predicate on the token or the state would pass
-// over the row as it stood before the write instead of waiting for it. An unlink, a relink or a
-// revocation after the commit leaves a row that is not this write's. The error is the database's
-// where the row could not be read within ctx.
+// lost can still be committing, and its transaction holds the row's lock until it ends, so the read's
+// transaction takes the row by principal alone NOWAIT first and reads it, and where the row is held,
+// waits for it in tries outside any transaction and begins again (Pool.RunHolding's wait for its
+// step's rows): a predicate on the token or the state would pass over the row as it stood before
+// the write instead of waiting for it. An unlink, a relink or a revocation after the commit leaves a
+// row that is not this write's. The error is the database's where the row could not be read within
+// ctx.
 func (s *GitHubConnections) refreshStands(ctx context.Context, principal auth.Principal, access string) (bool, error) {
-	wait := HoldKeys().AwaitingRows(`select 1 from github_connections where issuer = $1 and subject = $2 for update`, "",
-		principal.Issuer, principal.Subject)
+	const row = `select 1 from github_connections where issuer = $1 and subject = $2 for update`
+	wait := HoldKeys().AwaitingRows(row, row+` nowait`, principal.Issuer, principal.Subject)
 	var stands bool
 	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{wait}, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `select state = 'connected' and access_token is not distinct from $3

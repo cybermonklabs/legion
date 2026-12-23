@@ -35,8 +35,9 @@ func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int
 // the same publication locks as delivery. No network call occurs in this transaction. In the same
 // transaction it records the drop of each member whose fact shows a new head as a departure of
 // the split (mergebot.RetiredStagingHalfDrops, insertHalfDropsTx). The locks and the staging key
-// are held, and the member head rows and the parent's row waited for, before BEGIN, so it waits
-// inside for neither a head stamp nor an earlier build's writer.
+// are held before BEGIN, and the member head rows and the parent's row taken NOWAIT as it begins
+// and waited for outside it where held, so it waits inside for neither a head stamp nor an earlier
+// build's writer.
 func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
 	numbers := make([]int64, len(facts))
 	for i, f := range facts {

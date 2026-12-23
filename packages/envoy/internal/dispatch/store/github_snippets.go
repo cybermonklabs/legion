@@ -220,8 +220,8 @@ type GitHubPublication struct {
 // The transaction waits for no lock another transaction holds: it holds, from before it begins
 // (Pool.RunHolding), the cache's lock (GitHubSnippetCacheKey) where it writes files, then the
 // claim's row, the repository's generation row and, for a reader's proof, the reader's connection
-// row, each waited for on the held connection outside it and taken NOWAIT in its first round
-// trip; and it writes the proofs and the files by tries (TryWrite), so a row an unlink, an
+// row, each taken NOWAIT in its first round trip and, where held, waited for on the held connection
+// outside it; and it writes the proofs and the files by tries (TryWrite), so a row an unlink, an
 // authority event or a cache hit holds is waited for outside it too, in tries that roll back,
 // before the transaction is made again. The cache's lock comes first and is taken by publications
 // alone, so no holder of these rows waits for it.

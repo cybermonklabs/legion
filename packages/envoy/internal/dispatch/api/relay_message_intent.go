@@ -414,10 +414,10 @@ const (
 
 // writeHoldingMessageAttempt is writeHoldingCommentOwners for attempt of message: its transaction
 // holds the message's owner, the issue's where it has one, from before it begins and takes its
-// lock first inside it, and waits for the attempt row before it begins (messageAttemptWait) and
-// takes it without waiting in its first round trip, a row another writer took between the two
-// rolling the attempt back to wait again (store.Pool.RunHolding). A message with no owner holds
-// its row alone.
+// lock first inside it, and takes the attempt row without waiting in its first round trip
+// (messageAttemptTake), and where another writer holds it, rolls back and waits for it outside any
+// transaction before it begins again (messageAttemptWait, store.Pool.RunHolding). A message with
+// no owner holds its row alone.
 func writeHoldingMessageAttempt[T any](
 	ctx context.Context, s *server, prefix string, message model.Message, attempt int, write func(pgx.Tx) (T, bool, error),
 ) (T, error) {

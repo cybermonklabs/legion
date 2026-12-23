@@ -7509,7 +7509,7 @@ export const SITES: Site[] = [
   },
   {
     id: "window-facts-review",
-    site: "delivery.writeWindowFacts, a review envelope through the real NATS intake; windowPullHold waits for the facts row before RunHolding opens the transaction",
+    site: "delivery.writeWindowFacts, a review envelope through the real NATS intake; the held facts row refuses windowPullHold's NOWAIT take and RunHolding waits for it outside before its next transaction",
     lock: "window-facts-row",
     key: (c) => c.o.windowRow ?? "",
     rowKey: (c) => [INTAKE_REPO, c.o.windowPull ?? ""],
@@ -7532,7 +7532,7 @@ export const SITES: Site[] = [
   },
   {
     id: "window-checks-settlement",
-    site: "delivery.recordWindowObservation, a checks settlement through the real NATS intake; windowChecksHold waits for its checks row before RunHolding opens the transaction",
+    site: "delivery.recordWindowObservation, a checks settlement through the real NATS intake; the held checks row refuses windowChecksHold's NOWAIT take and RunHolding waits for it outside before its next transaction",
     lock: "window-checks-row",
     key: (c) => c.o.windowRow ?? "",
     rowKey: (c) => [INTAKE_REPO, c.o.windowPull ?? "", c.o.windowHead ?? ""],
@@ -7580,7 +7580,7 @@ export const SITES: Site[] = [
   },
   {
     id: "window-repo-queue",
-    site: "delivery.WindowReconcile.readQueue, a complete pass's write of the merge queue read; windowReposHold waits for the repository's facts rows before RunHolding opens the transaction",
+    site: "delivery.WindowReconcile.readQueue, a complete pass's write of the merge queue read; a held facts row refuses windowReposHold's NOWAIT take and RunHolding waits for the repository's facts rows outside before its next transaction",
     lock: "window-facts-row",
     key: (c) => c.o.windowRow ?? "",
     rowKey: (c) => [INTAKE_REPO, c.o.windowPull ?? ""],
@@ -7604,7 +7604,7 @@ export const SITES: Site[] = [
   },
   {
     id: "merge-bot-judgement-row",
-    site: "mergebotstore.Store.RecordGroup, a print-mode boot's record of the evaluator's group; RunHolding waits for the repository's judgement marker before it opens the write transaction",
+    site: "mergebotstore.Store.RecordGroup, a print-mode boot's record of the evaluator's group; the held judgement marker refuses its NOWAIT take and RunHolding waits for it outside before its next write transaction",
     lock: "merge-bot-judgement-row",
     key: () => INTAKE_REPO,
     setup: ["window-approved-pull", "merge-bot-judgement-row"],
