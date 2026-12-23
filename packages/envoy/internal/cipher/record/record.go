@@ -1,6 +1,3 @@
-// Package record implements the credential-request record: its canonical body and content-addressed
-// id, who may decide it, and verification of the requester's signed request object (the shared
-// broker contract).
 package record
 
 import (

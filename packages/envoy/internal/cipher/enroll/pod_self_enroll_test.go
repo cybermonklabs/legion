@@ -1,8 +1,3 @@
-// pod_self_enroll_test.go drives the pods a service's token login may enrol: the pod whose own
-// token made it, and the pods of an account BROKER_SERVICES binds to its service — the Legion
-// daemon's workers — and nothing else. It also drives the per-pod machine login behind the first
-// of those: every pod of an account may hold a login at the same time, each with its own key and
-// its own pod.
 package enroll
 
 import (

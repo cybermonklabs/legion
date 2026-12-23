@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each case changes what the count reads in one of the ways a stored count could stop matching
-// the statement, and holds every read of both processes, by readers who prove no author, alice and
-// bob, to the live statement's answer before the workers count the change and after. Its control
-// leaves out the one check that catches it, and a read then answers otherwise.
 func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 	t.Parallel()
 	marks := keptChecks{noMarkCheck: true}
@@ -112,8 +108,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.change(marks, func() {
 				w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'replica-message', 'ask', $1, 'mentions')`, w.ids.ask)
 			})
-			// Without ENABLE ALWAYS the write passes the triggers: in mode O, a read that does not
-			// ask the storage identity answers the count stored before it.
 			for _, event := range keptCountEvents {
 				w.exec(`alter table refs enable trigger backlink_mark_refs_` + event)
 			}
@@ -202,8 +196,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, private, w.ids.ask)
 			w.settle()
-			// The link's source is read by its artifact's ref_key, so the artifact's row decides whose
-			// count it is.
 			w.change(pending, func() {
 				w.replica(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)
 					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private)
@@ -215,13 +207,9 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireAsLive("after a write the replaced function did not mark")
 			w.requireControlDiffers(storage, "after a write the replaced function did not mark")
-			// The workers count nothing under triggers that are not this build's, so a write the
-			// replaced function misses after their units still reads live.
 			w.settle()
 			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked-after', 'ask', $1, 'mentions')`, w.ids.ask)
 			w.requireAsLive("after the workers ran and another unmarked write")
-			// A worker that trusted whatever triggers stand would count under the replaced one, and
-			// the next write it misses leaves a stale count every read answers.
 			var manifest string
 			if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
 				t.Fatal(err)
@@ -261,8 +249,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'live', '{}', now(), '{}', 0)`)
 			})
-			// block_refs' foreign key to graph_nodes holds an ordinary write back, and a replica one
-			// passes it.
 			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -331,10 +317,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 	}
 }
 
-// pointer gives the world's ask a tuple whose kind is an attribute that points: block
-// KEPT/doc#b3, of supertag pointer-tag, points at the ask under the attribute owner, whose targets
-// are ask-tag; and a document block whose node is the ask's own id, of type ask-tag, so the target
-// test (block_ref_listed) reads it. The tuple counts while that block's type is one of the targets.
 func (w *keptWorld) pointer() {
 	w.t.Helper()
 	w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
@@ -352,10 +334,6 @@ func (w *keptWorld) pointer() {
 	w.requireAsLive("after the pointer's rows")
 }
 
-// carried gives the world's document a block, KEPT/doc#<block> of type blockType, live and seen by
-// everyone, and the block_refs row that carries its tuple of kind to (toKind, toID): what a tuple
-// from the block needs to count (liveNode, blockRefCarries, and block_pointer_targets' read of the
-// block's type).
 func (w *keptWorld) carried(block, blockType, kind, toKind, toID string) {
 	w.t.Helper()
 	w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -368,9 +346,6 @@ func (w *keptWorld) carried(block, blockType, kind, toKind, toID string) {
 	w.settle()
 }
 
-// tupleWritten writes the tuple carried carries, from KEPT/doc#<block> of kind to (toKind, toID),
-// then moves it to away and back, to a kind the count leaves out and back, and deletes it: each
-// a change of the ask's count that the tuple's own mark of the ask catches.
 func (w *keptWorld) tupleWritten(block, kind, toKind, toID, away string) {
 	w.t.Helper()
 	marks := keptChecks{noMarkCheck: true}
@@ -388,10 +363,6 @@ func (w *keptWorld) tupleWritten(block, kind, toKind, toID, away string) {
 	w.change(marks, func() { w.write(`delete from graph_tuples where from_id = $1`, from) })
 }
 
-// The count's own tables change only through the worker: a delete of a mark or a pending row, a
-// lowered epoch, a count changed or deleted and a TRUNCATE of any of the four by anyone else are
-// each refused, in either session role. With the guard of the marks disabled, a deleted mark
-// leaves a stale count that a read not asking the storage identity answers.
 func TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -426,11 +397,6 @@ func TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker(t *testing.T) {
 	w.requireControlDiffers(keptChecks{noStorageCheck: true}, "after marks deleted with the guard disabled")
 }
 
-// A TRUNCATE of the marks gives the table another file node. The guard refuses the TRUNCATE
-// (TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker); here a session that sets the worker's
-// setting runs it past the guard, after a write whose mark it removes and which a unit's older
-// snapshot does not see. That snapshot names the file node the marks had, so the unit's storage
-// identity is empty, it stores nothing, and every read stays live.
 func TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -451,9 +417,6 @@ func TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore(t *testi
 	w.requireAsLive("after a TRUNCATE of the marks past the guard, beside an older snapshot")
 }
 
-// A data-only restore of the count's own tables with --disable-triggers leaves their guards in
-// mode O, so the storage identity is empty and every read is live until the guards are in mode A
-// again; the workers then count every ask once more.
 func TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -478,13 +441,6 @@ func TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity(t *te
 	w.requireStored(w.ids.ask, "after the guard is in mode A again")
 }
 
-// A counted relation with no marking triggers, as between two of the trigger migrations, or one of
-// its triggers renamed, or a function the count calls replaced or given a setting, or
-// backlink_mark_ask_blocks replaced by one that lets through a part row whose node id names
-// another ask, or a counted relation or one of the count's own tables made unlogged, which a crash
-// would empty with no mark: the storage identity is empty or changed, every read is live, and the
-// workers store nothing, the identity being empty or the triggers and functions not this build's.
-// A worker that deletes every count first finds none stored after its units.
 func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -569,11 +525,6 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 	}
 }
 
-// A worker counts the ask from a snapshot taken before a second write, and another worker counts
-// it after that write and commits first: the first worker's write of the ask's row is refused
-// (40001), so the newer count stands and the read answers it. Its control writes the older
-// snapshot's parts in a transaction of their own, as a worker that counted and wrote apart would:
-// the second write's mark is gone and the stored count lacks it.
 func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -618,11 +569,6 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 	w.requireControlDiffers(keptChecks{}, "after the older snapshot's parts were written apart from it")
 }
 
-// A rewrite that is not MVCC-safe and changes no catalog row the other parts of the storage
-// identity read (SET UNLOGGED here; SET LOGGED and SET ACCESS METHOD alike) commits between a
-// unit's first statement and its count. The unit's snapshot reads the rewritten table empty, and
-// names the file node the table had, so its identity is empty and it stores nothing; once refs is
-// logged again, the next unit counts the table as it stands.
 func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -648,11 +594,6 @@ func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
 	w.requireStored(ask, "after the rewrite of refs")
 }
 
-// A function the count calls is replaced between a unit's read of the storage identity and its
-// count, and restored once the unit commits. The unit counted under the replaced body, and its
-// stored count carries the identity it read before; the restored function has its old definition
-// but another catalog row, so every read counts live. Its control hashes the definition alone: the
-// identity is the old one again, and the read answers the replaced body's count.
 func TestAFunctionReplacedAndRestoredAroundAUnitsCountLeavesItsCountUntrusted(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -696,7 +637,6 @@ func TestAFunctionReplacedAndRestoredAroundAUnitsCountLeavesItsCountUntrusted(t 
 	w.requireAsLive("after the function was replaced and restored around a unit's count")
 }
 
-// keptTextArray and keptBigintArray are SQL literals of an array.
 func keptTextArray(values []string) string {
 	quoted := make([]string, len(values))
 	for i, value := range values {
@@ -713,16 +653,6 @@ func keptBigintArray(values []int64) string {
 	return `array[` + strings.Join(text, ", ") + `]::bigint[]`
 }
 
-// The reader keys: a link from a node reserved for its author counts for that author alone,
-// whatever shape of made_by graphstore's author rule reads (graphstore.AuthorKeySQL): a person at
-// a browser or by her token's owner, a session the broker proved, an actor of another kind by its
-// id, a workload by its own token or by a session its pod named, a record with no kind, a record
-// with empty names beside its author, and the records that name nobody, a session recorded before
-// the proven mark and an empty owner, whose links count for no reader. A link from an interaction
-// counts for the credential that asked it alone, also for a reader who proves an author no source
-// names; a reader whose author matches one node and whose credential matches another counts both.
-// Its controls: the reader's keys built in Go from the actor's own fields rather than by
-// graphstore's bound keys, which miss the author of some shape, and the first part stored alone.
 func TestTheKeptCountsPartsServeEachReaderKey(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -809,9 +739,6 @@ func TestTheKeptCountsPartsServeEachReaderKey(t *testing.T) {
 	w.requireControlDiffers(keptChecks{}, "with the first part stored alone")
 }
 
-// keptGoKeyed is the kept read of ids for who, on the first process, with the reader's keys built
-// in Go from the actor's own fields, its kind and id for the author key and its four credential
-// fields for the credential key, in place of graphstore's bound keys (keptReaderCount).
 func (w *keptWorld) keptGoKeyed(who model.Actor, ids []string) map[string]int {
 	w.t.Helper()
 	statement, args, err := keptAskCountStatementWith(w.ctx, who, ids, keptChecks{})
@@ -844,9 +771,6 @@ func (w *keptWorld) keptGoKeyed(who model.Actor, ids []string) map[string]int {
 	return counts
 }
 
-// A list holds a stored ask, a marked one, one not yet counted and one stored under another
-// definition, and answers each as the live statement does; the list read without the mark check
-// answers the marked ask's stored count.
 func TestAKeptCountListMixesStoredMarkedUnfilledAndOtherDefinitionAsks(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -872,10 +796,6 @@ func TestAKeptCountListMixesStoredMarkedUnfilledAndOtherDefinitionAsks(t *testin
 	}
 }
 
-// A read expands at most keptPendingReadLimit pending rows itself; past them, or beside a pending
-// row of everything, it counts every ask live, even one none of the rows reaches. Each ask's stored
-// count stands 100 too high with no mark, which the read without the pending check answers; with
-// the limit's own number of rows, none reaching an ask, the read answers those stored counts.
 func TestAReadCountsLivePastThePendingRowsItExpands(t *testing.T) {
 	t.Parallel()
 	unreached := func(n int) string {
@@ -904,13 +824,6 @@ func TestAReadCountsLivePastThePendingRowsItExpands(t *testing.T) {
 	}
 }
 
-// Every relation the count reads carries the four marking triggers in mode A, and every function
-// it calls is one the storage identity hashes by its definition. Both are read from Postgres's
-// dependencies of a view of the statement itself and, since pg_depend records nothing a function's
-// body reads, of a view of each called function's body with its parameters bound to nulls of their
-// types, and so on for each function those call: an arm over another relation, or a function body
-// that reads one, fails here until that relation is marked. A called function in a language other
-// than SQL, whose body no view can hold, fails here too.
 func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -923,7 +836,6 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	view := strings.NewReplacer("$1", "'x'::text", "$2", "'{}'::text[]", "$3", "null::jsonb", "$4", "'{}'::text[]").Replace(statement)
 	relations, called := keptViewReads(t, tx, "kept_count_reads", view)
-	// called grows as each body names the functions it calls, so a range over it would miss those.
 	for i := 0; i < len(called); i++ {
 		read, calls := keptViewReads(t, tx, "kept_count_reads_"+strconv.Itoa(i), keptFunctionBody(t, tx, called[i]))
 		relations = append(relations, read...)
@@ -962,8 +874,6 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	}
 }
 
-// keptViewReads is the relations, and the functions outside pg_catalog, that Postgres records a
-// temporary view named name of body as depending on.
 func keptViewReads(t *testing.T, tx pgx.Tx, name, body string) (relations, functions []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -994,8 +904,6 @@ func keptViewReads(t *testing.T, tx pgx.Tx, name, body string) (relations, funct
 	return relations, functions
 }
 
-// keptFunctionBody is the body of the SQL function signature names as one statement a view can
-// hold, each of its parameters, by number or by name, bound to a null of its type.
 func keptFunctionBody(t *testing.T, tx pgx.Tx, signature string) string {
 	t.Helper()
 	var body, language string
@@ -1020,7 +928,6 @@ func keptFunctionBody(t *testing.T, tx pgx.Tx, signature string) string {
 	return strings.TrimSuffix(strings.TrimSpace(body), ";")
 }
 
-// keptCountManifest is the definitions a database the build migrated holds.
 func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1034,19 +941,6 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	}
 }
 
-// The marking triggers of graph_nodes and graph_tuples fire only for the rows their WHEN filters
-// let through (migrations 20261221015408 and 20261221015409). Each column of graph_nodes the count
-// reads changed alone - a node's visibility, its author and each field of it, a block's state, and
-// an attribute node's attributes and state - and a graph_tuples row of each kind the arms read -
-// mentions to the ask and to a part of it, a kind no attribute names, and an attribute_of to a
-// supertag - written, moved to another target and back, to a kind the count leaves out and back,
-// and deleted, one at a time: each leaves a mark or a pending row, and a read without that check
-// answers a stale count. (A node's kind and id are TestAWriteMarksTheAskWhereverItChangesItsCount's
-// cases, and a pointer kind whose attribute lists the ask's type is the case "a document version's
-// pointer tuple added, changed and removed".) A change of a column or a kind the count does not
-// read leaves neither, and the stored parts stay in use. Each control narrows one filter by one
-// column or one kind, has the workers fill under it, and makes the change it misses: every read
-// then answers a stale count.
 func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 	t.Parallel()
 	pending := keptChecks{noPendingCheck: true}
@@ -1111,7 +1005,6 @@ func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			} {
 				w.unchanged("the citing comment's "+set, func() { w.write(`update graph_nodes set `+set+` where kind = 'comment' and id = $1`, p) })
 			}
-			// A block's state from live to proposed leaves it present, which is all the count reads of it.
 			for _, set := range []string{`supertag = 'heading'`, `attributes = '{"level": 2}'`, `made_by = '{"kind":"user","id":"bob"}'`, `state = 'proposed'`} {
 				w.unchanged("the pointing block's "+set, func() { w.write(`update graph_nodes set ` + set + ` where kind = 'block' and id = 'KEPT/doc#b2'`) })
 			}
@@ -1165,19 +1058,6 @@ func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 	}
 }
 
-// A write marks the ask wherever it changes the ask's count, and a read before the workers expand
-// it answers as the live statement: a mark of the ask stands, or the pending rows reach the ask as
-// the read expands them itself in its own snapshot (requireReached). A refs and a graph_tuples row
-// of a kind the count reads (mentions, cites) mark the ask when written and when deleted, and one
-// of a kind it leaves out (AskBacklinkExclusions, and a block's in_document for a tuple) marks
-// nothing and leaves the stored parts in use. A refs, a graph_tuples and a comment_block_refs row
-// whose kind an update moves into a kind the count leaves out and back changes the count each way,
-// and each update marks the ask: from its old image, then from its new one. A citing node whose
-// kind or id changes while its refs, its tuples or its block_refs still name its old key leaves a
-// pending row that reaches the ask through that old key; so does a cited block removed from its
-// comment, a pointing block gone, an author-only node's author changed and an artifact's ref_key
-// changed, each expanded in the snapshot after the change. Each control leaves out the mark check,
-// or the pending check for a change only a pending row reaches.
 func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 	t.Parallel()
 	marks := keptChecks{noMarkCheck: true}
@@ -1250,8 +1130,6 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 				values ('block', 'KEPT/doc#b1', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`)
 			w.settle()
-			// block_refs' foreign key to a block's node holds an ordinary write of the node's key
-			// back, and a replica one passes it.
 			type key struct{ kind, id string }
 			for _, move := range []struct{ from, to key }{
 				{key{"comment", p}, key{"comment", p + "-moved"}},

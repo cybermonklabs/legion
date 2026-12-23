@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/judge/dispatch_test.go
-// The broker's read of Dispatch: what it asks for, what it presents, which answers are the
-// issue's absence and which are a failure, and that it only ever reads.
 package judge
 
 import (

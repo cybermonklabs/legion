@@ -21,9 +21,27 @@ import (
 
 const testAlgorithm = string(jose.RS256)
 
+var issuerFixtureKeys = struct {
+	sync.Mutex
+	byID map[string]*oidctest.Key
+}{byID: make(map[string]*oidctest.Key)}
+
+func sharedIssuerKey(t *testing.T, kid string) *oidctest.Key {
+	t.Helper()
+	issuerFixtureKeys.Lock()
+	defer issuerFixtureKeys.Unlock()
+	key, ok := issuerFixtureKeys.byID[kid]
+	if !ok {
+		key = oidctest.NewKey(t, kid)
+		issuerFixtureKeys.byID[kid] = key
+	}
+	return key
+}
+
 func keysFor(t *testing.T, issuer *oidctest.Issuer, kid string) (*Keys, *oidctest.Key) {
 	t.Helper()
-	signing := issuer.PublishKey(t, kid)
+	signing := sharedIssuerKey(t, kid)
+	issuer.Publish(signing)
 	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)

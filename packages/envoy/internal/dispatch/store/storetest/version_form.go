@@ -12,23 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// VersionFormMigrations are the versions of the migrations that make or replace the SQL of a
-// document version's form: 20261222010748_artifact_versions_text_form,
-// 20261222010749_artifact_version_text_functions, 20261222010750_server_processes_version_forms,
-// and 20261222142144_artifact_version_text_runs, which replaces artifact_version_text with create
-// or replace function and so would create it on a database without the others.
 var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750, 20261222142144}
 
-// beforeVersionFormKey is the key of the template OpenBeforeVersionForm clones.
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
 
-// OpenBeforeVersionForm returns a store on a new database carrying every embedded migration but
-// those of the version form (VersionFormMigrations): the schema of the release before the
-// version form, with every migration of main, those numbered after the version form's among them,
-// and without the version form. A tool that reads or fills a database before this release's
-// migrations run meets it (`envoy-dispatch census`, `dispatch-seed --no-migrate`). Each call
-// clones a template made once (OpenFrom), with autovacuum off for embeddings as in Open
-// (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, beforeVersionFormKey, func(databaseURL string) error {
@@ -40,10 +27,6 @@ func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	})
 }
 
-// beforeVersionFormSet is the migration set of OpenBeforeVersionForm's template, laid out as the
-// embedded one (store.Migrations): every embedded file but those of VersionFormMigrations. It
-// refuses an embedded set that holds no file of one of them, since a set made from it would not be
-// the schema before the version form.
 func beforeVersionFormSet() (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")

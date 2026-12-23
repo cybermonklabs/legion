@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/judge/private_project_test.go
-// The judge's project check: a secret of a private project, or of a project Dispatch does not
-// hold, is left to a person, and an untagged request is judged as it was before the check existed.
 package judge
 
 import (

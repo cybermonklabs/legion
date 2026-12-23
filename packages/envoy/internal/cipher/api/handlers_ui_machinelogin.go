@@ -1,11 +1,3 @@
-// handlers_ui_machinelogin.go: POST /v1/machine-logins/lookup — resolves a pending machine login
-// by its human-readable confirmation code, for the operator's own page (decision 13: a direct link
-// can never approve a machine login, only the typed code selects it) — and GET
-// /v1/launcher-credentials and POST /v1/launcher-credentials/{id}/revoke-by-approver, the machine
-// logins a person may revoke that can still reach a secret, and the route that ends one. Part of
-// the routes a listed service calls with its own ServiceAccount token (accountAuth); a machine
-// login is decided on the caller's word with its typed code (handlers_ui_records.go).
-// A box-approve request is also resolved by its code, but only for a relayed browser sign-in.
 package api
 
 import (

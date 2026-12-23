@@ -1,6 +1,3 @@
-// machine_credential_test.go drives the launcher credential the RFC 8693 token exchange mints
-// for a machine: the upsert joined to the caller's own transaction, how long it keeps
-// authenticating, and what it may enrol.
 package enroll
 
 import (

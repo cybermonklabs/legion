@@ -1,8 +1,3 @@
-// edge_test.go drives the broker's edge (api.RegisterEdge) against the real broker of
-// ciphertest.Rig, mounted on a second httptest.Server beside the Rig's own address: a machine
-// outside the deployment logs in at the edge, through the load balancer as it writes
-// X-Forwarded-For, and its person decides the login on the routes Dispatch relays to on the
-// broker's own address.
 package api_test
 
 import (
