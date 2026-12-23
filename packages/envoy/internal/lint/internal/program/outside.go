@@ -221,11 +221,12 @@ func handedIn(t types.Type, held, ifaces map[string]bool) {
 }
 
 // eachHeld hands visit, until it answers false, each type of the module (moduleTypeKey), interface
-// and type parameter that a value of type t is, or holds as a pointee, an element, a key or a field,
-// embedded or not and exported or not, of a type outside the module; a value of a type of the
-// module is held as itself, whose methods reach what it holds. It answers false where visit did.
-// seen is each named type outside the module it read, by origin, so a type that holds itself is
-// read once.
+// and type parameter that a value of type t is, or holds as a pointee, an element, a key, a field,
+// embedded or not and exported or not, or a parameter or a result of a func, of a type outside the
+// module. A func carries values both ways: the code that calls it gets what it returns, and a func
+// that code passes it gets what the module's code passes that func. A value of a type of the module
+// is held as itself, whose methods reach what it holds. It answers false where visit did. seen is
+// each named type outside the module it read, by origin, so a type that holds itself is read once.
 func eachHeld(t types.Type, seen namedSeen, visit func(types.Type) bool) bool {
 	if moduleTypeKey(t) != "" {
 		return visit(t)
@@ -254,6 +255,17 @@ func eachHeld(t types.Type, seen namedSeen, visit func(types.Type) bool) bool {
 	case *types.Struct:
 		for field := range t.Fields() {
 			if !eachHeld(field.Type(), seen, visit) {
+				return false
+			}
+		}
+	case *types.Signature:
+		for each := range t.Params().Variables() {
+			if !eachHeld(each.Type(), seen, visit) {
+				return false
+			}
+		}
+		for each := range t.Results().Variables() {
+			if !eachHeld(each.Type(), seen, visit) {
 				return false
 			}
 		}
