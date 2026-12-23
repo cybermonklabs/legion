@@ -105,7 +105,8 @@ type backfillRead struct {
 // refused or stopped or a head's read failed, else 0.
 func (r *ciBackfillRun) run(ctx context.Context) int {
 	ctx = githubrate.WithCaller(ctx, ciBackfillCaller)
-	if err := laneAdmits(ctx, r.pool); err != nil {
+	generation, err := laneAdmits(ctx, r.pool)
+	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 		return 2
 	}
@@ -206,6 +207,12 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 	}
 	if r.failed {
 		return 1
+	}
+	if !r.statusesOnly && r.listed > 0 && notWhole == 0 && held == 0 && r.unreached == 0 && r.capped == 0 {
+		if err := cievents.RecordFullBackfill(ctx, r.pool, generation, r.lane.durable); err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: record full backfill completion: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
@@ -400,25 +407,27 @@ const ciBackfillWait = 10 * time.Minute
 // laneAdmits refuses a run, full or --statuses-only, before the CI lane's first activation, while
 // its latest control is a suspension, and until the database's clock is more than ciBackfillWait
 // past the latest activation's time.
-func laneAdmits(ctx context.Context, pool *store.Pool) error {
+func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
+	var generation int64
 	var op string
 	var activated *time.Time
 	var now time.Time
-	err := pool.QueryRow(ctx, `select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
+	err := pool.QueryRow(ctx, `select coalesce((select generation from ci_lane_controls order by generation desc limit 1), 0),
+		coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		(select recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1), clock_timestamp()`).
-		Scan(&op, &activated, &now)
+		Scan(&generation, &op, &activated, &now)
 	switch {
 	case err != nil:
-		return fmt.Errorf("read the CI lane's state: %w", err)
+		return 0, fmt.Errorf("read the CI lane's state: %w", err)
 	case activated == nil:
-		return errors.New("no activation of the CI lane is recorded: record one with `envoy-dispatch ci-lane activate` first")
+		return 0, errors.New("no activation of the CI lane is recorded: record one with `envoy-dispatch ci-lane activate` first")
 	case op == contracts.LaneSuspend:
-		return errors.New("the CI lane is suspended: record its activation with `envoy-dispatch ci-lane activate` first")
+		return 0, errors.New("the CI lane is suspended: record its activation with `envoy-dispatch ci-lane activate` first")
 	case !now.After(activated.Add(ciBackfillWait)):
-		return fmt.Errorf("the CI lane was activated at %s by the database's clock, which reads %s; a run starts more than %s after the activation, after %s",
+		return 0, fmt.Errorf("the CI lane was activated at %s by the database's clock, which reads %s; a run starts more than %s after the activation, after %s",
 			activated.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), ciBackfillWait, activated.Add(ciBackfillWait).UTC().Format(time.RFC3339))
 	}
-	return nil
+	return generation, nil
 }
 
 // stillHeld counts the open pull requests' current heads that the lane's activation rule still
