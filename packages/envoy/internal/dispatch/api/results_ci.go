@@ -928,8 +928,12 @@ func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delive
 		for index, run := range answer.Runs {
 			mapped[index] = runs[run.ID]
 		}
+		var url string
+		if len(mapped) == 1 && mapped[0] != nil {
+			url = mapped[0].htmlURL
+		}
 		return ciVerdict(check, name, head, proof.Verdict, answer.Conclusion, answer.Detail,
-			ciMappedResult(check, head, mapped, proof.Verdict), words)
+			ciMappedResult(check, head, mapped, proof.Verdict), url, words)
 	}
 	return ciAnswerOf(check, name, head, runs[answer.Runs[0].ID], false, words)
 }
@@ -957,17 +961,18 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name,
 		ciObserved(*run, ciObservedOutputRunes), proof.Verdict, run.app.slug, run.completedAt)
 	return ciVerdict(check, name, head, proof.Verdict, run.conclusion,
-		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), result, words)
+		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), result, run.htmlURL, words)
 }
 
 // ciVerdict is the `ci` member of a check that verdict, a pass or a fail, decides at head for the
-// case ciCase, with detail, beside result, the one result derived there, which it names. name is
-// the run the `ci` member names, the check's `ci_check`.
-func ciVerdict(check displaymodel.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail string, result displaymodel.CheckResult, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+// case ciCase, with detail, beside result, the one result derived there, which it names, and url,
+// the page of the one job that decided it, empty where several did. name is the run the `ci` member
+// names, the check's `ci_check`.
+func ciVerdict(check displaymodel.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail string, result displaymodel.CheckResult, url string, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	answer := &model.CheckCI{
 		Run: name, State: verdict, Case: ciCase, Detail: detail,
 		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
-		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID,
+		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID, URL: url,
 	}
 	result.CommitRepo = &answer.Repo
 	return answer, &result
