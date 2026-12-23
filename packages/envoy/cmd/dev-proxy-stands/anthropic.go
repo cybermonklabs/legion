@@ -30,8 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
-// The paths these stands answer: generateIdToken under one account's name, the metadata server's
-// access token of the machine's own account, and Anthropic's token exchange.
 const (
 	iamAccountPrefix  = "/v1/projects/-/serviceAccounts/"
 	iamAccountSuffix  = ":generateIdToken"
@@ -39,31 +37,19 @@ const (
 	anthropicExchange = "/v1/oauth/token"
 )
 
-// anthropicJWTBearer is the one grant type Anthropic's exchange takes (RFC 7523), and
-// anthropicTokenPrefix what every token it answers opens with: secrets.AnthropicFederation refuses
-// an answer that holds anything else.
 const (
 	anthropicJWTBearer   = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 	anthropicTokenPrefix = "sk-ant-oat01-"
 )
 
-// defaultAnthropicLifetime is the expires_in the exchange stand answers until a check sets
-// another: an hour, the longest the broker takes (federationLifetimeMax), so a stack driven with
-// no call to the answer route mints as a federation rule of an hour does.
 const defaultAnthropicLifetime = 3600
 
-// randomText is n random bytes as unpadded base64url, which is the alphabet both a JWT's parts
-// and Anthropic's tokens are written in.
 func randomText(n int) string {
 	raw := make([]byte, n)
 	_, _ = rand.Read(raw)
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// metadataAccessAnswer is the metadata server's answer on its access-token path: this run's one
-// access token, for an hour, with the Metadata-Flavor header internal/googleidentity requires of
-// what answers there. A request without Metadata-Flavor: Google is refused 403, as the server
-// refuses one. Every other path is left to the metadata stand of proxyrulestest beside it.
 func metadataAccessAnswer(access string) proxyrulestest.Answer {
 	return func(w http.ResponseWriter, _ *http.Request, seen proxyrulestest.Request) bool {
 		if seen.Path != metadataTokenPath {
@@ -80,22 +66,12 @@ func metadataAccessAnswer(access string) proxyrulestest.Answer {
 	}
 }
 
-// identityToken is one Google identity token the IAM stand minted: the account it was minted
-// for, the audience it was asked for, and the token. GET <records URL>/tokens/iam answers the
-// list, which is how a check pairs an exchange's assertion with the account it names.
 type identityToken struct {
 	Account  string `json:"account"`
 	Audience string `json:"audience"`
 	Token    string `json:"token"`
 }
 
-// iamStand is IAM Service Account Credentials' generateIdToken: POST
-// /v1/projects/-/serviceAccounts/{account}:generateIdToken, whose JSON body names the audience.
-// It answers an identity token of its own for that account and audience, a JWT whose aud and
-// email claims say both, and keeps each one it minted. A call that does not carry this run's
-// metadata access token as its bearer is refused 401, as Google refuses a caller it cannot
-// authenticate: the broker spends the pod's own access token there, and a stand that took any
-// bearer would hide a broker that sent none.
 type iamStand struct {
 	access string
 
@@ -145,16 +121,12 @@ func (s *iamStand) Minted() []identityToken {
 	return slices.Clone(s.minted)
 }
 
-// issued reports whether token is one this stand minted.
 func (s *iamStand) issued(token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.ContainsFunc(s.minted, func(t identityToken) bool { return t.Token == token })
 }
 
-// identityJWT is an identity token in the shape Google mints one: three base64url parts, whose
-// claims name the account as email and the audience as aud, signed by nobody. Its signature part
-// is random, so two mints of one account and audience are two tokens, as Google's are.
 func identityJWT(account, audience string) string {
 	now := time.Now().Unix()
 	header, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
@@ -165,32 +137,18 @@ func identityJWT(account, audience string) string {
 	return base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims) + "." + randomText(32)
 }
 
-// googleError answers a Google API error body: code, message and status, the shape a Google
-// client reads.
 func googleError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "message": message, "status": http.StatusText(status)}})
 }
 
-// anthropicToken is one token the exchange stand answered, with the lifetime it said the token
-// has. GET <records URL>/tokens/anthropic answers the list: a check reads the token the stand-in
-// API should have got in Authorization from it, and the SHA-256 the broker's mint line should
-// name.
 type anthropicToken struct {
-	AccessToken string `json:"access_token"`
-	ExpiresIn   int64  `json:"expires_in"`
-	// ServiceAccountID is the svac_ id the exchange named, which tells two secrets' tokens apart.
+	AccessToken      string `json:"access_token"`
+	ExpiresIn        int64  `json:"expires_in"`
 	ServiceAccountID string `json:"service_account_id"`
 }
 
-// anthropicExchangeStand is Anthropic's token exchange: POST /v1/oauth/token with a jwt-bearer
-// grant's JSON body. It answers an sk-ant-oat01- token of its own and the expires_in a check set
-// (defaultAnthropicLifetime until one does), and keeps each token it answered. What each exchange
-// was sent - its assertion, organization_id, federation_rule_id, service_account_id and
-// workspace_id - is the service's own record. Anthropic verifies the assertion against Google's
-// keys; this stand takes an assertion only when the IAM stand minted it, so the token the broker
-// presents has to be the one it read there, and refuses any other 401 invalid_grant.
 type anthropicExchangeStand struct {
 	iam *iamStand
 
@@ -199,7 +157,6 @@ type anthropicExchangeStand struct {
 	minted    []anthropicToken
 }
 
-// anthropicExchangeBody is the exchange's JSON body as secrets.AnthropicFederation sends it.
 type anthropicExchangeBody struct {
 	GrantType        string `json:"grant_type"`
 	Assertion        string `json:"assertion"`
@@ -257,24 +214,16 @@ func (a *anthropicExchangeStand) Minted() []anthropicToken {
 	return slices.Clone(a.minted)
 }
 
-// oauthError answers an OAuth 2.0 error body (RFC 6749 §5.2).
 func oauthError(w http.ResponseWriter, status int, code, description string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": description})
 }
 
-// anthropicAnswerRequest is the body POST <records URL>/answers/anthropic takes: the expires_in
-// every later exchange answers, a whole number of seconds above zero. A check sets 3601 to drive
-// the broker's refusal of a token that outlives its grant's hour.
 type anthropicAnswerRequest struct {
 	ExpiresIn int64 `json:"expires_in"`
 }
 
-// anthropicAnswerOf is one such request as the lifetime it sets, and what is wrong with a request
-// that sets none: a lifetime of zero or less, which also is what a body that names none decodes
-// to, is named back, since a check that misspelt the field must read that rather than drive its
-// next case against the lifetime still in place.
 func anthropicAnswerOf(body anthropicAnswerRequest) (int64, error) {
 	if body.ExpiresIn <= 0 {
 		return 0, errors.New(`the answer names no expires_in above zero: {"expires_in": <seconds>}`)
@@ -282,7 +231,6 @@ func anthropicAnswerOf(body anthropicAnswerRequest) (int64, error) {
 	return body.ExpiresIn, nil
 }
 
-// tokensRoute answers the list a stand minted, as a JSON array.
 func tokensRoute[T any](minted func() []T) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		list := minted()
