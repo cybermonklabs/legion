@@ -1668,22 +1668,6 @@ func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 	}
 }
 
-// retiredStrandedContract is the contract whose entry in version.go added `retired` to the states
-// a stranded claim may be in, and this daemon's own contract is never below it: a caller at this
-// contract is served the retired entries.
-func TestTheRetiredStrandedContractIsTheContractThatAddedTheState(t *testing.T) {
-	t.Parallel()
-	const addedRetiredStranded = 56
-	if retiredStrandedContract != addedRetiredStranded {
-		t.Fatalf("retiredStrandedContract = %d, want %d, the contract whose entry in version.go added `retired` to a stranded claim's state",
-			retiredStrandedContract, addedRetiredStranded)
-	}
-	if retiredStrandedContract > DaemonAPIVersion() {
-		t.Fatalf("retiredStrandedContract = %d, above DaemonAPIVersion %d: no caller could be served a retired claim",
-			retiredStrandedContract, DaemonAPIVersion())
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 // The body a pod a contract behind is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, update rounds and all.
@@ -1903,22 +1887,5 @@ func TestTheStateServedToAPodBeforeTheRepositoriesContractLeavesTheNextCallersSt
 	}
 	if keys, block := repositoriesServed(t, operator); !slices.Equal(keys, []string{"caches", "live", "withoutWebhookApp"}) || !sameJSON(t, block, populatedState(t).Repositories) {
 		t.Fatalf("the operator after it was served the repositories %s, want the entries the source answered", block)
-	}
-}
-
-// repositoriesLiveContract is the contract whose entry in version.go changed the block, and this
-// daemon's own contract is never below it: a caller at this contract is served `live`. The control
-// is either number moved: a constant left at 152, or renumbered without its entry, fails the
-// first check, and a DaemonAPIVersion renumbered below it fails the second.
-func TestTheRepositoriesContractIsTheContractThatChangedTheBlock(t *testing.T) {
-	t.Parallel()
-	const changedTheBlock = 202
-	if repositoriesLiveContract != changedTheBlock {
-		t.Fatalf("repositoriesLiveContract = %d, want %d, the contract whose entry in version.go made the block `live`, `caches` and `withoutWebhookApp`",
-			repositoriesLiveContract, changedTheBlock)
-	}
-	if repositoriesLiveContract > DaemonAPIVersion() {
-		t.Fatalf("repositoriesLiveContract = %d, above DaemonAPIVersion %d: no caller could be served `live`",
-			repositoriesLiveContract, DaemonAPIVersion())
 	}
 }

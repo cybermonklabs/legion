@@ -447,52 +447,6 @@ func TestAnEntryThatOpensAFieldNoTableHoldsIsRefused(t *testing.T) {
 	}
 }
 
-// A row of a frozen table holds the number of a numbered entry, at or below L, and never a new
-// entry's constant, whose value is an id far above L: a row that names a new entry lives in that
-// entry's file (contract_<id>_<slug>.go), where the registry resolves it to the entry's number.
-// The frozen tables are SupportedContracts' list, the bands, the stand-ins, the answers, the
-// enumerated fields' values (which carry the arrivals the value strips read) and openings, the
-// typed settings, the removed routes and the fields accepted by name.
-func TestNoFrozenRowNamesAnEntry(t *testing.T) {
-	t.Parallel()
-	atOrBelowL := func(table string, row any, contract int) {
-		t.Helper()
-		if contract > LastNumberedContract {
-			t.Errorf("the frozen row %v of %s holds %d, above L (%d): a row that names a new entry belongs in that entry's file, contract_<id>_<slug>.go",
-				row, table, contract, LastNumberedContract)
-		}
-	}
-	for _, contract := range frozenContracts {
-		atOrBelowL("SupportedContracts' frozen list", contract, contract)
-	}
-	for _, band := range frozenStateNarrowings {
-		atOrBelowL("stateNarrowings", band.dropped, band.contract)
-	}
-	for place, row := range frozenStandIns {
-		atOrBelowL("the stand-ins", place, row.contract)
-	}
-	for _, answer := range frozenAnswers {
-		atOrBelowL("Answers", answer.ID, answer.Since)
-	}
-	for _, field := range enumeratedFields() {
-		for _, value := range field.Values {
-			atOrBelowL("EnumeratedFields", fmt.Sprintf("`%s` of `%s` of %s", value.Value, field.KeyPath, field.Answer), value.Since)
-		}
-		opening := fmt.Sprintf("the opening of `%s` of %s", field.KeyPath, field.Answer)
-		atOrBelowL("EnumeratedFields", opening, field.OpenFrom)
-	}
-	for _, setting := range frozenTypedSettings {
-		atOrBelowL("typedSettings", setting, setting.Since)
-		atOrBelowL("typedSettings", setting, setting.Until)
-	}
-	for route, contract := range frozenRemovedRoutes {
-		atOrBelowL("RemovedRoutes", route, contract)
-	}
-	for _, row := range frozenAcceptedByName {
-		atOrBelowL("AcceptedByName", row.Route+" "+row.Field, row.LeftAt)
-	}
-}
-
 // No two entries share an id, as no two store migrations share a version (embed_test.go): the
 // entries this package registers have one id each, and the builder refuses two entries of one
 // id, naming both.

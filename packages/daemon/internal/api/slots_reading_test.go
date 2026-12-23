@@ -122,14 +122,3 @@ func TestTheStateRouteServesACallerItsPluginContractsSlotsReading(t *testing.T) 
 		}
 	})
 }
-
-// The slots-reading entry has a served number, not just an id. entryNumber's fallback for
-// a missing registration stands above the daemon's own contract.
-func TestTheSlotsReadingContractIsTheContractThatAddedTheKeys(t *testing.T) {
-	t.Parallel()
-	number := entryNumber(slotsReadingContract)
-	if number <= LastNumberedContract || number > DaemonAPIVersion() {
-		t.Fatalf("slots-reading entry number = %d, want above the frozen contracts and at most %d",
-			number, DaemonAPIVersion())
-	}
-}

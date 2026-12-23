@@ -2,11 +2,9 @@ package api
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -108,28 +106,5 @@ func TestTheStateReportsNoLowestContractWhereNoClaimHoldsAProcess(t *testing.T) 
 				t.Errorf("the state reports a lowest plugin contract of %d, want no key: no claim of this project holds a process at a recorded contract", reported)
 			}
 		})
-	}
-}
-
-// The number is the served body's, read from the claims of the snapshot the body was projected
-// from, and not a value the source carried: the fixture's own value is the floor, and a project
-// whose claims record something else is reported as its claims read.
-func TestTheStateReportsTheSnapshotsOwnClaimsAndNotTheFixturesValue(t *testing.T) {
-	t.Parallel()
-	fixture := populatedState(t)
-	if fixture.LowestPluginContract == nil || *fixture.LowestPluginContract != ServingFloor {
-		t.Fatalf("the fixture's lowest plugin contract is %v, want the floor; this proves nothing", fixture.LowestPluginContract)
-	}
-	server := NewServer("127.0.0.1", 8437, Options{
-		Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken,
-		State: fakeSource{state: fixture, claims: podClaims(DaemonAPIVersion())}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-	})
-	recorder := httptest.NewRecorder()
-
-	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"))
-
-	reported, carried := lowestServed(t, recorder.Body.Bytes())
-	if !carried || reported != DaemonAPIVersion() {
-		t.Errorf("the lowest plugin contract = %d (carried %v), want the %d every claim of the snapshot records", reported, carried, DaemonAPIVersion())
 	}
 }

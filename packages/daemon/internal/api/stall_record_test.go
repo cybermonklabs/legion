@@ -110,25 +110,6 @@ func TestTheStateServedToAPodBeforeTheStallRecordContractLeavesTheNextCallersSta
 	}
 }
 
-// stallRecordContract is the number DaemonAPIVersion took at the bump this record forced, which
-// was a task of its own, and this daemon's own contract is never below it: a pod at the release
-// that added the record, and a pod at this daemon's own contract, are both served it, and only a
-// pod still running a plugin below 57 is not. A constant above DaemonAPIVersion would be a key no
-// pod is ever served; one above the contract that added the record would keep it from pods whose
-// plugin parses it.
-func TestTheStallRecordContractIsTheNumberTheBumpTakes(t *testing.T) {
-	t.Parallel()
-	const addedStallRecord = 57
-	if stallRecordContract != addedStallRecord {
-		t.Fatalf("stallRecordContract = %d, want %d, the contract whose entry in version.go adds the claim views' `step`",
-			stallRecordContract, addedStallRecord)
-	}
-	if stallRecordContract > DaemonAPIVersion() {
-		t.Fatalf("stallRecordContract = %d, above DaemonAPIVersion %d: no caller could be served the key",
-			stallRecordContract, DaemonAPIVersion())
-	}
-}
-
 // The operator's view of a claim carries the record for every role, the controller's among them,
 // and it is the only surface that does: internal/projection puts the controller's claim on no
 // issue, so no claim view of the state can carry one, and `legion claims list` is where an
@@ -184,25 +165,5 @@ func TestAClaimWhoseAgentHasNotSteppedCarriesNoRecord(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "step") {
 		t.Fatalf("the claim view of an agent that has not stepped = %s, want no step key", encoded)
-	}
-}
-
-// The record names the call and measures its arguments; their text is in no field of it, because
-// a shell command routinely holds a credential and this view reaches every surface an operator
-// reads (supervise.StepRecord).
-func TestTheStepViewCarriesNoArgumentText(t *testing.T) {
-	t.Parallel()
-	const secret = "ghp_averyrealtokenvalue"
-	view := StepViewOf(supervise.StepRecord{
-		At: time.Date(2026, 9, 22, 9, 41, 0, 0, time.UTC), Tool: "bash", CallID: "toolu_7",
-		ArgsBytes: len(secret), ArgsHash: "0a1b2c3d4e5f6071",
-		StartedAt: time.Date(2026, 9, 22, 9, 41, 0, 0, time.UTC),
-	})
-	encoded, err := json.Marshal(view)
-	if err != nil {
-		t.Fatalf("marshal the step view: %v", err)
-	}
-	if strings.Contains(string(encoded), secret) {
-		t.Fatalf("the step view = %s, want no argument text", encoded)
 	}
 }

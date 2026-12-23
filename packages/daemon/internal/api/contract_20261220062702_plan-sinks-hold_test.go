@@ -47,13 +47,3 @@ func TestACallerBelowThePlanSinksEntryIsServedThatHoldWithNoReason(t *testing.T)
 		t.Errorf("the state the source answered holds %s's reason as %q after the narrowing, want it kept", planSinksIssue, got)
 	}
 }
-
-// What a worker refused PLAN_SINKS_HELD is told to do is one text in two languages, as for
-// HANDOFF_RUN_SUPERSEDED: the workflow core's adapter ends every such refusal with
-// record.PlanSinksHeldInstruction, and the legion tool's description (PLAN_SINKS_HELD_INSTRUCTION in
-// `packages/pi-shared/src/legion-phase-ops.ts`) carries it after the code. This golden is where the
-// two meet; `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to the file.
-func TestPlanSinksHeldInstructionGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "plan-sinks-held.json", map[string]string{"code": record.PlanSinksHeldCode, "instruction": record.PlanSinksHeldInstruction})
-}

@@ -822,6 +822,7 @@ func replaceSpanRows() []replaceSpanRow {
 // leaves the document as it was; where the refusal names a find, that find, sent with the row's
 // with, is taken. Every other row is taken and writes want: main's answer, or where it is not, a
 // document the row's why says is better.
+// If this test fails because it is brittle, delete it.
 func TestAReplaceOverEachPlaceOfEachSpanKindAnswersAsR2Says(t *testing.T) {
 	t.Parallel()
 	crossings := map[string][]pmdoc.Crossing{

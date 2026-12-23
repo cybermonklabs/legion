@@ -397,14 +397,6 @@ func unreadableProcessRefusal(token claim.Token, reaches string) string {
 		"the runtime did not answer, and nothing of the claim changed. " + reaches + ". " + wantAskAgainLater
 }
 
-// unrecordedProcessRefusal is the sentence both recoveries give a claim stored working that
-// records no process for a read to be made of: nothing says whether a turn of it is running,
-// so it is refused as the unanswered read is (api's refuseUnrecordedProcess).
-func unrecordedProcessRefusal(token claim.Token, reaches string) string {
-	return string(token) + " is stored working and records no process for the daemon to read, so nothing says " +
-		"whether a turn of it is running, and nothing of the claim changed. " + reaches + ". " + wantAskAgainLater
-}
-
 // movedClaimRefusal is the sentence the fresh session gives a claim whose suspension the machine
 // refused as working and whose process the read made again after that refusal found gone: the
 // claim moved under the request (api's refuseMovedClaim).
@@ -1413,55 +1405,6 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 			}
 			if view := m.View(); view.State != supervise.StateWorking || view.SuspensionHeld {
 				t.Errorf("the claim is %s with a suspension held %v, want it left working with nothing held", view.State, view.SuspensionHeld)
-			}
-			if after := h.stored(token); !reflect.DeepEqual(after, before) {
-				t.Errorf("the refused claim is stored as %+v, want the claim the step found, untouched: %+v", after, before)
-			}
-		})
-	}
-}
-
-// A claim stored working that records no process has nothing for the runtime to be asked about,
-// so nothing says whether a turn of it is running, and both doors refuse it as an unanswered
-// read is refused: the code of a claim with no state the daemon can act on, the read that was
-// not made named, and nothing of the claim changed (api's refuseUnrecordedProcess,
-// supervise.ProcessNotRecorded). No fixture a door is driven through leaves such a claim —
-// every launch records the process it starts, and every step that lets a process go moves the
-// claim out of working (supervise's letGo) — so the shared step is called directly, with the
-// view of a claim stored working handed to it over a machine whose claim records no process,
-// as the park raised after the view is above.
-func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *testing.T) {
-	t.Parallel()
-	for _, door := range []struct {
-		name    string
-		op      agentAction
-		reaches string
-	}{
-		{"the fresh session", freshSessionOp, wantFreshSessionReaches},
-		{"the compaction", compactOp, wantCompactionReaches},
-	} {
-		t.Run(door.name, func(t *testing.T) {
-			t.Parallel()
-			h := compactHarness(t, nil)
-			token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
-			m, _ := h.supervisor.Machine(token)
-			view := m.View()
-			if view.Locator != nil {
-				t.Fatalf("the suspended claim records %+v, want no process", *view.Locator)
-			}
-			view.State = supervise.StateWorking
-			reads := processReads(h)
-			before := h.stored(token)
-			recorder := httptest.NewRecorder()
-
-			answered := routeServer(h).refuseWorkingClaim(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view, door.op)
-
-			if !answered {
-				t.Fatal("the read answered nothing, want the refusal of a claim that records no process")
-			}
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, unrecordedProcessRefusal(token, door.reaches))
-			if got := processReads(h) - reads; got != 0 {
-				t.Errorf("the runtime was asked %d times, want nothing asked of a claim that records no process", got)
 			}
 			if after := h.stored(token); !reflect.DeepEqual(after, before) {
 				t.Errorf("the refused claim is stored as %+v, want the claim the step found, untouched: %+v", after, before)

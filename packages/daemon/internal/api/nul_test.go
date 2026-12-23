@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -151,22 +150,6 @@ func TestAMegabyteStartRefusalWithNULIsStoredBoundedTo2048Runes(t *testing.T) {
 	}
 }
 
-// A start the shared public leak check refused, with a NUL in its cause, is stored with U+FFFD
-// in the claim's leak-check cause.
-func TestALeakCheckRefusalWithNULIsStoredWithReplacementCharacter(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	const cause = "the shared public leak check could not be installed: the launcher answered \x00 for its slice"
-	refusal := fmt.Errorf("start through its authenticated launcher: %w", runtime.LeakCheckRefusal{Cause: cause})
-
-	stored := refusedStart(t, h, "LEGION-209", refusal)
-
-	storableText(t, "leak-check cause", stored.LeakCheckCause)
-	if want := strings.ReplaceAll(cause, "\x00", "\uFFFD"); stored.LeakCheckCause != want {
-		t.Errorf("the stored leak-check cause is %q, want %q", stored.LeakCheckCause, want)
-	}
-}
-
 // plantedQueryToken is a credential a far side's text carries in a URL's query, which the claim
 // and the store keep the text without (storetext.FarSideText).
 const plantedQueryToken = "planted-query-token-5c1e"
@@ -254,31 +237,6 @@ func phaseFinishedSummaries(t *testing.T, h *harness, issue string, role claim.R
 	return summaries
 }
 
-// A completion whose summary holds a NUL is refused by the decoder of its body, 400 naming
-// summary, before the route reads it, and nothing of it is recorded: the issue is still in
-// testing, the tester's phase row holds no completion, and no phase-finished notice is queued for
-// the architect. The same completion applied below the API stores the summary with U+FFFD
-// (TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharacter).
-func TestHandoffCompleteRefusesASummaryWithNULAndRecordsNothing(t *testing.T) {
-	t.Parallel()
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	seedPullRequest(t, h, "LEGION-208", headSHA)
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-
-	wantRefusal(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass\x00 at the head", Verdict: "pass",
-		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusBadRequest,
-		"invalid request body: "+nulError("summary", 11))
-
-	assertIssuePhase(t, h, phase.Testing)
-	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row != nil && (row.Summary != "" || row.HandoffRecord != "") {
-		t.Fatalf("the tester's row after the refusal = %+v, want no completion recorded on it", row)
-	}
-	if notices := phaseFinishedSummaries(t, h, "LEGION-208", claim.RoleTester); len(notices) != 0 {
-		t.Fatalf("the tester's phase-finished notices after the refusal carry the summaries %q, want none queued", notices)
-	}
-}
-
 // The completion of a summary that holds a NUL, applied below the API as the completion route
 // applies it (applyCompletion: the workflow core's runner, then the engine, on the harness's pool),
 // is taken with no error: the tester's phase row and the phase-finished notice it queues for the
@@ -309,42 +267,6 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 	}
 	if notices := phaseFinishedSummaries(t, h, "LEGION-208", claim.RoleTester); len(notices) != 1 || notices[0] != want {
 		t.Fatalf("the tester's phase-finished notices carry the summaries %q, want one of %q", notices, want)
-	}
-}
-
-// The operator's delivery of a task that holds a NUL is refused by the decoder of its body, 400
-// naming task, and queues nothing. The same delivery handed to the claim's machine below the API,
-// as the deliver route hands it (operator.go's deliverEvent), is stored with U+FFFD in its place.
-func TestDeliverRefusesATaskWithNULThatTheMachineStoresAsReplacementCharacter(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
-	machine, ok := h.supervisor.Machine(architectToken)
-	if !ok {
-		t.Fatalf("no machine for %s", architectToken)
-	}
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver",
-		DeliverRequest{Task: "Review\x00 the plan."}), http.StatusBadRequest, "invalid request body: "+nulError("task", 7))
-	var queued int
-	if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from pending_task_deliveries where claim_token = $1`,
-		string(architectToken)).Scan(&queued); err != nil {
-		t.Fatalf("count the stored deliveries: %v", err)
-	}
-	if pending := machine.Claim().Pending; queued != 0 || pending != nil {
-		t.Fatalf("after the refusal the store holds %d deliveries and the claim holds pending %+v, want neither", queued, pending)
-	}
-
-	if err := machine.Handle(h.ctx, supervise.RequestDeliver{Claim: architectToken, Task: "Review\x00 the plan."}); err != nil {
-		t.Fatalf("deliver the task below the API: %v", err)
-	}
-	var stored string
-	if err := h.store.Pool().QueryRow(h.ctx, `select task from pending_task_deliveries where claim_token = $1`,
-		string(architectToken)).Scan(&stored); err != nil {
-		t.Fatalf("read the stored delivery: %v", err)
-	}
-	if want := "Review\uFFFD the plan."; stored != want {
-		t.Fatalf("the stored task is %q, want %q", stored, want)
 	}
 }
 

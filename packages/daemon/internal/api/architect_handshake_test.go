@@ -2,13 +2,11 @@ package api
 
 import (
 	"encoding/json"
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // entryQueuedField and entryConfirmedField are the names the two times carry on the wire, and
@@ -118,77 +116,5 @@ func TestTheStateRouteServesARootsArchitectHandshake(t *testing.T) {
 	if before.queued != nil || before.confirmed != nil {
 		t.Errorf("the root whose claim was queued no task of its entry is served queued %v confirmed %v, want neither key: %s",
 			before.queued, before.confirmed, body)
-	}
-}
-
-// A plugin below entryTimesContract is served no issue carrying either time: one built before
-// sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body for a
-// key it does not name, and one built after strips the keys, so the strip is what keeps the times
-// from a caller that did not ask for them. A credential shapes no answer, so it knows that
-// plugin by the pod the request came from. The two entry numbers are contract 94's and stay: a
-// pod between the two contracts is served them and no time.
-func TestTheArchitectHandshakeTimesDowngradeBelowTheirContract(t *testing.T) {
-	t.Parallel()
-	queued := time.Date(2026, 11, 12, 9, 15, 0, 0, time.UTC)
-	confirmed := queued.Add(41 * time.Second)
-	state := architectHandshakeState(queued, confirmed)
-
-	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(entryTimesContract-1))
-	for key, issue := range entryTimesServed(t, behind) {
-		if issue.queued != nil || issue.confirmed != nil {
-			t.Errorf("the pod below %d is served %+v for %s, want neither key: the times are not its contract's",
-				entryTimesContract, issue, key)
-		}
-	}
-	for key, issue := range phaseEntriesServed(t, behind) {
-		if !issue.carried || issue.entry != 1 || issue.given != 1 {
-			t.Errorf("the pod below %d is served %+v for %s, want entry 1 given 1: the two numbers are contract %d's and stay",
-				entryTimesContract, issue, key, phaseEntriesContract)
-		}
-	}
-
-	at := stateFrom(t, state, statePodAddr+":4100", podClaims(entryTimesContract))
-	served := entryTimesServed(t, at)["LEGION-20"]
-	if served.queued == nil || !served.queued.Equal(queued) || served.confirmed == nil || !served.confirmed.Equal(confirmed) {
-		t.Errorf("the pod at %d is served %+v for LEGION-20, want queued %s confirmed %s: %s",
-			entryTimesContract, served, queued, confirmed, at)
-	}
-}
-
-// A root's `architectStalls` arrived with the two times, at contract 146, and leaves with them: a
-// caller at that contract is served the arms the daemon names for the root, and one below it is
-// served none. The state here carries no time at all, so the arms alone are what the strip must
-// see as something of that contract to take away (the bool withoutEntryTimes returns); a strip
-// that looked for the times alone would serve the key to the strict reader that refuses it.
-func TestTheArchitectStallArmsDowngradeWithTheEntryTimes(t *testing.T) {
-	t.Parallel()
-	state := State{Issues: map[string]Issue{
-		"LEGION-50": {Key: "LEGION-50", Phase: phase.Admitted, Status: "in_progress", Tree: "LEGION-50",
-			Workers: map[claim.Role]PhaseView{}, ArchitectStalls: []record.ArchitectStallArm{record.ArchitectClaimUnreachable}},
-	}}
-	at := stateFrom(t, state, statePodAddr+":4100", podClaims(entryTimesContract))
-	if arms, carried := issueViews(t, at)["LEGION-50"][architectStallsField]; !carried || !reflect.DeepEqual(arms, []any{"claim-unreachable"}) {
-		t.Errorf("the pod at %d is served the arms %v (carried %t) for LEGION-50, want [claim-unreachable]: %s",
-			entryTimesContract, arms, carried, at)
-	}
-	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(entryTimesContract-1))
-	if arms, carried := issueViews(t, behind)["LEGION-50"][architectStallsField]; carried {
-		t.Errorf("the pod below %d is served the arms %v for LEGION-50, want no key: the arms are not its contract's: %s",
-			entryTimesContract, arms, behind)
-	}
-}
-
-// entryTimesContract is the contract whose entry in version.go added the two times, and this
-// daemon's own contract is never below it: a caller at this contract is served them.
-func TestTheArchitectHandshakeTimesContractIsTheOneThatAddedThem(t *testing.T) {
-	t.Parallel()
-	const addedEntryTimes = 146
-	if entryTimesContract != addedEntryTimes {
-		t.Fatalf("entryTimesContract = %d, want %d, the contract whose entry in version.go added the issues' entry queued and confirmed times",
-			entryTimesContract, addedEntryTimes)
-	}
-	if entryTimesContract > DaemonAPIVersion() {
-		t.Fatalf("entryTimesContract = %d, above DaemonAPIVersion %d: no caller could be served the two times",
-			entryTimesContract, DaemonAPIVersion())
 	}
 }

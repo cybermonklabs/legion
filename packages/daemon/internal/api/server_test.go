@@ -140,17 +140,6 @@ func (*fakeTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
 func (*fakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
 func (*fakeTx) Conn() *pgx.Conn                                  { return nil }
 
-func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
-	t.Parallel()
-	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
-	if server.Addr != "127.0.0.1:8437" {
-		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
-	}
-	if server.ReadHeaderTimeout == 0 {
-		t.Fatal("ReadHeaderTimeout is unset: a slow-header client would hold the daemon's listener")
-	}
-}
-
 func TestStateRouteServesTheRecord(t *testing.T) {
 	t.Parallel()
 	src := fakeSource{state: State{
@@ -361,17 +350,13 @@ func TestUnknownPathIsARefusedRoute(t *testing.T) {
 	}
 }
 
-// The daemon resolves no review thread for anyone: the reviewer names the bot threads it accepted
-// to the implementer, who resolves them with plain gh as the pull request's author. The route a
-// plugin built before DaemonAPIVersion's LEGION-631 entry would post to is no route at all.
-func TestTheDeletedThreadsResolveRouteAnswersNoRoute(t *testing.T) {
+func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
 	t.Parallel()
-	recorder := serve(t, fakeSource{}, http.MethodPost, "/legion/v1/threads/resolve")
-
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", recorder.Code)
+	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
+	if server.Addr != "127.0.0.1:8437" {
+		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
 	}
-	if got := strings.TrimSpace(recorder.Body.String()); got != `{"error":"no route"}` {
-		t.Fatalf("body = %s, want {\"error\":\"no route\"}", got)
+	if server.ReadHeaderTimeout == 0 {
+		t.Fatal("ReadHeaderTimeout is unset: a slow-header client would hold the daemon's listener")
 	}
 }

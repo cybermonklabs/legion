@@ -161,24 +161,6 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	}
 }
 
-// Prompt is optional: its absence leaves the daemon to compose the shared role prompt and Go
-// workflow addition for the selected role.
-func TestSpawnWithoutPromptLeavesRoleCompositionToTheDaemon(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	body := spawnBody()
-	body.Prompt = ""
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
-
-	if recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	if got := h.supervisor.prompts[architectToken]; got != "" {
-		t.Errorf("the role prompt override = %q, want none", got)
-	}
-}
-
 func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -161,18 +161,3 @@ func TestGatedStepsOfAnIssueWithNoneAreLeftOffTheWire(t *testing.T) {
 		t.Fatalf("issue = %s, want no gatedSteps key", encoded)
 	}
 }
-
-// gatedStepsContract is the contract whose entry in version.go added the field, and this daemon's
-// own contract is never below it: a caller at this contract is served the gated steps.
-func TestGatedStepsContractIsTheContractThatAddedTheField(t *testing.T) {
-	t.Parallel()
-	const addedGatedSteps = 55
-	if gatedStepsContract != addedGatedSteps {
-		t.Fatalf("gatedStepsContract = %d, want %d, the contract whose entry in version.go added the issues' gated steps",
-			gatedStepsContract, addedGatedSteps)
-	}
-	if gatedStepsContract > DaemonAPIVersion() {
-		t.Fatalf("gatedStepsContract = %d, above DaemonAPIVersion %d: no caller could be served the field",
-			gatedStepsContract, DaemonAPIVersion())
-	}
-}

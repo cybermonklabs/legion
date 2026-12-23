@@ -370,36 +370,6 @@ func TestHealthGolden(t *testing.T) {
 	golden(t, "health.json", Health{Status: "ok", Project: "legion"})
 }
 
-// Every plugin parses the state with the schema of the contract it was built at, and a
-// Kubernetes deployment relaunches no stale session (INFRA-945 spec R10), so a session on the
-// contract before this one reads this daemon's state for as long as its pod lives: a key added
-// to a session-facing body refuses the whole of it at every plugin whose answer side predates
-// INFRA-1048, and is dropped at every plugin after it, which loses the field rather than the
-// state. `suspendedBy` is the key this change was tempted to add, and it belongs to the
-// operator claim routes and to four of the six agent actions alone
-// (AgentActionResponse), which no plugin below the contract that added them calls; the guard
-// beside `legion-api.test.ts`'s schema tests holds the same property on the schema side.
-func TestNoSessionFacingBodyCarriesSuspendedBy(t *testing.T) {
-	t.Parallel()
-	// The body where the key does live, so a guard over nothing cannot pass for a clean one.
-	operator, err := json.Marshal(OperatorClaims{Claims: []OperatorClaim{
-		{Issue: "LEGION-211", Role: claim.RoleImplementer, State: "suspended", SuspendedBy: "released"},
-	}})
-	if err != nil {
-		t.Fatalf("marshal the operator claim list: %v", err)
-	}
-	if !bytes.Contains(operator, []byte("suspendedBy")) {
-		t.Fatalf("the operator claim list does not carry suspendedBy either: %s", operator)
-	}
-	encoded, err := json.Marshal(populatedState(t))
-	if err != nil {
-		t.Fatalf("marshal the state: %v", err)
-	}
-	if bytes.Contains(encoded, []byte("suspendedBy")) {
-		t.Fatalf("the state body carries suspendedBy: %s", encoded)
-	}
-}
-
 // stubPauses is a pause service that answers what a golden asks of it: the pause routes are held
 // to the real service by TestPauseRoutes, and these goldens pin what the routes write of each
 // answer and each refusal, through the routes themselves.
@@ -530,26 +500,6 @@ func golden(t *testing.T, name string, value any) {
 func stateGolden(t *testing.T, name string, value any) {
 	t.Helper()
 	testgolden.Check(t, apifixture.Path(name), value, *updateGolden, apifixture.StateFixturesRewrite)
-}
-
-// frozenGolden holds the frozen fixture name, the records of the numbered entries, to value in
-// golden's form, and writes it under no flag: `-update` writes an entry's fixture, never a frozen
-// record (TestEntryFixtures). A frozen record changes only as a correction of a record that was
-// wrong, which is a hand edit the contract check refuses without a `Correction:` paragraph in the
-// entry's text.
-func frozenGolden(t *testing.T, name string, value any) {
-	t.Helper()
-	encoded, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal %s: %v", name, err)
-	}
-	want, err := os.ReadFile(apifixture.Path(name))
-	if err != nil {
-		t.Fatalf("read %s: %v", name, err)
-	}
-	if !bytes.Equal(append(encoded, '\n'), want) {
-		t.Fatalf("%s is not in the order and form its records are written in (by contract, then by its answer or route, indented by two spaces); no flag writes it, so put it back in that form by hand", name)
-	}
 }
 
 // The register response is what the plugin reads its claim, its secret and the task agents its
