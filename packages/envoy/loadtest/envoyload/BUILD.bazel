@@ -194,6 +194,7 @@ go_test(
         "README.md",
         ":commands_go_srcs",  # keep
         "//:.github/ci-tools.yaml",
+        "//packages/envoy:go.mod",
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",
         "//packages/envoy/alerts:delivery.rules.yaml",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",

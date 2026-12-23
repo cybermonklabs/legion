@@ -609,7 +609,21 @@ func TestHarnessControlsApplyBeforeTheHarnessBuild(t *testing.T) {
 	write(filepath.Join(dir, "profiles.yaml"), committedProfilesYAML)
 	patchPath := filepath.Join(root, "control.patch")
 	write(patchPath, patch)
-	write(filepath.Join(root, "go.mod"), []byte("module example.test/profilescontrol\n\ngo 1.23.0\n"))
+	module, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goLine := ""
+	for line := range strings.Lines(string(module)) {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "go" {
+			goLine = line
+			break
+		}
+	}
+	if goLine == "" {
+		t.Fatalf("the module's go.mod names no go version:\n%s", module)
+	}
+	write(filepath.Join(root, "go.mod"), []byte("module example.test/profilescontrol\n\n"+goLine))
 	if err := os.MkdirAll(filepath.Join(root, "driver"), 0o755); err != nil {
 		t.Fatal(err)
 	}
