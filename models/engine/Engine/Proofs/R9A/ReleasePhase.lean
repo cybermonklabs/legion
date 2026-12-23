@@ -25,8 +25,6 @@ private theorem liftTimedRelease {s t : TimedFleet.State} {p event}
       cases ‹Fleet.Step _ _ _ _› <;> first | rfl | contradiction
     · expose_names
       unfold TimedFleet.State.afterBase
-      split <;> try rfl
-      split <;> try rfl
       split <;> rfl
   case start => cases ‹Fleet.Step _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
   case worker => cases ‹Fleet.Step _ _ _ _›; exact Or.inl ⟨rfl, rfl⟩
