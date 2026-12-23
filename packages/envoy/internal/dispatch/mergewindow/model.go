@@ -219,6 +219,7 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by

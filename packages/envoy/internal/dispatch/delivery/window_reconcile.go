@@ -102,8 +102,9 @@ type WindowReconcile struct {
 	repos  []string
 	// every is the repositories whose window judges every open pull request that is not a draft
 	// (WithEveryPullRequest), each as repos names it.
-	every  []string
-	logger *slog.Logger
+	every     []string
+	readiness []string
+	logger    *slog.Logger
 	// attributor and broker write the head row of a pull request no event reached (headRow), and
 	// read a pull request an issue link changed (readLinkedHeads): the process's own, which
 	// WithHeads hands over, else an attributor of its own and no broker.
@@ -125,7 +126,8 @@ type WindowReconcile struct {
 	// waiting is told each time Run's woken loop is about to wait (duty.WokenLoop.Waiting): the
 	// moment its one timer is armed for. Nil in production; a test reads through it where the
 	// loop's timer stands.
-	waiting func(at time.Time, ok bool)
+	waiting          func(at time.Time, ok bool)
+	waitingReadiness func()
 	// fileChoosing runs before a pass chooses the pull requests whose changed files it will read
 	// (readPassFiles). Nil in production; a test moves its clock there to exercise the choosing
 	// deadline (windowFileChooseTimeout).
@@ -186,6 +188,13 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 	return r
 }
 
+// WithGitHubReadiness records GitHub readiness for these repositories without changing
+// which pull requests the evaluator admits.
+func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
+	r.readiness = slices.Clone(repos)
+	return r
+}
+
 // windowRepo is a repository of the setting: full as the setting names it, which keys the
 // window's rows, and owner and name as the read at hand spells them: the setting's spelling for a
 // read, which GitHub matches without case, and GitHub's own (spelledAs) for what is recorded of the
@@ -243,6 +252,12 @@ type windowPassCost struct {
 	// unread is, by pull request, each fact a read left unread and the whole answer that left it
 	// so, for one WARN line of each pull request (WindowReconcile.logUnread).
 	unread map[PullRequestKey]map[string]string
+
+	queryShare                                                 time.Duration
+	readinessRules                                             map[windowReadinessRuleKey]windowReadinessRuleResult
+	readinessDismissals                                        map[string]map[int][]windowReadinessDismissal
+	readinessSubjects, readinessCandidates, readinessRuleReads int
+	readinessRuleTime                                          time.Duration
 }
 
 // leftUnread records that a read left facts of repo's pull request number unread, for cause; a
@@ -343,9 +358,18 @@ const (
 //     until a repair pass reads it; another read waits for the next wake or pass.
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
-func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+func (r *WindowReconcile) Run(ctx context.Context, leases, readinessLeases, sweepLeases duty.Leases, wake <-chan struct{}) {
 	if r == nil || len(r.repos) == 0 {
 		return
+	}
+	if len(r.readiness) != 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		if r.events != nil && wake != nil {
+			wake = r.splitReadinessWake(ctx, readinessLeases, wake)
+		}
+		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -982,6 +1006,13 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		if err != nil {
 			err = fmt.Errorf("POST /graphql: %w", err)
 		}
+		if err == nil && cost.queryShare > 0 {
+			wait := githubapp.GraphQLWait(times.GitHub, cost.queryShare)
+			cost.wait += wait
+			if waitErr := r.clock.Sleep(asked, wait); waitErr != nil {
+				err = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
+			}
+		}
 		return body, status, header, times, err
 	})
 	if err != nil {
@@ -1035,6 +1066,7 @@ type windowRulesRead struct {
 	checkApps           map[string][]int64
 	mergeQueue          bool
 	reviews             mergewindow.ReviewRules
+	byRuleset           map[int64][]githubapp.BranchRuleEvidence
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
@@ -1066,7 +1098,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 		return cached, nil
 	}
 	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required, checkApps: result.CheckApps,
-		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews)}
+		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews), byRuleset: result.ByRuleset}
 	r.rulesMu.Lock()
 	if scope != "" && result.ETag != "" {
 		if r.rulesCache == nil {
@@ -1271,16 +1303,22 @@ type windowStack struct {
 // GitHub's answer where it refused another part of this pull request in the list
 // (acceptWindowErrors): the node is no read of it, and nothing else of it is read.
 type windowGitHubPull struct {
-	Number              int                        `json:"number"`
-	State               string                     `json:"state"`
-	UpdatedAt           *time.Time                 `json:"updatedAt"`
-	Head                string                     `json:"headRefOid"`
-	HeadRef             string                     `json:"headRefName"`
-	BaseRef             string                     `json:"baseRefName"`
-	Cross               *bool                      `json:"isCrossRepository"`
-	Draft               bool                       `json:"isDraft"`
-	Mergeable           string                     `json:"mergeable"`
-	ReviewDecision      *string                    `json:"reviewDecision"`
+	dismissedReadinessReviews map[string]bool
+	Number                    int             `json:"number"`
+	State                     string          `json:"state"`
+	UpdatedAt                 *time.Time      `json:"updatedAt"`
+	Head                      string          `json:"headRefOid"`
+	HeadRef                   string          `json:"headRefName"`
+	BaseRef                   string          `json:"baseRefName"`
+	Cross                     *bool           `json:"isCrossRepository"`
+	Draft                     bool            `json:"isDraft"`
+	Mergeable                 string          `json:"mergeable"`
+	ReviewDecision            json.RawMessage `json:"reviewDecision"`
+	ReadinessBase             *struct {
+		Target windowReadinessOID `json:"target"`
+	} `json:"baseRef"`
+	ReadinessHead       json.RawMessage            `json:"readinessHead"`
+	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
 	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
 	Stack               *windowStack               `json:"stack"`
 	StackUnread         bool                       `json:"-"`
@@ -1943,9 +1981,9 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
 		}
 	}
-	decision := "NONE"
-	if p.ReviewDecision != nil && *p.ReviewDecision != "" {
-		decision = *p.ReviewDecision
+	decision := windowReadinessReview(p.ReviewDecision)
+	if decision == "" {
+		decision = "NONE"
 	}
 	if _, err := tx.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as written_at)

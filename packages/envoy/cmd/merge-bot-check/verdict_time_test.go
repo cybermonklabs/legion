@@ -52,6 +52,74 @@ func TestVerdictTimeFromFile(t *testing.T) {
 	}
 }
 
+func TestVerdictTimeRequiresTheWholeSourcePopulation(t *testing.T) {
+	// The control's manifest is independent of the data under test. In each case the data
+	// omits the only event for one pull request, but the manifest still names that event.
+	for _, tc := range []struct {
+		name   string
+		number int
+	}{
+		{"non_newest_layer", 9101},
+		{"unlinked", 9102},
+		{"since_closed", 9103},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile("testdata/verdict-time/pass.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fixture map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fixture); err != nil {
+				t.Fatal(err)
+			}
+			fixture["source_manifest"] = json.RawMessage(fmt.Sprintf(
+				`[{"source":"github","kind":"approved","number":%d,"head":"missing-head","at":"2026-12-07T13:00:00Z"}]`, tc.number))
+			data, err := json.Marshal(fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r verdictTimeRecord
+			if err := json.Unmarshal(data, &r); err != nil {
+				t.Fatal(err)
+			}
+			got := checkVerdictTime(&r, options{})
+			want := fmt.Sprintf("source manifest github approved of #%d at 2026-12-07T13:00:00Z is missing from the timing inputs", tc.number)
+			if len(got.unknown) != 0 || !slices.Equal(got.failures, []string{want}) {
+				t.Fatalf("lost #%d and its source event: got failures %v and unknown %v, want %q", tc.number, got.failures, got.unknown, want)
+			}
+		})
+	}
+}
+
+func TestVerdictTimeManifestAcceptsMainPush(t *testing.T) {
+	r := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+	r.SourceManifest = []verdictManifestEvent{{
+		Source: "github", Kind: "main_push", SourceID: "m2", Head: "m2",
+		At: time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC),
+	}}
+	out := checkVerdictTime(&r, options{})
+	if len(out.unknown) != 0 || len(out.failures) != 0 {
+		t.Fatalf("a manifest with the recorded main push should pass, got %+v", out)
+	}
+}
+
+func TestVerdictTimeRecordingDistinguishesEmptyEvidenceFromUnread(t *testing.T) {
+	data, err := json.Marshal(verdictTimeRecord{
+		IssueAssociations: map[string][]issuePull{},
+		SourceManifest:    []verdictManifestEvent{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replay verdictTimeRecord
+	if err := json.Unmarshal(data, &replay); err != nil {
+		t.Fatal(err)
+	}
+	if replay.IssueAssociations == nil || replay.SourceManifest == nil {
+		t.Fatalf("empty evidence became unread in the recording: %s", data)
+	}
+}
+
 func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"verdict-time"}, {"verdict-time", "--day", "2026-13-07"}} {
@@ -59,6 +127,23 @@ func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 		if code := run(t.Context(), args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "--day must be YYYY-MM-DD") {
 			t.Errorf("%v: exit=%d stdout=%s stderr=%s", args, code, &stdout, &stderr)
 		}
+	}
+}
+
+func TestVerdictTimeHelpNamesItsEvidenceBeforeItsFlags(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "verdict-time") {
+		t.Fatalf("top-level help exit=%d: %s", code, &stderr)
+	}
+	stderr.Reset()
+	if code := run(t.Context(), []string{"verdict-time", "--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("help exit=%d: %s", code, &stderr)
+	}
+	text := stderr.String()
+	evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
+	if evidence < 0 || flags < evidence || !strings.Contains(text, "-day") {
+		t.Fatalf("help does not give evidence before its --day flag: %s", text)
 	}
 }
 
@@ -139,19 +224,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 				return
 			}
 			write(map[string]any{"items": eventLogPage(t, fixture["events"].([]any), shape.pagedEvents, query), "total": nil, "limit": 1000, "offset": 0})
-		case strings.HasPrefix(path, "/api/v2/issues/"):
-			write(map[string]any{"key": strings.TrimPrefix(path, "/api/v2/issues/")})
-		case strings.HasPrefix(path, "/api/v1/issues/"):
-			key := strings.TrimPrefix(path, "/api/v1/issues/")
-			answer := struct {
-				Key          string         `json:"key"`
-				Progress     map[string]any `json:"progress"`
-				ReviewState  string         `json:"review_state"`
-				PullRequest  any            `json:"pull_request,omitempty"`
-				CommentCount int            `json:"comment_count"`
-				Artifacts    []any          `json:"artifacts"`
-			}{Key: key, Progress: map[string]any{}, ReviewState: "open", PullRequest: fixture["issue_pulls"].(map[string]any)[key], CommentCount: 2, Artifacts: []any{}}
-			write(answer)
+		case strings.HasPrefix(path, "/api/v2/issues/") && strings.HasSuffix(path, "/pull-requests"):
+			key := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"), "/pull-requests")
+			items := []any{}
+			if p := fixture["issue_pulls"].(map[string]any)[key]; p != nil {
+				items = append(items, p)
+			}
+			write(map[string]any{"items": items, "total": len(items), "limit": 200, "offset": 0})
 		case path == "/repos/acme/widgets/rulesets":
 			if query.Get("includes_parents") != "true" || query.Get("targets") != "branch" {
 				t.Errorf("the rulesets are read with %q, want includes_parents=true and targets=branch", r.URL.RawQuery)
@@ -192,15 +271,16 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 				}
 			}
 			http.NotFound(w, r)
-		case path == "/search/issues":
-			open := strings.Contains(query.Get("q"), "is:open")
+		case path == "/repos/acme/widgets/pulls":
+			state := query.Get("state")
 			items := []any{}
 			for _, p := range pulls {
-				if pull := p.(map[string]any); (pull["closed_at"] == nil) == open {
-					items = append(items, map[string]any{"number": pull["number"]})
+				if pull := p.(map[string]any); (pull["closed_at"] == nil) == (state == "open") {
+					items = append(items, map[string]any{"number": pull["number"], "state": state,
+						"created_at": pull["created_at"], "closed_at": pull["closed_at"], "updated_at": fixture["day"].(string) + "T23:59:59Z"})
 				}
 			}
-			write(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items})
+			write(items)
 		case path == "/repos/acme/widgets/activity":
 			if query.Get("after") == "" {
 				w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widgets/activity?after=cursor-2&per_page=100>; rel="next"`, server.URL))
@@ -396,7 +476,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			if changes, _ := recorded["workflow_changes"].([]any); len(changes) != 2 {
 				t.Errorf("the workflow changes were not recorded: %v", recorded["workflow_changes"])
 			}
-			pull := recorded["issue_pulls"].(map[string]any)
+			pull := recorded["issue_associations"].(map[string]any)
 			if _, ok := pull["ACME-99"]; !ok || pull["ACME-12"] == nil {
 				t.Errorf("issue pull requests not recorded: %v", pull)
 			}
@@ -412,7 +492,6 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 // live run per cell. The labels route answers, answers 404, or answers 502. The label writer's pull
 // request merged before the day ended, merged after it, is open, or is closed unmerged. The day's
 // label writes are complete (the pass fixture) or one is missing (label-missing).
-// If this test fails because it is brittle, delete it.
 func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 	writers := map[string]map[string]any{
 		"merged before": {"state": "closed", "merged_at": "2026-12-01T00:00:00Z"},
@@ -541,30 +620,99 @@ func labelEvent(kind string, at time.Time, app int64) issueEvent {
 	return e
 }
 
-// TestReadIssuePullReadsOnlyAsFarAsThePullRequest holds the issue read to the start of the v1
-// answer: each case's text after the point where the read must stop is no JSON, so a read that
-// went on would fail.
-func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, answer, pull, err string
-	}{
-		{"a pull request", `{"key":"ACME-1","progress":{"done":1},"pull_request":{"repo":"acme/widgets","number":7,"state":"open"},nope`, "acme/widgets#7", ""},
-		{"members between progress and the pull request", `{"key":"ACME-1","progress":{},"review_state":"x","approval_gate":[1],"pull_request":{"repo":"acme/widgets","number":7},nope`, "acme/widgets#7", ""},
-		{"none before the artifacts", `{"key":"ACME-1","progress":{},"comment_count":3,"artifacts":[nope`, "", ""},
-		{"an answer that ends with no artifacts", `{"key":"ACME-1","progress":{},"comment_count":3}`, "", "the answer ends with no artifacts, so it cannot say whether the issue has a pull request"},
-		{"another issue's answer", `{"key":"ACME-2","progress":{},"artifacts":[nope`, "", `the answer is of issue "ACME-2"`},
-		{"no key", `{"progress":{},"artifacts":[nope`, "", `the answer is of issue ""`},
-		{"no object", `[`, "", "invalid JSON"},
-	} {
-		pull, err := readIssuePull(json.NewDecoder(strings.NewReader(tc.answer)), "ACME-1")
-		got := ""
-		if pull != nil {
-			got = fmt.Sprintf("%s#%d", pull.Repo, pull.Number)
-		}
-		if got != tc.pull || errorText(err) != tc.err {
-			t.Errorf("%s: pull %q, error %q; want %q, %q", tc.name, got, errorText(err), tc.pull, tc.err)
-		}
+func TestVerdictIssuePullsReadsEveryPage(t *testing.T) {
+	for _, mode := range []string{"complete", "truncated", "repeated", "missing", "null"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/api/v2/issues/ACME-1/pull-requests" {
+					t.Errorf("association read used %s", req.URL.Path)
+					http.NotFound(w, req)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				offset, _ := strconv.Atoi(req.URL.Query().Get("offset"))
+				if offset == 200 && mode == "truncated" {
+					fmt.Fprint(w, `{"items": [], "total":201,"limit":200,"offset":200}`)
+					return
+				}
+				if offset == 200 && mode == "missing" {
+					fmt.Fprint(w, `{"total":201,"limit":200,"offset":200}`)
+					return
+				}
+				if offset == 200 && mode == "null" {
+					fmt.Fprint(w, `{"items":null,"total":201,"limit":200,"offset":200}`)
+					return
+				}
+				items := make([]issuePull, min(200, 201-offset))
+				for i := range items {
+					items[i] = issuePull{Repo: "acme/widgets", Number: offset + i + 1}
+				}
+				if offset == 200 && mode == "repeated" {
+					items[0].Number = 1
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": 201, "limit": 200, "offset": offset})
+			}))
+			defer server.Close()
+			c := apiClient{http: server.Client(), dispatch: server.URL}
+			pulls, err := c.verdictIssuePulls(t.Context(), "ACME-1")
+			if mode == "complete" {
+				if err != nil || len(pulls) != 201 || pulls[200].Number != 201 {
+					t.Fatalf("last page absent: %d pulls, %v", len(pulls), err)
+				}
+			} else if err == nil {
+				t.Fatalf("%s page was accepted as complete", mode)
+			}
+		})
+	}
+}
+
+func TestVerdictIssueAssociationUsesTheEventTime(t *testing.T) {
+	r := verdictTimeRecord{Repo: "acme/widgets", IssueAssociations: map[string][]issuePull{
+		"ACME-1": {{Repo: "acme/widgets", Number: 12}},
+	}}
+	var move dispatchEvent
+	if err := json.Unmarshal([]byte(`{"type":"issue.pull_request_attribution_changed","created_at":"2026-12-07T10:00:00Z",
+		"payload":{"repo":"acme/widgets","number":7,"from":"ACME-1","to":null}}`), &move); err != nil {
+		t.Fatal(err)
+	}
+	r.Events = []dispatchEvent{move}
+	moves := r.associationMoves()
+	at := move.CreatedAt.Add(-time.Second)
+	numbers, read := r.issuesAt(moves, at, []string{"ACME-1"})
+	slices.Sort(numbers)
+	if !read || !slices.Equal(numbers, []int{7, 12}) {
+		t.Fatalf("before unlink: %v, read=%v; want both pull requests", numbers, read)
+	}
+	numbers, read = r.issuesAt(moves, move.CreatedAt, []string{"ACME-1"})
+	if !read || !slices.Equal(numbers, []int{12}) {
+		t.Fatalf("after unlink: %v, read=%v; want the still linked pull request", numbers, read)
+	}
+	moves[0].Payload.From = nil
+	if _, read := r.issuesAt(moves, at, []string{"ACME-1"}); read {
+		t.Fatal("an incomplete historical move was treated as a complete association")
+	}
+}
+
+func TestVerdictIssueAssociationRewindsBothSidesOfAMoveOnce(t *testing.T) {
+	var r verdictTimeRecord
+	if err := json.Unmarshal([]byte(`{
+		"repo":"acme/widgets",
+		"issue_associations":{"ACME-1":[],"ACME-2":[{"repo":"acme/widgets","number":7}]},
+		"events":[
+			{"id":1,"issue_key":"ACME-1","type":"issue.pull_request_attribution_changed","created_at":"2026-12-07T10:00:00Z",
+			 "payload":{"repo":"acme/widgets","number":7,"from":"ACME-1","to":"ACME-2"}},
+			{"id":2,"issue_key":"ACME-2","type":"issue.pull_request_attribution_changed","created_at":"2026-12-07T10:00:00Z",
+			 "payload":{"repo":"acme/widgets","number":7,"from":"ACME-1","to":"ACME-2"}}
+		]
+	}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	before := r.Events[0].CreatedAt.Add(-time.Second)
+	moves := r.associationMoves()
+	left, leftRead := r.issuesAt(moves, before, []string{"ACME-1"})
+	reached, reachedRead := r.issuesAt(moves, before, []string{"ACME-2"})
+	if !leftRead || !slices.Equal(left, []int{7}) || !reachedRead || len(reached) != 0 {
+		t.Fatalf("before reassignment: left %v (read %t), reached %v (read %t)", left, leftRead, reached, reachedRead)
 	}
 }
 
@@ -577,7 +725,7 @@ func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 		name, unknown string
 		edit          func(*verdictTimeRecord)
 	}{
-		{"an issue's pull request unread", "the pull request of ACME-12 unread", func(r *verdictTimeRecord) { delete(r.IssuePulls, "ACME-12") }},
+		{"an issue's pull requests unread", "the pull requests of ACME-12 unread", func(r *verdictTimeRecord) { delete(r.IssuePulls, "ACME-12") }},
 		{"a ruleset version with no state", "ruleset 12331919 version 1 holds no state", func(r *verdictTimeRecord) { r.Rulesets[0].Versions[0].State = nil }},
 	} {
 		r := readFixture[verdictTimeRecord](t, "verdict-time", "pass")

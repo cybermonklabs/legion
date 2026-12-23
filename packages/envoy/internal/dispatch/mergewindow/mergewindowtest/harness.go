@@ -1537,7 +1537,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		pulls := g.sorted()
 		cursor, _ := body.Variables["cursor"].(string)
 		start, _ := strconv.Atoi(cursor)
-		end := min(start+100, len(pulls))
+		first, _ := body.Variables["first"].(float64)
+		if first == 0 {
+			first = 100
+		}
+		end := min(start+int(first), len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
 			nodes[i] = g.node(p, body.Query)
