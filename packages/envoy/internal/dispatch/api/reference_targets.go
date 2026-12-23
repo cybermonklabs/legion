@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -100,12 +101,24 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		if unread[target] {
 			continue
 		}
-		if name, found := names[target]; found {
+		ref := parsed[index]
+		if target.Kind == "block" && ref.Item == "" && ref.Pin != 0 {
+			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
+				return nil, err
+			}
+			// The historical tree has its own version's placement and footnotes.
+			named[index] = refs.Target{}
+			if !answers[index].Gone {
+				continue
+			}
+		} else if name, found := names[target]; found {
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
-		} else if target.Kind == "block" {
+			continue
+		}
+		if target.Kind == "block" {
 			document, block, _ := strings.Cut(target.ID, "#")
 			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: parsed[index].Pin})
 			unresolvedAnswers = append(unresolvedAnswers, index)
@@ -124,6 +137,31 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *displayTreeReader) error {
+	node, err := s.blockReferenceNode(ctx, who, refs.Query{ID: target.ID}, ref)
+	if err != nil {
+		var deleted *artifactDeletedRefusal
+		var refusal *apiError
+		if errors.As(err, &deleted) || (errors.As(err, &refusal) && refusal.code == apicode.NotFound) {
+			// The usual missing-block path verifies the version before attaching a deletion mark.
+			return nil
+		}
+		return err
+	}
+	answer.Name, answer.Gone, answer.EditedAt = node.Pin.Text, false, node.EditedAt
+	if trees == nil {
+		return nil
+	}
+	node.Text = ""
+	prefixes, err := s.readGraphPrefixes(ctx, node, true)
+	if err != nil {
+		return err
+	}
+	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
+	registerGraphText(trees, node, "", &answer.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
+	return nil
 }
 
 func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
@@ -204,7 +242,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
 	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
+		if target.Kind == "" || answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
 			continue
 		}
 		if _, duplicate := seen[target]; !duplicate {
@@ -263,7 +301,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
 	for index, target := range named {
-		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
+		if target.Kind != "" && answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			source := called[target]
 			source.piece = blockTextIsAPiece(target)
 			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)

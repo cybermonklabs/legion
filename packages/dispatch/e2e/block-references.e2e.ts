@@ -32,6 +32,46 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
   return card;
 }
 
+test("the Plan tab names a current block and a pinned version in one read", async ({ page }) => {
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The first release ships on Friday.\n",
+    title: "Plan with a historical requirement",
+  });
+  const spec = issue.primary_artifact_id;
+  const id = await blockId(spec, "The first release ships on Friday.");
+  const live = `dispatch://${issue.key}/spec#b-${id}`;
+  const version = await latestVersion(spec);
+  const pin = `${live}@v${version}`;
+  await editArtifact(spec, { ops: [{ find: "Friday", op: "replace", with: "Monday" }] });
+  await expect.poll(() => latestVersion(spec), PROBE).toBe(version + 1);
+  await createIssueArtifact(issue.key, {
+    name: "plan.md",
+    content: `:::plan_task{#ship serves="${live} ${pin}"}\nShip the release.\n:::\n`,
+  });
+  const names = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    const refs = url.searchParams.getAll("ref");
+    return (
+      url.pathname === "/api/v1/reference-targets" && refs.includes(live) && refs.includes(pin)
+    );
+  });
+  await page.goto(`/issues/${issue.key}/plan`);
+  const serves = page.getByTestId("plan-task-serves");
+  await expect(
+    serves.getByRole("link", { name: "The first release ships on Monday.", exact: true })
+  ).toHaveAttribute("href", `/issues/${issue.key}/spec#b-${id}`);
+  const pinned = serves.getByRole("link", {
+    name: "The first release ships on Friday.",
+    exact: true,
+  });
+  await expect(pinned).toBeVisible();
+  expect(new URL((await pinned.getAttribute("href")) ?? "", page.url()).searchParams.get("v")).toBe(
+    String(version)
+  );
+  expect((await names).ok()).toBeTruthy();
+});
+
 test("a pinned link keeps the text of the version it pins, says how the block stands since, and opens that version", async ({
   page,
 }) => {
