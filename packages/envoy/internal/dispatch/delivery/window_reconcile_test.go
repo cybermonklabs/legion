@@ -541,7 +541,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			fake.mux.ServeHTTP(w, req)
 		},
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, githubapp.WithLimits(ratelimit.New(pool, lanestest.Lanes(t, pool))), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	}, githubapp.WithLimits(lanestest.Limits(t, pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state

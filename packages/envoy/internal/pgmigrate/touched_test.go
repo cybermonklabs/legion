@@ -82,6 +82,11 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 		"select id into issues_history from events;":                                                                                            {"issues_history"},
 		"insert into public . issues_history (event_id) select id from events;":                                                                 {"issues_history"},
 		"copy (select id from events) to stdout; select id from events;":                                                                        nil,
+		"create table tester_history with (fillfactor = 90) as table events;":                                                                   {"tester_history"},
+		"create temp table tester_history on commit drop tablespace pg_default as select id from events;":                                       {"tester_history"},
+		"create table tester_history as select id from events with no data;":                                                                    nil,
+		"create table tester_history as select id from events with no data; insert into tester_history (id) values (1);":                        {"tester_history"},
+		"update public.issues_history * set event_seq = 0;":                                                                                     {"issues_history"},
 	} {
 		if got := RowWrittenTables(sql); !slices.Equal(got, want) {
 			t.Errorf("RowWrittenTables(%q) = %v, want %v", sql, got, want)

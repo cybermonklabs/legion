@@ -198,7 +198,7 @@ func (startup *startupState) openDatabase() {
 	// release prerequisite done on the shared pool, which /readyz reports meanwhile. A step-off process
 	// migrates here and runs the release passes below, before it listens. Neither waits for a
 	// history fill: each starts them in the background as it starts its store loops
-	// (startStoreLoops), before it listens.
+	// (startStoreLoops), before it serves its application routes.
 	startup.histories = store.NewHistoryGate()
 	var database *store.Store
 	var budget store.Budget

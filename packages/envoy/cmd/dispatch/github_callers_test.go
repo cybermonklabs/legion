@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -633,7 +632,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			cancelBoot := boot
 			cancelBoot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/cancelled", Workflow: "ci.yaml"}}
 			cancelBoot.CancelApp = &auth.AppConfig{ID: 4343, ClientID: "Iv1.cancel", PEM: pemText}
-			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool, lanestest.Lanes(t, database.Pool)), counter)
+			client, err := cancelBoot.mergeGroupCancelClient(lanestest.Limits(t, database.Pool), counter)
 			if err != nil || client == nil {
 				t.Fatalf("build the merge-group cancel client: %v, %v", client, err)
 			}

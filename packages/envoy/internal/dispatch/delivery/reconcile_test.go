@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1352,7 +1351,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			answerGitHub(t, fake, handlers)
 			var options []githubapp.Option
 			if row.graphQLLimited {
-				limits := ratelimit.New(pool, lanestest.Lanes(t, pool))
+				limits := lanestest.Limits(t, pool)
 				if err := limits.Record(ctx, githubapp.GraphQLScope, time.Hour); err != nil {
 					t.Fatalf("record a limit on GitHub's GraphQL budget: %v", err)
 				}

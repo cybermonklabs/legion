@@ -37,14 +37,14 @@ var (
 	testHorizonPurpose     = Purpose{Name: "event horizon", Size: 2, MinSize: 1}
 )
 
-// readSchemaVersionOn is the health probe's read (HealthProbe.readSchemaVersion), on a connection
-// of health.
-func readSchemaVersionOn(ctx context.Context, health *PurposePool) (int, error) {
-	pool, err := health.Open()
+// readSchemaVersionOn is health's read (HealthProbe.readSchemaVersion) on a connection of its pool,
+// under the bound ctx carries alone.
+func readSchemaVersionOn(ctx context.Context, health *HealthProbe) (int, error) {
+	pool, err := health.pool.Open()
 	if err != nil {
 		return 0, err
 	}
-	return (&HealthProbe{pool: health}).readSchemaVersion(ctx, pool)
+	return health.readSchemaVersion(ctx, pool)
 }
 
 // The pool refuses a second connection to a caller that already holds one of its transactions:
@@ -84,7 +84,7 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	}
 	// The health probe is the deliberate exception: it probes its own pool, so it cannot close
 	// the cycle the guard prevents and must answer even for a caller holding a connection.
-	health := NewPurposePool(database.Pool, testHealthPurpose)
+	health := NewHealthProbe(database.Pool, testHealthPurpose)
 	t.Cleanup(health.Close)
 	if _, err := readSchemaVersionOn(ctx, health); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
@@ -546,7 +546,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
 	ctx := context.Background()
-	health := NewPurposePool(database.Pool, testHealthPurpose)
+	health := NewHealthProbe(database.Pool, testHealthPurpose)
 	t.Cleanup(health.Close)
 	rooms := NewPurposePool(database.Pool, testRoomsPurpose)
 	t.Cleanup(rooms.Close)

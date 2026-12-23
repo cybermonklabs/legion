@@ -44,9 +44,9 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 	for _, row := range largeArgumentRows {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
-			health := NewPurposePool(openTestStore(t).Pool, testHealthPurpose)
+			health := NewHealthProbe(openTestStore(t).Pool, testHealthPurpose)
 			t.Cleanup(health.Close)
-			pool, err := health.Open()
+			pool, err := health.pool.Open()
 			if err != nil {
 				t.Fatalf("open the health probe's pool: %v", err)
 			}

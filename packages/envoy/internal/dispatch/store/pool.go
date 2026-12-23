@@ -356,17 +356,21 @@ func (p *PurposePool) Close() {
 }
 
 // ClosePurposePools closes pools and returns once every connection of each in use has come back.
-// Each refuses from the moment the close begins, before the close waits on any of them: Open
-// answers ErrPoolClosed, and the opened pools' closes run at once, each refusing an Acquire as it
-// begins (pgxpool.Pool.Close), also one on a pool its caller opened earlier. So while one pool's
-// close waits for a held connection the others take no new work: a shutdown that closes an
-// owner's pools starts nothing it would then wait for.
+// Every pool refuses before any close begins: Open answers ErrPoolClosed for each of them, and only
+// then do the opened pools' closes run, at once, each refusing an Acquire as it begins
+// (pgxpool.Pool.Close), also one on a pool its caller opened earlier. So while one pool's close
+// waits for a held connection the others take no new work: a shutdown that closes an owner's pools
+// starts nothing it would then wait for.
 func ClosePurposePools(pools ...*PurposePool) {
-	var closing sync.WaitGroup
+	opened := make([]*pgxpool.Pool, 0, len(pools))
 	for _, p := range pools {
 		if pool := p.refuse(); pool != nil {
-			closing.Go(pool.Close)
+			opened = append(opened, pool)
 		}
+	}
+	var closing sync.WaitGroup
+	for _, pool := range opened {
+		closing.Go(pool.Close)
 	}
 	closing.Wait()
 }

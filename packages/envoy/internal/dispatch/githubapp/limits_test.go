@@ -219,7 +219,7 @@ func twoProcessesWithLanes(t *testing.T, fake *limitGitHub, options ...Option) (
 	second := storetest.SecondProcess(t, database).Pool
 	lanes = lanestest.Lanes(t, database.Pool)
 	a = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(database.Pool, lanes))}, options...)...)
-	b = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(second, lanestest.Lanes(t, second)))}, options...)...)
+	b = fake.newClient(t, append([]Option{WithLimits(lanestest.Limits(t, second))}, options...)...)
 	return database, lanes, a, b
 }
 
@@ -599,7 +599,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := startLimitGitHub(t)
 			pool := storetest.Open(t).Pool
-			limits := ratelimit.New(pool, lanestest.Lanes(t, pool))
+			limits := lanestest.Limits(t, pool)
 			client := fake.newClient(t, WithLimits(limits))
 			token, err := client.Token(context.Background(), 7)
 			if err != nil {
@@ -1161,8 +1161,8 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
 	second := storetest.SecondProcess(t, database).Pool
-	a := fake.newClient(t, WithLimits(endingLimits{Limits: ratelimit.New(database.Pool, lanestest.Lanes(t, database.Pool)), end: end}))
-	b := fake.newClient(t, WithLimits(ratelimit.New(second, lanestest.Lanes(t, second))))
+	a := fake.newClient(t, WithLimits(endingLimits{Limits: lanestest.Limits(t, database.Pool), end: end}))
+	b := fake.newClient(t, WithLimits(lanestest.Limits(t, second)))
 
 	fake.limit("/app/installations/9/access_tokens")
 	_, err := a.Token(ctx, 9)

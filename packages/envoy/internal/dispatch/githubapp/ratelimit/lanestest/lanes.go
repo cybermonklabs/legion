@@ -18,3 +18,10 @@ func Lanes(t testing.TB, pool *store.Pool) *ratelimit.GraphQLLanes {
 	t.Cleanup(lanes.Close)
 	return lanes
 }
+
+// Limits is the rate-limit ledger of one process of a test on pool (ratelimit.New), which takes its
+// GitHub GraphQL slots through that process's lanes beside the same pool (Lanes).
+func Limits(t testing.TB, pool *store.Pool) *ratelimit.Store {
+	t.Helper()
+	return ratelimit.New(pool, Lanes(t, pool))
+}

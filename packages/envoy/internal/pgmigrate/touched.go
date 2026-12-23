@@ -41,7 +41,7 @@ var touchedTablePatterns = []struct {
 	// drop trigger takes ACCESS EXCLUSIVE on that table, create trigger SHARE ROW EXCLUSIVE.
 	{regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), 0, nil},
 	// The table may carry an alias (update comments c set …), as 0043 and 0044 write it.
-	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
+	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s*\*)?(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
@@ -52,12 +52,14 @@ var touchedTablePatterns = []struct {
 
 // rowWritingPatterns are the statement forms that write a table's rows and that
 // touchedTablePatterns does not read, since no migration of the repository uses one: merge into,
-// copy … from, and a table created from a query (create table … as, with or without its column
-// names, and select … into).
+// copy … from, and a table created from a query (create table … as, with any of its column names,
+// access method, storage parameters, on commit action and tablespace, and select … into). The
+// create table … as form takes its statement whole, so that noData can leave out one that writes
+// no row.
 var rowWritingPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\bmerge\s+into\s+(?:only\s+)?([\w."]+)`),
 	regexp.MustCompile(`(?is)\bcopy\s+([\w."]+)(?:\s*\([\w\s,"]*\))?\s+from\b`),
-	regexp.MustCompile(`(?is)\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?([\w."]+)(?:\s*\([\w\s,"]*\))?\s+as\b`),
+	regexp.MustCompile(`(?is)\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?([\w."]+)(?:\s*\([\w\s,"]*\))?(?:\s+using\s+\w+)?(?:\s+with\s*\([^;)]*\)|\s+without\s+oids)?(?:\s+on\s+commit\s+(?:drop|delete\s+rows|preserve\s+rows))?(?:\s+tablespace\s+[\w"]+)?\s+as\b[^;]*?(?:;|$)`),
 	regexp.MustCompile(`(?is)\bselect\b[^;]*?\binto\s+(?:(?:temp|temporary|unlogged)\s+)?(?:table\s+)?([\w."]+)`),
 }
 
@@ -89,7 +91,7 @@ func TouchedTables(sql string) []string {
 // RowWrittenTables names, sorted and once each, the tables whose rows a statement of the migration
 // writes: the targets of insert into, update and delete from (TouchedTables' writes), and of the
 // forms that touchedTablePatterns does not read (rowWritingPatterns): merge into, copy … from, and a
-// table created from a query, by create table … as or select … into. It reads the migration as
+// table created from a query, by create table … as (but one created with no data) or select … into. It reads the migration as
 // TouchedTables does, so a write in a function's body or in dynamic SQL is not named, and in a do
 // block select … into names the variable it fills.
 func RowWrittenTables(sql string) []string {
@@ -107,7 +109,11 @@ func tableNames(sql string, keep func(touch) bool, extra []*regexp.Regexp) []str
 		}
 	}
 	for _, pattern := range extra {
-		names = append(names, matchedNames(code, pattern, nil)...)
+		for _, match := range pattern.FindAllStringSubmatch(code, -1) {
+			if !noData.MatchString(match[0]) {
+				names = append(names, namesIn(match[1])...)
+			}
+		}
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -143,20 +149,32 @@ func indexMatches(code string) []string {
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
 	var names []string
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
-		raws := strings.Split(match[1], ",")
-		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(raws[0]))) {
+		first, _, _ := strings.Cut(match[1], ",")
+		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(first))) {
 			continue
 		}
-		for _, raw := range raws {
-			name := strings.ToLower(strings.Trim(strings.TrimSpace(raw), `"`))
-			name = strings.TrimPrefix(name, "public.")
-			if name != "" {
-				names = append(names, name)
-			}
+		names = append(names, namesIn(match[1])...)
+	}
+	return names
+}
+
+// namesIn names each table of a form's comma-separated list, lower-cased, with its quotes and a
+// public. qualifier taken off.
+func namesIn(list string) []string {
+	var names []string
+	for _, raw := range strings.Split(list, ",") {
+		name := strings.ToLower(strings.Trim(strings.TrimSpace(raw), `"`))
+		name = strings.TrimPrefix(name, "public.")
+		if name != "" {
+			names = append(names, name)
 		}
 	}
 	return names
 }
+
+// noData is the clause of a table created from a query that leaves it empty: create table … as …
+// with no data, read over the form's whole statement.
+var noData = regexp.MustCompile(`(?is)\bwith\s+no\s+data\s*;?$`)
 
 // Querier reads the catalog and a version table through a runner's transaction, connection or pool.
 type Querier interface {

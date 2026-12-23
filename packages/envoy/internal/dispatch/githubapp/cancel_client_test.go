@@ -559,12 +559,12 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	database := storetest.Open(t)
 	_, pemText := githubtest.Key(t)
 	primary, err := New(&auth.AppConfig{ClientID: primaryTestClientID, PEM: pemText}, fake.server.URL,
-		WithLimits(ratelimit.New(database.Pool, lanestest.Lanes(t, database.Pool))))
+		WithLimits(lanestest.Limits(t, database.Pool)))
 	if err != nil {
 		t.Fatalf("new primary client: %v", err)
 	}
 	second := storetest.SecondProcess(t, database).Pool
-	cancel := fake.cancelClient(t, WithLimits(ratelimit.New(second, lanestest.Lanes(t, second))))
+	cancel := fake.cancelClient(t, WithLimits(lanestest.Limits(t, second)))
 	ledger := ratelimit.New(database.Pool, nil)
 	ctx := context.Background()
 	signed := func(issuer string) int {

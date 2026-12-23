@@ -229,7 +229,7 @@ func TestTheHealthProbesReadAnswersAcrossTheWideningOfTheVersionColumn(t *testin
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	databaseFromBeforeTheWidening(t, store)
-	health := NewPurposePool(store.Pool, testHealthPurpose)
+	health := NewHealthProbe(store.Pool, testHealthPurpose)
 	t.Cleanup(health.Close)
 	if got, err := readSchemaVersionOn(ctx, health); err != nil || got != int(oooVersion(t, oooNumbered)) {
 		t.Fatalf("SchemaVersion before the widening = %d, %v; want %d", got, err, oooVersion(t, oooNumbered))
@@ -262,7 +262,7 @@ func TestMigrateWithNoTimestampedMigrationKeepsThePreviousReleasesHealthProbeAns
 	databaseFromBeforeTheWidening(t, store)
 	// One connection of a separate pool, as the previous release's health probe holds one, with
 	// that release's read prepared on it.
-	separatePool := NewPurposePool(store.Pool, testHealthPurpose)
+	separatePool := NewPurposePool(store.Pool, testRoomsPurpose)
 	t.Cleanup(separatePool.Close)
 	separate, err := separatePool.Open()
 	if err != nil {

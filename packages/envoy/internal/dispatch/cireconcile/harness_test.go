@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -224,7 +223,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	t.Cleanup(client.Close)
 
 	logs := &syncBuffer{}
-	limits := ratelimit.New(database.Pool, lanestest.Lanes(t, database.Pool))
+	limits := lanestest.Limits(t, database.Pool)
 	github := newFakeGitHub(t)
 	ciClock := clocktest.New(harnessStart)
 	h := &harness{
@@ -451,7 +450,7 @@ type drivenRead[T any] struct {
 // time from ciClock as the harness's own does.
 func (h *harness) replica() *Reconciler {
 	h.t.Helper()
-	limits := ratelimit.New(h.pool, lanestest.Lanes(h.t, h.pool))
+	limits := lanestest.Limits(h.t, h.pool)
 	return &Reconciler{
 		Pool:         h.pool,
 		GitHub:       h.github.client(limits),

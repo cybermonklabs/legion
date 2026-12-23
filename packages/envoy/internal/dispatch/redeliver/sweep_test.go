@@ -103,7 +103,7 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	webhook.SetClock(fake.Now)
-	limits := ratelimit.New(database.Pool, lanestest.Lanes(t, database.Pool))
+	limits := lanestest.Limits(t, database.Pool)
 	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
 

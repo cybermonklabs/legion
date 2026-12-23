@@ -71,7 +71,7 @@ func newRig(t *testing.T) *rig {
 	return &rig{
 		t: t, db: db, clock: clock, gh: startFakeGitHub(t, clock, &key.PublicKey), logs: &logtest.Buffer{},
 		pem:    string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
-		limits: ratelimit.New(db.Pool, lanestest.Lanes(t, db.Pool)),
+		limits: lanestest.Limits(t, db.Pool),
 	}
 }
 
