@@ -262,14 +262,14 @@ func (p *Partition) freshnessWindow() time.Duration {
 
 // github decides a GitHub source by the authority rule for each context it would reach: each that
 // follows its subject, or for a merge-state copy each registered context of the session it names.
-// A forged source is withheld from all of them at once. The rule takes the set in force of the
-// repository its event names (eventRepository): a source that names none of its subject's key, or
-// names it under keys its readers disagree on, is withheld from every such context at once. Only a
-// pass that names the source's identities decides, and a pass counts by its covered time, not its
-// stored time. A project is fresh when a pass naming it read covered a position stored within the
-// freshness window before the source; when no deciding pass covered one in that window, the source
-// is held until the first pass after it that decides it, which decides it with the set in force
-// there, as the index that pass names gives it.
+// A source the source check withholds (sourceWithheld) is withheld from all of them at once. The
+// rule takes the set in force of the repository its event names (eventRepository): a source that
+// names none of its subject's key, or names it under keys its readers disagree on, is withheld from
+// every such context at once. Only a pass that names the source's identities decides, and a pass
+// counts by its covered time, not its stored time. A project is fresh when a pass naming it read
+// covered a position stored within the freshness window before the source; when no deciding pass
+// covered one in that window, the source is held until the first pass after it that decides it,
+// which decides it with the set in force there, as the index that pass names gives it.
 func (p *Partition) github(src Source, cls Classification, result Result) (Result, error) {
 	var followers []ContextKey
 	switch {
@@ -290,8 +290,8 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		p.state.Applied = src.Position()
 		return result, nil
 	}
-	if p.forged(src) {
-		result.Withheld = append(result.Withheld, forgedWithheld(src))
+	if reason := p.sourceWithheld(src); reason != "" {
+		result.Withheld = append(result.Withheld, sourceWithholding(src, reason))
 		p.state.Applied = src.Position()
 		return result, nil
 	}

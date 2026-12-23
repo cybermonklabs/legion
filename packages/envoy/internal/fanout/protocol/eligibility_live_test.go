@@ -898,25 +898,30 @@ func TestACoreWhoseCheckIsOnTakesItsTable(t *testing.T) {
 	}
 }
 
-// An envelope whose source key its readers disagree on names no publisher every reader reads: one
-// that names source twice, one that names it beside a key differing only in case, and one that
-// holds a "__proto__" key, each on ses_a's direct mail, is withheld as forged while the check is
-// on, and copied as before while it is off.
-func TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsForged(t *testing.T) {
+// An envelope whose source key its readers disagree on names no publisher every reader reads, so
+// the table cannot judge it: one that names source twice and one that names it beside a key
+// differing only in case, each on ses_a's direct mail, are withheld once under ambiguous_key, and
+// one that holds a "__proto__" key once under prototype_key, none of them under forged_source,
+// while the check is on; each is copied as before while it is off.
+func TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsWithheldUnderItsKeysReason(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		subject := contracts.AgentSubject("INFRA", "ses_a")
-		for _, body := range []string{
-			`{"source":"agent","source":"github"}`,
-			`{"source":"agent","Source":"github"}`,
-			`{"source":"agent","__proto__":{"source":"github"}}`,
+		for _, row := range []struct {
+			body   string
+			reason protocol.WithheldReason
+		}{
+			{`{"source":"agent","source":"github"}`, protocol.WithheldAmbiguousKey},
+			{`{"source":"agent","Source":"github"}`, protocol.WithheldAmbiguousKey},
+			{`{"source":"agent","__proto__":{"source":"github"}}`, protocol.WithheldPrototypeKey},
 		} {
 			src := source(4, subject, at(3))
-			src.Data = []byte(body)
-			if on := step(t, checkedCore(t, true, native.PublisherSourceAllowed), src); !forgedOnce(on) {
-				t.Errorf("%s with the check on owes %+v and withholds %+v, want one withholding under forged_source", body, on.Writes, on.Withheld)
+			src.Data = []byte(row.body)
+			on := step(t, checkedCore(t, true, native.PublisherSourceAllowed), src)
+			if len(on.Writes) != 0 || !slices.Equal(on.Withheld, []protocol.Withheld{{Source: on.Source, Reason: row.reason}}) {
+				t.Errorf("%s with the check on owes %+v and withholds %+v, want nothing but one withholding under %s", row.body, on.Writes, on.Withheld, row.reason)
 			}
 			if got := copiedTo(step(t, checkedCore(t, false, nil), src).Writes, map[string]string{ctxID(1): "c1"}); !slices.Equal(got, []string{"ses_a/c1"}) {
-				t.Errorf("%s with the check off is copied to %q, want c1", body, got)
+				t.Errorf("%s with the check off is copied to %q, want c1", row.body, got)
 			}
 		}
 	})

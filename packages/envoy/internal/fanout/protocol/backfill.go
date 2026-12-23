@@ -23,8 +23,8 @@ import (
 
 // backfillItem is one retained source a backfill owes: a copy of origin project, or a repository's
 // event that the authority at its position decides for the repository the event names; or a source
-// withheld, under withheld, whatever the authority: a forged source, or a repository's event whose
-// repository its readers disagree on (eventRepository).
+// withheld, under withheld, whatever the authority: one the source check withholds (sourceWithheld),
+// or a repository's event whose repository its readers disagree on (eventRepository).
 type backfillItem struct {
 	src        Source
 	cls        Classification
@@ -117,8 +117,7 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 			}
 		case cls.Class == ClassGitHub:
 			item.github = true
-			if p.forged(src) {
-				item.withheld = WithheldForgedSource
+			if item.withheld = p.sourceWithheld(src); item.withheld != "" {
 				break
 			}
 			if item.repository, item.withheld = eventRepository(src, cls); item.withheld != "" {
@@ -135,8 +134,8 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 		default:
 			continue
 		}
-		if !item.github && p.forged(src) {
-			item.withheld = WithheldForgedSource
+		if !item.github {
+			item.withheld = p.sourceWithheld(src)
 		}
 		items = append(items, item)
 	}

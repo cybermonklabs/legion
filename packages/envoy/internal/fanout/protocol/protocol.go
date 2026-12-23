@@ -173,7 +173,9 @@ const (
 	// WithheldAmbiguousKey and WithheldPrototypeKey are a source whose event names its payload or repo
 	// under keys its readers disagree on (githubevent.ErrAmbiguousKey, githubevent.ErrPrototypeKey):
 	// no repository is read from it, so it is withheld from every context with no marker, under the
-	// reasons the edge listener counts such a frame under.
+	// reasons the edge listener counts such a frame under. While the source check is on, a source
+	// whose envelope names its source so is withheld under them too: no publisher is read from it,
+	// so the lane table cannot judge it, and it is withheld as WithheldForgedSource is.
 	WithheldAmbiguousKey WithheldReason = "ambiguous_key"
 	WithheldPrototypeKey WithheldReason = "prototype_key"
 	// WithheldAuthorityNotRetained is a backfilled source whose authority at its own position needs a
@@ -186,8 +188,8 @@ const (
 	WithheldForgedSource WithheldReason = native.ForgedSourceReason
 )
 
-// Withheld is one context a source was withheld from, or, for a forged source, the one withholding
-// that names no context.
+// Withheld is one context a source was withheld from, or the one withholding of a source the
+// source check withholds, which names no context.
 type Withheld struct {
 	// Source is the withheld source: the source decided, or one source of a registration's backfill.
 	Source           Position

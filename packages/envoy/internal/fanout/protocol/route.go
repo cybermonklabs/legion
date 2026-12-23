@@ -3,6 +3,7 @@ package protocol
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -58,9 +59,11 @@ func (p *Partition) step(src Source) (Result, error) {
 	case ClassTopic:
 		recipients = p.topicRecipients(src, cls)
 	}
-	if len(recipients) > 0 && p.forged(src) {
-		result.Withheld = append(result.Withheld, forgedWithheld(src))
-		recipients = nil
+	if len(recipients) > 0 {
+		if reason := p.sourceWithheld(src); reason != "" {
+			result.Withheld = append(result.Withheld, sourceWithholding(src, reason))
+			recipients = nil
+		}
 	}
 	writes, err := p.copies(src, recipients, nil)
 	if err != nil {
@@ -128,21 +131,32 @@ func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
 }
 
-// forged reports whether the source check is on and src is a forged source: the lane table refuses
-// the publisher its envelope names on its subject, the one on which it was first published. An
-// envelope whose source key its readers disagree on (githubevent.ErrAmbiguousKey,
-// githubevent.ErrPrototypeKey) names no publisher every reader reads, so it is forged too.
-func (p *Partition) forged(src Source) bool {
+// sourceWithheld is why src is withheld from every context while the source check is on, "" for a
+// source the check passes or a check that is off: WithheldForgedSource for a publisher the lane
+// table refuses on its subject, the one on which it was first published, and WithheldAmbiguousKey
+// or WithheldPrototypeKey for an envelope whose source key its readers disagree on
+// (githubevent.ErrAmbiguousKey, githubevent.ErrPrototypeKey), which names no publisher every reader
+// reads, so the table cannot judge it.
+func (p *Partition) sourceWithheld(src Source) WithheldReason {
 	if !p.cfg.SourceCheck {
-		return false
+		return ""
 	}
 	source, _, err := githubevent.ExactField(src.Data, "source")
-	return err != nil || !p.cfg.PublisherSourceAllowed(source, src.Subject)
+	switch {
+	case errors.Is(err, githubevent.ErrPrototypeKey):
+		return WithheldPrototypeKey
+	case err != nil:
+		return WithheldAmbiguousKey
+	case !p.cfg.PublisherSourceAllowed(source, src.Subject):
+		return WithheldForgedSource
+	}
+	return ""
 }
 
-// forgedWithheld is the one withholding of forged source src, which names no context.
-func forgedWithheld(src Source) Withheld {
-	return Withheld{Source: src.Position(), Reason: WithheldForgedSource}
+// sourceWithholding is the one withholding of src under the source check's reason, which names no
+// context.
+func sourceWithholding(src Source, reason WithheldReason) Withheld {
+	return Withheld{Source: src.Position(), Reason: reason}
 }
 
 // sessionContexts are the keys of session sid's contexts, in ascending order.
