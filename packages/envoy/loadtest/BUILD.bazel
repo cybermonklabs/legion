@@ -289,6 +289,7 @@ filegroup(
 # gazelle:exclude replay_record_test.go
 # gazelle:exclude routes_test.go
 # gazelle:exclude server_latency_test.go
+# gazelle:exclude stepcheck_test.go
 # keep
 go_test(
     name = "loadtest_run_evidence_test",
@@ -301,6 +302,7 @@ go_test(
         "replay_record_test.go",
         "routes_test.go",
         "server_latency_test.go",
+        "stepcheck_test.go",
     ],
     data = ["routes-spec-loop-2026-11-03.txt"],  # keep
     embed = [":loadtest_lib"],
