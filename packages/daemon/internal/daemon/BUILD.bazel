@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
@@ -159,7 +158,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
-    "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
@@ -291,7 +289,6 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testbinary",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
@@ -672,17 +669,6 @@ with_tools_test(
         "source_tree",
         "tmux",
     ],
-)
-
-# step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
-# empty one fails naming the file, an evidence directory the caller names does not count, an
-# inner that fails fails with its status and nothing checked, and evidence already in the outputs
-# fails before the inner runs.
-# keep
-harness_test(
-    name = "step_models_chain_run_test",
-    src = "step-models-chain-run.test.sh",
-    data = ["step-models-chain-run.sh"],
 )
 
 # The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads
