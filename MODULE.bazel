@@ -487,6 +487,22 @@ change_base(
     ],
 )
 
+_pmdoc_module_files = [
+    "@@//packages/envoy:go.mod",
+    "@@//packages/envoy:go.sum",
+]
+
+go_module_proxy_repository(
+    name = "pmdoc_head_proxy",
+    srcs = _pmdoc_module_files,
+)
+
+go_module_proxy_repository(
+    name = "pmdoc_base_proxy",
+    srcs = _pmdoc_module_files,
+    base_state = "@pmdoc_base_modules//:state",
+)
+
 change_base(
     name = "sleep_rule_base",
     paths = [
