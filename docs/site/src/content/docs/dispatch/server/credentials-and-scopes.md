@@ -194,7 +194,7 @@ A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
 A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves:
 its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, with its whole history where that history can decide its credit (`fillMergeTimes`), which orders the merged heads.
-Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend.
+Those reads spend the rate limit of the installation whose token they carry: the GitHub App installation's, the one the writers' reads and both reconciles spend, or, where Dispatch reads results through the secrets broker, that of the installation behind the broker's repository-scoped token.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour:
 a read of three calls polled every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits of `before_merge` checks can make 300 pulls reads, one for each, so 17 such reads can spend 5,000.
