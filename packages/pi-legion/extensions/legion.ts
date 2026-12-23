@@ -548,8 +548,6 @@ export default function legionExtension(pi: PiApi): void {
     }
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
-    // Oh My Pi can start a turn when this handler times out while the daemon is still answering.
-    // Tool calls still require the session's registered claim.
     registerLegionTool();
     await activateLegionTool();
     if (session.kind === "controller") {
