@@ -174,7 +174,8 @@ func (d Deps) embedderProven() bool {
 }
 
 // signalEnqueued wakes Run's scan loop, for rows Cover just made pending or a signal on deps.Wake
-// (relayWakes), without blocking: one signal waiting in the buffer already earns the scan.
+// (relayed while Run holds the queue), without blocking: one signal waiting in the buffer already
+// earns the scan.
 func (d Deps) signalEnqueued() {
 	if d.enqueued == nil {
 		return

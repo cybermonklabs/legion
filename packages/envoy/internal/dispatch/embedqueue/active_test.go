@@ -235,6 +235,9 @@ func TestAHolderWhoseIdentityIsNoLongerActiveLeavesTheHold(t *testing.T) {
 	embedded := make(chan string, 1)
 	successor := &oneTextEmbedder{call: func(text string) ([][]float32, error) {
 		if holder, err := liveHolder(ctx); err != nil || holder == former {
+			if ctx.Err() == nil {
+				t.Errorf("the second process embedded with the live hold %v, the former holder's %v: %v", holder, former, err)
+			}
 			return nil, fmt.Errorf("embedded under the former holder's hold %v: %v", holder, err)
 		}
 		select {

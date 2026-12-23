@@ -60,7 +60,7 @@ func TestTheWindowEndReadingIsTakenAtTheWindowsEnd(t *testing.T) {
 				kind text default 'issue', id text default gen_random_uuid()::text, dead boolean,
 				primary key (kind, id)
 			);
-			create table public.search_upkeep_marks (key text, source text, xid xid8);
+			create table public.search_upkeep_marks (key text, source text);
 			insert into public.embedding_queue (dead) values (false), (false), (true)`,
 			`insert into public.embedding_queue (dead) values (false)`, 2},
 	} {

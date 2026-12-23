@@ -331,11 +331,11 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 
 // A dump restored into another cluster brings its waiting marks with the transaction ids of the
 // cluster that wrote them, which can be above the restoring cluster's counter. Search upkeep
-// applies them all the same: no mark is left waiting, and the renamed issue reaches its new
-// vector. This restore is into a database of the same server, whose counter has passed every id
-// the dump holds, so the test moves the restored marks' ids above that counter, as the ids of a
-// cluster ahead of the restoring one are. On the contract schema only upkeep's applying of the
-// rename's mark queues the new text.
+// applies them all the same: processAllPending's drain ends only once no mark of upkeep's sources
+// waits, and the renamed issue reaches its new vector. This restore is into a database of the
+// same server, whose counter has passed every transaction id the dump holds, so the test moves the
+// restored marks' transaction ids above that counter, as those of a cluster ahead of the restoring
+// one are. On the contract schema only upkeep's applying of the rename's mark queues the new text.
 func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T) {
 	t.Parallel()
 	for _, schema := range []string{"expand", "contract"} {
@@ -375,12 +375,10 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 			}
 			testcleanup.Add(t, restored.Pool.Close)
 			var sources []string
-			var raised []int64
 			if err := restored.Pool.QueryRow(ctx, `with raised as (
 					update search_upkeep_marks set xid = (pg_current_xact_id()::text::numeric + 1000000 + id)::text::xid8
-					where source = any($1) returning id, source)
-				select coalesce(array_agg(distinct source order by source), '{}'), coalesce(array_agg(id), '{}') from raised`,
-				upkeep.OwnSources).Scan(&sources, &raised); err != nil {
+					where source = any($1) returning source)
+				select coalesce(array_agg(distinct source order by source), '{}') from raised`, upkeep.OwnSources).Scan(&sources); err != nil {
 				t.Fatal(err)
 			}
 			for _, want := range []string{"count", "issue_text", "window"} {
@@ -389,17 +387,13 @@ func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T
 				}
 			}
 
-			// The embedding queue's own writes leave marks of their own after upkeep stops, so the
-			// check is on the restored marks alone.
 			processAllPending(t, restored, embedder)
-			var waiting int
 			var stored bool
-			if err := restored.Pool.QueryRow(ctx, `select (select count(*) from search_upkeep_marks where id = any($1)),
-				coalesce((select embedded_hash = content_hash and content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex')
-					from embeddings where kind = 'issue' and id = $2 and embedding is not null), false)`,
-				raised, issue.Key, renamed).Scan(&waiting, &stored); err != nil || waiting != 0 || !stored {
-				t.Fatalf("after the restore %d of its %d marks wait and the renamed issue's vector is stored: %t, %v",
-					waiting, len(raised), stored, err)
+			if err := restored.Pool.QueryRow(ctx, `select coalesce((select embedded_hash = content_hash
+					and content_hash = encode(sha256(convert_to($2, 'UTF8')), 'hex')
+				from embeddings where kind = 'issue' and id = $1 and embedding is not null), false)`,
+				issue.Key, renamed).Scan(&stored); err != nil || !stored {
+				t.Fatalf("the restored database stored the renamed issue's vector: %t, %v", stored, err)
 			}
 		})
 	}
