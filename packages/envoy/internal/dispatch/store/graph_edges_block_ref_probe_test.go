@@ -24,7 +24,7 @@ const blockRefProbeKindTest = "projected.kind = edge.stated and "
 // transaction it rolls back, and reads it again: the two answers are equal row for row. The
 // database runs every migration but kindsRestatement, which restates the view after
 // probeRestatement with dependency_kind as an eighth column, so the seven-column texts restate it:
-// TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered holds that
+// TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered holds that
 // kindsRestatement's view answers what probeRestatement's answers.
 //
 // Negative control: the restatement with its probe's test of the kind taken out answers that

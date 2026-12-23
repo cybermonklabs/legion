@@ -340,8 +340,6 @@ func TestNativeReceiptAnswerPanicReleasesStreamLock(t *testing.T) {
 	}
 }
 
-// Renumber a deliberately changed scenario, preserving attempt pairing. Cases
-// about missing records intentionally do not call this helper.
 func resequenceNative(events []Receipt) []Receipt {
 	seq := map[string]uint64{}
 	ids := map[string]map[uint64]uint64{}
@@ -639,7 +637,6 @@ func TestNativeCostStderrLineBounds(t *testing.T) {
 			}
 			offset := 0
 			if !row.before {
-				// Insert after the REST answer, before all GraphQL charges.
 				for range 3 {
 					offset += bytes.IndexByte(body[offset:], '\n') + 1
 				}
