@@ -193,6 +193,7 @@ private theorem runnerBirth {s t : RuleRunner.State} {p e} (edge : RuleRunner.St
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact stableRows rfl rfl
     case fleet => cases ‹(NativeDrain.Event.fleet _).cutoverIssue = some _›
+    case cancelWorkerReservation => cases ‹Option Nat› <;> exact stableRows rfl rfl
     case fence | finishSwitch | abortSwitch => expose_names; exact existingRow found rfl rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
