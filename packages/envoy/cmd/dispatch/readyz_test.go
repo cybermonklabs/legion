@@ -136,7 +136,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "database")
 	requireStartingRoutes(t, p)
-	p.WaitForOutput(t, `msg="dispatch: open database; retrying"`)
+	p.awaitLog(t, logLine("dispatch: open database; retrying"))
 	blocked.Store(false)
 	waitReadyz(t, p)
 	p.waitHealthy(t)

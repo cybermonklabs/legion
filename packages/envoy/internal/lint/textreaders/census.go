@@ -59,13 +59,6 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/migrate_test.go": {
 		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
 	},
-	"cmd/dispatch/readyz_test.go": {
-		`msg="dispatch: open database; retrying"`: mainAddedInMigrateStep,
-	},
-	"cmd/dispatch/search_indexes_boot_test.go": {
-		`msg="dispatch: built the search indexes in the migrate step"`:                             mainAddedInMigrateStep,
-		`msg="dispatch: search_items is too large to build the search indexes in the migrate step`: mainAddedInMigrateStep,
-	},
 	"cmd/dispatch/shutdown_test.go": {
 		`msg="dispatch duty: leased pass cut short by shutdown"`:         exitReportFixture,
 		`msg="dispatch: register this server process"`:                   exitReportFixture,
@@ -74,13 +67,11 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: step %d"`:                                        exitReportFixture,
 	},
 	"cmd/dispatch/step_boot_test.go": {
-		`msg="dispatch: building a meaning vector index"`:                                 mainAddedInMigrateStep,
-		`msg="dispatch: made the delivery rank cutover: one board order across projects"`: mainAddedInMigrateStep,
-		`msg="dispatch: parent status repair finished"`:                                   mainAddedInMigrateStep.admitting(2),
-		`msg="dispatch: readiness gate opened"`:                                           mainAddedInMigrateStep,
-		`msg="dispatch: starting the event store migrations"`:                             mainAddedInMigrateStep,
-		`msg="dispatch: starting the build announcer"`:                                    mainAddedInMigrateStep,
-		`msg="dispatch: starting the meaning vector index build"`:                         mainAddedInMigrateStep,
+		`msg="dispatch: building a meaning vector index"`:         mainAddedInMigrateStep,
+		`msg="dispatch: parent status repair finished"`:           mainAddedInMigrateStep.admitting(2),
+		`msg="dispatch: readiness gate opened"`:                   mainAddedInMigrateStep,
+		`msg="dispatch: starting the event store migrations"`:     mainAddedInMigrateStep,
+		`msg="dispatch: starting the meaning vector index build"`: mainAddedInMigrateStep,
 	},
 	"cmd/dispatch/text_tree_partition_boot_test.go": {
 		`msg="dispatch: starting the display tree fill"`: mainAddedInMigrateStep,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // withoutSearchIndexesForBoot is a store at the head whose search indexes are dropped, as a
@@ -142,7 +144,7 @@ func TestMigrateOnASmallSearchTableBuildsTheSearchIndexesForAStepOnProcess(t *te
 	env := stepEnvironment(t, database)
 	output := releaseResult(t, env, 0, "", "migrate")
 	requireBootSearchIndexesReady(t, database, true, "once migrate exited")
-	if !strings.Contains(output, `msg="`+searchIndexesMigrateBuiltLine+`"`) {
+	if !slices.ContainsFunc(logtest.ServerLines(output), logLine(searchIndexesMigrateBuiltLine).holds) {
 		t.Fatalf("migrate built the search indexes without its line %q:\n%s", searchIndexesMigrateBuiltLine, output)
 	}
 	process := stepProcess(t, database, env)
@@ -178,7 +180,10 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 	env := stepEnvironment(t, database)
 	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"] = "1", "1"
 	env["DISPATCH_TEST_SEARCH_INDEX_RETRY"] = (200 * time.Millisecond).String()
-	output := releaseResult(t, env, 0, `msg="`+searchIndexesMigrateBackgroundLine+`"`, "migrate")
+	output := releaseResult(t, env, 0, "", "migrate")
+	if !slices.ContainsFunc(logtest.ServerLines(output), logLine(searchIndexesMigrateBackgroundLine).holds) {
+		t.Fatalf("migrate with the table read as past the limit logged no line %q:\n%s", searchIndexesMigrateBackgroundLine, output)
+	}
 	if strings.Contains(output, searchIndexesMigrateBuiltLine) {
 		t.Fatalf("migrate with the table read as past the limit logged %q; want no build:\n%s", searchIndexesMigrateBuiltLine, output)
 	}

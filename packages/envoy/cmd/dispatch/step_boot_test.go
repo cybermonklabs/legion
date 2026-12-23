@@ -205,17 +205,17 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	timed := timeDDLCommands(t, db)
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
 	waitReadyz(t, p)
-	started := `msg="` + announcerStartLine + `"`
-	const made = `msg="dispatch: made the delivery rank cutover: one board order across projects"`
-	p.WaitForOutput(t, started, made)
-	out := p.Output.String()
-	gate := strings.Index(out, gateOpenedLine)
-	for _, line := range []string{started, made} {
-		if at := strings.Index(out, line); gate < 0 || at < gate {
-			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
+	started := logLine(announcerStartLine)
+	made := logLine("dispatch: made the delivery rank cutover: one board order across projects")
+	p.awaitLog(t, started)
+	p.awaitLog(t, made)
+	gate := p.logIndex(logLine("dispatch: readiness gate opened"))
+	for _, want := range []lineWant{started, made} {
+		if at := p.logIndex(want); gate < 0 || at < gate {
+			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", want, at, gate)
 		}
 	}
-	if n := strings.Count(out, started); n != 1 {
+	if n := len(p.logLines(started)); n != 1 {
 		t.Errorf("the announcer started %d times, want once", n)
 	}
 	if !timed {
