@@ -190,9 +190,9 @@ role_proof_architecture() {
   # go list refuses a module whose go line asks for a newer Go than the toolchain it runs on, so
   # the run takes the newest Go that any module of the head tree asks for: each go.mod outside
   # testdata, as the inventory finds modules. A go line of two numbers names its first release.
-  local newest_go
+  local newest_go mod
   newest_go=$(find "$role_proof_work/head" \( -name .git -o -name .jj -o -name node_modules \) -prune -o -name go.mod -type f -print |
-    grep -v '/testdata/' | xargs -r awk '$1 == "go" && NF >= 2 { print $2 }' | sort -V | tail -n 1) ||
+    grep -v '/testdata/' | while IFS= read -r mod; do awk '$1 == "go" && NF >= 2 { print $2 }' "$mod"; done | sort -V | tail -n 1) ||
     role_proof_setup_failed "the go lines of the head tree's modules could not be read"
   case $newest_go in
     '' | 1.*.* | *rc* | *beta*) ;;

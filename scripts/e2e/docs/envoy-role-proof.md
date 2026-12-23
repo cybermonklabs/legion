@@ -531,7 +531,7 @@ It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prin
 ## What it needs
 
 `roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
-It needs `go`, `git`, `tar`, `tee`, `date`, `find`, `awk`, `xargs` and `sort` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`; where a module's `go` line is newer than the toolchain go picks in the head tree, `go` fetches that newer toolchain through the module proxy.
+It needs `go`, `git`, `tar`, `tee`, `date`, `find`, `awk` and `sort` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`; where a module's `go` line is newer than the toolchain go picks in the head tree, `go` fetches that newer toolchain through the module proxy.
 A head tree with a test file that needs the `odatrace` tag needs `jq` and `patch` too, since the selection lists that build, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
 It needs about 1.1 GB under `${TMPDIR:-/tmp}` for the head's and the base's trees, and about 1.6 GB at its peak, while the base's archive unpacks beside them.
 It starts no NATS, reads no database and reaches no deployed service.
