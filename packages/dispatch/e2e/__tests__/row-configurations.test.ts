@@ -22,7 +22,6 @@ import {
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
-import { rowLimit } from "./bounded-subprocess";
 import doubledConfig, { doubledProject, doubledSpec } from "./fixtures/doubled-project.config";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
@@ -185,7 +184,7 @@ test(
     // below shows this assertion catches it.
     expect(duplicateRows(rows, keyOfRow(configurations))).toEqual([]);
   },
-  rowLimit({ atOnce: ["listing", "listing"] })
+  390_000
 );
 
 test(
@@ -214,7 +213,7 @@ test(
       expect([...duplicate.projects].sort()).toEqual(["chromium", doubledProject].sort());
     }
   },
-  rowLimit("listing")
+  390_000
 );
 
 // The four fields that give a wall-clock row its quiet machine and keep it out of a bare run,
@@ -340,7 +339,7 @@ test(
       "A project out of the default selection that is no bus project lists a row of a bus file."
     ).toEqual([]);
   },
-  rowLimit({ atOnce: ["listing", "listing"] })
+  390_000
 );
 
 // The fields that keep the bus project's rows on a stack of their own and out of a bare run:
@@ -405,7 +404,7 @@ test(
       "rows the OIDC listing holds skipped or expected to fail"
     ).toEqual([]);
   },
-  rowLimit({ atOnce: ["listing", "listing"] })
+  390_000
 );
 
 // What a view-switch timing row's reading rests on: that it runs only where a command names its
@@ -497,5 +496,5 @@ test(
         "`testIgnore`."
     ).toEqual([]);
   },
-  rowLimit({ atOnce: ["listing", "listing"] })
+  390_000
 );

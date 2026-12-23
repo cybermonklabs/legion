@@ -421,7 +421,7 @@ test(
     expect(code).toBe(0);
     expect(existsSync(run.socket)).toBe(false);
   },
-  TEST_MAIN_GUARD_MS
+  45_000
 );
 
 test(
@@ -455,7 +455,7 @@ test(
     expect(lastLine(stderr)).toBe(exitLine(0, 1, 0));
     expect(existsSync(run.socket)).toBe(false);
   },
-  TEST_MAIN_GUARD_MS
+  45_000
 );
 
 test(
@@ -474,7 +474,7 @@ test(
       expect(existsSync(run.socket), `exit ${status}`).toBe(false);
     }
   },
-  TEST_MAIN_GUARD_MS
+  45_000
 );
 
 test(
@@ -498,7 +498,7 @@ test(
       expect(existsSync(run.socket), what).toBe(false);
     }
   },
-  TEST_MAIN_GUARD_MS
+  45_000
 );
 
 test(
@@ -542,7 +542,7 @@ test(
       expect(existsSync(run.socket), signal).toBe(false);
     }
   },
-  TEST_MAIN_GUARD_MS
+  45_000
 );
 
 // A hangup reaches a wrapper whenever its terminal goes: a tmux pane or an ssh session that
@@ -588,7 +588,7 @@ test(
     });
     expect(existsSync(run.socket)).toBe(false);
   },
-  TEST_MAIN_GUARD_MS
+  45_000
 );
 
 test(

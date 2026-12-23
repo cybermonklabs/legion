@@ -16,7 +16,8 @@ import { fileRowLimit } from "./test-limit";
 // Each row reads and writes its files in this process, against a fake Dispatch, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
 // what they wait for.
-setDefaultTimeout(fileRowLimit());
+fileRowLimit();
+setDefaultTimeout(60_000);
 
 const scratch = temporaryDirectory("production-dispatch");
 

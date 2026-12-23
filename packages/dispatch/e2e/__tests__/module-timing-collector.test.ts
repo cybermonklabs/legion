@@ -16,7 +16,6 @@ import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { shellQuote } from "../../scripts/shell-quote";
 import { ciKeys, readModuleTimingRecords } from "../tools/module-timing-records";
-import { rowLimit } from "./bounded-subprocess";
 import {
   block,
   cacheEvidence,
@@ -45,7 +44,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
     standard = await runs.run("standard", {
       env: { MODULE_TIMING_SLEEPS: "1", MODULE_TIMING_LIFECYCLE: "1" },
     });
-  }, rowLimit("short"));
+  }, 90_000);
 
   test(
     "records runner collection and every worker with execution and CI identities",
@@ -76,7 +75,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
         expect(context.provenance).toBe("ci");
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -104,7 +103,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
         .map((item) => item.cacheManifest);
       expect(wire.manifests.map((item) => item.id).sort()).toEqual([...new Set(manifests)].sort());
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -127,7 +126,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
         }
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -153,7 +152,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
         ).toEqual([]);
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -174,7 +173,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
         ).toHaveLength(1);
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -204,7 +203,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
       ])
         expect(observed.records.some((item) => item.phase === phase)).toBe(true);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -247,7 +246,7 @@ describe("a run with global hooks, a reporter and awaited module work", () => {
       expect(load?.spanId).toBe(row.spanId);
       expect(load?.classification).toBe("row");
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -278,7 +277,7 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
       writeFileSync(entry, `${readFileSync(entry, "utf8")}\n// deliberately corrupted payload\n`);
       corrupt = await runs.run("corrupt", { sourceRoot });
     },
-    rowLimit("short", "short", "short", "short")
+    270_000
   );
 
   test(
@@ -295,7 +294,7 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
         }
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -324,7 +323,7 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
         )
       ).toBe(true);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -342,7 +341,7 @@ describe("runs over one transform cache: fresh, primed, warm and corrupted", () 
           .map((item) => item.cacheManifest)
       ).toEqual([wire.manifests[0]?.id, wire.manifests[0]?.id]);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -354,7 +353,7 @@ describe("worker replacement and worker reuse", () => {
       replacement = await runs.run("replacement", { env: { MODULE_TIMING_FAIL: "1" } });
       grouped = await runs.run("grouped", { env: { MODULE_TIMING_GROUPS: "1" } });
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -375,7 +374,7 @@ describe("worker replacement and worker reuse", () => {
         reportedRows(replacement.report).filter((item) => item.status === "passed")
       ).toHaveLength(2);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -394,7 +393,7 @@ describe("worker replacement and worker reuse", () => {
       );
       expect(loads).toHaveLength(1);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -402,7 +401,7 @@ describe("a worker killed while it imports a test file", () => {
   let killed: FixtureRun;
   beforeAll(async () => {
     killed = await runs.run("killed", { env: { MODULE_TIMING_KILL: "1" } });
-  }, rowLimit("short"));
+  }, 90_000);
 
   test(
     "a killed worker's persisted start cannot become complete or empty evidence",
@@ -414,7 +413,7 @@ describe("a worker killed while it imports a test file", () => {
       expect(killed.refusal).toContain("missing process completion");
       expect(() => readModuleTimingRecords(killed.stderr)).toThrow("missing process completion");
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -422,7 +421,7 @@ describe("a worker whose test-file import throws", () => {
   let failedImport: FixtureRun;
   beforeAll(async () => {
     failedImport = await runs.run("failed-import", { env: { MODULE_TIMING_BROKEN: "1" } });
-  }, rowLimit("short"));
+  }, 90_000);
 
   test(
     "a rejected test-file evaluation records a failed complete worker call",
@@ -433,7 +432,7 @@ describe("a worker whose test-file import throws", () => {
       expect(records.find((item) => item.role === "runner")?.outcome).toBe("settled");
       expect(records.find((item) => item.role === "worker")?.outcome).toBe("failed");
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -461,7 +460,7 @@ describe("disabled, listing and JSON-reporter runs", () => {
         args: ["--reporter=json"],
       });
     },
-    rowLimit("short", "short", "short", "short")
+    270_000
   );
 
   test(
@@ -491,7 +490,7 @@ describe("disabled, listing and JSON-reporter runs", () => {
         expect(rows.map((item) => item.status)).toEqual(["passed", "passed", "passed"]);
       }
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -503,7 +502,7 @@ describe("disabled, listing and JSON-reporter runs", () => {
       expect(readModuleTimingRecords(jsonStdout.stderr)).toHaveLength(1);
       expect(testSpans(jsonStdout).some((item) => item.role === "worker")).toBe(true);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -549,7 +548,7 @@ describe.skipIf(withoutGit)("a fixture run under GitHub Actions whose git is slo
     } catch (error) {
       slowError = error;
     }
-  }, rowLimit("short"));
+  }, 90_000);
 
   test(
     "a fixture run under GitHub Actions makes no git-commit-info call and keeps its JSON report on stdout",
@@ -559,7 +558,7 @@ describe.skipIf(withoutGit)("a fixture run under GitHub Actions whose git is slo
       expect(slow?.code).toBe(0);
       expect((JSON.parse(slow?.stdout ?? "") as ReportSuite).suites).toHaveLength(2);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -573,7 +572,7 @@ describe("activation by GitHub Actions and by the config import alone", () => {
       });
       late = await runs.run("late", { env: { GITHUB_ACTIONS: "true" }, early: false });
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -583,7 +582,7 @@ describe("activation by GitHub Actions and by the config import alone", () => {
       expect(block(actions).provenance).toBe("ci");
       expect(block(actions).ci).toEqual(fixtureCI);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -596,7 +595,7 @@ describe("activation by GitHub Actions and by the config import alone", () => {
       );
       expect(late.refusal).toContain("incomplete late observation");
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -610,7 +609,7 @@ describe("--list as an option value and after --", () => {
         args: ["--", "first.fixture.ts", "--list"],
       });
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -622,7 +621,7 @@ describe("--list as an option value and after --", () => {
       expect(afterSeparator.code).toBe(0);
       expect(testSpans(afterSeparator).some((item) => item.role === "worker")).toBe(true);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -665,7 +664,7 @@ describe("processes that are no Playwright run", () => {
         }
       );
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -679,7 +678,7 @@ describe("processes that are no Playwright run", () => {
       expect(framedLines(unrelated.stderr)).toEqual([]);
       expect(readdirSync(configOnly)).toEqual([]);
     },
-    rowLimit()
+    30_000
   );
 });
 
@@ -714,7 +713,7 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
         WORKER_EXIT_OUTPUT: join(workerExitRoot, "output"),
       }
     );
-  }, rowLimit("short"));
+  }, 90_000);
 
   test(
     "the worker-exit fixture proves driver and worker loader boundaries",
@@ -729,7 +728,7 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
           .sort()
       ).toEqual(["runner", "worker"]);
     },
-    rowLimit()
+    30_000
   );
 
   test(
@@ -737,6 +736,6 @@ describe("the worker-exit fixture of the browser-free Playwright suite", () => {
     () => {
       expect(existsSync(callerLastRun)).toBe(false);
     },
-    rowLimit()
+    30_000
   );
 });

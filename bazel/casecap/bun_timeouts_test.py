@@ -4,11 +4,17 @@ import os
 from pathlib import Path
 from unittest import TestCase, main
 
-from bun_timeouts import command_timeout, compare_sources, config_values, parse_sources
+from bun_timeouts import (
+    apply_bootstrap_bounds,
+    command_timeout,
+    compare_sources,
+    config_values,
+    parse_sources,
+)
 
 
 class BunTimeoutTest(TestCase):
-    def compare(self, base, head):
+    def compare(self, base, head, measured=None):
         file = "test/control.test.ts"
         compiler = (
             Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
@@ -16,6 +22,7 @@ class BunTimeoutTest(TestCase):
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
         parsed = parse_sources({"base": [file, base], "head": [file, head]}, compiler)
+        apply_bootstrap_bounds(file, parsed["base"]["calls"], measured or {})
         problems = parsed["head"]["problems"]
         compare_sources(file, parsed["base"]["calls"], parsed["head"]["calls"], [("//test:control", 120_000, 60_000)], {}, problems)
         return problems
@@ -44,6 +51,26 @@ class BunTimeoutTest(TestCase):
         self.assertIn("rose", self.compare(base, clean.replace("120_000", "120_001"))[0])
         self.assertIn("rose", self.compare(base, clean.replace("4000", "6000"))[0])
         self.assertIn("literal", self.compare(base, clean.replace("4000", "guard"))[0])
+
+    def test_options_first_and_bootstrap_measurement(self):
+        imports = 'import {test as row} from "bun:test";'
+        base = imports + "row('legacy', {timeout: external()}, () => {});"
+        clean = base.replace("external()", "90000")
+        measured = {("test/control.test.ts", "row", "external()"): 90_000}
+        self.assertIn("rose", self.compare(base, clean)[0])
+        self.assertEqual(self.compare(base, clean, measured), [])
+        self.assertIn("rose", self.compare(base, clean.replace("90000", "90001"), measured)[0])
+        self.assertIn("retries", self.compare(base, clean.replace("timeout: 90000", "retry: 1"), measured)[0])
+
+    def test_spread_clock_migrates_without_reidentifying_hook(self):
+        base = 'import {beforeAll} from "bun:test"; import {rowWithLimit} from "./test-limit";'
+        base += "beforeAll(...rowWithLimit(() => {}, PARSER_BUILD));"
+        clean = base.replace("rowWithLimit", "onScenarioClock").replace("...", "")
+        clean = clean.replace("PARSER_BUILD));", "PARSER_BUILD), 965_000);")
+        measured = {("test/control.test.ts", "hook", "rowWithLimit(PARSER_BUILD)"): 965_000}
+        self.assertEqual(self.compare(base, clean, measured), [])
+        self.assertIn("rose", self.compare(base, clean.replace("965_000", "965_001"), measured)[0])
+        self.assertIn("literal", self.compare(clean, base)[0])
 
     def test_unrelated_shadowed_function_is_not_a_test(self):
         imports = 'import {test as row} from "bun:test";'

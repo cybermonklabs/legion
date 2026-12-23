@@ -15,16 +15,16 @@ import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
-import { PARSER_BUILD, rowWithLimit } from "./test-limit";
+import { PARSER_BUILD, onScenarioClock } from "./test-limit";
 
 /** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
  *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
  *  A run that selects no row of this file builds nothing. */
 let parser: DispatchBlocks;
 beforeAll(
-  ...rowWithLimit(() => {
+  onScenarioClock(() => {
     parser = repositoryParser();
-  }, PARSER_BUILD), 300_000
+  }, PARSER_BUILD), 965_000
 );
 
 const fresh = temporaryDirectories("skill-stage-reads");

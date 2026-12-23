@@ -3929,7 +3929,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             .map((warning) => warning.context?.error)
         ).toEqual([`no answer within ${ACTIVITY_REPORT_BOUND_MS}ms`]);
       },
-      stopRowGuardMs
+      16_000
     );
 
     // No handler waits for a report sent between turns, so the turn-end bound does not cut it
@@ -4018,7 +4018,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           )
         ).toEqual([]);
       },
-      ACTIVITY_REPORT_BOUND_MS + 10_000
+      13_000
     );
 
     test("a phase worker's turn-end report of a retired claim writes no warning", async () => {

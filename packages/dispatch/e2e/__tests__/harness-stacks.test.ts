@@ -332,5 +332,5 @@ test(
       "PLAYWRIGHT_DATABASE_URL or DATABASE_URL must name the database for this e2e run"
     );
   },
-  rowLimit("short")
+  90_000
 );

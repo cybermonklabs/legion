@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readChanges } from "../tools/selection-replay";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 /** A path from this file, as an absolute one. */
 const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -93,7 +93,7 @@ describe("render.sh prints the Job of one browser-cover shard", () => {
         expect(shipped, name).toBe(readFileSync(at(path), "utf8"));
       }
     },
-    rowLimit("short", "short")
+    150_000
   );
 });
 

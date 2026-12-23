@@ -91,7 +91,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
    *  its removal of the container and the hook's room. */
   const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
+  beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), 510_000);
   afterAll(async () => {
     const deadline = natsHookDeadline(STOP_HOOK_MS);
     const closesBy = performance.now() + CLOSE_MS;
@@ -101,7 +101,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       )
     );
     await server.stop(deadline);
-  }, STOP_HOOK_MS);
+  }, 315_000);
 
   test(
     "answers a frame and a probe asked on its own reply prefix, and nothing else gets out",

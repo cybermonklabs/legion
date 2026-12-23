@@ -16,12 +16,7 @@ import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import {
-  type CostShape,
-  measuredRowCeilingMs,
-  parsedWithinCostBounds,
-  refusalWithinCostBounds,
-} from "./cpu-time";
+import { type CostShape, parsedWithinCostBounds, refusalWithinCostBounds } from "./cpu-time";
 
 /** The document service's own block schema: its callout takes `block+`, so callouts nest. */
 const serverBlockSchema: BlockSchema = JSON.parse(
@@ -181,7 +176,7 @@ for (const body of bodies) {
       );
       body.expectDoc(doc);
     },
-    measuredRowCeilingMs
+    300_000
   );
 
   test(
@@ -195,6 +190,6 @@ for (const body of bodies) {
         body.refusedInDefaultMode
       );
     },
-    measuredRowCeilingMs
+    300_000
   );
 }

@@ -38,8 +38,8 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own, and
 // each row's waits end by it (`useRowGuard`), naming what they waited for.
-setDefaultTimeout(HANG_GUARD_MS)
-beforeEach(() => useRowGuard(HANG_GUARD_MS), 150_000)
+setDefaultTimeout(60_000)
+beforeEach(() => useRowGuard(HANG_GUARD_MS), 120_000)
 
 const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
 /** The channel server's client instance, which the pane's claim names as its process. */
@@ -55,7 +55,7 @@ const scratch: string[] = []
 afterEach(async () => {
   jest.useRealTimers()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
-}, 150_000)
+}, 120_000)
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "claude-envoy-legion-claim-"))

@@ -21,7 +21,7 @@ import { type CreateProofEditorOptions, createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { remarkWithoutEmptyTexts } from "../src/without-empty-texts.js";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
-import { type CostShape, measuredRowCeilingMs, parsedWithinCostBounds } from "./cpu-time";
+import { type CostShape, parsedWithinCostBounds } from "./cpu-time";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 
@@ -366,7 +366,7 @@ test(
       { blockSchema: serverBlockSchema }
     );
   },
-  measuredRowCeilingMs
+  300_000
 );
 
 test("a suggestion's accept parses its soft break through the editor's parserCtx as an inline hard break", async () => {

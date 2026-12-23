@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { type CensusHit, type CensusResult, runCensus } from "../../web/scripts/census/census";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
 
 // The runner of `web/scripts/census/census.ts`, run in this process over a directory of group
@@ -274,5 +274,5 @@ test(
     );
     expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
   },
-  rowLimit("short", "short", "short", "short")
+  270_000
 );

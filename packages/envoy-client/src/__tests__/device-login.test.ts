@@ -26,7 +26,6 @@ import { DEVICE_LOGIN_COMMAND } from "@legion/cipher-client/token-errors";
 import { BROKER_REQUEST_REASON_MAX, DISPATCH_SIGN_IN_SCOPES } from "@legion/contracts";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
@@ -35,7 +34,7 @@ import { deviceLoginStandIns } from "./broker-stand-ins";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const { broker, laptopEnvironment, loginFile, tempDir } = deviceLoginStandIns("device-login");
 const moduleDirectory = temporaryDirectories("device-login-trade", { root: bunModuleRoot() });

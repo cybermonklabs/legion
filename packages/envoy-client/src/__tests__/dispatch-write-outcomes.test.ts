@@ -36,7 +36,6 @@ import {
   IDEMPOTENCY_KEY_REUSED,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
 import { hang } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import type { RequestCredential } from "../bearer";
@@ -1378,5 +1377,5 @@ test(
     expect(longest).toBeGreaterThan(5);
     expect([...findings].slice(0, 40)).toEqual([]);
   },
-  TEST_LONG_GUARD_MS
+  120_000
 );

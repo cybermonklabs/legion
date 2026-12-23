@@ -23,7 +23,7 @@ import {
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const tool = fileURLToPath(new URL("../tools/retention-pair.ts", import.meta.url));
 const home = temporaryDirectory("retention-pair-home");
@@ -243,7 +243,7 @@ test(
     // The CI step reads an empty last line as "no retention pair is needed".
     expect(lastLine(run.stdout)).toBe("");
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -297,7 +297,7 @@ test(
     expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
     expect(readFileSync(join(run.out, "retention", "COMMIT"), "utf8")).toBe(`${taken}\n`);
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -334,7 +334,7 @@ test(
     expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
     expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -368,7 +368,7 @@ test(
     expect(run.stdout).not.toMatch(/^retention pair:/m);
     expect(existsSync(join(run.out, "retention"))).toBe(false);
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -418,7 +418,7 @@ test(
     expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
     expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -459,5 +459,5 @@ test(
     expect(run.stdout).not.toMatch(/^retention pair:/m);
     expect(existsSync(join(run.out, "retention"))).toBe(false);
   },
-  rowLimit("short", "short")
+  150_000
 );

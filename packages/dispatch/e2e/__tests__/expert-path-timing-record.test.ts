@@ -11,7 +11,6 @@ import {
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
-import { rowLimit } from "./bounded-subprocess";
 import {
   allSteps,
   build,
@@ -189,7 +188,7 @@ test(
     );
     expect(run.stdout).toBe("");
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -249,7 +248,7 @@ test(
       } else expect(run.stdout).toContain("passes validation");
     }
   },
-  rowLimit("short", "short", "short", "short", "short", "short", "short", "short")
+  510_000
 );
 
 test("a step widens both cohorts and all parts together and rejects a differently cased asset", () => {

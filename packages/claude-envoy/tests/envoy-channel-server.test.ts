@@ -94,8 +94,8 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 // Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
 // Bun holds `setDefaultTimeout` only for the rows registered after it. Each row's waits end by it
 // (`useRowGuard`), naming what they waited for.
-setDefaultTimeout(ROW_GUARD_MS)
-beforeEach(() => useRowGuard(ROW_GUARD_MS), 150_000)
+setDefaultTimeout(60_000)
+beforeEach(() => useRowGuard(ROW_GUARD_MS), 120_000)
 
 isolatePaneEnvironment()
 
@@ -2825,7 +2825,7 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-beforeEach(rowStarted, 150_000)
+beforeEach(rowStarted, 120_000)
 
 async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },

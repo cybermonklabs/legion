@@ -6,7 +6,7 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { FakeNatsServer } from "./fake-nats-server"
-import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
+import { beforeTheGuard, collected, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
@@ -18,7 +18,7 @@ const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 // the server, writing Bun's transpiler cache into its empty HOME first (`./transpiler-cache.ts`),
 // had not registered in 20 s.
 beforeEach(rowStarted, 150_000)
-setDefaultTimeout(ROW_GUARD_MS)
+setDefaultTimeout(60_000)
 
 test("a hangup from the Claude process group deregisters the session before the server exits", async () => {
   // tmux kill-session (and a closing terminal) hang up the whole process group;

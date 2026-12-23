@@ -10,7 +10,6 @@ import {
   stamp,
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
-import { rowLimit } from "./bounded-subprocess";
 import {
   allSteps,
   cli,
@@ -235,7 +234,7 @@ test(
     expect(estimated).toContain("request:send-36, request:accept-36");
     expect(estimated).not.toContain("listener:");
   },
-  rowLimit({ atOnce: ["short", "short"] })
+  90_000
 );
 
 test("a keyed replay cannot time delivery when the original Send is outside the log window", () => {

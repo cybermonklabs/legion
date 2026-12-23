@@ -11,7 +11,8 @@ import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
 // test and hook gets the limit test-limit.ts computes from the bounds of what they wait for, and
 // the fixture's removal of the reservations below runs within it.
-setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "gh-standin.ts" }));
+fileRowLimit({ ...SCRIPT_RUN, part: "gh-standin.ts" });
+setDefaultTimeout(60_000);
 
 // Each row's run directory, reserved here (the fixture's hook makes it before the rows run).
 const runs = {

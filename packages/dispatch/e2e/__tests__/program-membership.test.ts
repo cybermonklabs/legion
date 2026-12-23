@@ -9,7 +9,7 @@ import {
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import { parseProgram } from "../../scripts/check-programs";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // The naming rule over every member: the package type-checks as four composite programs joined
 // by references, and each tracked TypeScript file is a root of the one program its name and place
@@ -119,7 +119,7 @@ test(
     });
     expect(differing).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test("PM2: the solution holds no root file and references exactly the four programs", () => {
@@ -166,7 +166,7 @@ test(
       stderr: ignored.stderr,
     }).toEqual({ code: 0, ignored: declarations, stderr: "" });
   },
-  rowLimit("short")
+  90_000
 );
 
 test("PM4: the scripts program references the app; the test program the app and the scripts; the e2e program all three", () => {

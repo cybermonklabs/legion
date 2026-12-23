@@ -19,7 +19,6 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "nod
 import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import type { Subprocess } from "bun";
 import { connect, Events, type NatsConnection } from "nats";
 import {
@@ -50,7 +49,7 @@ import { natsBrokerStandIns } from "./broker-stand-ins";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const { podEnvironment, stubBroker, tempDir } = natsBrokerStandIns("nats-credential");
 

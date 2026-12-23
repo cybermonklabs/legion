@@ -23,7 +23,7 @@ import {
   UNMAPPED,
   unknownReading,
 } from "../../web/scripts/page-weight-readings";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const SCRIPT = fileURLToPath(new URL("../../web/scripts/page-weight.ts", import.meta.url));
 const scratch = temporaryDirectories("page-weight");
@@ -501,7 +501,7 @@ test(
     expect(noLogin.stderr).toContain("browse needs --login");
     expect(noLogin.code).toBe(2);
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 // A run that failed would leave an earlier run's readings there for `compare` to judge, so a
@@ -520,7 +520,7 @@ test(
     expect(readFileSync(readings, "utf8")).toBe("[]");
     expect(statSync(readings).mtimeMs).toBe(before);
   },
-  rowLimit("short")
+  90_000
 );
 
 // An error compare does not expect (a missing run, a missing expectation file) would otherwise
@@ -532,7 +532,7 @@ test(
     expect(missing.stdout + missing.stderr).toContain("UNKNOWN:");
     expect(missing.code).toBe(2);
   },
-  rowLimit("short")
+  90_000
 );
 
 // `chains` answers "no static chain" only for a module the build holds: a misspelt name would
@@ -569,7 +569,7 @@ test(
     expect(misspelt.stdout).toContain("UNKNOWN toolz: no module of the graph matches");
     expect(misspelt.code).toBe(2);
   },
-  rowLimit("short", "short", "short")
+  210_000
 );
 
 // The row above writes the graph by hand, so it would still pass where the plugin of
@@ -621,7 +621,7 @@ test(
     expect(lazy.stdout).toContain("lazy-tools: no static chain from the entry");
     expect(lazy.code).toBe(0);
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -654,7 +654,7 @@ test(
     expect(inner.stderr).toContain("mn");
     expect(inner.code).toBe(2);
   },
-  rowLimit("short", "short", "short", "short")
+  270_000
 );
 
 // A misspelt option would run `compare` with no expectations at all and exit 0.
@@ -680,5 +680,5 @@ test(
     expect(browse.stderr).toContain("usage:");
     expect(browse.code).toBe(2);
   },
-  rowLimit("short", "short")
+  150_000
 );

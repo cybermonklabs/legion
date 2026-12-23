@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { realBrokerVariable } from "../harness-real-broker";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { playwrightArgv } from "./playwright-listing";
 
 const module = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
@@ -79,7 +79,7 @@ describe("which processes start the pair", () => {
     async () => {
       expect(await pairIn(playwrightArgv(unrelatedSpec))).toEqual(startsNeither);
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -108,7 +108,7 @@ describe("which processes start the pair", () => {
       expect(invalid.code).not.toBe(0);
       expect(invalid.stderr).toContain("DISPATCH_E2E_GROUP_BROKER must be");
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -118,7 +118,7 @@ describe("which processes start the pair", () => {
         startsNeither
       );
     },
-    rowLimit("short")
+    90_000
   );
 
   /** A row that reads each of `lines` as a reading of its own, all at once, and expects
@@ -134,7 +134,7 @@ describe("which processes start the pair", () => {
         const pairs = await Promise.all(lines.map((argv) => pairIn(argv)));
         for (const pair of pairs) expect(pair).toEqual(expected);
       },
-      rowLimit({ atOnce: lines.map(() => "short" as const) })
+      90_000
     );
   }
 
@@ -214,7 +214,7 @@ describe("which processes start the pair", () => {
       );
       for (const pair of pairs) expect(pair).toEqual(startsNeither);
     },
-    rowLimit({ atOnce: environmentsWithoutThePair.map(() => "short" as const) })
+    90_000
   );
 
   // The two runners at once, and then each follower under each runner's answer, all at once: the
@@ -238,10 +238,7 @@ describe("which processes start the pair", () => {
       for (const pair of underNarrow) expect(pair).toEqual(startsNeither);
       for (const pair of underWide) expect(pair).toEqual(startsBoth);
     },
-    rowLimit(
-      { atOnce: runners.map(() => "short" as const) },
-      { atOnce: followers.flatMap(() => runners.map(() => "short" as const)) }
-    )
+    150_000
   );
 
   test(
@@ -250,7 +247,7 @@ describe("which processes start the pair", () => {
       // `e2e/harness-up.ts` and `bun run dispatch:local` start every row the table offers.
       expect(await pairIn(harnessUpArgv)).toEqual({ handed: null, started: thePair });
     },
-    rowLimit("short")
+    90_000
   );
 
   // A runner over each inherited answer, both at once, so the row's limit is read from the list.
@@ -269,7 +266,7 @@ describe("which processes start the pair", () => {
       expect(overZero).toEqual(startsBoth);
       expect(overOne).toEqual(startsNeither);
     },
-    rowLimit({ atOnce: overInherited.map(() => "short" as const) })
+    90_000
   );
 
   test(
@@ -279,6 +276,6 @@ describe("which processes start the pair", () => {
       expect(code).not.toBe(0);
       expect(stderr).toContain(`${realBrokerVariable} must be "1", "0" or unset, not "yes"`);
     },
-    rowLimit("short")
+    90_000
   );
 });

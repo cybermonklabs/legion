@@ -41,18 +41,19 @@ import { parseInstant } from "./production-dispatch";
 import { type Environment, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import type { WorldGate } from "./scored-runs-contracts";
-import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 // Every parserFor call in a row reuses this build, made outside the row's guard.
 const parser = repositoryParser();
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
-setDefaultTimeout(fileRowLimit(agentStandIn));
+fileRowLimit(agentStandIn);
+setDefaultTimeout(60_000);
 
 const fresh = temporaryDirectories("rebuild");
 const servers: Server<undefined>[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
-}, 300_000);
+}, 185_000);
 
 function listen(fetch: (request: Request) => Response | Promise<Response>): string {
   const server = Bun.serve({ hostname: loopbackHost(), port: 0, fetch });
@@ -6166,7 +6167,7 @@ withGo.describe("a legion built from this checkout", () => {
     if (build.exitCode !== 0) {
       throw new Error(`go build of cmd/legion exited ${build.exitCode}: ${build.stderr}`);
     }
-  }, rowLimit(LEGION_BUILD));
+  }, 665_000);
 
   // Catches: the stage reading the real credentials form otherwise than the form answers: a
   // planted token's case staged, or refused without the id of gitleaks' rule github-pat, or a

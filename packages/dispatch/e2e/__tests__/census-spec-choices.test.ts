@@ -18,7 +18,7 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import realConfig from "../playwright.config";
 import { withoutRepositoryVariables } from "../tools/census/base";
 import { rule as specChoices } from "../tools/census/rules/spec-choices";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const realSpec = "packages/dispatch/e2e/planted.e2e.ts";
@@ -145,7 +145,7 @@ test.skipIf(withoutGit)(
     );
     expect(specChoices.find(read)).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test("the rule's committed baseline is empty, so no spec of this tree is allowed an item", () => {

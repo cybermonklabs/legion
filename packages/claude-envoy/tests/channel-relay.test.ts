@@ -43,8 +43,8 @@ import { isolatePaneEnvironment } from "./pane-environment"
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own, and
 // each row's waits end by it (`useRowGuard`), naming what they waited for.
-setDefaultTimeout(HANG_GUARD_MS)
-beforeEach(() => useRowGuard(HANG_GUARD_MS), 150_000)
+setDefaultTimeout(60_000)
+beforeEach(() => useRowGuard(HANG_GUARD_MS), 120_000)
 
 isolatePaneEnvironment()
 
@@ -55,7 +55,7 @@ const tempDir = temporaryDirectories("channel-relay")
 const started: (() => unknown)[] = []
 afterEach(async () => {
   for (const stop of started.splice(0).reverse()) await stop()
-}, 150_000)
+}, 120_000)
 
 function quietLink(): ModLink {
   const ended = Promise.withResolvers<void>()

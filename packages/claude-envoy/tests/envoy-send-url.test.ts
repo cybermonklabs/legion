@@ -15,7 +15,7 @@ import * as path from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { collected, exitBeforeTheGuard, ROW_GUARD_MS, rowStarted } from "./row-deadline"
+import { collected, exitBeforeTheGuard, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 import { unresolvedNames } from "./unresolved-names"
 
@@ -32,7 +32,7 @@ const command = path.join(import.meta.dir, "..", "bin", "envoy-send.ts")
 // decided the 401 row before: its child wrote Bun's transpiler cache into its empty HOME first
 // (`./transpiler-cache.ts`), and at a load of about 900 it had not reached the listener in 20 s.
 beforeEach(rowStarted, 150_000)
-setDefaultTimeout(ROW_GUARD_MS)
+setDefaultTimeout(60_000)
 
 async function send(
   url: string,

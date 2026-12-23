@@ -6,7 +6,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { ignoresSignal, skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, watch, whether } from "./bounded-subprocess";
+import { watch, whether } from "./bounded-subprocess";
 
 // What e2e/harness-up.ts over the stack pool does with a Ctrl-C followed by a SIGTERM, which is
 // what e2e/visual-run.sh and e2e/acceptance/with-harness.sh send it on a person's Ctrl-C: the
@@ -192,6 +192,6 @@ for (const row of [
         }
       }
     },
-    rowLimit("short", "short")
+    150_000
   );
 }

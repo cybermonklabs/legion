@@ -63,7 +63,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 // Each row runs whole server processes, which a loaded machine starts and runs slowly; every wait
 // ends the moment its fact holds, or at the row's guard (`useRowGuard`), naming the step that is
 // stuck.
-setDefaultTimeout(ROW_TIMEOUT_MS)
+setDefaultTimeout(60_000)
 beforeEach(() => useRowGuard(ROW_TIMEOUT_MS), 150_000)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")

@@ -53,7 +53,7 @@ const { cleanup, controllerInbound, startController, startDaemonController } =
   createControllerFixture();
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 // The control for every `await taken` above: that promise is what a case reads as "the session
 // took the frame", so it has to resolve when a session takes the frame and fail, by its own
@@ -448,7 +448,7 @@ test.skipIf(skip)(
     await settledOn(session, "Start procedure done.");
     expect(session.turns.length).toBe(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -476,7 +476,7 @@ test.skipIf(skip)(
     next.reply("Typed message answered.");
     await settledOn(session, "Typed message answered.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -543,7 +543,7 @@ test.skipIf(skip)(
     });
     expect(session.turns).toHaveLength(2);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -577,7 +577,7 @@ test.skipIf(skip)(
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
     expect(userMessages.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // The claim runs from the start command, after startup, in the terminal the operator reads: a
@@ -628,7 +628,7 @@ test.skipIf(skip)(
     });
     expect(session.turns).toHaveLength(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // A claim the listener answers 503 wrote nothing, and a person's claim makes it again after a
@@ -676,7 +676,7 @@ test.skipIf(skip)(
     );
     expect(landed).toBe(false);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -697,7 +697,7 @@ test.skipIf(skip)(
     await settled("the role claim the listener takes after its 503s", landed.promise);
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // A `/new` replaces the controller session, and pi-legion's session_switch handler claims the new
@@ -745,7 +745,7 @@ test.skipIf(skip)(
       "capability revoked"
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // A `/new` typed while the start command's claim is in flight stops that claim at its
@@ -828,7 +828,7 @@ test.skipIf(skip)(
     expect(replacedUsers).toEqual([]);
     expect(session.turns).toHaveLength(1);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // The same refused re-claim, with a `task` subagent's view focused when the `/new` starts. Oh My
@@ -941,7 +941,7 @@ test.skipIf(skip)(
       "capability revoked"
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // The start command's claim sends the start message, then claims the role and subscribes to the
@@ -1010,7 +1010,7 @@ test.skipIf(skip)(
     }
     expect(reached()).toBe(true);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // A peer's message can arrive just after the role claim, while the controller still waits for the
@@ -1062,7 +1062,7 @@ test.skipIf(skip)(
     );
     expect(session.turns).toHaveLength(2);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // The row's subject is the turn after a stuck tool's deadline, not the cold pane start before it:
@@ -1093,5 +1093,5 @@ test.skipIf(skip)(
       (await session.state()).isSettled ? true : undefined
     );
   },
-  COLD_PANE_GUARD_MS + STUCK_TURN_GUARD_MS
+  325_000
 );

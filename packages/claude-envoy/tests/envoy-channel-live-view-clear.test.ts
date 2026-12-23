@@ -88,7 +88,7 @@ test(
       run.broker.subscribed.filter((subject) => subject === agentStreamControlSubject(AFTER)),
     ).toHaveLength(1)
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )
 
 test(
@@ -122,5 +122,5 @@ test(
       "the new id's control subject was taken on a connection presenting no token traded for it",
     )
   },
-  ROW_TIMEOUT_MS,
+  600_000,
 )

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import type { FakeModelRequests, FakeModelRule } from "../fake-model";
 import { withoutHarnessPort } from "../harness-ports";
-import { eventually, rowLimit } from "./bounded-subprocess";
+import { eventually } from "./bounded-subprocess";
 
 // The stand-in model is the browser harness's own fixture (e2e/fake-model.ts), so these tests run
 // here, against a stand-in of their own on a port the OS chooses, read from its listening line, as
@@ -108,7 +108,7 @@ test(
     expect(fresh.requests[0]?.answeredAt).toEqual(expect.any(Number));
     expect(fresh.requests[0]?.answer).toContain("the stand-in model has no reply scripted");
   },
-  rowLimit("short")
+  90_000
 );
 
 /** Posts a streamed request for `model` and answers the text of each delta of the reply, in
@@ -192,5 +192,5 @@ test(
       return requests.filter((request) => request.answer?.includes("ccccc")).length === 4;
     });
   },
-  rowLimit("short")
+  90_000
 );

@@ -251,7 +251,7 @@ def read_caps(text):
     if text:
         for row in csv.DictReader(text.split("\n"), delimiter="\t"):
             if row["runner"] == "bun":
-                cases[row["public_target"], *json.loads(row["case_id"])].append(int(row["cap_seconds"]) * 1000)
+                cases[(row["public_target"], *json.loads(row["case_id"]))].append(int(row["cap_seconds"]) * 1000)
     return cases
 
 
@@ -319,6 +319,32 @@ def compare_sources(path, prior, current, commands, caps, problems):
                 problems.append(f"{where}: timeout rose from {previous} to {value} ms or is not listed")
                 break
 
+
+def bootstrap_bounds(base):
+    # The first comparison reads the measured native operands at the seed. A
+    # later change compares literal syntax with literal syntax and ignores this file.
+    existing = subprocess.check_output(
+        ["git", "ls-tree", base, "--", "bazel/casecap/bun_timeouts.py"], text=True,
+    )
+    if existing:
+        return {}
+    rows = json.loads((CHECKER / "bun-timeout-bootstrap.json").read_text())
+    bounds = {}
+    for path, kind, operand, milliseconds in rows:
+        key = (path, kind, operand)
+        if key in bounds or type(milliseconds) is not int or not 0 < milliseconds < 2**32:
+            raise ValueError(f"{path}: invalid or duplicate Bun bootstrap timeout for {operand}")
+        bounds[key] = milliseconds
+    return bounds
+
+
+def apply_bootstrap_bounds(path, calls, bounds):
+    for call in calls:
+        if call["raw"] is None or call.get("resolved") is not None:
+            continue
+        if (value := bounds.get((path, call["kind"], call["raw"]))) is not None:
+            call["resolved"] = value
+
 def site(call):
     return call["kind"], call["key"]
 
@@ -369,9 +395,11 @@ def check(graph, scratch, base):
             raise ValueError("no Bun registration source files found")
         scanned = parse_sources(inputs, timeout_compiler())
         caps = read_caps(head.get("bazel/test-case-exceptions.tsv", ""))
+        old_bounds = bootstrap_bounds(base)
         for path, key in after_ids.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
+            apply_bootstrap_bounds(path, prior["calls"], old_bounds)
             maps = {target for call in current["calls"] + prior["calls"] for target in (call.get("map") or {})}
             comparisons = set()
             direct = set()

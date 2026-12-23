@@ -2,14 +2,13 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const scratch = mkdtempSync(path.join(tmpdir(), "process-group-"));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }), 120_000);
 
 // The watch kills the group its command leads. A caller that forgot `detached: true` runs the
 // command in its own group, and a watch that killed "its own group" would kill that caller once it

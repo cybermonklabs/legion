@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import {
   closeServers,
   daemonBearer,
@@ -16,7 +15,7 @@ import {
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 // The acceptance observer's failed Dispatch reads must not print the bearer.
 // The stubs and fakes it runs against are in multi-repo-acceptance-harness.ts.
@@ -24,7 +23,7 @@ useScratchDirectory();
 
 afterEach(() => {
   closeServers();
-}, 200_000);
+}, 120_000);
 
 describe("a failed Dispatch read never prints the bearer", () => {
   test("done against a 404'd issue fails without the Dispatch token anywhere in stdout or stderr", async () => {

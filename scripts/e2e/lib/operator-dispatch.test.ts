@@ -9,9 +9,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
-import { BUN_START_MS } from "@legion/test-fixtures/process-bounds";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { operatorDispatch } from "./operator-dispatch";
 
@@ -23,7 +21,7 @@ const jq = hostTool("jq");
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const dir = temporaryDirectory("operator-dispatch-test");
 
@@ -54,7 +52,7 @@ beforeAll(() => {
       },
     })
   );
-}, 200_000);
+}, 120_000);
 
 // A session whose Dispatch credential is the secrets broker's: DISPATCH_TOKEN_BROKER says this
 // machine's own identity is the credential, so no bearer is read from any file or variable and
@@ -110,10 +108,6 @@ describe("operatorDispatch", () => {
   });
 });
 
-/** The budget of a case, or a hook, that starts `bun` `starts` times, rather than Bun's 5 s per
- *  case (`BUN_START_MS`). */
-const startsBudget = (starts: number): number => starts * BUN_START_MS;
-
 // The bearer never reaches stdout, where an agent running the command would put it in its
 // transcript: it goes to a 0600 file whose path the caller passes, and lib/operator-dispatch.sh
 // reads it from there.
@@ -139,7 +133,7 @@ describe("bun lib/operator-dispatch.ts <bearer file>", () => {
       expect(readFileSync(bearer, "utf-8")).toBe("neutral-1");
       expect(statSync(bearer).mode & 0o777).toBe(0o600);
     },
-    startsBudget(1)
+    22_000
   );
 
   test(
@@ -164,7 +158,7 @@ describe("bun lib/operator-dispatch.ts <bearer file>", () => {
       expect(JSON.parse(over.stdout.toString()).error).toContain(planted);
       expect(readFileSync(planted, "utf-8")).toBe("");
     },
-    startsBudget(3)
+    66_000
   );
 
   test(
@@ -176,7 +170,7 @@ describe("bun lib/operator-dispatch.ts <bearer file>", () => {
       expect(JSON.parse(run.stdout.toString()).error).toContain("the secrets broker");
       expect(readdirSync(held)).toEqual([]);
     },
-    startsBudget(1)
+    22_000
   );
 
   test(
@@ -187,7 +181,7 @@ describe("bun lib/operator-dispatch.ts <bearer file>", () => {
       expect(run.stdout.toString()).toBe("");
       expect(run.stderr.toString()).toContain("usage: bun scripts/e2e/lib/operator-dispatch.ts");
     },
-    startsBudget(1)
+    22_000
   );
 });
 
@@ -244,7 +238,7 @@ printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$ope
       })
     );
     inOldCheckout = run(oldCheckout);
-  }, startsBudget(3));
+  }, 66_000);
 
   test("sets the file, URL and bearer the client resolves", () => {
     expect(on?.exitCode).toBe(0);

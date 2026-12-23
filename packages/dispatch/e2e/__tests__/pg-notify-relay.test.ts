@@ -9,7 +9,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { socketUrl } from "../harness-postgres";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 /** The directory the socket row's upstream listens in, under the row's own: its space and `+`
  *  are what `socketUrl` must encode and the relay must decode back to the path. */
@@ -208,7 +208,7 @@ for (const transport of ["socket", "tcp"] as const) {
         await closed.promise;
       }
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -228,5 +228,5 @@ test(
     expect(run.stderr).not.toContain("not-a-secret-canary");
     expect(run.stderr).not.toContain(url);
   },
-  rowLimit("short")
+  90_000
 );

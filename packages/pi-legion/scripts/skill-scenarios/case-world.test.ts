@@ -9,11 +9,12 @@ import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // The patched-case row runs 23 git commands and six scripts. Every other row waits for less,
 // including the stacked-base refusal row's ten builds.
-setDefaultTimeout(
-  fileRowLimit(
+fileRowLimit(
     { part: "the patched case's git commands", boundMs: 23 * VCS_COMMAND.boundMs },
     { part: "the patched case's scripts", boundMs: 6 * SCRIPT_RUN.boundMs }
-  )
+  );
+setDefaultTimeout(
+  60_000
 );
 
 const issue = "/api/v1/issues/DEMO-7";

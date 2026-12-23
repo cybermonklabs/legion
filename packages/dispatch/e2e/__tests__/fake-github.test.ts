@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { withoutHarnessPort } from "../harness-ports";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const fakeModule = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
 
@@ -129,7 +129,7 @@ process.exit(0);`),
     expect(run.code, run.stderr).toBe(0);
     expect(run.stdout).toContain("PASS complete pull, commit-pulls, paginated messages");
   },
-  rowLimit("short")
+  90_000
 );
 
 // A fork's commit read names the parent's pull request whose head it is, answered as in the
@@ -200,7 +200,7 @@ process.exit(0);`),
     expect(run.code, run.stderr).toBe(0);
     expect(run.stdout).toContain("PASS parent pull named by the fork's commit");
   },
-  rowLimit("short")
+  90_000
 );
 
 // The results read's commit-pulls answer names each pull request's base repository, the repository
@@ -262,7 +262,7 @@ process.exit(0);`),
     expect(run.code, run.stderr).toBe(0);
     expect(run.stdout).toContain("PASS base repositories, a fork, and a gone commit's 422");
   },
-  rowLimit("short")
+  90_000
 );
 
 // The CI reconcile's head read lists a commit's check runs and then its check suites: a run
@@ -344,5 +344,5 @@ process.exit(0);`,
     expect(run.code, run.stderr).toBe(0);
     expect(run.stdout).toContain("PASS check-suites read, run commits and listed pull requests");
   },
-  rowLimit("short")
+  90_000
 );

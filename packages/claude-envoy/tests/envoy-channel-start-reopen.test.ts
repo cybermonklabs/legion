@@ -172,7 +172,7 @@ for (const host of HOSTS) {
       })
       expect(count(stderr(), RECEIVES_NOTHING)).toBe(1)
     },
-    ROW_TIMEOUT_MS,
+    600_000,
   )
 
   test(
@@ -231,6 +231,6 @@ for (const host of HOSTS) {
       broker.release()
       await waitFor(async () => broker.liveConnections === 0, "no connection left open", run.state)
     },
-    ROW_TIMEOUT_MS,
+    600_000,
   )
 }

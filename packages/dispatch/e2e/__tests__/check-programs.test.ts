@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
 // `scripts/check-programs.ts`, the census, run as `check:programs` runs it, over a small
@@ -91,7 +91,7 @@ test(
       lines: [...cleanPrograms, counts(5, 4), "in no program: packages/dispatch/web/orphan.ts"],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -113,7 +113,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // The parse keeps the `.ts` of two files whose names differ only in their extension and drops the
@@ -138,7 +138,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // The package's typecheck target names its own `tsc -b` and builds only the app's program.
@@ -160,7 +160,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // A second target compiles the solution as a project of its own (`-p .`), which is no program once
@@ -185,7 +185,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -208,7 +208,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // The typecheck target's `tsc -b` builds the solution, so a reference added to it is compiled too.
@@ -243,7 +243,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -268,7 +268,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // The census reads a target's script from a literal alone, so one it cannot read refuses the
@@ -290,7 +290,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -309,7 +309,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // A tsc given --noCheck writes outputs and checks nothing (packages/dispatch's
@@ -338,7 +338,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 // `noCheck` in a project's own options, or in a file it extends, makes tsc check nothing in that
@@ -373,5 +373,5 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );

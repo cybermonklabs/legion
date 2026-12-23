@@ -5,7 +5,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { projectJournal, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { DATABASE_PART } from "../../scripts/expert-path/expert-path-schema";
-import { rowLimit } from "./bounded-subprocess";
 import { origin, postRollFixture, twoDeployments } from "./expert-path-timing-deployment-fixtures";
 import {
   cli,
@@ -100,7 +99,7 @@ globalThis.fetch = async (url, options) => {
     }
     checkRecord(run.stdout);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -152,5 +151,5 @@ test(
       stderr: "A matching Dispatch RUM action lacks its ID, UTC time or signed-in login.\n",
     });
   },
-  rowLimit("short", "short")
+  150_000
 );

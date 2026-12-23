@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { movedRowNotes, unchangedByTheMove } from "../stub/moved-row-notes";
 import { stackDeclarations } from "../stub/stack-declaration";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { retained } from "./playwright-listing";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -55,7 +55,7 @@ test(
     const { code, named, stderr } = await generation;
     expect(code, `the generation ${named} exited ${code}:\n${stderr}`).toBe(0);
   },
-  rowLimit("generation")
+  420_000
 );
 
 /** A row the map says is unchanged is a row no reviewer looks at, so a row whose assertions
@@ -86,7 +86,7 @@ test(
       ).toBe(false);
     }
   },
-  rowLimit("generation")
+  420_000
 );
 
 function withSpecFiles(files: Record<string, string>, check: (directory: string) => void): void {

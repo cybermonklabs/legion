@@ -12,7 +12,8 @@ import { fileRowLimit, LABEL_CHECKOUTS, VCS_COMMAND } from "./test-limit";
 
 // Each row clones the fixture repository twice and runs `bun install` in each clone, so each test
 // and hook gets the limit test-limit.ts computes from the bounds of what they wait for.
-setDefaultTimeout(fileRowLimit(LABEL_CHECKOUTS, LABEL_CHECKOUTS));
+fileRowLimit(LABEL_CHECKOUTS, LABEL_CHECKOUTS);
+setDefaultTimeout(60_000);
 
 const SCRIPT = path.join(import.meta.dir, "label-checkouts.sh");
 const scratch = temporaryDirectory("label-checkouts", { real: true });

@@ -59,10 +59,9 @@ export type TemporaryDirectoryMaker = (suffix?: string) => string;
  * Now that the removal is a process, a limit of Bun's kills that process at the limit and fails
  * the hook, a removal that would have ended among them.
  *
- * The making stays in this process: it is one `mkdirSync`, no tree to walk, under the same limit
- * of none.
+ * The making stays in this process: it is one `mkdirSync`, no tree to walk. The explicit hook
+ * timeout is Bun's maximum (4,294,967,295 ms); the removal process has its own earlier bound.
  */
-const NO_HOOK_LIMIT = Number.POSITIVE_INFINITY;
 
 /** The script each removal runs, as a process of its own. */
 const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
@@ -101,8 +100,7 @@ const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
  * The `afterEach` attempts every directory even when one of them cannot be removed, since the
  * directories are independent and one refusal must not leave the rest on disk, and reports the
  * refusals together at the end. It removes them in a process of its own that it awaits, so a
- * removal waiting on a loaded disk holds the hook alone, never the process's event loop, under the
- * hook limit and the clock NO_HOOK_LIMIT describes.
+ * removal waiting on a loaded disk holds the hook alone, never the process's event loop.
  */
 export function temporaryDirectories(
   prefix: string,
@@ -112,7 +110,7 @@ export function temporaryDirectories(
   const made: string[] = [];
   afterEach(async () => {
     await removeEvery(made.splice(0));
-  }, NO_HOOK_LIMIT);
+  }, 4_294_967_295);
   return (suffix) => {
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
     made.push(directory);
@@ -145,9 +143,8 @@ export function temporaryDirectories(
  * `mkdtemp` adds. The directory is made exclusively, so `mode` applies to it and a path that
  * somehow exists already fails the file rather than handing two suites one directory.
  *
- * The `afterAll` waits for the removal, under the hook limit and the clock NO_HOOK_LIMIT
- * describes, so the directory is gone before the next file runs and before the `bun test`
- * process ends. A removal it did not wait for could still be running when the process ends:
+ * The `afterAll` waits for the removal so the directory is gone before the next file runs and
+ * before the `bun test` process ends. A removal it did not wait for could still be running then:
  * nothing runs at that end to wait for it, and a Bazel target's runner lists the process's
  * TMPDIR as soon as the process exits and fails the target on what is there
  * (`bazel/bun/runner.sh`, `--tmpdir-left-empty`).
@@ -164,10 +161,10 @@ export function temporaryDirectory(
   );
   beforeAll(() => {
     mkdirSync(directory, { mode: 0o700 });
-  }, NO_HOOK_LIMIT);
+  }, 4_294_967_295);
   afterAll(async () => {
     await removeEvery([directory]);
-  }, NO_HOOK_LIMIT);
+  }, 4_294_967_295);
   return directory;
 }
 
@@ -193,9 +190,8 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 /**
  * Removes every directory of `directories` in a process of its own (`remove-trees.ts`, which
  * removes them newest first, attempts each one even when another refuses, and reports the
- * refusals together), on the hook's own clock (NO_HOOK_LIMIT says why). Its working directory is
- * this package's, whatever the caller's is: bun reads a `bunfig.toml` from the directory it
- * starts in, and a test's own could preload something into the removal.
+ * refusals together), on the removal's own clock. Its working directory is this package's,
+ * whatever the caller's is, so Bun does not load the caller's `bunfig.toml` for the removal.
  */
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;

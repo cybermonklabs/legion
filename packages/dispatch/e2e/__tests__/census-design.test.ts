@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { committed, type Tree } from "./committed-tree";
 
 // The `design` group of the structure census, run as `bun run census:ui` runs it in
@@ -93,7 +93,7 @@ const mixed: Tree = {
 let run: { code: number; lines: string[] } = { code: -1, lines: [] };
 beforeAll(async () => {
   run = await census(committed(scratch, mixed));
-}, rowLimit("short"));
+}, 90_000);
 
 test("a new off-scale padding in a held path fails naming its file, line and rule, and the fix follows every hit", () => {
   expect(run.code).toBe(1);
@@ -212,7 +212,7 @@ test(
       `pending ${WEB}/features/shell/ViewportAnchor.tsx ${WEB}/features/shell/ViewportAnchor.tsx: line 2: spacing: p-5`
     );
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -234,7 +234,7 @@ test(
     ]);
     expect(pendingLines(lines)).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -248,7 +248,7 @@ test(
     expect(none.code).toBe(1);
     expect(none.lines).toContain("UNKNOWN: group design read 0 files");
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 // An entry outside the roots the group reads covers nothing.

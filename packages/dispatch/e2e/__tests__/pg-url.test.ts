@@ -10,7 +10,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { socketUrl } from "../harness-postgres";
 import { databaseAddress, splitDatabaseUrl, withDatabase, withTcpAddress } from "../pg-url";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 /** The directory the libpq socket row's sink listens in, under the row's own: its space and `+`
  *  are what `socketUrl` must encode and libpq must decode back to the path. */
@@ -240,7 +240,7 @@ for (const transport of ["socket", "tcp"] as const) {
         await sink.stop();
       }
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -264,6 +264,6 @@ for (const transport of ["socket", "tcp"] as const) {
         await relay.stop();
       }
     },
-    rowLimit("short")
+    90_000
   );
 }

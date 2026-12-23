@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
   accessLogRead,
@@ -312,7 +312,7 @@ for (const [unset, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -362,7 +362,7 @@ for (const [label, inputs, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -390,7 +390,7 @@ for (const [label, fixture] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -404,7 +404,7 @@ test(
       reads: [],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -419,7 +419,7 @@ test(
     );
     expect(readsOf(run)).toEqual([]);
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -481,7 +481,7 @@ test(
       logReads: [probeRead(probe.id, probe.at)],
     });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -500,7 +500,7 @@ test(
       said(run)
     ).toEqual({ headers: true, paths: [pagedPath], sent: [true] });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, elapsed, wanted, code] of [
@@ -530,7 +530,7 @@ for (const [label, elapsed, wanted, code] of [
         verdict: [wanted],
       });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -559,7 +559,7 @@ test(
       reads: 21,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -589,7 +589,7 @@ test(
       anHourOn: true,
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -635,7 +635,7 @@ test(
       said(after)
     ).toEqual({ code: 1, verdict: verdict(before), requests: [] });
   },
-  rowLimit("short", "short")
+  150_000
 );
 
 test(
@@ -651,7 +651,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -670,7 +670,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true, reads: [pagedPath], logReads: [announcementRead] });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -687,7 +687,7 @@ test(
       logReads: [announcementRead],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, production, reason] of [
@@ -711,7 +711,7 @@ for (const [label, production, reason] of [
         said(run)
       ).toEqual({ code: 2, reason: true, reads: [] });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -738,7 +738,7 @@ test(
       ),
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -757,7 +757,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -773,7 +773,7 @@ test(
       said(run)
     ).toEqual({ code: 2, sleeps: 20, reason: true });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -786,7 +786,7 @@ test(
       verdict: ["the first rows: p90 900 ms over 150 reads, over 200 ms"],
     });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -798,7 +798,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true });
   },
-  rowLimit("short")
+  90_000
 );
 
 test(
@@ -814,7 +814,7 @@ test(
       said(run)
     ).toEqual({ code: 2, reason: true });
   },
-  rowLimit("short")
+  90_000
 );
 
 for (const [label, compare, inputs] of [
@@ -839,7 +839,7 @@ for (const [label, compare, inputs] of [
         said(run)
       ).toEqual({ code: 2, reason: true, compares: [fleetCompare], reads: 0 });
     },
-    rowLimit("short")
+    90_000
   );
 }
 
@@ -869,5 +869,5 @@ test(
       waits: [],
     });
   },
-  rowLimit("short")
+  90_000
 );

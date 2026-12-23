@@ -11,7 +11,8 @@ import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { PodCallLine } from "./scored-runs-contracts";
 import { fileRowLimit, RIG_STEP } from "./test-limit";
 
-setDefaultTimeout(fileRowLimit(RIG_STEP));
+fileRowLimit(RIG_STEP);
+setDefaultTimeout(60_000);
 
 const POD_STANDIN = path.join(import.meta.dir, "pod-standin.ts");
 const freshDir = temporaryDirectories("pod-standin");

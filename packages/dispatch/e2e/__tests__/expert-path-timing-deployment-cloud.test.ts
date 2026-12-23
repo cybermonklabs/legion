@@ -6,7 +6,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { ACCEPT_WINDOW, ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
-import { rowLimit } from "./bounded-subprocess";
 import {
   count,
   deploymentExamples,
@@ -115,5 +114,5 @@ console.log(JSON.stringify(rows));
       table(file.stdout).map((row) => row.split("|").slice(1, 10))
     );
   },
-  rowLimit({ atOnce: ["short", "short"] })
+  90_000
 );

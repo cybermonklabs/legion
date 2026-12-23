@@ -5,7 +5,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
-import { rowLimit } from "./bounded-subprocess";
 import {
   count,
   deploymentExamples,
@@ -160,7 +159,7 @@ for (const side of sides) {
       }
       expect(foreignBuild.stderr).toContain(foreign);
     },
-    rowLimit({ atOnce: ["short", "short", "short"] })
+    90_000
   );
 
   test(
@@ -205,7 +204,7 @@ for (const side of sides) {
         withoutServer: "0",
       });
     },
-    rowLimit({ atOnce: ["short", "short", "short"] })
+    90_000
   );
 }
 
@@ -255,5 +254,5 @@ test(
       expect(delivery(foreignBuild.stdout, part)).toEqual(none);
     }
   },
-  rowLimit({ atOnce: ["short", "short", "short"] })
+  90_000
 );

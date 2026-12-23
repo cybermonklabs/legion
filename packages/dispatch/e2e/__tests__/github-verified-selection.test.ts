@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const module = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
 const runGithubListener = module("run-github-listener.sh");
@@ -73,7 +73,7 @@ describe("DISPATCH_E2E_GITHUB_BODIES", () => {
         rmSync(provisioned.dir, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short", "short")
+    210_000
   );
 });
 
@@ -137,7 +137,7 @@ describe("run-github-listener.sh", () => {
         rmSync(dir, { force: true, recursive: true });
       }
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -172,7 +172,7 @@ describe("run-github-listener.sh", () => {
         rmSync(dir, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short", "short")
+    210_000
   );
 
   test(
@@ -198,7 +198,7 @@ describe("run-github-listener.sh", () => {
         rmSync(dir, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short")
+    150_000
   );
 
   test(
@@ -238,6 +238,6 @@ describe("run-github-listener.sh", () => {
         rmSync(dir, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short", "short")
+    210_000
   );
 });

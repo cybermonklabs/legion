@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // `bun run typecheck` has to check every file on every run. `tsc -b` holds a program up to date
 // from its own root files, its project files and its references, and a file the program reaches
@@ -125,5 +125,5 @@ test(
       ts2322: 1,
     });
   },
-  rowLimit("short", "short")
+  150_000
 );

@@ -19,9 +19,8 @@ import { readFileSync } from "node:fs";
 export const rowWaitMarginMs = 20_000;
 
 /**
- * The bound of a row of this directory that names no other, and the one package.json's
- * test:e2e-lib gives every row: about twice the slowest row of the directory measured with 8 busy
- * loops on the two CPUs it ran on (98.5 s, 2026-11-20).
+ * The end-to-end libraries' shared wait budget. Each wait gives up before that budget so it can
+ * name the process or event it was waiting for.
  */
 export const libRowBoundMs = 200_000;
 
@@ -33,13 +32,11 @@ export interface RowWaits {
 }
 
 /**
- * rowWaits(rowBoundMs) makes ROWBOUNDMS the bound of every row of the calling file
- * (setDefaultTimeout), whatever the runner's command line, and marks each row's start (beforeEach),
- * so that every wait of a row ends rowWaitMarginMs before the row's bound. A row of the file that
- * names a bound of its own must name this one.
+ * Marks the row's start and sets its native default to 60 s. Each shared wait ends
+ * `rowWaitMarginMs` before the supplied wait budget, independent of the case's native cap.
  */
 export function rowWaits(rowBoundMs: number): RowWaits {
-  setDefaultTimeout(rowBoundMs);
+  setDefaultTimeout(60_000);
   let start: number | undefined;
   beforeEach(() => {
     start = performance.now();

@@ -36,7 +36,7 @@ import {
   resolveChange,
   summarize,
 } from "../tools/selection-replay";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const fixtures = fileURLToPath(new URL("./fixtures/selection-replay/", import.meta.url));
 const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
@@ -707,7 +707,7 @@ describe("the command line", () => {
         "usage: bun e2e/tools/selection-replay.ts --base <sha> --changes <json>"
       );
     },
-    rowLimit("short")
+    90_000
   );
 
   test(
@@ -721,7 +721,7 @@ describe("the command line", () => {
       expect(ran.code).toBe(2);
       expect(ran.stderr).toContain("--base abc is not a 40-hex commit");
     },
-    rowLimit("short")
+    90_000
   );
 });
 
@@ -876,7 +876,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       );
       expect(ran.code).toBe(1);
     },
-    rowLimit("generation")
+    420_000
   );
 
   test(
@@ -895,7 +895,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       expect(ran.stdout).not.toMatch(/^change /m);
       expect(ran.code).toBe(1);
     },
-    rowLimit("generation")
+    420_000
   );
 
   test(
@@ -917,7 +917,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       );
       expect(ran.code).toBe(1);
     },
-    rowLimit("generation")
+    420_000
   );
 
   // The alone and bus step targets are tagged external, and a target that failed in the fill is
@@ -950,7 +950,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
         deadline("changes", change),
       ]).toEqual(["43200", "14400", "14400", "14400", "14400", "14400"]);
     },
-    rowLimit("generation")
+    420_000
   );
 
   test(
@@ -968,7 +968,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       );
       expect(ran.code).toBe(1);
     },
-    rowLimit("generation")
+    420_000
   );
 
   test(
@@ -989,7 +989,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       );
       expect(ran.code).toBe(1);
     },
-    rowLimit("generation")
+    420_000
   );
 
   // A replay stopped by a signal ends each browser-job.sh run it started, so their traps delete
@@ -1022,7 +1022,7 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       expect(controls.filter((dir) => !existsSync(join(dir, "terminated")))).toEqual([]);
       expect(ran.code).toBe(1);
     },
-    rowLimit("generation")
+    420_000
   );
 
   // CI places the targets that need the host's Docker in a test-x86_64 leg, and the pod has no
@@ -1060,6 +1060,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       );
       expect(ran.code).toBe(1);
     },
-    rowLimit("generation")
+    420_000
   );
 });
