@@ -115,6 +115,9 @@ func ownerProjectKey() string {
 	return projectKey
 }
 
+var askOwnerProjectByLookup = replacedOnce(AskOwnerProject, "ar.project_key",
+	"(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
+
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //
 // Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
@@ -137,9 +140,8 @@ const AskedOfPersonJoins = `
 var AskedOfPersonLookup = askedOfPersonLookup()
 
 func askedOfPersonLookup() string {
-	projectKey := replacedOnce(AskOwnerProject, "ar.project_key", "(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
 	return replacedOnce(AskedOfPersonExpression, "p.default_assignee",
-		"(select p.default_assignee from projects p where p.key = "+projectKey+")")
+		"(select p.default_assignee from projects p where p.key = "+askOwnerProjectByLookup+")")
 }
 
 // replacedOnce is text with its one old replaced by replacement. A fragment it is built from that no
@@ -234,8 +236,7 @@ func InboxAskVisible(viewer string) string {
 
 // InboxAskVisibleByLookup applies the same rule without joining the artifact when counting.
 func InboxAskVisibleByLookup(viewer string) string {
-	return access.ConversationFilePostClause(
-		"coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))",
+	return access.ConversationFilePostClause(askOwnerProjectByLookup,
 		"(select ar.session_id from artifacts ar where ar.id = a.artifact_id)", viewer,
 	)
 }

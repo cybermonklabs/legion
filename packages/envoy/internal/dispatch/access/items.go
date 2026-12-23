@@ -3,8 +3,8 @@ package access
 import "fmt"
 
 // These clauses check access to asks, comments and messages. Project-owned rows use ProjectClause.
-// Projectless rows normally use PartyClause; ConversationFilePostClause preserves the read rule
-// for stored conversation-file posts in Inbox and session answers.
+// Projectless rows use PartyClause except where ConversationFilePostClause checks for a stored
+// conversation file.
 
 // IssueProjectClause passes the issue keyExpr names when the viewer sees the issue's project. An
 // issue no row holds passes nobody.
@@ -41,9 +41,11 @@ func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
 		else `+PartyClause(file, viewerParam)+` end)`)
 }
 
-// ConversationFilePostClause checks the project of an ask or comment if it has one.
-// For a projectless post, it checks for a conversation file instead of using OwnedRowClause:
-// stored files can lack a session_owners row, and the session_projects_filled backfill is not active.
+// ConversationFilePostClause passes an ask or comment of a project when the viewer sees that
+// project (ProjectClause). A projectless post passes every viewer, including restricted members,
+// when it sits on a conversation file (sessionExpr is not null). Without a file it passes no
+// viewer, including the server. It is not OwnedRowClause: a stored file's session can lack a
+// session_owners row, and no writer fills session_projects_filled.
 func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
 	return clause("ConversationFilePostClause", `(case when `+projectExpr+` is null then `+sessionExpr+` is not null
 		else `+ProjectClause(projectExpr, viewerParam)+` end)`)

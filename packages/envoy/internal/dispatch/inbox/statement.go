@@ -239,14 +239,13 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	const viewer = `(select arg from request_visibility)`
 	var entries, needing, asksWaiting, threadsUnread string
 	if asks && st.counting && !atCut {
-		// A statement that counts reads the asks waiting on the reader and nothing of the others':
-		// the open asks on open issues, of the projects the viewer sees, as the list keeps them,
-		// whose person is the reader, whose turn is a person's and whose snooze, if any, is past.
+		// The count reads open asks waiting on the reader, at a person's turn, whose snooze has
+		// expired or is absent.
 		//
 		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
-		// is open (AskRowOpenOf, the asks_open index) on an open issue (InboxIssueOpen), of a
-		// project or conversation the viewer sees (InboxAskVisibleByLookup), whose person is the
-		// reader (AskedOfPersonLookup: the person through the issue, and the project only for an
+		// is open (AskRowOpenOf, the asks_open index), whose issue, if any, is open (InboxIssueOpen), of a
+		// project the viewer sees or on a conversation file (InboxAskVisibleByLookup), whose person
+		// is the reader (AskedOfPersonLookup: the person through the issue, and the project only for an
 		// ask whose recipient and issue name nobody). Only
 		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
 		// a probe of graph_tuples per ask: run on every open ask, those probes were most of this
