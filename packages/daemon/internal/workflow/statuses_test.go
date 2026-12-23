@@ -95,8 +95,8 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
 			t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
 		}
 	})
@@ -116,8 +116,8 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("behind", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
+		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
 			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, headOne)
 		}
 	})
@@ -133,8 +133,8 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded. The issue waits in reviewing`
-		if len(told) != 1 || !strings.Contains(told[0].Reason, want) {
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
 			t.Fatalf("review-stuck notices %+v, want one reading %q and naming no status of %s", told, want, earlier)
 		}
 	})
