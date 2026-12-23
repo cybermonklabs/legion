@@ -45,4 +45,26 @@ theorem terminalExitKeepsExactDrainAccounting (r : Runner Original) (boot : Boot
 
 #print axioms terminalExitKeepsExactDrainAccounting
 
+/-- A selected disposition writes its real outcome. Completion can count
+only if the exact receipt was already present at the terminal cut. -/
+theorem selectedTerminalDispositionReadsOldReceipt (r : Runner Original) (m k issue epoch : Nat)
+    (address : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
+    (selected : NativeDispositionSelects issue epoch address effect (r.state k) (r.event k))
+    (receipts : ((r.state k).native.drain.rows issue).receipts address =
+      ((r.state m).native.drain.rows issue).receipts address) :
+    ∃ outcome, ((r.state (k+1)).native.drain.rows issue).dispositions address = some outcome ∧
+      (outcome = .completed → ∃ stamp, ((r.state m).native.drain.rows issue).receipts address = some stamp) := by
+  obtain ⟨_, _, _, _, label⟩ := selected
+  rcases label with cancelled | completed | ⟨id, transferred⟩
+  · have step := (r.nativeStepAt k _ cancelled (by intro _ impossible; cases impossible)).drainEffect
+    exact ⟨.cancelled, step.cancelWithoutPending.2.2.2.2, fun impossible => by cases impossible⟩
+  · have step := (r.nativeStepAt k _ completed (by intro _ impossible; cases impossible)).drainEffect
+    obtain ⟨_, _, ⟨_, stamp, _, read, _⟩, written⟩ := step.completedExactly
+    exact ⟨.completed, written, fun _ => ⟨stamp, receipts.symm.trans read⟩⟩
+  · have step := (r.nativeStepAt k _ transferred (by intro _ impossible; cases impossible)).drainEffect
+    obtain ⟨_, _, _, _, _, _, _, _, written, _⟩ := step.transferredExactly
+    exact ⟨_, written, fun impossible => by cases impossible⟩
+
+#print axioms selectedTerminalDispositionReadsOldReceipt
+
 end Engine.V7.Contracts.Proofs.R9BSilent
