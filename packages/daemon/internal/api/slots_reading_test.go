@@ -70,6 +70,7 @@ func withoutSlotsReadingKeys(body map[string]any) {
 // in no pod, are served them as the source answered them. The narrowing leaves the source's state
 // whole, so the next caller is served it all.
 func TestTheStateRouteServesACallerItsPluginContractsSlotsReading(t *testing.T) {
+	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))
 	wantSlots, wantRanked, wantStated := slotsReadingServed(t, full)
 	if !wantSlots || wantRanked == 0 || wantStated == 0 {

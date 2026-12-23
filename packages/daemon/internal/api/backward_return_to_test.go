@@ -18,6 +18,7 @@ import (
 // workflow holds to the worker's phases row under the fact's lock: 0 for a claim that took no task
 // of an entry, and 2 for the checker that took entry 2's task; the owner's move carries none.
 func TestTheBackwardRouteTakesAPlanRoleAndReturnTo(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	one, two, zero := 1, 2, 0
 	t.Run("the checker's move", func(t *testing.T) {

@@ -1462,6 +1462,7 @@ func recordsByKey(records []contractShape) map[shapeKey]contractShape {
 // served this daemon's own body, and a serving-down there that only the header kind gets is red
 // here.
 func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
+	t.Parallel()
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
@@ -1663,6 +1664,7 @@ const deploysNeverFilled = "the daemon holds no deploy since contract 54, so `se
 // `check.role` out of the records below 54, and PhaseView.passHidden takes each worker's `pass`
 // out of the records below 86.
 func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
+	t.Parallel()
 	fixtures := answerFixtures(t)
 	// paths is one key path of each field, for the message a gap reads as.
 	paths := map[answerField]string{}
@@ -1732,6 +1734,7 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 // A value at the floor is not asked for. Every contract the records hold admits it, so no
 // comparison can find it unadmitted.
 func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
+	t.Parallel()
 	fixtures := answerFixtures(t)
 	carriedPaths := map[AnswerID]map[string]bool{}
 	carriedValues := map[AnswerID]map[string]map[string]bool{}

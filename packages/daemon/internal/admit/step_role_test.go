@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -263,4 +264,30 @@ func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
 			t.Errorf("the stalled-tree notice is\n%s\nwant it to hold %q", reason, want)
 		}
 	}
+}
+
+// memberStartRequests is each `start` row queued for member (record.SuperviseRequest with Op start).
+func memberStartRequests(t *testing.T, pool *pgxpool.Pool, member string) []record.SuperviseRequest {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'`, member)
+	if err != nil {
+		t.Fatalf("read the outbox of %s: %v", member, err)
+	}
+	defer rows.Close()
+	var starts []record.SuperviseRequest
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("scan an outbox row of %s: %v", member, err)
+		}
+		var req record.SuperviseRequest
+		if err := json.Unmarshal(payload, &req); err != nil || req.Op != "start" {
+			continue
+		}
+		starts = append(starts, req)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the outbox of %s: %v", member, err)
+	}
+	return starts
 }

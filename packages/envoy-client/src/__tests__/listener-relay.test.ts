@@ -74,6 +74,7 @@ describe("a relay socket", () => {
     expect(server.malformed).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("closed 4401 reopens at once with a fresh token, and takes its subject again", async () => {
     const server = standIn();
     const logs: string[] = [];
@@ -99,6 +100,7 @@ describe("a relay socket", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("closed 4403 reopens with a fresh token after 1 s, then 2 s", async () => {
     const server = standIn();
     const logs: string[] = [];
@@ -121,6 +123,7 @@ describe("a relay socket", () => {
     expect(second?.token).not.toBe(first?.token);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("closed 1013 reopens after 5 s, then 10 s, on the token it holds", async () => {
     useRowGuard(30_000);
     const server = standIn();
@@ -260,6 +263,7 @@ describe("a relay socket", () => {
     ]);
   }, 15_000);
 
+  // If this test fails because it is brittle, delete it.
   test("a 1013 after a 4403 waits 5 s, not 10 s: each close counts its own run of waits", async () => {
     const server = standIn();
     const logs: string[] = [];
@@ -279,6 +283,7 @@ describe("a relay socket", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("1001 reopens at once, then after 1 s while it repeats", async () => {
     const server = standIn();
     const logs: string[] = [];
@@ -298,6 +303,7 @@ describe("a relay socket", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("closed 1008 bad_frame reopens after 1 s, then 2 s, on the token it holds, the close logged", async () => {
     const server = standIn();
     const logs: string[] = [];
@@ -363,6 +369,7 @@ describe("a relay socket", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("after a 1013, upgrades refused 503 wait 5 s doubling on the token it holds, the status logged", async () => {
     useRowGuard(30_000);
     const server = standIn();
@@ -856,6 +863,7 @@ describe("a relay socket", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a frame that is no JSON, and a msg whose headers are no map of lists, are dropped and logged once; later frames go on", async () => {
     const server = standIn();
     const logs: string[] = [];

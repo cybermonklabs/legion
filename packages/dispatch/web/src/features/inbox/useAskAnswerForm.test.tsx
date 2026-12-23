@@ -50,8 +50,6 @@ const S3_ANSWER =
 const S4_ANSWER =
   "Not sent: this page was closed before your answer went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
 
-/** Past SEND_DEADLINE_MS, the card shows S2 with Stop trying and no Retry, and leaves that state
- *  once the answer lands. */
 test("unknown outcome: past SEND_DEADLINE_MS the answer card shows Still sending with Stop trying and no Retry, and shows the answer when it lands", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -77,20 +75,17 @@ test("unknown outcome: past SEND_DEADLINE_MS the answer card shows Still sending
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
 
-    // Before SEND_DEADLINE_MS the card shows neither S2 nor Stop trying nor Retry.
     await tick(SEND_DEADLINE_MS - 1_000);
     expect(card.queryByText(S2_ANSWER)).not.toBeInTheDocument();
     expect(card.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
     expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // Past SEND_DEADLINE_MS: S2 in a status region with Stop trying and no Retry.
     await tick(1_000);
     const status = card.getByRole("status");
     expect(status.textContent).toBe(S2_ANSWER);
     expect(card.getByRole("button", { name: "Stop trying" })).toBeInTheDocument();
     expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
-    // Once the answer lands, the card leaves the unknown state and shows the recorded answer.
     answer = Promise.withResolvers<Ask>();
     await tick(30_000);
     await act(async () => {
@@ -106,8 +101,6 @@ test("unknown outcome: past SEND_DEADLINE_MS the answer card shows Still sending
   }
 });
 
-/** After Stop trying on the card, the card shows S3, and Retry sends under the original
- *  Idempotency-Key and shows the answer once answered. */
 test("unknown outcome: after Stop trying the answer card shows S3 and Retry keeps the original Idempotency-Key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -162,10 +155,6 @@ test("unknown outcome: after Stop trying the answer card shows S3 and Retry keep
   }
 });
 
-/** After a reload that interrupted a sent answer pressed more than KEPT_SEND_RESUME_MS before,
- *  the card shows S3 as plain text, and Pending changes shows the same write as one row with
- *  no alert of its own, whether the card is drawn or not. The card's Retry sends under the
- *  original key, and once the answer lands both the note and the row go. */
 test("unknown outcome: after a reload interrupted a sent answer, its card shows S3 beside one Pending changes row with no alert, and Retry keeps the original key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -174,7 +163,6 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
   const pending = Promise.withResolvers<Ask>();
   const answerAsk = answerAskAnswers().mockImplementation(() => pending.promise);
 
-  // Page 1: press Answer so the real request goes out and is kept in sessionStorage.
   const beforeClient = signedInClient();
   const before = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, beforeClient);
   let originalKey = "";
@@ -194,7 +182,6 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
     before.view.unmount();
   }
 
-  // Page 2 (after reload): restore the kept entry into sessionStorage and resume.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
 
   const renderPage = (showCard: boolean) => (
@@ -214,8 +201,6 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
 
   const page = render(renderPage(true));
   try {
-    // The card shows S3 as plain text (no alert or status role at load); Pending changes shows
-    // the same write as one row with no alert.
     const note = await screen.findByText(S3_ANSWER);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
@@ -223,17 +208,13 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(within(corner).getByText(/^Not confirmed: Answer to/)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
-    // Discard on the card's line and on the row: each drops the one write.
     expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
     expect(note).toBeInTheDocument();
 
-    // With the card gone, Pending changes still names it, and nothing on the page is an alert.
     page.rerender(renderPage(false));
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // Drawn again, the card takes it up again as plain text, and Retry sends one request under the
-    // original key.
     page.rerender(renderPage(true));
     const again = await screen.findByText(S3_ANSWER);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -261,9 +242,6 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
   }
 });
 
-/** After a reload left a kept answer Dispatch has not confirmed, the Discard on the card's own
- *  kept line, not the one in Pending changes, drops it: the store and the tab hold nothing of
- *  it, the line is gone, Pending changes lists it no more, and no request goes out. */
 test("unknown outcome: after a reload left a kept answer, the Discard on its card's own line drops it from the store, the tab and Pending changes, and sends nothing", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "");
@@ -277,7 +255,6 @@ test("unknown outcome: after a reload left a kept answer, the Discard on its car
     expect(id).toBeDefined();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
-    // The card's kept line holds the note and its Discard; Pending changes holds neither.
     const line = note.parentElement?.parentElement as HTMLElement;
     expect(corner.contains(line)).toBe(false);
 
@@ -294,11 +271,6 @@ test("unknown outcome: after a reload left a kept answer, the Discard on its car
   }
 });
 
-/** A kept answer that Retry in Pending changes made again, and that Stop trying then ended
- *  stopped again, is the store's newest stopped row of the ask, under a new `SendStoppedError`.
- *  The card draws its note again, and the Discard on the card's own kept line drops it: the
- *  store and the tab hold nothing of it, the line is gone, Pending changes lists it no more, and
- *  no request goes out. */
 test("unknown outcome: after a reload, a kept answer whose Retry from Pending changes ended stopped again is dropped by the Discard on its card's own line", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "");
@@ -307,7 +279,6 @@ test("unknown outcome: after a reload, a kept answer whose Retry from Pending ch
   const user = userOnFakeClock();
   const { client, writes } = reloadWith(key, kept);
   const page = render(answerPage(client, open));
-  // The refusal the store holds for the write `id`, while it stands refused.
   const refusalOf = (id: number | undefined) => {
     const row = writes.rows().find((each) => each.id === id);
     return row?.status === "refused" ? row.refusal : undefined;
@@ -318,8 +289,6 @@ test("unknown outcome: after a reload, a kept answer whose Retry from Pending ch
     const first = refusalOf(id);
     expect(first).toBeInstanceOf(SendStoppedError);
 
-    // Retry on the write's row in Pending changes goes under its key, and Dispatch never answers
-    // that attempt. While it is out, the card draws no kept note.
     const attempt = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => attempt.promise);
     await user.click(
@@ -329,7 +298,6 @@ test("unknown outcome: after a reload, a kept answer whose Retry from Pending ch
     expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
     expect(screen.queryByText(S3_ANSWER)).toBeNull();
 
-    // Past SEND_DEADLINE_MS, Stop trying on that row ends the write stopped again.
     await tick(SEND_DEADLINE_MS);
     await user.click(
       within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Stop trying" })
@@ -359,8 +327,6 @@ test("unknown outcome: after a reload, a kept answer whose Retry from Pending ch
   }
 });
 
-/** When Dispatch refuses a retried kept answer with a verdict, the card leaves the unknown state
- *  and shows Dispatch's refusal while keeping the draft. */
 test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refusal and keeps the draft", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -411,7 +377,6 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
         "This ask was already answered, so your answer was not saved."
       )
     );
-    // The card keeps the kept answer's pick after the refusal, so the box is still the answer's.
     expect(
       (within(after.view.container).getByLabelText("Your answer") as HTMLTextAreaElement).value
     ).toBe("Keep this draft.");
@@ -422,9 +387,6 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
   }
 });
 
-/** After a reload interrupted an answer before any request went out (carried === null), its card
- *  says S4 ("Not sent: this page was closed before your answer went out.") with the same-key
- *  sentence, and Retry sends it. */
 test("nothing went out: a kept answer interrupted before any request went out says Not sent and its Retry sends it", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -432,8 +394,6 @@ test("nothing went out: a kept answer interrupted before any request went out sa
   const saved: Ask = { ...open, answer: firstAnswer, state: "answered" };
   const answerAsk = answerAskAnswers().mockResolvedValue(saved);
 
-  // Page 1: another tab's sign-out holds alice's writes so pressing Answer keeps the request with
-  // nothing sent (`carried: null`).
   const beforeClient = signedInClient();
   const beforeWrites = writesOf(beforeClient);
   beforeWrites.holdFor("alice");
@@ -456,7 +416,6 @@ test("nothing went out: a kept answer interrupted before any request went out sa
     before.view.unmount();
   }
 
-  // Page 2 (after reload): resume the unsent kept write and draw the ask's card.
   const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
 
   const after = renderCard(
@@ -494,15 +453,11 @@ test("nothing went out: a kept answer interrupted before any request went out sa
   }
 });
 
-/** What a question back a reload ended says after its request went out (S3), and before any did
- *  (S4), each with what its Retry does under its own key. */
 const S3_CLARIFICATION =
   "Dispatch has not confirmed your clarification: it may have been sent. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
 const S4_CLARIFICATION =
   "Not sent: this page was closed before your clarification went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
 
-/** The open question's card beside the shell's Pending changes, as a page draws them over
- *  `client`. */
 function clarificationPage(client: QueryClient, open: Ask) {
   return (
     <MemoryRouter>
@@ -518,8 +473,6 @@ function clarificationPage(client: QueryClient, open: Ask) {
   );
 }
 
-/** Writes `text` in the card's box and presses Ask back: the ask offers options and none is
- *  picked, so the box is the question back's and the action asks back in one press. */
 async function askBack(text: string): Promise<void> {
   const user = userEvent.setup();
   await user.click(await screen.findByLabelText("Ask a question back"));
@@ -527,16 +480,11 @@ async function askBack(text: string): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Ask back" }));
 }
 
-// A question back a reload interrupted before any request of it went out reached nothing: the
-// card drawn for its ask after the reload says it was not sent, as plain text, beside one
-// Pending changes row of the same write with no alert of its own, and its Retry sends it, which
-// takes both away once it lands.
 test("nothing went out: a question back a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments();
   const before = signedInClient();
   const beforeWrites = writesOf(before);
-  // Another tab's sign-out holds alice's writes: Ask back keeps its request and sends nothing.
   beforeWrites.holdFor("alice");
   const first = render(clarificationPage(before, open));
   let key = "";
@@ -586,10 +534,6 @@ test("nothing went out: a question back a reload interrupted before its request 
   }
 });
 
-// A question back a reload interrupted after its request went out may have been sent: the card
-// says Dispatch has not confirmed it, as plain text, beside one Pending changes row of the
-// same write with no alert of its own, and its Retry goes under the question back's own key,
-// which takes both away once it lands.
 test("unknown outcome: a question back a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
@@ -635,9 +579,6 @@ test("unknown outcome: a question back a reload interrupted after its request we
   }
 });
 
-/** Page 1 of a reload: on `open`'s card, picks `pick`, writes `text` in the answer box and
- *  presses Answer, which Dispatch never answers; gives back the key the answer went out under
- *  and what the tab keeps of it. The box keeps `text`, the ask's draft until it lands. */
 async function sentAnswer(
   open: Ask,
   pick: string,
@@ -664,8 +605,6 @@ async function sentAnswer(
   }
 }
 
-/** Page 2 of the reload: `open`'s card over `client`, beside the shell's Pending changes, with
- *  the thread `getAskThread` reads. */
 function answerPage(client: QueryClient, open: Ask, getAskThread = async () => thread(open, [])) {
   return (
     <MemoryRouter>
@@ -677,10 +616,6 @@ function answerPage(client: QueryClient, open: Ask, getAskThread = async () => t
   );
 }
 
-// A kept answer the card made again is the card's own answer in all but name while it is out:
-// Answer says Answering… and takes no press, so no second answer goes under a new key. Its
-// landing lets the box's words go only while they are still the ones it sent: words written
-// into the ask's draft meanwhile (in another card of the ask, say) stay.
 test("a kept answer's Retry holds Answer as Answering… while it is out, and its landing leaves words the draft took meanwhile", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
@@ -691,7 +626,6 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
     const user = userEvent.setup();
     const note = await screen.findByText(S3_ANSWER);
     expect(screen.queryByRole("alert")).toBeNull();
-    // The card shows the kept answer's pick, so the box is the answer's before its Retry too.
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
@@ -704,7 +638,6 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
     expect(busy).toHaveAttribute("aria-disabled", "true");
     await user.click(busy);
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    // While the Retry is out the action is the answer's, and the box is named for it.
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
 
     act(() => setAnswerDraft(open.id, "Hold it for review."));
@@ -724,8 +657,6 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
   }
 });
 
-// A kept answer whose Retry lands is the ask's answer now: its draft goes whole, words and pick,
-// so the tab keeps nothing of the answered ask.
 test("a kept answer's landing lets the answered ask's draft go, words and pick", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
@@ -757,8 +688,6 @@ test("a kept answer's landing lets the answered ask's draft go, words and pick",
   }
 });
 
-// A kept answer that lands with no answer to give is read back from the request it was kept as:
-// the box still holds the words it sent, so they go, as a landing's do.
 test("a kept answer that lands with no answer to give lets the box's words go while they are the ones it sent", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
@@ -785,11 +714,6 @@ test("a kept answer that lands with no answer to give lets the box's words go wh
   }
 });
 
-// A question back the card made again is held as its own press is while it is out - the action
-// reads Ask back, says Sending… and takes no press - and its landing lets the box's words go only
-// while they are still the ones it sent. Once it lands the action asks back again, as it does
-// after a question back of the card's own lands: the ask offers options and none is picked
-// (`useAskCardMenu`).
 test("a kept question back's Retry holds Ask back as Sending… while it is out, and its landing leaves words the draft took meanwhile", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
@@ -842,8 +766,6 @@ test("a kept question back's Retry holds Ask back as Sending… while it is out,
   }
 });
 
-// Dispatch's refusal of a kept answer the card made again is said once, by the card: Pending
-// changes, drawn beside it, holds no row of the refused write to say it a second time.
 test("a kept answer's Retry that Dispatch refuses is said once, by the card, beside Pending changes", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
@@ -871,7 +793,6 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(writes.rows()).toEqual([]);
-    // The card keeps the kept answer's pick after the refusal, so the box is still the answer's.
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
   } finally {
     writes.clear();
@@ -879,8 +800,6 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
   }
 });
 
-/** The card for `open` under the keymap its keys register with, beside Pending changes, over
- *  `client`: where `b`, the card's key, sends a question back. */
 function keyedPage(client: QueryClient, open: Ask) {
   return (
     <MemoryRouter>
@@ -898,8 +817,6 @@ function keyedPage(client: QueryClient, open: Ask) {
   );
 }
 
-/** Picks `pick`, when given, writes `words` in the box and presses `b` with the card in hand: on
- *  the picked radio, or on the action where nothing is picked. */
 async function askBackWithB(pick: string | undefined, words: string): Promise<void> {
   const user = userEvent.setup();
   const card = within(await screen.findByTestId("ask-ask-1"));
@@ -914,9 +831,6 @@ async function askBackWithB(pick: string | undefined, words: string): Promise<vo
   await user.keyboard("b");
 }
 
-/** That the card holds Answer, refused, over the words of a question back that did not go out:
- *  the box still holds them and is the answer's, `pick` (when given) is still picked, and neither
- *  a press of Answer nor Ctrl+Enter in the box sends anything. */
 async function answerHeldOverQuestionBack(
   answerAsk: ReturnType<typeof answerAskAnswers>,
   pick: string | undefined,
@@ -935,10 +849,6 @@ async function answerHeldOverQuestionBack(
   expect(answerAsk).not.toHaveBeenCalled();
 }
 
-// A question back Dispatch refused leaves its words in the box, where they are still a question:
-// Answer refuses them, pick or not, so one press or Ctrl+Enter never sends them as the answer and
-// closes the ask. Retry sends the question back again; an edit of the words makes them the
-// reader's again, and Answer takes them.
 for (const { name, open, pick, words } of [
   {
     name: "over a picked option",
@@ -968,7 +878,6 @@ for (const { name, open, pick, words } of [
       expect(alert).toHaveTextContent(ASK_FORM_WORDS.clarification_failed);
       await answerHeldOverQuestionBack(answerAsk, pick, words);
 
-      // Retry sends the question back again, under its own key.
       const landed = Promise.withResolvers<Comment>();
       posted.mockImplementation(() => landed.promise);
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
@@ -1003,8 +912,6 @@ for (const { name, open, pick, words } of [
       await user.keyboard(" now");
       const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
       expect(answer).not.toHaveAttribute("aria-disabled");
-      // Once the reader edits, returning to the same words is still their new answer, not the
-      // refused question back.
       await user.keyboard("{Backspace}{Backspace}{Backspace}{Backspace}");
       expect(box).toHaveValue(words);
       expect(answer).not.toHaveAttribute("aria-disabled");
@@ -1020,14 +927,11 @@ for (const { name, open, pick, words } of [
     }
   });
 
-  // A question back a reload kept from before it went out comes back with its words in the box,
-  // and its pick: the card holds Answer over them as over a refused one, until its Retry lands.
   test(`a question back from b a reload kept, ${name}, holds Answer until its Retry lands`, async () => {
     answerDraftsSignedIn("alice");
     const posted = answerIssueComments();
     const before = signedInClient();
     const beforeWrites = writesOf(before);
-    // Another tab's sign-out holds alice's writes: the question back keeps its request.
     beforeWrites.holdFor("alice");
     const first = render(keyedPage(before, open));
     let key = "";
@@ -1150,8 +1054,6 @@ for (const outcome of ["refused", "stopped"] as const) {
   });
 }
 
-// A question back goes as the reader wrote it, so the indented code it opens with stays code; a
-// box of whitespace alone sends nothing.
 test("a question back from b goes as written, and whitespace alone sends nothing", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
@@ -1283,7 +1185,6 @@ test("discarding a kept question back from Pending changes releases the hold on 
   try {
     await screen.findByText(S4_CLARIFICATION);
     await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
-    // The shell's Discard must also work while the ask has no card on the page.
     second.rerender(
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -1370,7 +1271,6 @@ test("discarding a kept question back on the sign-in page releases its draft aft
     first.unmount();
     beforeWrites.clear();
   }
-  // A reload onto the sign-in page has not yet told the draft store who is signed in.
   reloadAnswerDrafts();
   const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
   const { client, writes } = reloadWith(key, kept);
@@ -1402,9 +1302,6 @@ test("discarding a kept question back on the sign-in page releases its draft aft
   }
 });
 
-// A question back from `b` that the reader stopped past SEND_DEADLINE_MS may have been sent:
-// while the box still holds its words they are that question back's, and Answer refuses them
-// over the pick, until its Retry lands, under the question back's own key.
 test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answer over the pick until its Retry lands", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1426,7 +1323,6 @@ test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answ
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     const key = posted.mock.calls[0]?.[2].key;
     await tick(SEND_DEADLINE_MS);
-    // The card draws no Stop trying of a question back: Pending changes holds it.
     await user.click(
       within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Stop trying" })
     );
@@ -1453,10 +1349,6 @@ test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answ
   }
 });
 
-// A kept answer is the reader's answer, its pick as well as its words: its Retry sends both. The
-// card drawn for its ask shows the pick, before the Retry and after Dispatch refuses it, so the
-// action reads Answer and the box is the answer's, and one press sends an answer, never the
-// answer's words as a question back.
 test("a kept answer keeps its pick before its Retry and after Dispatch refuses it, so the action answers", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
@@ -1509,7 +1401,6 @@ test("a kept answer keeps its pick before its Retry and after Dispatch refuses i
   }
 });
 
-/** An approval request of spec.md, open, as the card draws it. */
 function openApproval(): Ask {
   return answeredAsk({
     answer: null,
@@ -1528,10 +1419,6 @@ function openApproval(): Ask {
   });
 }
 
-// The pick is the reader's draft as their words are, and both belong to the ask: a card drawn
-// again for it (another row and back in the reading column, which draws its card by the ask's
-// id) draws both, so its action answers, and one press sends the answer, never the words as a
-// question back.
 for (const { name, ask, pick, box, selected } of [
   {
     ask: () => answeredAsk({ answer: null, state: "open" }),
@@ -1581,8 +1468,6 @@ for (const { name, ask, pick, box, selected } of [
   });
 }
 
-// An approval's answer is the ask's answer, which the ask keeps as sent, so the reason of a
-// Request changes goes as the reader wrote it: the indented code it opens with stays code.
 test("an approval's reason goes as written", async () => {
   const open = openApproval();
   const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
@@ -1607,8 +1492,6 @@ test("an approval's reason goes as written", async () => {
   }
 });
 
-/** Picks `picks` on a card drawn for `open` and writes `words` in its box, then leaves without
- *  sending: the card unmounts and the pick and the words stay the ask's draft. */
 async function pickAndLeave(
   open: Ask,
   client: QueryClient,
@@ -1631,10 +1514,6 @@ async function pickAndLeave(
   }
 }
 
-// The reader picks an option and leaves without sending; the agent edits the ask and drops that
-// option. A card drawn again for the edited ask trims the draft's pick to the options it offers,
-// so no dropped option is sent in one press: with an empty box the action asks back, and Ask back
-// over the empty box refuses.
 test("a card drawn again for an edit that dropped the picked option picks none, and asks back over an empty box", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1663,8 +1542,6 @@ test("a card drawn again for an edit that dropped the picked option picks none, 
   }
 });
 
-// With words in the box beside the dropped option, the card holds the action as after a refused
-// edit: Answer, refused, so the words are sent neither as an answer nor as a question back.
 test("a card drawn again for an edit that dropped the picked option holds the action over the reader's words", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1693,8 +1570,6 @@ test("a card drawn again for an edit that dropped the picked option holds the ac
   }
 });
 
-// On an ask that takes several options, the options the edit still offers stay picked and the one
-// it dropped goes, so the answer names only options the question has.
 test("a card drawn again for an edit of a several-option ask keeps the picks it still offers", async () => {
   const open = answeredAsk({
     answer: null,
@@ -1726,15 +1601,10 @@ test("a card drawn again for an edit of a several-option ask keeps the picks it 
   }
 });
 
-// A reload sends a kept answer again, and Dispatch may refuse that send with a refusal that keeps
-// the ask open, before any card takes the write up. The page drawn after the reload still draws
-// the reader's pick beside their words, from the tab, so its action answers.
 test("after a reload whose new send of a kept answer Dispatch refuses, the card draws its pick and its action answers", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
-  // The shell tells the drafts who is signed in, so the tab keeps them for that person.
   answerDraftsSignedIn("alice");
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
-  // The reload: the page forgets its drafts, and the sign-in takes up what the tab kept.
   reloadAnswerDrafts();
   answerDraftsSignedIn("alice");
   const answerAsk = answerAskAnswers().mockRejectedValue(
@@ -1771,14 +1641,11 @@ test("after a reload whose new send of a kept answer Dispatch refuses, the card 
     });
     await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
   } finally {
-    // The reload's refused send is still a row of Pending changes, which the clear takes away.
     act(() => writes.clear());
     page.unmount();
   }
 });
 
-/** Answers the ask its card draws in `container` with `pick` and `words`: picks, writes and
- *  presses the action, leaving what the caller's `answerAsk` answers to the caller. */
 async function pressAnswer(container: HTMLElement, pick: string, words: string): Promise<void> {
   const user = userEvent.setup();
   const card = within(container);
@@ -1788,7 +1655,6 @@ async function pressAnswer(container: HTMLElement, pick: string, words: string):
   await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
 }
 
-/** The open ask `open` drawn by a card whose thread reads `edited`, the ask as the edit left it. */
 function editedCard(open: Ask, edited: Ask, client: QueryClient) {
   return renderCard(
     <AskCard
@@ -1800,8 +1666,6 @@ function editedCard(open: Ask, edited: Ask, client: QueryClient) {
   );
 }
 
-// Dispatch refuses an answer because the question changed under it. An edit that still offers the
-// option the reader picked keeps it picked, so the action answers with it and the reader's words.
 test("an answer refused because the question changed keeps the pick the edit still offers, and the action answers with it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1834,9 +1698,6 @@ test("an answer refused because the question changed keeps the pick the edit sti
   }
 });
 
-// An edit that no longer offers the option the reader picked leaves nothing picked, and the reader
-// decides again: until they pick or edit, the action reads Answer and refuses, so neither Answer
-// nor Ask back sends their words in one press.
 test("an answer refused because the question dropped its pick holds the action until the reader picks again", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1878,9 +1739,6 @@ test("an answer refused because the question dropped its pick holds the action u
   }
 });
 
-/** Draws `open` on a card whose answer of Ship and "Ship it today." Dispatch refuses because the
- *  question was edited to drop Ship, and waits until the card holds the action for it: Answer,
- *  refused. Gives back the card, its answer and comment mocks, and the client to clear. */
 async function heldAfterAnEdit() {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1905,8 +1763,6 @@ async function heldAfterAnEdit() {
   return { answerAsk, card, client, open, posted, view };
 }
 
-/** Whitespace does not change the answer being held; a real edit gives the words back to the
- * reader, so the action asks back again. */
 async function heldThroughWhitespace(
   card: ReturnType<typeof within>,
   answerAsk: ReturnType<typeof answerAskAnswers>,
@@ -1959,9 +1815,6 @@ test("an old-format answer draft stays held over trailing whitespace until the w
   }
 });
 
-// What lets a held pick go is the reader's own act: a pick, or a change of the words. The same
-// words written back - a field that writes its text again, say - are no act, so the action stays
-// held and one press still sends nothing.
 test("a held pick stays held when the same words are written back, and a press sends nothing", async () => {
   const { answerAsk, card, client, open, posted, view } = await heldAfterAnEdit();
   try {
@@ -1978,8 +1831,6 @@ test("a held pick stays held when the same words are written back, and a press s
   }
 });
 
-// An edit of the words is the reader's act: the hold goes, and with nothing picked the box is the
-// question back's again and the action Ask back, as on any ask with options.
 test("an edit of the words lets a held pick go: the box asks a question back", async () => {
   const { card, client, view } = await heldAfterAnEdit();
   try {
@@ -1996,8 +1847,6 @@ test("an edit of the words lets a held pick go: the box asks a question back", a
   }
 });
 
-// Clearing the box lets the hold go too: no words are left to hold, and Ask back over the empty
-// box refuses, as it does on any card.
 test("clearing the box lets a held pick go, and Ask back over the empty box is refused", async () => {
   const { answerAsk, card, client, posted, view } = await heldAfterAnEdit();
   try {
@@ -2015,9 +1864,6 @@ test("clearing the box lets a held pick go, and Ask back over the empty box is r
   }
 });
 
-// An edit that gives a question with no options its first options refuses the answer the reader
-// wrote in words. Their words are an answer, never a question back, so the action holds at Answer,
-// refused, until they pick one of the new options or change their words: one press sends nothing.
 test("an answer in words refused because the question gained options holds the action, and sends nothing", async () => {
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const edited: Ask = {
@@ -2061,9 +1907,6 @@ test("an answer in words refused because the question gained options holds the a
   }
 });
 
-// A refused edit that leaves no option and an empty box is no held answer: there are no words to
-// hold, so the card is as any ask with options and nothing picked, the same as a card drawn again
-// for that edit: Ask back, refused over the empty box, and nothing is sent.
 test("an answer refused because the question dropped its pick, over an empty box, asks back and is refused", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -2096,8 +1939,6 @@ test("an answer refused because the question dropped its pick, over an empty box
   }
 });
 
-// An answer that lands once a host has drawn its form for another ask is no unsent draft: the
-// answered ask's draft goes, its words and its pick, so the tab keeps nothing of it.
 test("an answer that lands after its form moved to another ask lets the answered ask's draft go, words and pick", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
@@ -2135,10 +1976,6 @@ test("an answer that lands after its form moved to another ask lets the answered
   }
 });
 
-// A kept answer seeds the draft's pick only with options the question as drawn still offers. Where
-// an edit dropped the kept answer's option and the draft is held for it, a card drawn again seeds
-// nothing: the action stays held, refused, rather than reading Answer over no radio and sending an
-// option the question no longer has.
 test("a kept answer seeds no option the edited question dropped, and the held action stays refused", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -2147,7 +1984,6 @@ test("a kept answer seeds no option the edited question dropped, and the held ac
     options: [{ label: "Ship now" }, { label: "Hold" }],
   };
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
-  // What a refused Retry of it leaves once the edit dropped Ship: the words, no pick, held.
   act(() => setAnswerPick(open.id, { held: true, other: false, selected: [] }));
   const answerAsk = answerAskAnswers();
   const posted = answerIssueComments();
@@ -2168,10 +2004,6 @@ test("a kept answer seeds no option the edited question dropped, and the held ac
   }
 });
 
-// A draft the build before this one kept holds the reader's words and no pick, since that build
-// kept none. After a reload into this build the card cannot know what the reader had picked, so it
-// holds the action as after an edit: Answer, refused, until they pick or edit, and the words are
-// never sent as a question back in one press.
 test("an answer draft an older build kept, with words and no pick, holds the action until the reader picks", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
@@ -2208,9 +2040,6 @@ test("an answer draft an older build kept, with words and no pick, holds the act
   }
 });
 
-// A Retry pressed on the card's own kept answer is a press in the page: Dispatch's refusal of it
-// is the card's one alert, in Dispatch's words, inside the card and not in Pending changes, which
-// holds no row of the refused write (b-c-refused-retry).
 test("a kept answer's refused own Retry is the card's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
@@ -2242,8 +2071,6 @@ test("a kept answer's refused own Retry is the card's one alert, in Dispatch's w
   }
 });
 
-// A kept answer the card made again is refused as a press of the card is: a question that changed
-// under it (`ASK_EDITED`) says so over the form and reads the thread again.
 test("a kept answer's Retry refused because the question changed says so and reads the thread again", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
@@ -2273,9 +2100,6 @@ test("a kept answer's Retry refused because the question changed says so and rea
   }
 });
 
-// A kept approval the card made again that Dispatch refuses for the form of The Spec picks
-// Request changes with Dispatch's reason in the box, as a press of the card refused so does, and
-// says the refusal once.
 test("a kept approval's Retry refused for the form of The Spec picks Request changes with Dispatch's reason", async () => {
   const open = answeredAsk({
     answer: null,
@@ -2316,11 +2140,6 @@ test("a kept approval's Retry refused for the form of The Spec picks Request cha
   }
 });
 
-// The issue page draws an open ask twice on a desktop: its turn in the Conversation and its card
-// in the review margin. After a reload, both cards show the kept answer's not-confirmed note with
-// Retry as plain text (no `alert` or `status` role), and Pending changes names it once with no
-// alert. While the Retry of it is out, both cards are busy and neither sends the answer again
-// under a new key; once it lands, both cards show the recorded answer and the store is empty.
 test("unknown outcome: a kept answer on both cards the issue page draws for its ask is shown as text with no alert, and while its Retry is out neither card sends it again", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const saved: Ask = { ...open, answer: firstAnswer, state: "answered" };
@@ -2377,7 +2196,6 @@ test("unknown outcome: a kept answer on both cards the issue page draws for its 
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
 
-    // Both cards are busy while the Retry is out; pressing Answer on either sends nothing.
     for (const card of [conversation, margin]) {
       const busy = within(card).getByRole("button", { name: ASK_FORM_WORDS.answering });
       expect(busy).toHaveAttribute("aria-disabled", "true");
@@ -2400,9 +2218,6 @@ test("unknown outcome: a kept answer on both cards the issue page draws for its 
   }
 });
 
-// Each surface reads the write's outcome from the store even when its tab is hidden while its
-// Retry is out: when shown again, a landing has cleared the draft and shows the recorded answer,
-// and a Dispatch refusal shows the refusal while keeping the draft.
 test("a kept answer whose card is hidden while its Retry is out shows the outcome when shown again", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const saved: Ask = {
@@ -2411,7 +2226,6 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
     state: "answered",
   };
 
-  // Case 1: landing while hidden clears the draft and updates the card to Answered.
   {
     const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
     const answerAsk = answerAskAnswers();
@@ -2456,7 +2270,6 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
     }
   }
 
-  // Case 2: Dispatch refusal while hidden shows the refusal alert when shown again and keeps draft.
   {
     const { key, kept } = await sentAnswer(open, "Ship", "Keep this draft.");
     const answerAsk = answerAskAnswers();
@@ -2499,7 +2312,6 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
         )
       );
       expect(screen.getAllByRole("alert")).toHaveLength(1);
-      // The card keeps the kept answer's pick after the refusal, so the box is still the answer's.
       expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this draft.");
       expect(writes.rows()).toEqual([]);
     } finally {
@@ -2509,8 +2321,6 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
   }
 });
 
-// Unchecking Other empties the answer, a write of the whole draft, also where the box is empty
-// already: words typed and taken back with Ctrl+Z before it do not come back on Ctrl+Shift+Z.
 test("Clear Other of an answer already empty after an undo leaves nothing to redo", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, multiple: true, state: "open" });
