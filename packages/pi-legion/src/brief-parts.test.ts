@@ -37,7 +37,6 @@ function whole(above: string) {
 
 function serve(layout: "core" | "whole", fragment: string | null, fault?: "http" | "read") {
   const tmp = mkdtempSync(path.join(scratch, "case-"));
-  // Keep the real script and replace the HTTP boundary. A wrong URL or commit is a 404.
   writeFileSync(
     path.join(tmp, "curl"),
     `#!/usr/bin/env bash
