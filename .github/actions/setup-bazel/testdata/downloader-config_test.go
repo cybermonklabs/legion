@@ -29,11 +29,11 @@ import (
 // case has a repository cache and an output base of its own, so every byte is downloaded in that
 // case.
 //
-// The registry names each archive by an http URL, so Bazel sends that URL, and each rewrite of it,
-// to the stand-in proxy that http_proxy names (Bazel's ProxyHelper), which plays mirror.bazel.build
-// and github.com and records each URL asked. The rewrites keep the URL's scheme, so the lines that
-// reach Bazel here are the job's own. The rest of the module graph is read from the declared
-// registry snapshot and its archives, with their source URLs replaced by local file URLs.
+// The fixture uses HTTP URLs for the module archives and the Zig toolchain downloads. Bazel sends
+// them, including rewrites, to the stand-in proxy that http_proxy names. The proxy answers for
+// mirror.bazel.build, github.com, and ziglang.org and records each URL asked. The rewrites keep
+// the original scheme. The rest of the module graph comes from the declared registry snapshot,
+// with its archive URLs replaced by local file URLs.
 //
 // Each archive's path is written once, and both its addresses are composed from it as the
 // rewrites compose them: .github/scripts/check-ci-tools.sh reads a whole release-asset address
@@ -42,21 +42,33 @@ const (
 	archivePath = "bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz"
 	olderPath   = "bazelbuild/rules_jvm_external/releases/download/6.2/rules_jvm_external-6.2.tar.gz"
 	otherPath   = "bazelbuild/rules_go/releases/download/v0.50.1/rules_go-v0.50.1.tar.gz"
+	zigPath     = "download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz"
+	zigNextPath = "download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
 
 	githubPrefix = "http://github.com/"
-	mirrorPrefix = "http://mirror.bazel.build/github.com/"
+	zigPrefix    = "http://ziglang.org/"
+	mirrorPrefix = "http://mirror.bazel.build/"
 
-	archiveURL  = githubPrefix + archivePath
-	mirrorURL   = mirrorPrefix + archivePath
-	olderURL    = githubPrefix + olderPath
-	olderMirror = mirrorPrefix + olderPath
-	otherURL    = githubPrefix + otherPath
-	otherMirror = mirrorPrefix + otherPath
+	archiveURL    = githubPrefix + archivePath
+	mirrorURL     = mirrorPrefix + "github.com/" + archivePath
+	olderURL      = githubPrefix + olderPath
+	olderMirror   = mirrorPrefix + "github.com/" + olderPath
+	otherURL      = githubPrefix + otherPath
+	otherMirror   = mirrorPrefix + "github.com/" + otherPath
+	zigURL        = zigPrefix + zigPath
+	zigMirror     = mirrorPrefix + "ziglang.org/" + zigPath
+	zigNextURL    = zigPrefix + zigNextPath
+	zigNextMirror = mirrorPrefix + "ziglang.org/" + zigNextPath
 )
 
 type archive struct {
 	body   []byte
 	sha256 string
+}
+
+func archiveFromBytes(body []byte) archive {
+	sum := sha256.Sum256(body)
+	return archive{body: body, sha256: hex.EncodeToString(sum[:])}
 }
 
 // makeArchive is a module's source archive: a BUILD file and marker.txt under prefix.
@@ -83,8 +95,7 @@ func makeArchive(t *testing.T, prefix, marker string) archive {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(buf.Bytes())
-	return archive{body: buf.Bytes(), sha256: hex.EncodeToString(sum[:])}
+	return archiveFromBytes(buf.Bytes())
 }
 
 // integrity is the archive's digest as a registry's source.json and Bazel's messages write it.
@@ -210,6 +221,40 @@ func write(t *testing.T, path, body string) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeHomeRC(t *testing.T, home, runnerTemp string) string {
+	t.Helper()
+	for _, dir := range []string{home, runnerTemp} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
+	rc.Dir = t.TempDir()
+	rc.Env = append(os.Environ(), "HOME="+home, "RUNNER_TEMP="+runnerTemp)
+	var rcErr bytes.Buffer
+	rc.Stderr = &rcErr
+	printed, err := rc.Output()
+	if err != nil {
+		t.Fatalf("home-rc.sh: %v\n%s", err, rcErr.String())
+	}
+	config := filepath.Join(runnerTemp, "bazel-downloader.cfg")
+	if got := strings.TrimSpace(string(printed)); got != config {
+		t.Fatalf("home-rc.sh printed %q, want %q", got, config)
+	}
+	if _, err := os.Stat(config); err != nil {
+		t.Fatalf("home-rc.sh did not write %s: %v", config, err)
+	}
+	rcPath := filepath.Join(home, ".bazelrc")
+	rcBody, err := os.ReadFile(rcPath)
+	if err != nil {
+		t.Fatalf("home-rc.sh did not write %s: %v", rcPath, err)
+	}
+	if !strings.Contains(string(rcBody), "common --downloader_config="+config+"\n") {
+		t.Fatalf("%s does not name downloader config %s:\n%s", rcPath, config, rcBody)
+	}
+	return config
 }
 
 // git runs in dir; downloader-config.test.sh takes every GIT_* variable out of the environment
@@ -345,24 +390,27 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 		registry:        "file://" + filepath.Join(work, "registry"),
 		builtinRegistry: "file://" + builtinRegistry,
 	}
-	runnerTemp := filepath.Join(work, "runner-temp")
-	for _, dir := range []string{f.home, runnerTemp} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+	f.config = writeHomeRC(t, f.home, filepath.Join(work, "runner-temp"))
+	t.Run("the Job keeps both files in its fixture directory", func(t *testing.T) {
+		jobDir := t.TempDir()
+		writeHomeRC(t, jobDir, jobDir)
+	})
+	t.Run("unexpected arguments write nothing", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"), "--config-only")
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "HOME="+dir, "RUNNER_TEMP="+dir)
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Errorf("home-rc.sh accepted an argument:\n%s", out)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	rc := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
-	rc.Env = append(os.Environ(), "HOME="+f.home, "RUNNER_TEMP="+runnerTemp)
-	var rcErr bytes.Buffer
-	rc.Stderr = &rcErr
-	printed, err := rc.Output()
-	if err != nil {
-		t.Fatalf("home-rc.sh: %v\n%s", err, rcErr.String())
-	}
-	f.config = strings.TrimSpace(string(printed))
-	if want := filepath.Join(runnerTemp, "bazel-downloader.cfg"); f.config != want {
-		t.Fatalf("home-rc.sh printed %q, want %q", f.config, want)
-	}
+		if len(entries) != 0 {
+			t.Errorf("home-rc.sh wrote files after receiving an argument: %v", entries)
+		}
+	})
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
 	relativeHome := t.TempDir()
@@ -389,6 +437,9 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	other := makeArchive(t, "rules_jvm_external-6.3", "other bytes under the same name\n")
 	older := makeArchive(t, "rules_jvm_external-6.2", "rules_jvm_external 6.2\n")
 	unrelated := makeArchive(t, "rules_go", "rules_go\n")
+	zigGood := archiveFromBytes([]byte("the pinned Zig bytes\n"))
+	zigWrong := archiveFromBytes([]byte("other bytes named Zig 0.15.2\n"))
+	zigNext := archiveFromBytes([]byte("the Zig 0.17.1 bytes\n"))
 	registry := filepath.Join(work, "registry")
 	addModule(t, registry, "fixture_rje", "6.3", archiveURL, "rules_jvm_external-6.3", good)
 	addModule(t, registry, "fixture_rje_older", "6.2", olderURL, "rules_jvm_external-6.2", older)
@@ -404,12 +455,27 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	head := filepath.Join(work, "repository")
 	write(t, filepath.Join(head, ".bazelversion"), version+"\n")
 	write(t, filepath.Join(head, "BUILD.bazel"), "")
-	write(t, filepath.Join(head, "MODULE.bazel"), `module(name = "fixture")
+	// Zig routing depends on the URL, not on extraction. A repository rule downloads the
+	// fixture bytes with the same SHA-256 check as the toolchain, without needing a tar.xz.
+	write(t, filepath.Join(head, "download.bzl"), `def _download(ctx):
+    ctx.download(url = ctx.attr.url, sha256 = ctx.attr.sha256, output = "archive")
+    ctx.file("BUILD.bazel", "")
+
+download = repository_rule(
+    implementation = _download,
+    attrs = {"url": attr.string(), "sha256": attr.string()},
+)
+`)
+	write(t, filepath.Join(head, "MODULE.bazel"), fmt.Sprintf(`module(name = "fixture")
 
 bazel_dep(name = "fixture_rje", version = "6.3")
 bazel_dep(name = "fixture_rje_older", version = "6.2")
 bazel_dep(name = "fixture_unrelated", version = "1.0")
-`)
+
+download = use_repo_rule("//:download.bzl", "download")
+download(name = "fixture_zig", url = %q, sha256 = %q)
+download(name = "fixture_zig_next", url = %q, sha256 = %q)
+`, zigURL, zigGood.sha256, zigNextURL, zigNext.sha256))
 	git(t, head, "init", "--quiet")
 	git(t, head, "add", "-A")
 	git(t, head, "commit", "--quiet", "-m", "base")
@@ -422,9 +488,15 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 		t.Fatalf("the base worktree is at %s, want %s", got, base)
 	}
 
-	// Each case fetches fixture_rje, whose archive is the 6.3 URL the config rewrites.
+	type download struct {
+		repo        string
+		good, wrong archive
+	}
+	rje := download{repo: "fixture_rje", good: good, wrong: other}
+	zig := download{repo: "fixture_zig", good: zigGood, wrong: zigWrong}
 	cases := []struct {
 		name    string
+		source  download
 		routes  map[string]answer
 		fetched bool
 		asked   []string
@@ -432,12 +504,14 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 	}{
 		{
 			name:    "the mirror serves the archive, and GitHub is not asked",
+			source:  rje,
 			routes:  map[string]answer{mirrorURL: serve(good), archiveURL: refused},
 			fetched: true,
 			asked:   []string{mirrorURL},
 		},
 		{
 			name:    "the mirror lacks the archive, and GitHub's URL serves it",
+			source:  rje,
 			routes:  map[string]answer{mirrorURL: missing, archiveURL: serve(good)},
 			fetched: true,
 			asked:   []string{mirrorURL, archiveURL},
@@ -445,22 +519,47 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 		},
 		{
 			name:   "neither URL serves the archive, and the fetch fails naming both",
+			source: rje,
 			routes: map[string]answer{mirrorURL: missing, archiveURL: refused},
 			asked:  []string{mirrorURL, archiveURL},
 			output: []string{"Error downloading [" + mirrorURL + ", " + archiveURL + "]", "GET returned 618 jwt:jwt-not-provided"},
 		},
 		{
 			name:   "the mirror's other bytes fail the integrity, and GitHub serves nothing",
+			source: rje,
 			routes: map[string]answer{mirrorURL: serve(other), archiveURL: refused},
 			asked:  []string{mirrorURL, archiveURL},
 			output: []string{"Checksum was " + other.integrity() + " but wanted " + good.integrity()},
 		},
 		{
 			name:    "the mirror's other bytes fail the integrity, and GitHub's URL serves the archive",
+			source:  rje,
 			routes:  map[string]answer{mirrorURL: serve(other), archiveURL: serve(good)},
 			fetched: true,
 			asked:   []string{mirrorURL, archiveURL},
 			output:  []string{"Checksum was " + other.integrity() + " but wanted " + good.integrity()},
+		},
+		{
+			name:    "the mirror serves Zig 0.15.2, and ziglang.org is not asked",
+			source:  zig,
+			routes:  map[string]answer{zigMirror: serve(zigGood), zigURL: missing},
+			fetched: true,
+			asked:   []string{zigMirror},
+		},
+		{
+			name:    "the mirror lacks Zig 0.15.2, and ziglang.org serves it",
+			source:  zig,
+			routes:  map[string]answer{zigMirror: missing, zigURL: serve(zigGood)},
+			fetched: true,
+			asked:   []string{zigMirror, zigURL},
+			output:  []string{"Download from " + zigMirror + " failed"},
+		},
+		{
+			name:   "the mirror serves wrong Zig 0.15.2 bytes, and ziglang.org serves nothing",
+			source: zig,
+			routes: map[string]answer{zigMirror: serve(zigWrong), zigURL: missing},
+			asked:  []string{zigMirror, zigURL},
+			output: []string{"Checksum was " + zigWrong.sha256 + " but wanted " + zigGood.sha256},
 		},
 	}
 
@@ -495,7 +594,7 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 			for i, c := range cases {
 				t.Run(c.name, func(t *testing.T) {
 					caseDir := filepath.Join(work, "cases", strconv.Itoa(i)+"-"+filepath.Base(workspace.dir))
-					out, err := fetchIn(t, workspace.dir, caseDir, c.routes, "fixture_rje")
+					out, err := fetchIn(t, workspace.dir, caseDir, c.routes, c.source.repo)
 					if c.fetched && err != nil {
 						t.Fatalf("bazel fetch failed: %v\n%s", err, out)
 					}
@@ -510,20 +609,25 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 							t.Errorf("bazel fetch printed no %q:\n%s", want, out)
 						}
 					}
-					marker, extracted := readFile(filepath.Join(caseDir, "output-base", "external", "fixture_rje+", "marker.txt"))
-					cached, inCache := cachedBody(caseDir, good.sha256)
-					if _, otherCached := cachedBody(caseDir, other.sha256); otherCached {
-						t.Errorf("the repository cache holds the other bytes")
+					cached, inCache := cachedBody(caseDir, c.source.good.sha256)
+					if _, wrongCached := cachedBody(caseDir, c.source.wrong.sha256); wrongCached {
+						t.Errorf("the repository cache holds the wrong bytes")
 					}
-					if c.fetched {
-						if marker != goodMarker {
+					if c.source.repo == "fixture_rje" {
+						marker, extracted := readFile(filepath.Join(caseDir, "output-base", "external", "fixture_rje+", "marker.txt"))
+						if c.fetched && marker != goodMarker {
 							t.Errorf("fixture_rje holds marker %q, not the archive's", marker)
 						}
-						if !inCache || cached != string(good.body) {
+						if !c.fetched && extracted {
+							t.Errorf("a failed fetch extracted the archive")
+						}
+					}
+					if c.fetched {
+						if !inCache || cached != string(c.source.good.body) {
 							t.Errorf("the repository cache holds no entry of the archive's bytes under its digest")
 						}
-					} else if extracted || inCache {
-						t.Errorf("a failed fetch left the archive extracted (%t) or cached (%t)", extracted, inCache)
+					} else if inCache {
+						t.Errorf("a failed fetch left the archive cached")
 					}
 				})
 			}
@@ -532,18 +636,19 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 				out, err := fetchIn(t, workspace.dir, caseDir, map[string]answer{
 					olderURL: serve(older), olderMirror: serve(older),
 					otherURL: serve(unrelated), otherMirror: serve(unrelated),
-				}, "fixture_rje_older", "fixture_unrelated")
+					zigNextURL: serve(zigNext), zigNextMirror: serve(zigNext),
+				}, "fixture_rje_older", "fixture_unrelated", "fixture_zig_next")
 				if err != nil {
 					t.Fatalf("bazel fetch failed: %v\n%s", err, out)
 				}
-				// Bazel fetches the two repositories side by side, in no fixed order.
-				asked, want := proxy.firstAsked(), []string{olderURL, otherURL}
+				// Bazel fetches these repositories side by side, in no fixed order.
+				asked, want := proxy.firstAsked(), []string{olderURL, otherURL, zigNextURL}
 				slices.Sort(asked)
 				slices.Sort(want)
 				if !slices.Equal(asked, want) {
 					t.Errorf("the proxy was asked %q, want %q\n%s", asked, want, out)
 				}
-				for repo, a := range map[string]archive{"fixture_rje_older": older, "fixture_unrelated": unrelated} {
+				for repo, a := range map[string]archive{"fixture_rje_older": older, "fixture_unrelated": unrelated, "fixture_zig_next": zigNext} {
 					if _, ok := cachedBody(caseDir, a.sha256); !ok {
 						t.Errorf("the repository cache holds no entry for %s's archive", repo)
 					}

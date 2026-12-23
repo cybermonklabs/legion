@@ -935,12 +935,15 @@ The `-` after a base separates architectures, so one platform's run deletes none
 ### The downloader config
 
 `.github/actions/setup-bazel/home-rc.sh`, which the action runs, writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
-Its `rewrite` rules cover the GitHub release asset that the `rules_jvm_external` 6.3 [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names and the Zig release archives from `ziglang.org`.
-For each matched URL, Bazel tries `mirror.bazel.build/` followed by the original URL before it tries the origin.
+Its `rewrite` rules cover the GitHub release asset that the `rules_jvm_external` 6.3 [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names and the Zig 0.15.2 archives that `hermetic_cc_toolchain` 4.3.0 pins.
+For each matched URL, Bazel tries `mirror.bazel.build/<host>/<path>` first, then the original URL. See Bazel's [`bazel_downloader.cfg`](https://github.com/bazelbuild/bazel/blob/8.9.0/bazel_downloader.cfg) for that order.
 This note writes no whole release-asset address, because `.github/scripts/check-ci-tools.sh` reads one under `.github/` as an install that no row of `.github/ci-tools.yaml` names.
 Replacements name no scheme, so Bazel gives them the original URL's scheme (`UrlRewriter.prefixWithProtocol`).
 Every other URL stays as it is.
-The off-box Go test Job calls `home-rc.sh --config-only` to use these rules for its fixture builds without changing its local Bazel settings.
+The [Go test Job](../../scripts/e2e/docs/daemon-go-job.md) runs `home-rc.sh` with `HOME` and `RUNNER_TEMP` set to its fixture directory on the build worker.
+It passes the printed config path to Bazel when it builds fixtures such as the `cmd/legion` test executables.
+The Job does not use the generated `.bazelrc` or its cache and concurrency settings.
+
 The `rules_jvm_external` registry entry names only its GitHub release asset.
 GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
 The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
@@ -958,9 +961,14 @@ When a change makes the graph select another version of `rules_jvm_external` and
 Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
 GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
 
-`//.github/actions/setup-bazel:downloader_config_test` checks this routing and integrity with the
-pinned Bazel in a fixture checkout and worktree. The test's pinned registry metadata and archives
-are declared inputs; its fixture proxy uses loopback, and the test fetches nothing from the internet.
+`ziglang.org` can serve the Zig 0.15.2 archives slowly enough to stall analysis. The mirror holds the archives that `hermetic_cc_toolchain` 4.3.0 pins, and Bazel checks the pinned checksum from either source.
+When the toolchain pin moves, add rules for the new version only if it needs a mirror and the mirror serves every pinned archive with its expected checksum. Keep the 0.15.2 rules until `main` no longer selects those archives.
+
+`//.github/actions/setup-bazel:downloader_config_test` uses the pinned Bazel in a fixture checkout
+and worktree to check mirror-first routing, fallback to the original URL, and rejection of wrong
+bytes for both dependencies. It also checks that other URLs, including Zig 0.17.1, go straight to
+their original hosts. Its pinned registry metadata and archives are declared inputs, and its proxy
+uses loopback, so the test fetches nothing from the internet.
 
 ### Test-result inputs and execution evidence
 

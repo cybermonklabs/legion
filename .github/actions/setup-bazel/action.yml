@@ -16,8 +16,8 @@ description: >-
   `container:` job's steps see as the same string as a bare job's, so a container job restores
   what a fill on a bare runner saved
   (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
-  ~/.bazelrc also names a downloader config, which fetches the rules_jvm_external 6.3 archive from
-  mirror.bazel.build first and from its GitHub release URL second.
+  ~/.bazelrc also names a downloader config. For rules_jvm_external 6.3 and Zig 0.15.2 archives,
+  Bazel tries mirror.bazel.build first, then the original URL.
   The action restores the repository cache from the Actions cache unless `restore-cache` is 'false'.
   .github/workflows/ci-caches.yaml saves it into main's shared scope, one entry per OS and
   architecture; no job of ci.yaml saves it. It sets no Bazel disk cache: the remote cache below

@@ -262,6 +262,7 @@ GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 # service test and runner such an executable runs under it when it is a service test.
 GO_TEST_KIND = re.compile(r"(?:(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary) rule")
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
+GO_BINARY_TEST_KINDS = ("go_test", "go_test_binary")
 
 
 def go_test_rules(saved=None, *, graph=None) -> dict:
@@ -376,7 +377,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
                         if tag.startswith(RESERVATION_TAG) and tag[len(RESERVATION_TAG):].isdigit()]
             if max(reserved, default=0) < TELEMETRY_MEMORY_MB:
                 problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
-        if rule.get("ruleClass") in ("go_test", "go_test_binary"):
+        if rule.get("ruleClass") in GO_BINARY_TEST_KINDS:
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
                           tuple(strings(attributes, "srcs")))

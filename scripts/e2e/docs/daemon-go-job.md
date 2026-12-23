@@ -73,15 +73,16 @@ It does not run benchmarks.
 It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
-Before the steps run, the Job reads the Go test rules of those packages in the tested checkout, including the rules behind sharded tests.
+Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
-Fixture builds use the same Bazel downloader configuration as GitHub CI.
+Fixture builds use the GitHub CI downloader rules to try Bazel's mirror before the origin for Zig 0.15.2.
 The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
-The runner streams fixture progress to the test container's log.
-It keeps the same output in `step-<n>.stderr.log` for affected steps.
+The Job streams fixture progress to the test container's log.
+It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture and for every step when the fixture setup fails.
+If Bazel fixture preparation exceeds 21 minutes, the Job stops preparing fixtures and runs the tests without them.
 If the Job cannot supply a fixture, it still runs the tests.
-It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
+It reports unavailable fixtures in the client output and the step logs.
 For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
 A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.

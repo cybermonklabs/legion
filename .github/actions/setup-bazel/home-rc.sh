@@ -3,10 +3,14 @@
 # downloader config it names, then prints that config's path. The action runs it once Bazel is
 # installed; downloader-config.test.sh runs it into a fixture home and drives the pinned Bazel with
 # what it wrote.
-# Config-only mode writes the downloader config without changing the caller's ~/.bazelrc.
 #
-# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash home-rc.sh [--config-only]
+# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash home-rc.sh
 set -euo pipefail
+
+if [ "$#" -ne 0 ]; then
+  echo "home-rc: expected no arguments; set HOME and RUNNER_TEMP" >&2
+  exit 1
+fi
 
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
 # Bazel resolves a relative --downloader_config against each command's workspace, and
@@ -19,22 +23,17 @@ case "$config" in
     ;;
 esac
 
-# The rules_jvm_external 6.3 archive from mirror.bazel.build first and from its GitHub release URL
-# second; the module's integrity holds the bytes of either. A replacement names no scheme, so Bazel
-# gives it the URL's own (UrlRewriter.prefixWithProtocol, Bazel 8.9.0): https for the registry's
-# URL, and plain http for the stand-in proxy of downloader-config.test.sh.
+# Bazel tries mirror.bazel.build before the original URL for rules_jvm_external 6.3 and Zig
+# 0.15.2. Each dependency pins the bytes from either URL. A replacement names no scheme, so Bazel
+# gives it the original URL's scheme (UrlRewriter.prefixWithProtocol, Bazel 8.9.0): HTTPS in CI
+# and HTTP for the proxy in downloader-config.test.sh.
 # why: .github/ci-notes/ci-caches.md#the-downloader-config
 cat > "$config" << 'CFG'
 rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) mirror.bazel.build/$1
 rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) $1
-rewrite (ziglang\.org/download/[0-9]+\.[0-9]+\.[0-9]+/zig-[^/]+\.tar\.xz) mirror.bazel.build/$1
-rewrite (ziglang\.org/download/[0-9]+\.[0-9]+\.[0-9]+/zig-[^/]+\.tar\.xz) $1
+rewrite (ziglang\.org/download/0\.15\.2/zig-[^/]+-0\.15\.2\.tar\.xz) mirror.bazel.build/$1
+rewrite (ziglang\.org/download/0\.15\.2/zig-[^/]+-0\.15\.2\.tar\.xz) $1
 CFG
-
-if [ "${1:-}" = --config-only ]; then
-  echo "$config"
-  exit 0
-fi
 
 # `common` applies an option to each command that takes it (Bazel 8), so a query uses both as a
 # build does, with or without --config=ci. The repository cache is under /tmp, not $RUNNER_TEMP:
