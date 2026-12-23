@@ -66,17 +66,16 @@ func TestConversationOrderPagesFullQuestionTimestamps(t *testing.T) {
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	at := time.Now().UTC().Truncate(time.Microsecond).Add(time.Microsecond)
-	const first = "00000000-0000-4000-8000-000000000002"
-	const second = "00000000-0000-4000-8000-000000000001"
+	first := createReferenceAPIAsk(t, handler, issue.Key, "The question answered nine hundred nanoseconds later").ID
+	second := createReferenceAPIAsk(t, handler, issue.Key, "The question answered one hundred nanoseconds later").ID
 	for _, item := range []struct{ id, stamp string }{
 		{first, at.Add(900 * time.Nanosecond).Format(time.RFC3339Nano)},
 		{second, at.Add(100 * time.Nanosecond).Format(time.RFC3339Nano)},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), `
-			insert into asks(id, issue_key, author, question, state, answer, created_at)
-			values($1, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Question', 'answered',
-			       jsonb_build_object('at', $3::text, 'user', 'alice', 'selected', '[]'::jsonb), $4)`,
-			item.id, issue.Key, item.stamp, at.Add(-time.Second)); err != nil {
+			update asks set state = 'answered', created_at = $3,
+			      answer = jsonb_build_object('at', $2::text, 'user', 'alice', 'selected', '[]'::jsonb)
+			where id = $1`, item.id, item.stamp, at.Add(-time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
