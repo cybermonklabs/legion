@@ -42,6 +42,11 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_autovacuum": struct(
+        label = "//bazel/postgres:server_autovacuum",
+        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        data = [],
+    ),
     # The postgres service's server for Bun clients (//bazel/postgres:server_bun): the same three
     # variables, its verifier at 4,096 SCRAM iterations, which Bun's SQL client requires.
     "postgres_bun": struct(

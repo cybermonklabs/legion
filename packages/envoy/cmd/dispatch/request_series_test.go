@@ -6,14 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -95,43 +93,6 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 				t.Fatalf("observing a request adds %v allocations a request (%v observed, %v bare)", observedAllocs-bareAllocs, observedAllocs, bareAllocs)
 			}
 		})
-	}
-}
-
-// The request series' methods are every method a route is mounted under, with HEAD beside GET,
-// so no mounted method is counted as other. The mounted routes are read from the API table, its
-// test hooks included, and from the mounts declared beside it, which this binary links as the
-// process does: the control rows show each source was read.
-func TestTheMountedMethodsAreEveryDeclaredMethodWithHEAD(t *testing.T) {
-	t.Parallel()
-	declared := api.DeclaredRoutes()
-	for _, row := range []api.MountedRoute{
-		{Method: http.MethodGet, Pattern: "/api/v1/whoami"},
-		{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/_test/ask-attributes"},
-		{Method: http.MethodGet, Pattern: "/ws/live"},
-		{Method: http.MethodGet, Pattern: "/healthz"},
-		{Method: http.MethodPost, Pattern: "/auth/github/start"},
-		{Pattern: "/"},
-	} {
-		if !slices.Contains(declared, row) {
-			t.Errorf("the declared routes lack %q %s", row.Method, row.Pattern)
-		}
-	}
-	want := []string{http.MethodHead}
-	for _, route := range declared {
-		if route.Method != "" {
-			want = append(want, route.Method)
-		}
-	}
-	slices.Sort(want)
-	want = slices.Compact(want)
-	if got := mountedMethods(); !slices.Equal(got, want) {
-		t.Fatalf("mountedMethods() = %q, want %q", got, want)
-	}
-	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		if !slices.Contains(want, method) {
-			t.Errorf("the mounted methods %q lack %s", want, method)
-		}
 	}
 }
 

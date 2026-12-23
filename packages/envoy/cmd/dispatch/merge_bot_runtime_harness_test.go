@@ -40,6 +40,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const runtimeBuildsEnv = "DISPATCH_MERGE_BOT_RUNTIME_BUILDS"
+
 var mergeBotRuntimeControl = flag.String("control", "", "plant one merge-bot runtime fault (see assertions.json)")
 
 const runtimeOwner = "cybermonklabs"
@@ -468,9 +470,23 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		server = "envoy-dispatch-runtime-inactive"
 	}
 	var declaredServer bool
-	h.binary, declaredServer = runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_BUILDS", server)
+	h.binary, declaredServer = runtimeDeclaredBinary(t, runtimeBuildsEnv, server)
+	var commit string
+	if declaredServer {
+		dir := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv(runtimeBuildsEnv)))
+		stamp, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+		if err != nil {
+			t.Fatalf("read declared runtime server's commit: %v", err)
+		}
+		commit = strings.TrimSpace(string(stamp))
+		if !fullCommit.MatchString(commit) {
+			t.Fatalf("declared runtime server's COMMIT is not a full commit: %q", commit)
+		}
+	} else {
+		commit = h.origin.Git(t, h.root, "rev-parse", "HEAD")
+	}
 	if !declaredServer || *mergeBotRuntimeControl != "" {
-		command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", h.origin.Git(t, h.root, "rev-parse", "HEAD"), serverTag)
+		command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", commit, serverTag)
 		command.Flags = append(command.Flags, h.overlayFlags("server")...)
 		h.binary = cmdtest.BuildCommand(t, command)
 	}
@@ -484,16 +500,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		t.Fatal(err)
 	}
 	h.startServer()
-	if declaredServer && *mergeBotRuntimeControl == "" {
-		dir := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("DISPATCH_MERGE_BOT_RUNTIME_BUILDS")))
-		stamp, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
-		if err != nil {
-			t.Fatalf("read declared runtime server's commit: %v", err)
-		}
-		want := strings.TrimSpace(string(stamp))
-		if got := defectsServerCommit(t, h.process); !fullCommit.MatchString(want) || got != want {
-			t.Fatalf("runtime server reports commit %q; its declared build names %q", got, want)
-		}
+	if got := defectsServerCommit(t, h.process); got != commit {
+		t.Fatalf("runtime server reports commit %q; its build names %q", got, commit)
 	}
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)

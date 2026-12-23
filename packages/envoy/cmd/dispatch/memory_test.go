@@ -959,19 +959,18 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 // The first server waits an hour to settle, so no settlement loads the document's room between two
 // uploads: all twenty versions are taken and read back, every one of them stays a version, and the
 // stored history ends with fewer rows than the versions written. The second server settles as
-// production does, two seconds after each upload (docs.DefaultSettle), and that settlement loads
-// the document's room, which stays resident for at least a minute: so when the versions it takes
-// reach the cap again, the room is open and the upload is refused, 413 CAP_EXCEEDED with the
-// refusal's next step, leaving the versions and the stored history as they were.
+// production does. Its first settlement loads the document's room, which stays resident for at
+// least a minute. When the versions reach the cap again, the room is open and the upload is
+// refused, 413 CAP_EXCEEDED with the refusal's next step, leaving the versions and the stored
+// history as they were.
 //
-// The test reads no memory, so both servers start as writers (startWriter), at Go's default
-// GOGC=100, as production runs. At a measured server's GOGC=25 the collector took about half of
-// the first server's CPU (INFRA-6469).
+// Neither process measures memory. The first writes and reads twenty large versions with
+// more room between garbage collections. The second uses the normal collector and settlement.
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
 	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
-	server := memory.startWriter(t)
+	server := memory.startWriter(t, "GOGC=200")
 	numbered := func(format string) string {
 		var markdown strings.Builder
 		for index := range 16_000 {
@@ -1033,7 +1032,9 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 		}
 		t.Logf("version %d, with production settlement, answered %d", upload+1, answer.status)
 		if answer.status == http.StatusCreated {
-			memory.waitForSettlement(t, answer)
+			if upload == versions {
+				memory.waitForSettlement(t, answer)
+			}
 			continue
 		}
 		if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`) ||
