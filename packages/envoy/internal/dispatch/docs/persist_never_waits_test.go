@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// persistBuffer is the size of ygo's per-room persistence channel: the number of committed updates
-// the room's persistence worker could be behind before a commit's hand-off to it had to wait.
 const persistBuffer = 256
 
-// fillPersistBuffer commits as many peer updates into live as ygo's persistence channel holds.
 func fillPersistBuffer(live *crdt.Doc) {
 	for index := range persistBuffer {
 		live.Transact(func(tx *crdt.Transaction) { tx.GetMap("backpressure").Set(tx, "counter", index) }, "peer")
@@ -44,13 +41,11 @@ func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 			return
 		}
 		held = true
-		// A browser's edit: the worker's append of it waits on the lock this settlement holds.
 		editAsPeer(t, service, room, replaceRun("before", "before, edited"))
 		testwait.Eventually(t, "the worker's append to wait on the document's lock", func() bool { return waitingAdvisoryLocks(t, service.store) > 0 })
 		fillPersistBuffer(live)
 	}
 	settleWithin(t, service, room, func() {
-		// Ending the lock holder's session lets the worker take the lock, and the cycle unwinds.
 		endRoomLockHolders(t, service)
 	})
 	service.afterSettleLock = nil
@@ -161,16 +156,12 @@ func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) 
 	waitForPersistedProofText(t, service.store, room, "before, edited\n\nafter\n")
 }
 
-// readLoopWaitsOnPersistence reports whether a goroutine of the process is a peer's read loop
-// waiting, before it applies the peer's next update, for the updates queued past its room's
-// persistence channel to be handed on.
 func readLoopWaitsOnPersistence() bool {
 	return slices.ContainsFunc(goroutinetest.Traces(), func(stack string) bool {
 		return strings.Contains(stack, "provider/websocket.(*room).awaitPersistence") && strings.Contains(stack, "provider/websocket.(*peer).applySyncUpdate")
 	})
 }
 
-// isClosed reports whether ch is closed.
 func isClosed(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -180,16 +171,11 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// settleWithin settles room's current generation on the test's goroutine, since its hooks can
-// call t.Fatal. A watchdog waits only until the shared deadline, then records the parked
-// persistence hand-off and calls unwind to break the cycle. The test joins the watchdog before
-// reading its result, including when settlement fails.
 func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 	t.Helper()
 	expired := testwait.Context(t).Done()
 	settled := make(chan struct{})
 	watched := make(chan struct{})
-	// Written by the watchdog alone, and read only once it has ended (watched).
 	fired := false
 	var parked string
 	go func() {
@@ -208,7 +194,6 @@ func settleWithin(t *testing.T, service *Service, room string, unwind func()) {
 		unwind()
 	}()
 	func() {
-		// Deferred, so a settlement that fails the test still ends the watchdog before the test ends.
 		defer func() {
 			close(settled)
 			<-watched
