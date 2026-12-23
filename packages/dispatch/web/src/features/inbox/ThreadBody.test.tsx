@@ -677,13 +677,14 @@ for (const kind of ["snippet", "pull request"] as const) {
 test("a near Inbox reply reads its snippet without replacing a focused link", async () => {
   const viewport = installIntersectionObserver();
   restores.push({ mockRestore: viewport.restore });
-  // A file the highlighter draws plain, so no worker's colours replace the code the row reads.
   const href = "https://github.com/acme/focus/blob/main/guide.txt#L1";
   const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
     metadata: { deadline: Date.now() + 60_000, repositoryId: "32" },
     snippet: {
       commit: "0123456789abcdef0123456789abcdef01234567",
       lines: ["const afterFocus = true;"],
+      // The answer's path picks the colouring: a file the highlighter draws plain, so no
+      // worker's colours replace the code the row reads.
       path: "guide.txt",
     },
   });
