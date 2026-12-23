@@ -97,8 +97,9 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The nats-server releases a test starts by version, each in its own variable, since
-    # every release answers to one program name.
+    # The nats-server versions a test starts, each in its own variable, since every release
+    # answers to one program name: 2.15.4 is the server the Go modules link (the nats-server fork's
+    # release, built from source), 2.10.29 the upstream release.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
