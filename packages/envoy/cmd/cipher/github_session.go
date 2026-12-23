@@ -41,11 +41,7 @@ type pilotGrantDecisionError string
 
 func (e pilotGrantDecisionError) Error() string { return string(e) }
 
-func cmdGitHubSession(args []string, stderr io.Writer) int {
-	return runGitHubSession(args, stderr, nil)
-}
-
-func runGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path string, uid int) int) int {
+func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path string, uid int) int) int {
 	flags := newFlagSet(githubSessionForm, stderr)
 	dir := flags.String("runtime-dir", "", "absolute path to an empty 0700 directory owned by this user")
 	profile := flags.String("profile", "", "the launcher's read-only GitHub profile")

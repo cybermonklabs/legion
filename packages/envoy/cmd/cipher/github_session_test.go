@@ -321,7 +321,8 @@ func githubSessionBazelFixture() bool {
 func init() {
 	if len(os.Args) >= 3 && os.Args[1] == githubSessionSandboxChild {
 		recordTLSTimeouts()
-		os.Exit(runGitHubSession(os.Args[3:], os.Stderr, githubSessionTestAncestorOwner(os.Args[2])))
+		args := append([]string{githubSessionForm}, os.Args[3:]...)
+		os.Exit(runWithSessionAncestors(args, os.Stdout, os.Stderr, githubSessionTestAncestorOwner(os.Args[2])))
 	}
 }
 
@@ -351,7 +352,7 @@ func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile st
 	} else {
 		cmd = exec.CommandContext(ctx, buildAgentSecrets(t), append([]string{"github-session"}, args...)...)
 	}
-	cmd.Env = append(cmd.Environ(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir, "OMP_SESSION_ID=receiver-test-session")
+	cmd.Env = append(cmd.Environ(), "HOME="+t.TempDir(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir, "OMP_SESSION_ID=receiver-test-session")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.ExtraFiles = []*os.File{readyWriter}
 	r, stop, err := os.Pipe()
