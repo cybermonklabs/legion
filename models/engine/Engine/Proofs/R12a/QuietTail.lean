@@ -24,6 +24,9 @@ structure Frame where
   creationOrdinals : Table IssueId Nat := fun _ => none
   nextCreationOrdinal : Nat := 0
   releaseDebt : RuleRunner.ReleaseDebt := {}
+  obligations : Table Nat OwedRecord := fun _ => none
+  sources : Table Nat (NativeDuties.Source × EscalationKey) := fun _ => none
+  choice : { c : NativeChoice.State // ∀ key since, ¬ c.candidate key since } := ⟨{}, fun _ _ h => h⟩
   finalization : NativeFinalization.State := {}
   outcomesRecorded : ∀ key result, finalization.outcomes key = some result → finalization.recorded key ≠ none := by
     intro _ _ missing
@@ -36,13 +39,14 @@ def Frame.state (f : Frame) : RuleRunner.State :=
   { fleet := {
       fleet := { engine := { world := {
         dispatch := { issues := f.issues, parents := f.parents, rank := f.rank
-                      creationOrdinals := f.creationOrdinals, nextCreationOrdinal := f.nextCreationOrdinal }
+                      creationOrdinals := f.creationOrdinals, nextCreationOrdinal := f.nextCreationOrdinal
+                      obligations := f.obligations }
         controller := { proposedRank := f.proposedRank } } }, release := .ready f.release }
       now := f.now }
     merge := f.merge
     mode := OpaqueModeDrain.initial .a2
     native := { limits := some f.limits, releaseEnds := f.releaseEnds, releaseDebt := f.releaseDebt
-                finalization := f.finalization } }
+                duties := { sources := f.sources }, finalization := f.finalization, choice := f.choice.val } }
 
 theorem Frame.tick (f : Frame) (rules : Rules) :
     RuleRunner.Step rules f.state .daemon (.fleet .tick) { f with now := f.now + 1 }.state := by
@@ -64,13 +68,16 @@ theorem Frame.tick (f : Frame) (rules : Rules) :
   exact step
 
 inductive Variant where
-  | original | foreignRank | staleRelease | selfPass
+  | original | foreignRank | staleRelease | selfPass | rejectedCredit | outsideCredit | oldCredit
 
 def Variant.fleet : Variant → Audit.Variant
   | .original => .original
   | .foreignRank => .writesForeignRank
   | .staleRelease => .staleReleaseCompletion
   | .selfPass => .acceptsSelfPass
+  | .rejectedCredit => .creditsRejectedDelivery
+  | .outsideCredit => .creditsOutsideDelivery
+  | .oldCredit => .creditsOldDelivery
 
 def Variant.rules (variant : Variant) : Rules := { fleet := variant.fleet }
 
@@ -203,11 +210,13 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     (move : RuleRunner.Step variant.rules s.state p e t) (demand : DemandedNative e) : False := by
   cases move <;> try exact demand <;> try contradiction
   case mode => cases ‹s.state.modeIssue = some _›
-  case openChoice => exact ‹s.state.native.choice.candidate _ _›
+  case openChoice => exact s.choice.property _ _ (by assumption)
   case retireOlder => cases ‹(world s.state).daemon.attempts _ = some _›
   case gap => cases ‹s.state.gap = some _›
   case request => cases ‹s.state.request = some _›
-  case replaceSilent => cases ‹(world s.state).dispatch.obligations _ = some _›
+  case replaceSilent =>
+    have absent := (‹World.currentArchitect _ _ _›).1
+    cases absent
   case expireQueue => cases (‹TimedFleet.State.pending _ _ _›).1
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> first | exact demand | contradiction
@@ -239,8 +248,9 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> try exact demand
     exact s.recordsPublished _ _ (by assumption) (by assumption)
   case creditWrongDelivery =>
-    have fault := ‹variant.rules.creditsWrongDelivery _ _ _›
-    cases variant <;> simp [Variant.rules, Variant.fleet, RuleRunner.Rules.creditsWrongDelivery] at fault
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases ‹NativeFinalization.Step _ _ _ _ _ _›
+    exact s.outcomesRecorded _ _ (by assumption) (by assumption)
   case dropFinalization =>
     cases variant <;> contradiction
 
