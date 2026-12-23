@@ -1,18 +1,33 @@
-# nats-topology-rows-unchecked: TopologyInputsOf passes a context-source stream row with no subject and a fan-out reader whose durable is no one subject token, so only Declared refuses them, and Render names accountLayout for a fault of topology's own rows.
+# nats-topology-rows-unchecked: topologyInputs checks no row of topology's table or context-source rows, so only Declared, its builder and the verifier refuse a fault of them, and Render names accountLayout for a fault of topology's own rows.
 # package: ./natslayout/
+# must fail: TestTopologyInputsRefusesAZeroResponseType
+# must fail: TestTopologyInputsRefusesAnEmptyLocal
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/stream-no-subject
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/presence-durable-dotted
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/positions-durable-dotted
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-wildcard
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-empty
-# package: ./infra/core/
-# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/stream-no-subject/first-hold
-# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/stream-no-subject/containment
-# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/reader-durable-dotted/first-hold
-# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/reader-durable-dotted/containment
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/two-responses
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/named-twice
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-space
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-empty
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-wildcard
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -927,9 +927,6 @@
+@@ -930,22 +930,10 @@
+ 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
+ 	for _, row := range rows.Services {
+ 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
+-		if err := checkContextService(service); err != nil {
+-			return Inputs{}, err
+-		}
+-		if slices.ContainsFunc(in.ContextSourceServices, func(s ContextService) bool { return s.Subject == service.Subject }) {
+-			return Inputs{}, fmt.Errorf("natslayout: two context-source service rows name %s", service.Subject)
+-		}
+-		if service.Local != service.Subject && slices.ContainsFunc(strings.Split(service.Local, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
+-			return Inputs{}, fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", service.Subject, service.Local)
+-		}
+ 		in.ContextSourceServices = append(in.ContextSourceServices, service)
  	}
  	for _, row := range rows.Streams {
  		source := ContextStream{Subject: row.Subject}
@@ -21,8 +36,8 @@
 -		}
  		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
  	}
- 	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
-@@ -939,9 +936,6 @@
+ 	streams := fanoutReaderStreams()
+@@ -955,9 +943,6 @@
  		}
  		for _, consumer := range s.Consumers {
  			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}

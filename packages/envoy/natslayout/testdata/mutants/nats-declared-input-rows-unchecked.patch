@@ -8,7 +8,7 @@
 # must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -739,16 +739,6 @@
+@@ -742,20 +742,6 @@
  			return err
  		}
  	}
@@ -17,7 +17,11 @@
 -			return err
 -		}
 -	}
+-	streams := fanoutReaderStreams()
 -	for _, reader := range in.FanoutReaders {
+-		if !slices.Contains(streams, reader.Stream) {
+-			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", reader.Durable, reader.Stream)
+-		}
 -		if err := checkReader(reader); err != nil {
 -			return err
 -		}

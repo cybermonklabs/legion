@@ -174,7 +174,7 @@ func TestCaptureReadSitsInCLIENTSAtBothSteps(t *testing.T) {
 // caller places every user as it does without a layout, whatever inputs it passes.
 func TestNoLayoutPlacesNothing(t *testing.T) {
 	t.Parallel()
-	in, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
+	in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
 	require.NoError(t, err)
 	in.FanoutReaders = fixtureReaders
 	in.CatchupLiveSubjects = []string{"envoy.live.session.>"}
@@ -587,7 +587,7 @@ func TestAThresholdNeedsAResponseType(t *testing.T) {
 func TestEveryExportHasExplicitDestinations(t *testing.T) {
 	t.Parallel()
 	for _, step := range declaredSteps {
-		in, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
+		in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
 		require.NoError(t, err)
 		in.CatchupLiveSubjects = []string{"envoy.live.session.>"}
 		l := declared(t, step, in)
@@ -616,7 +616,7 @@ func TestTopologyInputsRefusesAZeroResponseType(t *testing.T) {
 	t.Parallel()
 	rows := topology.ContextSourceRows{Services: slices.Clone(fixtureContextRows.Services)}
 	rows.Services[1].Response = 0
-	_, err := TopologyInputsOf(nil, rows, nil)
+	_, err := topologyInputs(nil, rows, nil)
 	require.ErrorContains(t, err, rows.Services[1].Subject)
 }
 
@@ -625,7 +625,7 @@ func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
 	t.Parallel()
 	rows := topology.ContextSourceRows{Services: slices.Clone(fixtureContextRows.Services)}
 	rows.Services[0].Local = ""
-	_, err := TopologyInputsOf(nil, rows, nil)
+	_, err := topologyInputs(nil, rows, nil)
 	require.ErrorContains(t, err, rows.Services[0].Subject)
 }
 
@@ -644,11 +644,11 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 		{Stream: &nats.StreamConfig{Name: "ENVOY_CI_EVENTS"}, Consumers: []topology.Consumer{consumer("clickhouse-ci")}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_interests"}, Consumers: []topology.Consumer{consumer("unrelated")}},
 	}
-	in, err := TopologyInputsOf(stores, topology.ContextSourceRows{}, nil)
+	in, err := topologyInputs(stores, topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, fixtureReaders, in.FanoutReaders)
 
-	none, err := TopologyInputsOf(stores[2:], topology.ContextSourceRows{}, nil)
+	none, err := topologyInputs(stores[2:], topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Empty(t, none.FanoutReaders)
 
@@ -684,7 +684,7 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 }
 
 // A context-source stream row with no subject, and a consumer on the presence or position bucket
-// whose durable is no one subject token, are refused where TopologyInputsOf converts the rows, so
+// whose durable is no one subject token, are refused where topologyInputs converts the rows, so
 // a fault of topology's own rows never reaches a declaration. Each row's sound twin, the same
 // table with the subject or durable a fixture names, converts.
 func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
@@ -712,10 +712,62 @@ func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			stores, rows := row.table(row.sound)
-			_, err := TopologyInputsOf(stores, rows, nil)
+			_, err := topologyInputs(stores, rows, nil)
 			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
 			stores, rows = row.table(row.fault)
-			in, err := TopologyInputsOf(stores, rows, nil)
+			in, err := topologyInputs(stores, rows, nil)
+			require.Error(t, err)
+			require.Equal(t, Inputs{}, in)
+		})
+	}
+}
+
+// A context-source service row whose subject an earlier row names, with another response or the
+// same, and a row whose alias holds a token that is no one subject token, are refused where
+// topologyInputs converts the rows, so a fault of topology's own rows never reaches a declaration,
+// whose builder refuses an export with two responses and whose verifier refuses such an alias.
+// Each row's sound twin, a row of another subject under a well-formed alias, converts.
+func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
+	t.Parallel()
+	info := fixtureContextRows.Services[0]
+	const (
+		other      = "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
+		otherLocal = "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
+	)
+	for _, row := range []struct {
+		name         string
+		sound, fault topology.ServiceCrossingRow
+	}{
+		{
+			"two-responses",
+			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: topology.ResponseStream},
+			topology.ServiceCrossingRow{Subject: info.Subject, Local: info.Local, Response: topology.ResponseStream},
+		},
+		{"named-twice", topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response}, info},
+		{
+			"alias-token-space",
+			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response},
+			topology.ServiceCrossingRow{Subject: other, Local: "$JS.envoy ctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response},
+		},
+		{
+			"alias-token-empty",
+			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response},
+			topology.ServiceCrossingRow{Subject: other, Local: "$JS..API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response},
+		},
+		{
+			"alias-token-wildcard",
+			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response},
+			topology.ServiceCrossingRow{Subject: other, Local: "$JS.*.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			with := func(service topology.ServiceCrossingRow) topology.ContextSourceRows {
+				return topology.ContextSourceRows{Services: append(slices.Clone(fixtureContextRows.Services), service), Streams: fixtureContextRows.Streams}
+			}
+			_, err := topologyInputs(nil, with(row.sound), nil)
+			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
+			in, err := topologyInputs(nil, with(row.fault), nil)
 			require.Error(t, err)
 			require.Equal(t, Inputs{}, in)
 		})
@@ -724,7 +776,7 @@ func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 
 // Declared refuses, at each step, a context-source stream row with no subject, a fan-out reader of
 // a stream that is neither the presence nor the position bucket's, and a reader whose durable is no
-// one subject token, when a caller hands them to it directly rather than through TopologyInputsOf.
+// one subject token, when a caller hands them to it directly rather than through topologyInputs.
 func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -744,7 +796,7 @@ func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 			for _, step := range declaredSteps {
 				t.Run(string(step), func(t *testing.T) {
 					t.Parallel()
-					in, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
+					in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
 					require.NoError(t, err)
 					in.FanoutReaders = slices.Clone(fixtureReaders)
 					declared(t, step, in)
@@ -899,7 +951,7 @@ func TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone(t *testing.T) {
 // bucket sits beside the notification stream, crosses none of them.
 func TestTheContextSourceRowsCrossIntoNotificationsAlone(t *testing.T) {
 	t.Parallel()
-	in, err := TopologyInputsOf(nil, fixtureContextRows, nil)
+	in, err := topologyInputs(nil, fixtureContextRows, nil)
 	require.NoError(t, err)
 	l := declared(t, StepContainment, in)
 	require.Equal(t, in.ContextSourceServices, l.ContextSourceServices)
@@ -1051,7 +1103,7 @@ var writerFamilyRows = []struct {
 // fixture input leaves the crossings as the bare declaration has them.
 func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	t.Parallel()
-	fixtures, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
+	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
 	require.NoError(t, err)
 	catchup := fixtureCatchupInputs()
 	fixtures.FanoutReaders, fixtures.CatchupLiveSubjects = fixtureReaders, []string{"envoy.live.session.>"}

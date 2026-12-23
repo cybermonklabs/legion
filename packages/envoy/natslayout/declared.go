@@ -376,8 +376,8 @@ func declare(step Step, in Inputs) (Layout, error) {
 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
 	// stored-message delete; and its wakes.
-	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
-		b.service(holder(kvStream+bucket), FanoutAccount, jsAPI+"STREAM.INFO."+kvStream+bucket, Response{})
+	for _, stream := range fanoutReaderStreams() {
+		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
 	}
 	for _, reader := range in.FanoutReaders {
 		consumer := reader.Stream + "." + reader.Durable
@@ -731,7 +731,8 @@ func CheckEdgeMachines(ids []string) error {
 // CheckEdgeMachines refuses; a malformed context-source row; a reader that is no provisioned
 // reader of the presence or position bucket named by one durable token; an empty live subject; and
 // catch-up's storage calls and stream subjects checkCatchupStorage refuses. It checks again the
-// rows TopologyInputsOf checks, since Declared also takes inputs a caller builds itself.
+// rows topologyInputs checks, since Declared also takes inputs a caller builds itself, and it alone
+// checks a reader's stream, since topologyInputs takes readers from those two buckets alone.
 func checkInputs(in Inputs) error {
 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
 		return err
@@ -746,7 +747,11 @@ func checkInputs(in Inputs) error {
 			return err
 		}
 	}
+	streams := fanoutReaderStreams()
 	for _, reader := range in.FanoutReaders {
+		if !slices.Contains(streams, reader.Stream) {
+			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", reader.Durable, reader.Stream)
+		}
 		if err := checkReader(reader); err != nil {
 			return err
 		}
@@ -781,13 +786,14 @@ func checkContextStream(s ContextStream) error {
 	return nil
 }
 
-// checkReader refuses a fan-out reader of a stream that is neither the presence nor the position
-// bucket's, or whose durable is no one subject token, naming it.
+// fanoutReaderStreams are the streams fan-out's provisioned readers read: the presence and the
+// position bucket's.
+func fanoutReaderStreams() []string {
+	return []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+}
+
+// checkReader refuses a fan-out reader whose durable is no one subject token, naming it.
 func checkReader(r Reader) error {
-	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
-	if !slices.Contains(readable, r.Stream) {
-		return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", r.Durable, r.Stream)
-	}
 	if !natsgrant.SessionToken(r.Durable) {
 		return fmt.Errorf("natslayout: fan-out's reader of %s names the durable %q, which is no one subject token", r.Stream, r.Durable)
 	}
@@ -905,25 +911,33 @@ func validate(l Layout) error {
 }
 
 // TopologyInputs are the declaration's inputs from topology's own table and context-source rows,
-// for the edge machines edgeMachines (TopologyInputsOf): the one converter of those rows, which the
-// render and the held command both take.
+// for the edge machines edgeMachines (topologyInputs): the one converter of those rows, which
+// infra/core's Render takes.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return TopologyInputsOf(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
-// TopologyInputsOf converts the topology table stores and the context-source rows rows into the
+// topologyInputs converts the topology table stores and the context-source rows rows into the
 // declaration's inputs for the edge machines edgeMachines: each service row into a ContextService
 // with its local subject and response, each stream row into a ContextStream, and each consumer the
 // table declares on the presence or position bucket into one of fan-out's readers, by its stream
 // and durable. It refuses a row the declaration cannot take, naming it, so a caller tells a fault
-// of the rows from one Declared finds in the inputs it is handed. TopologyInputs applies it to
-// topology's own table; it is exported so a caller can convert another.
-func TopologyInputsOf(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+// of the rows from one Declared finds in the inputs it is handed: beside the rows checkInputs
+// refuses, a service row whose subject an earlier row names, which the declaration would export
+// with two responses or import twice, and an alias holding a token that is no one subject token,
+// which the verifier refuses.
+func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
 	for _, row := range rows.Services {
 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
 		if err := checkContextService(service); err != nil {
 			return Inputs{}, err
+		}
+		if slices.ContainsFunc(in.ContextSourceServices, func(s ContextService) bool { return s.Subject == service.Subject }) {
+			return Inputs{}, fmt.Errorf("natslayout: two context-source service rows name %s", service.Subject)
+		}
+		if service.Local != service.Subject && slices.ContainsFunc(strings.Split(service.Local, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
+			return Inputs{}, fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", service.Subject, service.Local)
 		}
 		in.ContextSourceServices = append(in.ContextSourceServices, service)
 	}
@@ -934,9 +948,9 @@ func TopologyInputsOf(stores []topology.Store, rows topology.ContextSourceRows, 
 		}
 		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
 	}
-	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+	streams := fanoutReaderStreams()
 	for _, s := range stores {
-		if !slices.Contains(readable, s.Name()) {
+		if !slices.Contains(streams, s.Name()) {
 			continue
 		}
 		for _, consumer := range s.Consumers {
