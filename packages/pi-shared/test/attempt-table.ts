@@ -211,6 +211,10 @@ export const ATTEMPT_EVENTS = {
     "The person retries the Send as an Aside: Dispatch opens attempt 2 of the message to the same session, and the relay delivers attempt 2's one frame to the live process. It is an Aside because Dispatch keys a message's send by message and mode, the same for every attempt (the send's `key` in `deliverMessageResuming`, `packages/envoy/internal/dispatch/api/message_delivery.go`), so a retry in the Send's own mode repeats its dedupe key, which the stream and the host drop as a repeat inside the duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS` in `packages/contracts/src/dispatch-api-limits.ts`).",
   "agent-reply":
     "The agent answers the Send with `dispatch message --in-reply-to`, whose post names attempt 1.",
+  "restart-within-bound":
+    "The process dies and a new process restores the same directory before the bound of any Send the dead one handed over has passed.",
+  clock:
+    "The host's clock moves past the bound of every Send handed over so far: each wait for a Send's bound ends.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1683,6 +1687,8 @@ export const ORDER_EVENTS = [
   "reply-answer",
   "retry",
   "agent-reply",
+  "restart-within-bound",
+  "clock",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1737,7 +1743,7 @@ export const ORDER_DRIVERS = {
       "retry",
       "agent-reply",
     ],
-    namedEvents: [],
+    namedEvents: ["restart-within-bound", "clock"],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
@@ -1916,19 +1922,22 @@ export interface AttemptModel {
   cannotTell: boolean;
   /**
    * Claude Code: a restart found the Send handed over to its host with no answer to its write, so
-   * the host may still hold it. Beside the bridge, which keeps the line under the attempt's own id,
-   * any frame hands it over again (`restored`). Beside the mod, which writes an Envoy event once
-   * (`writeOnce`), only a frame under the event id of the frame that handed it over may: the
-   * broker's redelivery of that frame (`covered`); a new delivery of the attempt (`redeliver`)
-   * comes under an id of its own, ahead of any redelivery, and its frame, at its recovery's answer,
-   * answers the Send cannot-tell and hands nothing over (`new-delivery`). The first frame's answer
-   * after the restart decides it, and `none` follows. The write may have run, so a Stop before that
-   * answer withdraws nothing: it leaves the Send unknown, from then on a frame of it asks nothing
-   * and hands nothing over, and a pass posts its cannot-tell reply (`due`). Beside the mod that
-   * reply waits for the wait for a row of the Send's words, which a pass ends as it starts, so no
-   * action begun before the Stop posts it (`marked`) until a pass starts after the Stop.
+   * the host may still hold it, and the plugin reads that write back as unknown. Before the Send's
+   * bound (`OrderModelState.boundPassed`) a frame may hand it over again: beside the bridge, which
+   * keeps the line under the attempt's own id, any frame (`restored`); beside the mod, which writes
+   * an Envoy event once (`writeOnce`), only one under the event id of the frame that handed it
+   * over, the broker's redelivery of that frame (`covered`). The first frame's answer decides it,
+   * and `none` follows. Past the bound no frame hands it over again (`pastBoundAfterUnseenWrite`):
+   * a frame of it asks nothing, beside the mod a frame under that event id first sets the wait for
+   * a row of the Send's words, and a pass posts its cannot-tell reply (`untold`); beside the mod a
+   * new delivery of the attempt (`redeliver`), under an id of its own, posts that reply at its
+   * recovery's answer (`new-delivery`). A Stop before a frame decides it withdraws nothing: it
+   * leaves the Send unknown, and from then on a frame of it asks nothing and hands nothing over
+   * (`marked`). The mark's reply waits for the Send's bound, and beside the mod also for the end of
+   * the wait for a row of the Send's words, which a pass ends as it starts, so beside the mod no
+   * action begun before that pass posts it; once it may post (`due`), a pass posts it.
    */
-  restoredHanding: "none" | "covered" | "new-delivery" | "restored" | "marked" | "due";
+  restoredHanding: "none" | "covered" | "restored" | "untold" | "new-delivery" | "marked" | "due";
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -1975,6 +1984,9 @@ export interface OrderModelState extends AttemptModel {
   stops: OrderGeneration[];
   stopGeneration: number;
   stopAnswerPending: boolean;
+  /** The bound of each Send handed over before now has passed: a restart moves the host's clock
+   *  past it unless it comes within it, and so does the clock step. */
+  boundPassed: boolean;
   commandRuns: 0 | 1;
   replyPosts: number;
   requests: ModelRequest[];
@@ -2025,6 +2037,7 @@ export function initialOrderState(): OrderModelState {
     relayAckCommitted: false,
     stopGeneration: -1,
     stopAnswerPending: false,
+    boundPassed: false,
     commandRuns: 0,
     replyPosts: 0,
     requests: [],
@@ -2124,10 +2137,11 @@ function piWithdrawalOwed(attempt: AttemptModel): boolean {
 function returnedFrame(attempt: AttemptModel, variant: OrderVariant): boolean {
   if (variant.host === "pi")
     return attempt.command !== "none" || (attempt.withdrawn && !attempt.stopDue);
-  const markedUnknown = attempt.restoredHanding === "marked" || attempt.restoredHanding === "due";
-  return (
-    (attempt.command !== "none" && !attempt.withdrawn) || (markedUnknown && !attempt.confirmed)
-  );
+  const unknown =
+    attempt.restoredHanding === "untold" ||
+    attempt.restoredHanding === "marked" ||
+    attempt.restoredHanding === "due";
+  return (attempt.command !== "none" && !attempt.withdrawn) || (unknown && !attempt.confirmed);
 }
 /**
  * Every host prepares one frame at a time, in the order the frames came: the retry's frame waits
@@ -2252,9 +2266,14 @@ function act(
   }
   if (
     entry === "frame" &&
-    (attempt.restoredHanding === "marked" || attempt.restoredHanding === "due")
-  )
+    (attempt.restoredHanding === "untold" ||
+      attempt.restoredHanding === "marked" ||
+      attempt.restoredHanding === "due")
+  ) {
+    if (attempt.restoredHanding === "untold" && variant.mode === "mod-prompt")
+      attempt.restoredHanding = "marked";
     return false;
+  }
   addRequest(state, attempt, fresh ? "accept" : "recover", entry);
   return true;
 }
@@ -2370,9 +2389,8 @@ function acceptAnswer(
   if (attempt.restoredHanding === "marked") return;
   if (request.entry === "frame" && attempt.restoredHanding !== "none") {
     const handing = attempt.restoredHanding;
-    if (handing === "due") return;
+    if (handing === "due" || handing === "untold") return;
     attempt.restoredHanding = "none";
-    if (handing === "new-delivery") attempt.cannotTell = true;
   }
   if (attempt.cannotTell) {
     // Claude Code's record of the attempt holds the held row's link, which `decide` answers
@@ -2462,10 +2480,11 @@ function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
     !retry.refused &&
     (retry.asked || (variant.host === "claude" && retry.withdrawn && retry.stopDue));
   if (state.passHolds || retry?.passHolds === true || retry?.walkPending === true) return;
-  // A pass that starts ends the wait for a row of the words of a Send a Stop left unknown, so the
-  // mark's reply is due, at this pass's step or at one an earlier pass left queued.
+  // A pass that starts ends the wait for a row of the words of a Send left unknown, once its bound
+  // has passed, so the mark's reply is due, at this pass's step or at one an earlier pass left
+  // queued.
   for (const attempt of attemptsOf(state)) {
-    if (attempt.restoredHanding === "marked") attempt.restoredHanding = "due";
+    if (attempt.restoredHanding === "marked" && state.boundPassed) attempt.restoredHanding = "due";
   }
   walkStep(state, state, variant);
   if (!walked) return;
@@ -2740,7 +2759,11 @@ export function nextOrderSteps(
   const driver: OrderDriver = ORDER_DRIVERS[variant.host];
   const generation = state.generation;
   const candidates: OrderStep[] = [];
-  if (generation === 0) candidates.push({ event: "restart", generation, occurrence: 1 });
+  if (generation === 0) {
+    candidates.push({ event: "restart", generation, occurrence: 1 });
+    candidates.push({ event: "restart-within-bound", generation, occurrence: 1 });
+  }
+  if (!state.boundPassed) candidates.push({ event: "clock", generation, occurrence: 1 });
   if (
     state.redeliveries[generation] < driver.redeliveriesPerGeneration[generation] &&
     !state.relayAckCommitted
@@ -2810,7 +2833,7 @@ export function nextOrderSteps(
 }
 
 /** One attempt's part of a restart: its dead owner and host gates are abandoned. */
-function restartAttempt(attempt: AttemptModel, variant: OrderVariant): void {
+function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBound: boolean): void {
   // A restart after the mod took the frame as a prompt, before any row, cannot tell whether
   // Claude Code has it: the turn file saved that the mod took it, and no row of its own exists.
   const promptWithoutRow =
@@ -2834,11 +2857,16 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant): void {
     !attempt.confirmed &&
     !attempt.refused &&
     attempt.stored === "none";
+  // Past the bound, which a restart passes unless it comes within it, a write the restart cut
+  // short reads unknown, and its Send gets the cannot-tell (`pastBoundAfterUnseenWrite`).
   attempt.restoredHanding = !handedUnanswered
     ? "none"
-    : variant.mode === "mod-prompt"
-      ? "covered"
-      : "restored";
+    : !withinBound
+      ? "untold"
+      : variant.mode === "mod-prompt"
+        ? "covered"
+        : "restored";
+  if (attempt.restoredHanding === "untold") attempt.cannotTell = true;
   attempt.queue = [];
   attempt.owner = false;
   attempt.passHolds = false;
@@ -2869,12 +2897,26 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant): void {
     attempt.command = "unknown";
   attempt.restoredCommand = attempt.command !== "none" && !attempt.commandAnswered;
 }
+/** The host's clock passes the bound of every Send handed over so far: a Send restored within its
+ *  bound that no frame has decided gets the cannot-tell (`untold`), and beside the bridge a Stop's
+ *  mark of one may post its reply at once (`due`). */
+function passBound(state: OrderModelState, variant: OrderVariant): void {
+  state.boundPassed = true;
+  for (const attempt of attemptsOf(state)) {
+    if (attempt.restoredHanding === "covered" || attempt.restoredHanding === "restored") {
+      attempt.restoredHanding = "untold";
+      attempt.cannotTell = true;
+    } else if (attempt.restoredHanding === "marked" && variant.mode !== "mod-prompt")
+      attempt.restoredHanding = "due";
+  }
+}
 /** The process dies and a new one restores the same directory: dead owners and host gates are
  *  abandoned, and arrived HTTP requests are retained. */
-function restartProcess(state: OrderModelState, variant: OrderVariant): void {
+function restartProcess(state: OrderModelState, variant: OrderVariant, withinBound = false): void {
   state.generation = 1;
   state.stopAnswerPending = false;
-  for (const attempt of attemptsOf(state)) restartAttempt(attempt, variant);
+  state.boundPassed = !withinBound;
+  for (const attempt of attemptsOf(state)) restartAttempt(attempt, variant, withinBound);
   if (state.retry !== null) {
     state.retry.behind = 0;
     state.retry.walkPending = false;
@@ -2916,14 +2958,10 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       variant.mode === "mod-prompt" &&
       variant.kind === "plain" &&
       attempt.ready;
-    // A Send handed over before a restart that no frame has decided since may have been written:
-    // the Stop leaves it unknown (`coverHanded`) and withdraws nothing.
-    if (
-      attempt.restoredHanding === "covered" ||
-      attempt.restoredHanding === "new-delivery" ||
-      attempt.restoredHanding === "restored"
-    ) {
-      attempt.restoredHanding = variant.mode === "mod-prompt" ? "marked" : "due";
+    // A Send handed over before a restart within its bound that no frame has decided since may
+    // have been written: the Stop leaves it unknown (`coverHanded`) and withdraws nothing.
+    if (attempt.restoredHanding === "covered" || attempt.restoredHanding === "restored") {
+      attempt.restoredHanding = "marked";
       attempt.cannotTell = true;
       continue;
     }
@@ -3015,7 +3053,12 @@ export function advanceOrderState(
     case "redeliver":
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
-      if (state.restoredHanding === "covered") state.restoredHanding = "new-delivery";
+      if (state.restoredHanding === "covered")
+        throw new Error(
+          "The reference holds no rule for a new delivery of a mod Send within its bound"
+        );
+      if (state.restoredHanding === "untold" && variant.mode === "mod-prompt")
+        state.restoredHanding = "new-delivery";
       break;
     case "pass":
       state.passes[state.generation]++;
@@ -3023,6 +3066,12 @@ export function advanceOrderState(
       break;
     case "restart":
       restartProcess(state, variant);
+      break;
+    case "restart-within-bound":
+      restartProcess(state, variant, true);
+      break;
+    case "clock":
+      passBound(state, variant);
       break;
     case "stop":
       stopSession(state, variant);
@@ -3169,10 +3218,16 @@ export function modelAfter(
   );
 }
 /** Settlement's start: an unsent Stop answer is lost, and its answer window has passed. */
-export function beginOrderSettlement(previous: OrderModelState): OrderModelState {
+export function beginOrderSettlement(
+  previous: OrderModelState,
+  variant: OrderVariant
+): OrderModelState {
   const state = structuredClone(previous);
   state.stopAnswerPending = false;
   for (const attempt of attemptsOf(state)) attempt.stopDue = attempt.withdrawn;
+  // The window a withdrawal's answer waits out is longer than a Send's bound, so its end passes
+  // every bound too.
+  if (attemptsOf(state).some((attempt) => attempt.withdrawn)) passBound(state, variant);
   return state;
 }
 export interface OrderSettlementStep {
@@ -3205,7 +3260,10 @@ function settledFor(state: OrderModelState, attempt: AttemptModel, variant: Orde
       !retry.confirmed &&
       !retry.refused) ||
     (variant.host === "pi" && piWithdrawalOwed(attempt));
-  return !walked && attemptSettled(attempt, variant);
+  // A Stop's mark whose bound no step passes waits for it past the order's end, with nothing more
+  // for the host to do.
+  const waitsForBound = attempt.restoredHanding === "marked" && !state.boundPassed;
+  return !walked && (waitsForBound || attemptSettled(attempt, variant));
 }
 /**
  * One step of settlement: the commit or answer of the first held HTTP request, in arrival
@@ -3293,10 +3351,13 @@ export function settleOrderStep(
   if (attempt === undefined) throw new Error("Settlement found no unsettled attempt");
   attempt.owner = false;
   attempt.frameHolds = false;
-  // A Send a Stop left unknown asks nothing at a frame of it, and settlement's heartbeat pass
-  // posts its reply.
-  const unknown = attempt.restoredHanding === "marked" || attempt.restoredHanding === "due";
-  if (unknown) attempt.restoredHanding = "due";
+  // A Send left unknown asks nothing at a frame of it, and settlement's heartbeat pass posts its
+  // reply.
+  const unknown =
+    attempt.restoredHanding === "untold" ||
+    attempt.restoredHanding === "marked" ||
+    attempt.restoredHanding === "due";
+  if (attempt.restoredHanding === "marked" && state.boundPassed) attempt.restoredHanding = "due";
   attempt.queue.push(attempt.withdrawn || attempt.restoredCommand || unknown ? "pass" : "frame");
   pumpAll(state, variant);
   return { state, settled: false };
@@ -3306,7 +3367,7 @@ export function settleOrderState(
   previous: OrderModelState,
   variant: OrderVariant
 ): OrderModelState {
-  let state = beginOrderSettlement(previous);
+  let state = beginOrderSettlement(previous, variant);
   const seen = new Set<string>();
   for (;;) {
     const key = orderStateKey(state);

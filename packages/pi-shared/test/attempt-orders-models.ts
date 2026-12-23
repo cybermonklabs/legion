@@ -352,7 +352,7 @@ if (host === "claude") {
           // Settlement as `settleOrderState` runs it, one step at a time: the window expires
           // first (`beginOrderSettlement`), and then exactly one reply of attempt 1 posts, the
           // Stop's error.
-          let settling = beginOrderSettlement(state);
+          let settling = beginOrderSettlement(state, variant);
           for (let steps = 1; ; steps++) {
             if (steps > WINDOW_SETTLEMENT_STEPS)
               throw new Error(

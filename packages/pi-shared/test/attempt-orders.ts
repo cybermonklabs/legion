@@ -1321,6 +1321,11 @@ export interface HostDriver {
   commandStart(): Promise<void>;
   commandResult(): Promise<void>;
   restart(): Promise<void>;
+  /** Restart as `restart` does, before the bound of any Send the dead process handed over has
+   *  passed. A named event (`OrderDriver.namedEvents`). */
+  restartWithinBound?(): Promise<void>;
+  /** Move the host's clock past the bound of every Send handed over so far. A named event. */
+  passBound?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1459,6 +1464,16 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
         case "restart":
           dispatch.restartProcess();
           await driver.restart();
+          break;
+        case "restart-within-bound":
+          if (driver.restartWithinBound === undefined)
+            throw new Error("The host has no restart within the bound");
+          dispatch.restartProcess();
+          await driver.restartWithinBound();
+          break;
+        case "clock":
+          if (driver.passBound === undefined) throw new Error("The host has no clock step");
+          await driver.passBound();
           break;
         case "stop":
           dispatch.pressStop();

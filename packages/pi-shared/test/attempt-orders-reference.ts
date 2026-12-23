@@ -142,7 +142,7 @@ export class ReferenceDriver implements HostDriver {
       body: variant.kind === "command" ? "/example" : "A person's Send",
     });
     this.dispatch.settling = () => {
-      this.#state = beginOrderSettlement(this.#state);
+      this.#state = beginOrderSettlement(this.#state, variant);
     };
     this.#fetch = this.dispatch.fetch;
   }

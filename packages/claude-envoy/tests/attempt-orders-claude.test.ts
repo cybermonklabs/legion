@@ -104,17 +104,18 @@ test("an agent's reply after a pass answered the retry cannot-tell is stored ove
 })
 
 // Beside the mod, a Send handed over before a restart that the mod never answered may still be
-// written by the mod, which writes an Envoy event once. The broker's redelivery of the frame that
-// handed it over keeps that frame's event id, so the restarted process hands the Send over again,
-// and the mod's record of the event keeps it from running twice: one write and one receipt.
-// Control: a broker redelivery under a new event id, which gets the cannot-tell reply instead.
-test("beside the mod, the broker's redelivery of the frame that handed a Send over before a restart, which the mod never answered, hands it over again", async () => {
+// written by the mod, which writes an Envoy event once. Within the Send's bound, the broker's
+// redelivery of the frame that handed it over keeps that frame's event id, so the restarted
+// process hands the Send over again, and the mod's record of the event keeps it from running
+// twice: one write and one receipt. Control: a broker redelivery under a new event id, which hands
+// nothing over.
+test("beside the mod, the broker's redelivery of the frame that handed a Send over before a restart within its bound, which the mod never answered, hands it over again", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
     "frame@0.1",
     "accept(0/accept/1)",
     "answer(0/accept/1)",
-    "restart@0.1",
+    "restart-within-bound@0.1",
   ])
   const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
   expect(result.observed).toMatchObject({
@@ -124,10 +125,33 @@ test("beside the mod, the broker's redelivery of the frame that handed a Send ov
   })
 })
 
-// The same Send, of which a new delivery comes after the restart under an Envoy event id of its
-// own: the mod would write it as an event it never saw, so its frame hands nothing over and,
-// past the Send's bound, posts the cannot-tell reply, and no later frame hands it over. Control:
-// a reference that hands the Send over again under any event id.
+// The same Send, and in a pane a Send the bridge held untaken, with the restart past the Send's
+// bound: the plugin reads the write the restart cut short as unknown, and past the bound no frame
+// hands the Send over again, the broker's redelivery of its frame included: a pass posts its
+// cannot-tell reply. Control: a reference that hands such a Send over again past its bound.
+for (const mode of ["mod-prompt", "bridge"] as const) {
+  test(`a Send handed over before a restart past its bound, which its host never answered, gets the cannot-tell reply and is handed over no second time (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+  })
+}
+
+// The same Send beside the mod, of which a new delivery comes after the restart past its bound,
+// under an Envoy event id of its own: the mod would write it as an event it never saw, so its frame
+// hands nothing over and posts the cannot-tell reply at its recovery's answer, where a frame under
+// the event id it saved would wait for a pass. Control: a reference whose new delivery waits for a
+// pass as that frame does.
 test("beside the mod, a new delivery of a Send handed over before a restart, which the mod never answered, gets the cannot-tell reply and is handed over no second time", async () => {
   const variant = { kind: "plain", mode: "mod-prompt" } as const
   const order = labelledOrder({ host: "claude", ...variant }, [
@@ -142,23 +166,25 @@ test("beside the mod, a new delivery of a Send handed over before a restart, whi
   expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
 })
 
-// The same Send, and a Stop after the restart before any frame decides it: the mod may have written
-// it, so the Stop withdraws nothing and names nothing, and leaves it unknown. A frame of it then
-// asks nothing, and the first pass that starts after the Stop posts its cannot-tell reply, its
-// bound having passed: the reply waits for the wait for a row of the Send's words, which a pass
-// ends as it starts. Each order stops it at another point: before any frame, with a pass after the
-// Stop, while a new delivery's recovery is still out, whose answer then hands nothing over and
-// posts nothing, and while a pass that began before the Stop still asks Dispatch, whose answer
-// posts nothing until the next pass. Control: a reference whose Stop withdraws such a Send.
+// The same Send beside the mod, and a Stop after a restart within its bound before any frame
+// decides it: the mod may have written it, so the Stop withdraws nothing and names nothing, and
+// leaves it unknown. A frame of it then asks nothing, and once the bound has passed, the first pass
+// that starts after it posts the cannot-tell reply: the reply waits for the wait for a row of the
+// Send's words, which a pass ends as it starts. Each order stops it at another point: before any
+// frame, with a pass after the bound, and while a pass that began before the Stop still asks
+// Dispatch, whose answer posts nothing. Control: a reference whose Stop withdraws such a Send.
 for (const [name, labels] of [
-  ["before any frame of it", ["stop@1.1", "stop-answer@1.1"]],
+  ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
   [
     "and a pass then posts its reply",
-    ["stop@1.1", "stop-answer@1.1", "pass@1.1", "recover(1/recover/1)", "reply(1/reply/1)"],
-  ],
-  [
-    "while a new delivery's recovery is out",
-    ["redeliver@1.1", "stop@1.1", "recover(1/recover/1)", "stop-answer@1.1"],
+    [
+      "stop@1.1",
+      "stop-answer@1.1",
+      "clock@1.1",
+      "pass@1.1",
+      "recover(1/recover/1)",
+      "reply(1/reply/1)",
+    ],
   ],
   [
     "while a pass that began before it asks Dispatch",
@@ -167,19 +193,20 @@ for (const [name, labels] of [
       "stop@1.1",
       "recover(1/recover/1)",
       "stop-answer@1.1",
+      "clock@1.1",
       "pass@1.2",
       "recover(1/recover/2)",
       "reply(1/reply/1)",
     ],
   ],
 ] as const) {
-  test(`beside the mod, a Stop after a restart leaves a Send handed over before it, which the mod never answered, unknown, and it gets the cannot-tell reply: ${name}`, async () => {
+  test(`beside the mod, a Stop after a restart within the bound leaves a Send handed over before it, which the mod never answered, unknown, and it gets the cannot-tell reply: ${name}`, async () => {
     const variant = { kind: "plain", mode: "mod-prompt" } as const
     const order = labelledOrder({ host: "claude", ...variant }, [
       "frame@0.1",
       "accept(0/accept/1)",
       "answer(0/accept/1)",
-      "restart@0.1",
+      "restart-within-bound@0.1",
       ...labels,
     ])
     const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
@@ -187,28 +214,35 @@ for (const [name, labels] of [
   })
 }
 
-// In a pane, a Send the bridge holds untaken when the process restarts may still be taken: the
-// bridge keeps its line under the attempt's own id. A Stop after the restart before any frame
-// decides it withdraws and names nothing, and leaves it unknown, resting on that line's own row. A
-// frame of it then asks nothing, and a pass posts its cannot-tell reply, its bound having passed,
-// a pass that began before the Stop too, since no wait for a row of its words holds it. The row
-// never comes, so the transcript's row sync finds nothing to supersede the reply with. Controls: a
+// In a pane, a Send the bridge holds untaken when the process restarts within its bound may still
+// be taken: the bridge keeps its line under the attempt's own id. A Stop before any frame decides
+// it withdraws and names nothing, and leaves it unknown, resting on that line's own row. A frame of
+// it then asks nothing, and once the bound has passed a pass posts its cannot-tell reply, a pass
+// that began before the Stop too, since no wait for a row of its words holds it. The row never
+// comes, so the transcript's row sync finds nothing to supersede the reply with. Controls: a
 // reference whose Stop withdraws such a Send, and a driver whose turn state syncs no row, which
 // takes the unread row as written.
 for (const [name, labels] of [
-  ["before any frame of it", ["stop@1.1", "stop-answer@1.1"]],
+  ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
   [
     "while a pass that began before it asks Dispatch",
-    ["pass@1.1", "stop@1.1", "recover(1/recover/1)", "reply(1/reply/1)", "stop-answer@1.1"],
+    [
+      "pass@1.1",
+      "stop@1.1",
+      "clock@1.1",
+      "recover(1/recover/1)",
+      "reply(1/reply/1)",
+      "stop-answer@1.1",
+    ],
   ],
 ] as const) {
-  test(`in a pane, a Stop after a restart leaves a Send the bridge held untaken before it unknown, and it gets the cannot-tell reply: ${name}`, async () => {
+  test(`in a pane, a Stop after a restart within the bound leaves a Send the bridge held untaken before it unknown, and it gets the cannot-tell reply: ${name}`, async () => {
     const variant = { kind: "plain", mode: "bridge" } as const
     const order = labelledOrder({ host: "claude", ...variant }, [
       "frame@0.1",
       "accept(0/accept/1)",
       "answer(0/accept/1)",
-      "restart@0.1",
+      "restart-within-bound@0.1",
       ...labels,
     ])
     const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
