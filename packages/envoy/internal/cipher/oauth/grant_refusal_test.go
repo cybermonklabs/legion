@@ -21,12 +21,12 @@ import (
 // An agent reads the refusal line of an invalid_grant, so its reason is fixed text: the cause the
 // refusing site gave (refusedGrant), or libraryGrantRefusal for an invalid_grant the OAuth library
 // made itself. A session name the caller chose, with spaces and quotes in it, is in the answer's
-// hint, and is on the line in session alone, never in reason, whether the exchange decided the name
-// or only the trade's form named it. A held name's line names its holder whole, as the store read
-// it (oauthstore.SessionHeldError), which the answer names only by its kind; any other refusal's
-// line names no holder.
+// hint, and is on the line in session alone, never in reason, whether the exchange decided the name,
+// the source token's row carries it, or only the trade's form names it. A held name's line names
+// its holder whole, as the store read it (oauthstore.SessionHeldError), which the answer names only
+// by its kind; any other refusal's line names no holder.
 //
-// The named revert: have noteGrantRefusal take the answer's hint as reason, and both rows fail.
+// The named revert: have noteGrantRefusal take the answer's hint as reason, and every row fails.
 //
 //nolint:paralleltest // logtest.SetDefault
 func TestAnInvalidGrantsReasonNamesNoValueOfTheRequest(t *testing.T) {
@@ -36,9 +36,10 @@ func TestAnInvalidGrantsReasonNamesNoValueOfTheRequest(t *testing.T) {
 	const holder = "google:example-box@example-project.iam.gserviceaccount.com"
 	for _, row := range []struct {
 		name string
-		// decided says the exchange decided the name (ClaimSession), where the other row's trade
-		// only names it in its form.
+		// decided says the exchange decided the name in its typed claims, stored says a
+		// source token's row carries it, and the other row's trade only names it in its form.
 		decided bool
+		stored  bool
 		err     error
 		reason  string
 		holder  any
@@ -51,6 +52,11 @@ func TestAnInvalidGrantsReasonNamesNoValueOfTheRequest(t *testing.T) {
 			holder: holder,
 		},
 		{
+			name: "the source token's stored session name", stored: true,
+			err:    refusedGrant(causeMachineLoginEnded, oauth2.ErrInvalidGrant.WithHintf("The machine login of the session '%s' ended.", named)),
+			reason: causeMachineLoginEnded,
+		},
+		{
 			name:   "an invalid_grant the OAuth library made itself",
 			err:    oauth2.ErrInvalidGrant.WithHintf("The grant of the session '%s' is not valid.", named),
 			reason: libraryGrantRefusal,
@@ -58,11 +64,17 @@ func TestAnInvalidGrantsReasonNamesNoValueOfTheRequest(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			session := oauthstore.NewExchangeSession()
+			formSession := named
 			if row.decided {
-				session.Extra[ClaimSession] = named
+				session.Decided = oauthwire.Claims{Session: named}
+				session.SetClaims(oauthwire.Claims{Session: "source-token-session"})
+				formSession = "form-session"
+			} else if row.stored {
+				session.SetClaims(oauthwire.Claims{Session: named})
+				formSession = "form-session"
 			}
 			request := oauth2.NewAccessRequest(session)
-			request.Form = url.Values{oauthwire.FormSession: {named}}
+			request.Form = url.Values{oauthwire.FormSession: {formSession}}
 			handler := answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				noteGrantRefusal(r.Context(), request, row.err)
 				w.Header().Set("Content-Type", "application/json")

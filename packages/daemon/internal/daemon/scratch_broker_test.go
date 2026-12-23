@@ -137,8 +137,13 @@ func (b *scratchBroker) mint(session, project string, legionStatus bool, jkt str
 	return b.store(answer)
 }
 
-// store keeps answer as the introspection of a new token and answers the token.
+// store keeps answer as the introspection of a new token and answers the token. A live answer that
+// names no validity is given the broker's whole eight seconds of it (valid_for), since Dispatch
+// refuses a live answer that names none as a broker it could not reach.
 func (b *scratchBroker) store(answer ciphertest.Introspection) string {
+	if answer.Active && answer.ValidFor == nil {
+		answer.ValidFor = new(int64(8))
+	}
 	token := "scratch-broker-token-" + rand.Text()
 	b.tokens.Store(token, answer)
 	return token

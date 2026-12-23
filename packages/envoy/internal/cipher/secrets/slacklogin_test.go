@@ -582,6 +582,155 @@ func TestSlackLoginSameSeedKeepsTheChainNewSeedStartsOne(t *testing.T) {
 	}
 }
 
+// slackUnreadable is a store of Slack login chains that answers no transaction.
+type slackUnreadable struct{ secretstore.Database }
+
+func (slackUnreadable) InTx(context.Context, func(secretstore.Tx) error) error {
+	return errors.New("fixture store down")
+}
+
+// slackChainState is everything the fixture's store holds of its source, each chain row whole and
+// each retired seed, as JSON, so a test can say that a call wrote nothing.
+func (f *slackFixture) slackChainState() string {
+	f.t.Helper()
+	var state string
+	ctx := f.t.Context()
+	if err := f.db.InTx(ctx, func(tx secretstore.Tx) error {
+		return tx.QueryRow(ctx, `select coalesce((select json_agg(c order by c.created_at)::text from slack_login_chains c where c.source=$1), '')
+			|| coalesce((select json_agg(r order by r.seed_digest)::text from slack_login_retired_seeds r where r.source=$1), '')`,
+			f.req.Source).Scan(&state)
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return state
+}
+
+// retireSeed records the fixture's seed as one a newer seed's chain retired, as store does when
+// that chain commits, and leaves no chain row of it.
+func (f *slackFixture) retireSeed() {
+	f.t.Helper()
+	ctx := f.t.Context()
+	if err := f.db.InTx(ctx, func(tx secretstore.Tx) error {
+		return tx.Exec(ctx, `insert into slack_login_retired_seeds (source, seed_digest) values ($1, $2)`,
+			f.req.Source, fixtureSlackDigest("xoxe-1-test"))
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// slackCalls is how many calls the fixture's Slack stand-in answered, refreshes and auth.tests.
+func (f *slackFixture) slackCalls() int {
+	f.formsMu.Lock()
+	defer f.formsMu.Unlock()
+	return len(f.forms) + int(f.authCalls.Load())
+}
+
+// TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing: the metadata a session's release of a
+// slack-login name behind the airlock reads in place of a mint (SlackLogin.Metadata) makes each
+// refusal Mint makes before it asks Slack anything, with the same error and with nothing written:
+// a stored value the decoder does not read, a deployment that binds no Cloud KMS key or no store to
+// Slack login chains, a chain it cannot read, a seed a newer seed's chain retired, a chain whose
+// sign-in Slack refused, a chain whose refresh a broker claimed and never finished, and a stored
+// pair that does not open, fresh or stale. For a request Mint would mint it answers metadata that
+// names nothing, the release being one bare token: from the seed, from a stored pair, and from a
+// stale pair another broker is refreshing, which Mint waits for without opening the pair. None of
+// it calls Slack, so a slack-login grant behind the airlock still costs its one mint, the proxy's.
+//
+// Controls: Metadata calling Mint settles the expired claim and costs the mintable requests a
+// refresh; Metadata skipping the refused sign-in, the expired claim, the retired seed or the
+// pair's opening answers that chain's request with metadata; Metadata opening only fresh pairs
+// answers the stale pair's request with metadata; Metadata opening the pair another broker is
+// refreshing refuses that request.
+func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
+	refused := newSlackFixture(t)
+	refused.serveRefresh = func(_ int, w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_refresh_token"}`)
+	}
+	if _, err := refused.minter.Mint(t.Context(), refused.req); !errors.Is(err, ErrMintRefused) {
+		t.Fatalf("the mint that settles the refused chain = %v, want ErrMintRefused", err)
+	}
+	expired := newSlackFixture(t)
+	expired.expectMint(slackAccess1)
+	expired.setMarker(true)
+	retired := newSlackFixture(t)
+	retired.retireSeed()
+	sealed := newSlackFixture(t)
+	sealed.expectMint(slackAccess1)
+	unopened := newSlackFixture(t)
+	unopened.expectMint(slackAccess1)
+	unopened.sealer.failOpen.Store(true)
+	staleUnopened := newSlackFixture(t)
+	staleUnopened.expectMint(slackAccess1)
+	staleUnopened.now = staleUnopened.now.Add(11*time.Hour + time.Minute)
+	staleUnopened.sealer.failOpen.Store(true)
+	refreshing := newSlackFixture(t)
+	refreshing.expectMint(slackAccess1)
+	refreshing.now = refreshing.now.Add(11*time.Hour + time.Minute)
+	refreshing.setMarker(false)
+	refreshing.sealer.failOpen.Store(true)
+	f := newSlackFixture(t)
+	malformed := f.req
+	malformed.Value = strings.ReplaceAll(slackSeedFixture, "xoxe-1-test", "abc")
+	unbound := f.replica()
+	unbound.Sealer = nil
+	storeless := f.replica()
+	storeless.Chains = nil
+	unreadable := f.replica()
+	unreadable.Chains = slackUnreadable{f.db}
+	fixtures := []*slackFixture{refused, expired, retired, sealed, unopened, staleUnopened, refreshing, f}
+	calls := make([]int, len(fixtures))
+	for i, fixture := range fixtures {
+		calls[i] = fixture.slackCalls()
+	}
+	for _, tc := range []struct {
+		name    string
+		fixture *slackFixture
+		minter  *SlackLogin
+		request MintRequest
+		want    error
+	}{
+		{"a stored value it cannot read", f, f.minter, malformed, ErrMintStoredValue},
+		{"no key bound to Slack login chains", f, unbound, f.req, ErrMintNotBound},
+		{"no store of Slack login chains", f, storeless, f.req, ErrMintNotBound},
+		{"a chain it cannot read", f, unreadable, f.req, ErrMintUpstream},
+		{"a seed a newer seed's chain retired", retired, retired.minter, retired.req, ErrMintUpstream},
+		{"a chain whose sign-in Slack refused", refused, refused.minter, refused.req, ErrMintRefused},
+		{"a chain whose refresh a broker claimed and never finished", expired, expired.minter, expired.req, ErrMintRefused},
+		{"a fresh stored pair that does not open", unopened, unopened.minter, unopened.req, ErrMintUpstream},
+		{"a stale stored pair that does not open", staleUnopened, staleUnopened.minter, staleUnopened.req, ErrMintUpstream},
+	} {
+		state := tc.fixture.slackChainState()
+		got, err := tc.minter.Metadata(t.Context(), tc.request)
+		if !errors.Is(err, tc.want) || !reflect.DeepEqual(got, Metadata{}) {
+			t.Fatalf("Metadata of %s = %+v, %v; want nothing and %v", tc.name, got, err, tc.want)
+		}
+		if tc.fixture.slackChainState() != state {
+			t.Fatalf("Metadata of %s changed what the store holds of the chain; want nothing written", tc.name)
+		}
+		if _, mintErr := tc.minter.Mint(t.Context(), tc.request); mintErr == nil || mintErr.Error() != err.Error() {
+			t.Fatalf("Metadata of %s refused with %v, but Mint with %v; want the one refusal", tc.name, err, mintErr)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		fixture *slackFixture
+	}{
+		{"a request Mint mints from its seed", f},
+		{"a request Mint serves from its stored pair", sealed},
+		{"a request whose stale pair another broker is refreshing, which Mint waits for and opens no pair of", refreshing},
+	} {
+		got, err := tc.fixture.minter.Metadata(t.Context(), tc.fixture.req)
+		if err != nil || !reflect.DeepEqual(got, Metadata{}) {
+			t.Fatalf("Metadata of %s = %+v, %v; want metadata that names nothing", tc.name, got, err)
+		}
+	}
+	for i, fixture := range fixtures {
+		if got := fixture.slackCalls(); got != calls[i] {
+			t.Fatalf("Metadata and the refused mints made %d calls to Slack; want none", got-calls[i])
+		}
+	}
+}
+
 func TestSlackLoginRefusesWithoutAKey(t *testing.T) {
 	f := newSlackFixture(t)
 	f.minter.Sealer = nil

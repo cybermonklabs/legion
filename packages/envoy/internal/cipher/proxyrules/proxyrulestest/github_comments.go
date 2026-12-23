@@ -57,25 +57,6 @@ func commentsKey(owner, repository string, number int64) string {
 	return strings.ToLower(owner+"/"+repository) + "#" + strconv.FormatInt(number, 10)
 }
 
-// issueCommentsRoute is the route of POST and GET /repos/{o}/{r}/issues/{n}/comments: issues at
-// write to make one, at read to list them; false for every other request.
-func issueCommentsRoute(seen Request) (githubRoute, bool) {
-	parts := strings.Split(strings.TrimPrefix(seen.Path, "/"), "/")
-	if len(parts) != 6 || parts[0] != "repos" || parts[3] != "issues" || parts[5] != "comments" || parts[1] == "" || parts[2] == "" {
-		return githubRoute{}, false
-	}
-	if _, err := strconv.ParseInt(parts[4], 10, 64); err != nil {
-		return githubRoute{}, false
-	}
-	switch seen.Method {
-	case http.MethodPost:
-		return githubRoute{name: "issue-comments", owner: parts[1], repository: parts[2], id: parts[4], permission: "issues", level: "write"}, true
-	case http.MethodGet:
-		return githubRoute{name: "issue-comments", owner: parts[1], repository: parts[2], id: parts[4], permission: "issues", level: "read"}, true
-	}
-	return githubRoute{}, false
-}
-
 // answerIssueComments makes a comment from a POST's JSON body {"body": …} and answers it 201, or
 // lists the issue's comments oldest first, a page of per_page (30 when the request names none, at
 // most 100) at page (1 when it names none), with GitHub's Link header naming the next, previous and

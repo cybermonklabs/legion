@@ -83,7 +83,7 @@ func captureReuseLookupQuery(t *testing.T, st *store.Store, emptyEnrollmentID st
 	defer traced.Close()
 
 	probe := &Machine{Store: &store.Store{Pool: traced}}
-	_, ok, _, err := probe.reuseLiveGrant(ctx, enrollmentRow{ID: emptyEnrollmentID}, requestScope{enrollmentID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, false, nil, record.Target{}, projectFacts{}, nil, "")
+	_, ok, _, err := probe.reuseLiveGrant(ctx, SessionPrincipal{Enrollment: emptyEnrollmentID}, enrollmentRow{ID: emptyEnrollmentID}, requestScope{enrollmentID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, false, nil, record.Target{}, projectFacts{}, nil, "")
 	if err != nil {
 		t.Fatalf("probe reuseLiveGrant: %v", err)
 	}
@@ -422,7 +422,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Run("oracle_control_fails_on_added_dropped_and_reordered_candidates", func(t *testing.T) {
 		// An automatic grant also has the read-time reserve filter. Give the expiry control
 		// an approved grant so removing just the indexed expiry predicate can expose it.
-		pending, err := m.Create(ctx, holder, signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
+		pending, err := m.Create(ctx, fixturePrincipal(t, m, holder), signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
 		if err != nil {
 			t.Fatalf("create the request for the expired approval control: %v", err)
 		}

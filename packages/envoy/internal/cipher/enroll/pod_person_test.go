@@ -562,12 +562,12 @@ func TestAPersonsPodsSignedCallsFollowTheRoster(t *testing.T) {
 	var enrolled string
 	lookup := func() (bool, error) {
 		t.Helper()
-		thumbprint, live, err := r.svc.Lookup(ctx, pod.enr.ID.String())
+		enrollment, live, err := r.svc.Lookup(ctx, pod.enr.ID.String())
 		if enrolled == "" {
-			enrolled = thumbprint
+			enrolled = enrollment.Thumbprint
 		}
-		if err != nil && thumbprint != enrolled {
-			t.Fatalf("Lookup's refusal came with the thumbprint %q, want the enrolled %q", thumbprint, enrolled)
+		if err != nil && enrollment.Thumbprint != enrolled {
+			t.Fatalf("Lookup's refusal came with the thumbprint %q, want the enrolled %q", enrollment.Thumbprint, enrolled)
 		}
 		return live, err
 	}

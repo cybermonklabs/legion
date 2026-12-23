@@ -18,8 +18,8 @@ package main
 //     the test changes, and take it from ciphertokentest's stand-in.
 //
 // The binary is built with its sockets' check every second (relaySocketCheckBuild), so a row waits
-// for one tick and the broker's live answer, which is reused for at most
-// ciphertoken.AffirmativeCacheTTL.
+// for one tick and the broker's live answer, which is kept for at most its validity from the send
+// of its introspection, oauthwire.MaxValidFor.
 
 import (
 	"crypto/ecdsa"
@@ -71,9 +71,9 @@ const (
 	// relayLiveCheck is the sockets' check interval the binary is built with.
 	relayLiveCheck = time.Second
 	// relayLiveCloseBound is how long after the broker's answer changes an open socket may take to
-	// close: one check, the broker's live answer reused for at most AffirmativeCacheTTL, and a
+	// close: one check, the broker's live answer kept for at most oauthwire.MaxValidFor, and a
 	// second for the close to reach the client.
-	relayLiveCloseBound = relayLiveCheck + ciphertoken.AffirmativeCacheTTL + time.Second
+	relayLiveCloseBound = relayLiveCheck + oauthwire.MaxValidFor + time.Second
 )
 
 // relayLiveRig is one row's deployment: the server and Dispatch's client on it (edgeLiveHub), the
@@ -187,7 +187,8 @@ func newRelayLiveSession(t *testing.T, id string) *relayLiveSession {
 }
 
 // stubAnswer is ciphertokentest's stand-in's live answer for a token of s acting for person: it
-// lists projects, is bound to s's key, names no hold and lives an hour.
+// lists projects, is bound to s's key, names no hold, lives an hour and holds for the broker's
+// whole eight seconds (ciphertoken.Introspection.ValidFor).
 func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...string) ciphertoken.Introspection {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&s.key.PublicKey)
@@ -196,7 +197,7 @@ func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...st
 	}
 	return ciphertoken.Introspection{
 		Active: true, Session: s.id, Person: person, ProjectScope: ciphertoken.ProjectScopePerson, Projects: projects,
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 	}
 }
 
@@ -825,12 +826,13 @@ func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 // Row 10, on ciphertokentest's stand-in: the broker answers S's token live with its person not
 // held until an hour ahead, then not held only until a deadline that has passed
 // (oauthwire.NotHeldUntilPassed, what its hold gate writes once an IAP deployment's Dispatch has
-// had no active Workspace Directory answer for the person in 24 hours: ciphertoken.Verifier.Lapsed).
-// The open socket, which carried S's frames until then, closes 1013 deadline_passed within
-// relayLiveCloseBound, and an upgrade with the same token is refused 503, so the client comes back
-// rather than discards its token. Controls: in the same row, another person's socket, whose
-// deadline stays an hour ahead, stays open through as long; and the deadline check removed from
-// verdict, the socket stays open and the row fails naming how long it waited.
+// had no active Workspace Directory answer for the person in 24 hours), an answer that holds for
+// no time (valid_for 0, ciphertoken.ErrStandingLapsed). The open socket, which carried S's frames
+// until then, closes 1013 deadline_passed within relayLiveCloseBound, and an upgrade with the same
+// token is refused 503, so the client comes back rather than discards its token. Controls: in the
+// same row, another person's socket, whose deadline stays an hour ahead, stays open through as
+// long; and the lapse's case removed from verdict, the socket closes as a broker it could not ask
+// and the row fails naming the reason.
 func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{stub: true})
@@ -839,6 +841,9 @@ func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	until := func(token string, s *relayLiveSession, person string, deadline int64) {
 		answer := stubAnswer(t, s, person, relayLiveProject)
 		answer.NotHeldUntil = deadline
+		if deadline == oauthwire.NotHeldUntilPassed {
+			answer.ValidFor = new(int64(0))
+		}
 		rig.stub.Says(token, answer)
 	}
 	ahead := time.Now().Add(time.Hour).Unix()

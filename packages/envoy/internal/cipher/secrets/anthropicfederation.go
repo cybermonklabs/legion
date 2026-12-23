@@ -111,12 +111,7 @@ const federationLifetimeMax = time.Hour
 // ErrMintStoredValue, ErrMintNotBound, ErrMintRefused or ErrMintUpstream.
 func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	const what = "exchange an Anthropic federation token"
-	parsed, err := ParseValue(typeAnthropicFederation, req.Value)
-	if err != nil {
-		return Minted{}, err
-	}
-	secret := parsed.AnthropicFederation
-	bound, err := boundAccount(m.Accounts, req, secret.ServiceAccount)
+	secret, bound, err := m.federation(req)
 	if err != nil {
 		return Minted{}, err
 	}
@@ -164,4 +159,30 @@ func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted
 			ErrMintRefused, req.Name, token.ExpiresIn, int(federationLifetimeMax.Seconds()))
 	}
 	return Minted{Value: token.AccessToken, Expires: asked.Add(lifetime)}, nil
+}
+
+// Metadata is what Mint would release for req without the exchange: the refusals Mint makes
+// before any call, of a stored value the decoder does not read and of a secret the deployment
+// binds to no account or to another one than the stored value names (boundAccount). The release
+// is one bare token, so it answers nothing else, and reads no identity token.
+func (m *AnthropicFederation) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	if _, _, err := m.federation(req); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}
+
+// federation is the opening Mint and Metadata share: req's stored federation (ParseValue) and the
+// account the deployment binds to its secret (boundAccount), with each refusal either makes before
+// any call.
+func (m *AnthropicFederation) federation(req MintRequest) (AnthropicFederationValue, string, error) {
+	parsed, err := ParseValue(typeAnthropicFederation, req.Value)
+	if err != nil {
+		return AnthropicFederationValue{}, "", err
+	}
+	bound, err := boundAccount(m.Accounts, req, parsed.AnthropicFederation.ServiceAccount)
+	if err != nil {
+		return AnthropicFederationValue{}, "", err
+	}
+	return parsed.AnthropicFederation, bound, nil
 }
