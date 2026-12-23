@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..877d391f4a 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -368,7 +368,6 @@ export function RetiredContext({
+       {typeof slots === "object"
+         ? createPortal(<ThreadHost hold={holdQuestion} />, slots.header)
+         : null}
+-      {typeof slots === "object" ? createPortal(<ThreadHost hold={hold} />, slots.footer) : null}
+     </div>
+   );
+ }

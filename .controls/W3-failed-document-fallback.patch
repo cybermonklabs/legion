@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 6a878330598cc2228acf454f9e30bf38e017e513..057ae377b78a07a0672f6bd12d1bf7860243e364 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -779,7 +779,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+     decision !== undefined &&
+     (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
+   const fallsBack =
+-    !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
++    !retired && !unreadable && !earlyReadsOut && hasThread && blockFound === false;
+   const fallFrom = useRef<{ readonly item: string; readonly top: number } | undefined>(undefined);
+   if (!fallsBack) {
+     fallFrom.current = undefined;

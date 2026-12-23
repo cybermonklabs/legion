@@ -1,0 +1,46 @@
+--- a/packages/dispatch/scripts/inbox-open-causes.ts
++++ b/packages/dispatch/scripts/inbox-open-causes.ts
+@@ -665,43 +665,6 @@
+       }
+     ),
+     ...tableLines(
+-      gates,
+-      runIds("gate"),
+-      (sequence) => `frame estimates by support, ${sequence} presses`,
+-      [
+-        "Layout",
+-        "Kind",
+-        "Estimates",
+-        "Supported",
+-        "Unknown",
+-        "Missing",
+-        "Invalid",
+-        "Unsupported",
+-        "Missing observations",
+-        "Unsupported estimates",
+-      ],
+-      (layout, kind, rows) => {
+-        const estimates = rows.flatMap((row) => (row.support === undefined ? [] : [row.support]));
+-        if (estimates.length === 0) return [];
+-        const count = (support: EstimateSupport) =>
+-          estimates.filter((each) => each === support).length;
+-        return [
+-          [
+-            layout,
+-            kind,
+-            String(estimates.length),
+-            String(count("supported")),
+-            String(count("unknown")),
+-            String(count("missing")),
+-            String(count("invalid")),
+-            String(count("unsupported")),
+-            String(estimates.length - count("unsupported")),
+-            String(count("unsupported")),
+-          ],
+-        ];
+-      }
+-    ),
+-    ...tableLines(
+       profiles,
+       runIds("profile"),
+       (sequence) => `profile parts, ${sequence} presses`,

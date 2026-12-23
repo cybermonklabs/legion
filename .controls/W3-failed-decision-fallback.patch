@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1648,7 +1648,6 @@
+         </div>
+       );
+     }
+-    if (fallsBack) return fallback;
+     if (
+       decision === undefined ||
+       decisionAsk === undefined ||

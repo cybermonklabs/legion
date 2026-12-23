@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1493,7 +1493,6 @@
+       ) {
+         theirTurn.current = turnInView(host, column);
+       }
+-      moveThreadHost(host, target);
+       placedRef.current = true;
+       standingOpen.current = undefined;
+       fallenOutside.current = false;

@@ -1,0 +1,20 @@
+diff --git a/packages/dispatch/web/src/features/inbox/AskThread.tsx b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+index cef416d20538c3dba4301dc7dd15c2a46615b30c..44e2525c03c1f6aa1064ab6e847b5d21e1355352 100644
+--- a/packages/dispatch/web/src/features/inbox/AskThread.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+@@ -279,7 +279,6 @@ export function AskReplyComposer({
+     if (clearReplyDraft(press.ask.id, press.text)) {
+       resetTextareaHistory(sharedDraftKey({ askId: press.ask.id, store: "reply" }), "");
+     }
+-    void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+   };
+   const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
+     drawnFor: replySubject(ask.id),
+@@ -289,7 +288,6 @@ export function AskReplyComposer({
+       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
+         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
+       }
+-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+     },
+     refreshesUnanswered: (press) => press.inboxSend,
+     removesRow: () => false,

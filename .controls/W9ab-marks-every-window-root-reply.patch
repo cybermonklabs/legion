@@ -1,0 +1,25 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index e9acab9fa6..7fa6f7251e 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -770,7 +770,7 @@ function useAgentThreadRead(
+   });
+   useMarkShownRepliesRead(
+     thread.session.id,
+-    read === seen ? replies.filter((reply) => unreadIds.includes(reply.id)) : NO_REPLIES
++    read === seen ? replies : NO_REPLIES
+   );
+   return ref;
+ }
+@@ -1376,7 +1376,10 @@ function AgentThreadBody({
+     messages.isSuccess && read !== undefined ? drawn : undefined,
+     thread.thread_id
+   );
+-  const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES, () => {
++  const markNewest = useAgentThreadRead(
++    thread,
++    messages.data?.flatMap((candidate) => candidate.replies ?? []) ?? NO_REPLIES,
++    () => {
+     if (!byRoot && listed !== undefined) {
+       client.setQueryData(focusedOptions.queryKey, [listed]);
+     }

@@ -1,0 +1,14 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1208,9 +1208,10 @@
+     fallenOutside.current = false;
+     startedFor.current = item;
+   }, [item]);
++  const readinessSettled = useSettledOnDocument(artifactId);
+   const readiness = useQuery({
+     ...decisionReadinessQuery(artifactId, blockId),
+-    enabled: decision !== undefined,
++    enabled: decision !== undefined && readinessSettled,
+   });
+   // An answer composed before a change of the block's facts is read again: until the item's early
+   // form has drawn, the column takes it as still out, so no footer is chosen and no result is

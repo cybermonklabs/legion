@@ -1,0 +1,41 @@
+diff --git a/packages/dispatch/web/src/features/doc/ProofDocument.tsx b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+index 7c0dea126d35ee3375649c55da496f3e814016b6..bd5806dc65ba431e8833861f20a3df1cb4e159e6 100644
+--- a/packages/dispatch/web/src/features/doc/ProofDocument.tsx
++++ b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+@@ -997,6 +997,9 @@ export function ProofDocument({
+               if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                 setSyncGivenUp(true);
+               }
++              if (mounted && currentSync === sync && status === "offline") {
++                onUnavailableRef.current?.("The room closed.");
++              }
+             },
+             onPending: (state) => {
+               if (mounted) {
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 6a878330598cc2228acf454f9e30bf38e017e513..ad98dba2e0b75efa568ac874716643402e34e3c1 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -754,7 +754,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+       setReadingItem((current) => (current === item ? undefined : current));
+     };
+   }, [earlyReadsOut, item]);
+-  const retired = earlyForm?.kind === "ready" && earlyForm.retired;
++  const retired = (earlyForm?.kind === "ready" && earlyForm.retired) || failed;
+   const unreadable = earlyForm?.kind === "unreadable";
+   const fresh = keptFooter === undefined && earlyItem !== item && lateItem !== item;
+   if (decision !== undefined && blockFound === true && fresh) {
+diff --git a/packages/proof-editor/src/transport.ts b/packages/proof-editor/src/transport.ts
+index 81e2bbfbff07afaedb097e5692bce27c5e9263cd..92b75e8262e27ce073f4a96eae1171bf3d472f8f 100644
+--- a/packages/proof-editor/src/transport.ts
++++ b/packages/proof-editor/src/transport.ts
+@@ -330,6 +330,9 @@ export function createDocumentConnection({
+       } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
+         provider.disconnect();
+         callbacks.onDeletedSinceOpened();
++      } else {
++        // A built control: every other close is reported to the host as the connection lost.
++        callbacks.onStatus("offline");
+       }
+     },
+     onMessage: ({ event }) => {

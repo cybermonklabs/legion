@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/scripts/inbox-open-causes.ts b/packages/dispatch/scripts/inbox-open-causes.ts
+index 97aa59c79e..e2afb90cb3 100755
+--- a/packages/dispatch/scripts/inbox-open-causes.ts
++++ b/packages/dispatch/scripts/inbox-open-causes.ts
+@@ -381,9 +381,9 @@ function gatePresses(directory: string, presses: readonly ReportPress[]) {
+             support:
+               written === undefined
+                 ? "missing"
+-                : written === "supported" || written === "unknown" || written === "unsupported"
++                : written === "supported" || written === "unknown"
+                   ? written
+-                  : "invalid",
++                  : "unsupported",
+           }
+         : {}),
+       twoReads: read === "two reads",

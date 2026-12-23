@@ -1,0 +1,21 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1063,18 +1063,6 @@
+         cache.subscribe((event) => {
+           if (event.type !== "updated" || event.query.queryHash !== hash) return;
+           const { action, query } = event;
+-          if (action.type === "success") {
+-            // Judged once every listener of this notification has run, the scheduler's own
+-            // among them in whichever order they subscribed: the read a debt asks for starts on
+-            // a timer of its own (`driveAfter`), so no debt is paid before this runs. It is
+-            // queued ahead of the render `changed` asks for.
+-            const at = query.state.dataUpdatedAt;
+-            queueMicrotask(() => {
+-              if (query.state.dataUpdatedAt !== at || !owesRefresh(client, query, true)) return;
+-              owedAt = at;
+-              changed();
+-            });
+-          }
+           changed();
+         }),
+     };

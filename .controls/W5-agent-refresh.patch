@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/conversation/held-sends.ts b/packages/dispatch/web/src/features/conversation/held-sends.ts
+index 89341f7..a169de8 100644
+--- a/packages/dispatch/web/src/features/conversation/held-sends.ts
++++ b/packages/dispatch/web/src/features/conversation/held-sends.ts
+@@ -167,9 +167,7 @@ function refreshAfter(
+   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
+   const keys: QueryKey[] = [];
+   if (owner.kind === "session") {
+-    const conversation = agentMessagesQuery(owner.sessionId).queryKey;
+-    if (!inInbox) return invalidateWaitingForPaused(client, conversation);
+-    keys.push(conversation);
++    if (!inInbox) return;
+   } else {
+     const comments = commentListKey(owner);
+     if (request.edit === undefined) {
