@@ -4,7 +4,7 @@ namespace Engine.V7.Contracts.Proofs.R12a2.ReleaseRetry
 
 open Engine.V6 TimedFleet RuleRunner
 
-private def startTicket (s : RuleRunner.State) (key : EscalationKey) : StartClock :=
+def startTicket (s : RuleRunner.State) (key : EscalationKey) : StartClock :=
   ⟨key, .architect, s.fleet.now + s.fleet.startLimit⟩
 
 private def beginFleet (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : TimedFleet.State :=
@@ -303,6 +303,85 @@ theorem transmittedKeepsQueued {s : RuleRunner.State} {key id last queued}
   simp [transmitted, sendFleet, allocated, beginFleet, NativeState.captureFleet, NativeState.afterFleet, ready, next]
 
 #print axioms transmittedKeepsQueued
+
+theorem transmittedPending {s : RuleRunner.State} {key : EscalationKey} {id : SessionId}
+    (fresh : s.fleet.results id = none) :
+    let t := transmitted (allocated s key id) key id
+    t.fleet.pending id (startTicket s key) ∧ t.fleet.sent id = some () := by
+  refine ⟨⟨?_, fresh, ?_⟩, ?_⟩
+  · change put s.fleet.starts id (some (startTicket s key)) id = _
+    simp [put]
+  · change put (world s).daemon.attempts id (some ⟨key, .architect, .pending⟩) id = _
+    simp [put, startTicket]
+  · change put s.fleet.sent id (some ()) id = _
+    simp [put]
+
+theorem expiredAttemptFrame (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) :
+    (world (timedOut s id ticket)).daemon.attempts =
+      put (world s).daemon.attempts id (some ⟨ticket.key, ticket.role, .ended⟩) := rfl
+
+theorem expiredRetryDue {s : RuleRunner.State} {id : SessionId} {ticket : StartClock}
+    (architect : ticket.role = .architect) (cap : s.fleet.backoffCap ≤ 1) :
+    ((fleet (timedOut s id ticket)).engine.retries ticket.key |>.getD {}).nextAt ≤ s.fleet.now + 1 := by
+  change ((s.fleet.afterFailure id ticket .firstTurnTimedOut).engine.retries ticket.key |>.getD {}).nextAt ≤ _
+  rw [TimedFleet.State.afterFailure]
+  simp [architect, put, Retry.failed]
+  omega
+
+#print axioms startTicket
+#print axioms transmittedPending
+#print axioms expiredAttemptFrame
+#print axioms expiredRetryDue
+
+private theorem leavesDrainAddress {s : RuleRunner.State} {e : TimedFleet.Event} {t : TimedFleet.State}
+    {i : IssueId} {a : NativeDrain.Addr}
+    (noQueue : NativeDrain.captureQueue s.native.drain s.fleet t e i a = none)
+    (noReceipt : NativeDrain.captureCommit s.fleet t e i a = false) :
+    let before := s.native.drain.rows i
+    let after := (s.native.captureFleet s.fleet e t).drain.rows i
+    after.effects a = before.effects a ∧ after.receipts a = before.receipts a ∧
+      after.dispositions a = before.dispositions a := by
+  unfold NativeState.captureFleet
+  split <;> simp [NativeDrain.State.afterFleet, noQueue, noReceipt]
+
+theorem transmissionLeavesOtherDrain {s : RuleRunner.State} {key : EscalationKey} {id j : SessionId}
+    (other : j ≠ id) (i : IssueId) (kind : OpaqueModeDrain.Kind) :
+    let t := transmitted (allocated s key id) key id
+    let a : NativeDrain.Addr := (kind, j)
+    (t.native.drain.rows i).effects a = (s.native.drain.rows i).effects a ∧
+    (t.native.drain.rows i).receipts a = (s.native.drain.rows i).receipts a ∧
+    (t.native.drain.rows i).dispositions a = (s.native.drain.rows i).dispositions a := by
+  let a : NativeDrain.Addr := (kind, j)
+  let f := beginFleet s key id
+  let next := allocated s key id
+  let sent := sendFleet next key id
+  have noStart : NativeDrain.captureQueue s.native.drain s.fleet f (.start key id) i a = none := by
+    cases kind <;> try rfl
+    change (if decide (id = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
+        (f.starts j).any (fun clock => decide (clock.key = key)) then
+      ((world s).dispatch.issues i).map (fun x => ⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = none
+    simp [Ne.symm other]
+  have noCommit : NativeDrain.captureCommit s.fleet f (.start key id) i a = false := by
+    cases kind <;> rfl
+  have noSend : NativeDrain.captureQueue next.native.drain next.fleet sent (.send id) i a = none := by
+    cases kind <;> first | rfl | simp [a, NativeDrain.captureQueue, other]
+  have noAck : NativeDrain.captureCommit next.fleet sent (.send id) i a = false := by
+    cases kind <;> first | rfl | simp [a, NativeDrain.captureCommit, Ne.symm other]
+  obtain ⟨startEffects, startReceipts, startDispositions⟩ := leavesDrainAddress noStart noCommit
+  obtain ⟨sendEffects, sendReceipts, sendDispositions⟩ := leavesDrainAddress noSend noAck
+  exact ⟨sendEffects.trans startEffects, sendReceipts.trans startReceipts, sendDispositions.trans startDispositions⟩
+
+theorem transmissionKeepsControl (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) :
+    (transmitted (allocated s key id) key id).native.drain.control = s.native.drain.control := by
+  have keeps (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State) :
+      (s.native.captureFleet s.fleet e t).drain.control = s.native.drain.control := by
+    unfold NativeState.captureFleet
+    split <;> rfl
+  exact (keeps (allocated s key id) (.send id) _).trans (keeps s (.start key id) _)
+
+#print axioms transmissionLeavesOtherDrain
+#print axioms transmissionKeepsControl
 
 #print axioms allocated
 #print axioms retry

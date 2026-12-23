@@ -778,7 +778,6 @@ private theorem cleanCutHasNoOutstandingHandlers (merge : OpaqueMerge.State) (wr
   · intro _; cases wrong <;> rfl
   · intro _; cases wrong <;> rfl
   · intro _; cases wrong <;> rfl
-  · intro _; cases wrong <;> rfl
   · intro _ _; cases wrong <;> rfl
   · intro key result found; cases wrong <;> cases found
   · intro key result found; cases wrong <;> cases found

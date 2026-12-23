@@ -761,7 +761,8 @@ private theorem deliveredCleared (merge : OpaqueMerge.State) (outside wrong : Bo
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
     noReleaseActor := ?_, ready := ⟨0, ?_⟩, attemptsEnded := ?_
     noCandidates := deliveredNoCandidate merge outside wrong
-    noSlots := ?_, noEligibleAge := ?_, noRetry := (by intro; cases wrong <;> exact .inl rfl), noPersonWait := ?_
+    noSlots := ?_, noEligibleAge := ?_, noRetry := (by intro; cases outside <;> cases wrong <;> exact .inl rfl)
+    noPersonWait := ?_
     noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
     noWorkerFailure := ?_, noWorkerDue := ?_

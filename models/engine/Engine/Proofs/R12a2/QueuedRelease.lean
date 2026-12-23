@@ -2659,7 +2659,11 @@ private theorem repeatedNoDaemonBase (merge : OpaqueMerge.State) (n : Nat) {acti
       all_goals
         expose_names
         have known := ‹ParentDutyKey.current _ _›.1
-        exact vacantAt (congrArg (fun w => w.dispatch.parents key.child.issue) sameWorld) known
+        have absent : (world ((repeatedRun merge).state n)).dispatch.parents key.child.issue = none := by
+          rw [sameWorld]
+          change put (fun _ : IssueId => none) 0 none key.child.issue = none
+          by_cases root : key.child.issue = 0 <;> simp [put, root]
+        exact vacantAt absent known
     case engine event =>
       cases event <;> try simp at selected
       case wakePersonWait i =>
@@ -2830,10 +2834,16 @@ private theorem repeatedNoSelectedTimed (merge : OpaqueMerge.State) (n : Nat) {p
     cases p <;> simp [repeatedNativeSelector] at selected
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> try contradiction
-    all_goals subst e; cases p <;> simp [repeatedNativeSelector] at selected
+    all_goals
+      simp at captures
+      subst e
+      cases p <;> simp [repeatedNativeSelector] at selected
   case duties =>
     cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;> try contradiction
-    all_goals subst e; cases p <;> simp [repeatedNativeSelector] at selected
+    all_goals
+      simp at captures
+      subst e
+      cases p <;> simp [repeatedNativeSelector] at selected
   all_goals
     subst e
     cases p <;> simp [repeatedNativeSelector] at selected
@@ -2899,8 +2909,8 @@ private theorem repeatViewCapture {s : RuleRunner.State} {t : TimedFleet.State} 
 
 @[local simp] private theorem repeatViewEnd (s : RuleRunner.State) (ep : Nat) :
     repeatNativeView (ended s ep) = repeatNativeView s := by
-  unfold ended NativeState.recordReleaseEnd
-  split <;> rfl
+  by_cases active : s.fleet.fleet.release = .active ep <;>
+    simp [repeatNativeView, ended, queueNext, NativeState.recordReleaseEnd, active]
 
 @[local simp] private theorem repeatViewGap (s : RuleRunner.State) (ep : Nat) :
     repeatNativeView (gapAfter s ep) = repeatNativeView s :=
@@ -3032,8 +3042,7 @@ private theorem repeatedNoSendRetry (merge : OpaqueMerge.State) (req : RequestRe
   intro first recurs
   obtain ⟨m, _, t, move, _⟩ := recurs first (Nat.le_refl _)
   have seen : settledGrantMail.expired req = some () := move.retryRequiresExpiration.2.2.2.1
-  change (fun _ : RequestRef => none) req = some () at seen
-  cases seen
+  simp [settledGrantMail, GrantMailbox.received, put] at seen
 
 private theorem repeatedNoChosenService (merge : OpaqueMerge.State) {p : Part} {selects}
     (deny : ∀ {m label next}, selects label →
@@ -3195,16 +3204,14 @@ private theorem paddedAdvance (n : Nat) :
   have next : (n + 1) % 16 = (n % 16 + 1) % 16 := by omega
   simp only [releaseSampleIndex, wrap, next]
   rcases splitPhase with h | h | h | h | h | h | h | h
-  · simp [h, paddedPhase, phaseTaken]; split <;> omega
+  · simp [h, paddedPhase, phaseTaken] <;> omega
   · have advance : (n % 16 + 1) % 16 = n % 16 + 1 := by omega
     have nonzero : n % 16 ≠ 0 := by omega
-    have nextNonzero : n % 16 + 1 ≠ 0 := by omega
     have within : n % 16 ≤ 10 := by omega
     have nextWithin : n % 16 + 1 ≤ 10 := by omega
     have noWrap : n % 16 ≠ 15 := by omega
-    simp [advance, paddedPhase, phaseTaken, nonzero, nextNonzero, within, nextWithin, noWrap]
-    split <;> omega
-  all_goals simp [h, paddedPhase, phaseTaken] <;> split <;> omega
+    simp [advance, paddedPhase, phaseTaken, nonzero, within, nextWithin, noWrap] <;> omega
+  all_goals simp [h, paddedPhase, phaseTaken] <;> omega
 
 private theorem repeatedQuietUnattached (merge : OpaqueMerge.State) (n : Nat) :
     ((repeatedRun merge).state n).native.pendingInput = none ∧ ((repeatedRun merge).state n).modeIssue = none := by
@@ -3224,7 +3231,7 @@ private theorem repeatedQuietUnattached (merge : OpaqueMerge.State) (n : Nat) :
 private noncomputable def paddedRepeatedRun (merge : OpaqueMerge.State) : Runner skipsDrain where
   state n := (repeatedRun merge).state (releaseSampleIndex n)
   event n := if n = releaseTakenIndex (releaseSampleIndex n) then (repeatedRun merge).event (releaseSampleIndex n)
-    else .fleet ReleaseSample.releaseSample
+    else .fleet releaseSample
   owner _ := .daemon
   sender _ := settledGrantMail
   senderEvent _ := none
@@ -3243,7 +3250,7 @@ private noncomputable def paddedRepeatedRun (merge : OpaqueMerge.State) : Runner
       have safe := repeatedQuietUnattached merge k
       have ungapped : ((repeatedRun merge).state k).gap = none :=
         congrArg (fun x => x.2.1) (roundTransport merge k)
-      exact localEdge (ReleaseSample.releaseSampleStep rfl ungapped safe.2 safe.1) safe.1
+      exact localEdge (releaseSampleStep rfl ungapped safe.2 safe.1) safe.1
 
 private theorem paddedLast (n : Nat) : n ≤ releaseTakenIndex (releaseSampleIndex n) := by
   unfold releaseTakenIndex
@@ -3261,10 +3268,14 @@ private def mutantSampling (merge : OpaqueMerge.State) :
   first := rfl
   order i j later := by
     induction j with
-    | zero => have same : i = 0 := by omega; subst i; exact Nat.le_refl _
+    | zero =>
+      have same : i = 0 := by omega
+      subst i
+      exact Nat.le_refl _
     | succ j ih =>
       by_cases equal : i = j + 1
       · rw [equal]
+        exact Nat.le_refl _
       · exact Nat.le_trans (ih (by omega)) (by rw [paddedAdvance]; omega)
   last := paddedLast
   atTake := paddedAtTake
@@ -3324,8 +3335,14 @@ private theorem choiceReplacementFacts (merge : OpaqueMerge.State) (since : Nat)
   let p := steppedClock (readReleaseChoice merge since) (since + 1)
   have frame := choiceClockFrame merge since (since + 1)
   have bound : (choiceReplacementCut merge since).native.pendingRelease = none := by
-    change (elapsed (nudgedReleaseState p p.fleet.now)).native.pendingRelease = none
-    simp [elapsed, nudgedReleaseState, capture, NativeState.captureFleet, NativeState.afterFleet, frame.noQueue]
+    have noQueue : p.native.pendingRelease = none := frame.noQueue
+    have afterNudge : (nudgedReleaseState p p.fleet.now).native.pendingRelease = none := by
+      change (p.native.pendingRelease.bind _) = none
+      rw [noQueue]
+      rfl
+    change ((nudgedReleaseState p p.fleet.now).native.pendingRelease.bind _) = none
+    rw [afterNudge]
+    rfl
   refine ⟨frame.active, frame.owner, frame.limits, frame.unattached, frame.ungapped, frame.quiet, bound, ?_⟩
   change (elapsed (nudgedReleaseState p p.fleet.now)).native.drain = (readReleaseChoice merge since).native.drain
   calc
@@ -3377,7 +3394,8 @@ private theorem firstOriginalRetryCut (merge : OpaqueMerge.State) (since : Nat) 
     (gapKeepsDrain (elapsed s) 2 active).trans ((passiveDrain (.inl rfl)).trans drain)
   have hasIssue : (world t).dispatch.issues 0 = some issue :=
     congrArg (fun f => f.fleet.engine.world.dispatch.issues 0) snapshot
-  have oldAttempts : (world p).daemon.attempts = put (fun _ => none) 3 (some CloseCleanup.architect) :=
+  have oldAttempts : (world p).daemon.attempts =
+      put (put (fun _ => none) 3 (some pending)) 3 (some CloseCleanup.architect) :=
     congrArg (fun f => f.fleet.engine.world.daemon.attempts) snapshot
   have endedAttempts : (world t).daemon.attempts =
       put (fun _ => none) 3 (some ⟨key, .architect, .ended⟩) := by
@@ -3676,20 +3694,37 @@ private def originalReleasePrefixEvent (n : Nat) : RuleRunner.Event :=
 private def originalReleasePrefixOwner (n : Nat) : Part :=
   if n = 16 then .dispatch else releasePrefixOwner n
 
-private theorem originalReleasePrefixStep (merge : OpaqueMerge.State) (n : Nat) (before : n < 29) :
-    ComposedStep Original (originalReleasePrefixState merge n) (releasePrefixSender n)
-      (originalReleasePrefixOwner n) (originalReleasePrefixEvent n) (releasePrefixSenderEvent n)
-      (originalReleasePrefixState merge (n + 1)) (releasePrefixSender (n + 1)) := by
-  by_cases common : n < 12
-  · have here : n ≤ 12 := by omega
-    have next : n + 1 ≤ 12 := by omega
-    have notChoice : n ≠ 16 := by omega
-    simp only [originalReleasePrefixState, originalReleasePrefixEvent, originalReleasePrefixOwner,
-      here, next, common, notChoice, ite_true, ite_false]
-    exact sharedReleasePrefix merge n common Original (.inl rfl)
+private abbrev OriginalPrefixEdge (merge : OpaqueMerge.State) (n : Nat) : Prop :=
+  ComposedStep Original (originalReleasePrefixState merge n) (releasePrefixSender n)
+    (originalReleasePrefixOwner n) (originalReleasePrefixEvent n) (releasePrefixSenderEvent n)
+    (originalReleasePrefixState merge (n + 1)) (releasePrefixSender (n + 1))
+
+private theorem originalPrefixAllocate (merge : OpaqueMerge.State) : OriginalPrefixEdge merge 26 := by
+  let t := firstRetryGap merge 0
+  let allocated := ReleaseRetry.allocated t key 4
+  change ComposedStep Original t settledGrantMail .daemon (.fleet (.start key 4)) none allocated settledGrantMail
+  exact localEdge (firstRetryEdges merge 0).1 (firstOriginalRetryCut merge 0).1.quiet
+
+private theorem originalPrefixSendRetry (merge : OpaqueMerge.State) : OriginalPrefixEdge merge 27 := by
+  let t := firstRetryGap merge 0
+  let allocated := ReleaseRetry.allocated t key 4
+  let written := firstRetrySent merge 0
+  change ComposedStep Original allocated settledGrantMail .daemon (.fleet (.send 4)) none written settledGrantMail
+  have quiet : allocated.native.pendingInput = none := (firstOriginalRetryCut merge 0).1.quiet
+  exact localEdge (firstRetryEdges merge 0).2 quiet
+
+private theorem originalPrefixBeginThird (merge : OpaqueMerge.State) : OriginalPrefixEdge merge 28 := by
+  let written := firstRetrySent merge 0
+  change ComposedStep Original written settledGrantMail .daemon (.fleet (.beginRelease 3)) none
+    (originalBeginsQueued written 3) settledGrantMail
+  have quiet : written.native.pendingInput = none := (firstOriginalRetryCut merge 0).1.quiet
+  exact localEdge (firstRetryLetsReleaseBegin merge 0) quiet
+
+private theorem originalPrefixBeforeRetry (merge : OpaqueMerge.State) (n : Nat)
+    (after : 12 ≤ n) (before : n < 26) : OriginalPrefixEdge merge n := by
   have phase : n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 ∨
-      n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 ∨ n = 25 ∨ n = 26 ∨ n = 27 ∨ n = 28 := by omega
-  rcases phase with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 ∨ n = 25 := by omega
+  rcases phase with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact localEdge (sendOriginal merge) rfl
   · exact localEdge (queuedPauseAfterSend merge) rfl
   · exact localEdge (.ingress _ _ rfl) rfl
@@ -3707,9 +3742,23 @@ private theorem originalReleasePrefixStep (merge : OpaqueMerge.State) (n : Nat) 
   · exact localEdge (firstRetryGapEdges merge 0).2.1 rfl
   · exact localEdge (firstRetryGapEdges merge 0).2.2.1 rfl
   · exact localEdge (firstRetryGapEdges merge 0).2.2.2 rfl
-  · exact localEdge (firstRetryEdges merge 0).1 (firstOriginalRetryCut merge 0).1.quiet
-  · exact localEdge (firstRetryEdges merge 0).2 (firstOriginalRetryCut merge 0).1.quiet
-  · exact localEdge (firstRetryLetsReleaseBegin merge 0) (firstOriginalRetryCut merge 0).1.quiet
+
+private theorem originalReleasePrefixStep (merge : OpaqueMerge.State) (n : Nat) (before : n < 29) :
+    OriginalPrefixEdge merge n := by
+  by_cases common : n < 12
+  · have here : n ≤ 12 := by omega
+    have next : n + 1 ≤ 12 := by omega
+    have notChoice : n ≠ 16 := by omega
+    unfold OriginalPrefixEdge
+    simp only [originalReleasePrefixState, originalReleasePrefixEvent, originalReleasePrefixOwner,
+      here, next, common, notChoice, ite_true, ite_false]
+    exact sharedReleasePrefix merge n common Original (.inl rfl)
+  by_cases towardsRetry : n < 26
+  · exact originalPrefixBeforeRetry merge n (by omega) towardsRetry
+  rcases (show n = 26 ∨ n = 27 ∨ n = 28 by omega) with rfl | rfl | rfl
+  · exact originalPrefixAllocate merge
+  · exact originalPrefixSendRetry merge
+  · exact originalPrefixBeginThird merge
 
 private def originalReleasePrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 29 where
   state := originalReleasePrefixState merge
@@ -3720,5 +3769,102 @@ private def originalReleasePrefix (merge : OpaqueMerge.State) : FairContinuation
   valid := originalReleasePrefixStep merge
 
 #print axioms originalReleasePrefix
+
+private def pulseTicket (s : RuleRunner.State) : StartClock := ⟨key, .architect, s.fleet.now + 1⟩
+
+private structure ActiveRetry (s : RuleRunner.State) (ep id : Nat) : Prop where
+  active : (fleet s).release = .active ep
+  operator : s.fleet.releaseActor = some actor
+  configured : s.native.limits = some {}
+  detached : s.modeIssue = none
+  ungapped : s.gap = none
+  quiet : s.native.pendingInput = none
+  noQueue : s.native.pendingRelease = none
+  pending : s.fleet.pending id (pulseTicket s)
+  sent : s.fleet.sent id = some ()
+  cap : s.fleet.backoffCap ≤ 1
+
+private def failedPulse (s : RuleRunner.State) (id : SessionId) : RuleRunner.State :=
+  ReleaseRetry.timedOut (elapsed s) id (pulseTicket s)
+
+private def lastPulseSample (s : RuleRunner.State) (id : SessionId) : RuleRunner.State :=
+  elapsed (failedPulse s id)
+
+private def pulseGap (s : RuleRunner.State) (ep id : Nat) : RuleRunner.State :=
+  gapAfter (lastPulseSample s id) ep
+
+private theorem pulseTimeoutAndBackoff {s : RuleRunner.State} {ep id : Nat} (frame : ActiveRetry s ep id) :
+    RuleRunner.Step Original s .daemon (.fleet .tick) (elapsed s) ∧
+    RuleRunner.Step Original (elapsed s) .daemon (.fleet (.timeout id)) (failedPulse s id) ∧
+    RuleRunner.Step Original (failedPulse s id) .daemon (.fleet .tick) (lastPulseSample s id) ∧
+    ((fleet (lastPulseSample s id)).engine.retries key |>.getD {}).nextAt ≤
+      (lastPulseSample s id).fleet.now := by
+  let overdue := elapsed s
+  have expires : ReleaseRetry.TimeoutCut overdue id (pulseTicket s) :=
+    ⟨frame.configured, frame.quiet, frame.ungapped, frame.detached, frame.pending, frame.sent, Nat.le_refl _⟩
+  exact ⟨originalReleaseTick s frame.configured frame.detached frame.ungapped frame.quiet,
+    ReleaseRetry.timeout expires,
+    originalReleaseTick (failedPulse s id) frame.configured frame.detached frame.ungapped frame.quiet,
+    ReleaseRetry.expiredRetryDue (s := overdue) (id := id) (ticket := pulseTicket s) rfl frame.cap⟩
+
+private theorem pulseAfterFailureFields {s : RuleRunner.State} {ep id : Nat} (frame : ActiveRetry s ep id) :
+    let p := lastPulseSample s id
+    (fleet p).release = .active ep ∧ p.fleet.releaseActor = some actor ∧ p.native.limits = some {} ∧
+    p.modeIssue = none ∧ p.gap = none ∧ p.native.pendingInput = none ∧ p.native.pendingRelease = none := by
+  refine ⟨frame.active, frame.operator, frame.configured, frame.detached, frame.ungapped, frame.quiet, ?_⟩
+  have one : (elapsed s).native.pendingRelease = none := by
+    change (s.native.pendingRelease.bind _) = none
+    rw [frame.noQueue]
+    rfl
+  have two : (failedPulse s id).native.pendingRelease = none := by
+    change ((elapsed s).native.pendingRelease.bind _) = none
+    rw [one]
+    rfl
+  change ((failedPulse s id).native.pendingRelease.bind _) = none
+  rw [two]
+  rfl
+
+private theorem pulseEnds {s : RuleRunner.State} {ep id : Nat} (frame : ActiveRetry s ep id) :
+    let p := lastPulseSample s id
+    RuleRunner.Step Original p .daemon (.queueRelease (ep + 1) actor) (queueNext p ep) ∧
+    RuleRunner.Step Original (queueNext p ep) .daemon (.releaseEndInput ep) (ended p ep) ∧
+    RuleRunner.Step Original (ended p ep) .daemon (.fleet (.finishRelease ep)) (pulseGap s ep id) := by
+  let p := lastPulseSample s id
+  obtain ⟨active, owner, configured, detached, ungapped, quiet, noQueue⟩ := pulseAfterFailureFields frame
+  exact ⟨.queueRelease _ _ _ _ active (Nat.lt_succ_self _) noQueue, .releaseEndInput _ _,
+    originalReleaseConcludes p ep active owner configured detached ungapped quiet⟩
+
+private theorem firstActiveRetry (merge : OpaqueMerge.State) :
+    ActiveRetry (originalReleasePrefixState merge 29) 3 4 := by
+  let t := firstRetryGap merge 0
+  have pending := ReleaseRetry.transmittedPending (key := key) (firstOriginalRetryCut merge 0).1.unanswered
+  have held := (firstOriginalRetryCut merge 0).1
+  have known : (firstRetrySent merge 0).native.pendingRelease = some (3, actor) := by
+    have active : (fleet (elapsed (choiceReplacementCut merge 0))).release = .active 2 :=
+      (choiceReplacementFacts merge 0).1
+    apply ReleaseRetry.transmittedKeepsQueued (last := 2) rfl
+    change (gapAfter (elapsed (choiceReplacementCut merge 0)) 2).native.pendingRelease = some (3, actor)
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, active]
+  refine ⟨rfl, rfl, held.configured, held.unattached, held.ungapped, held.quiet, ?_,
+    pending.1, pending.2, by decide⟩
+  change ((firstRetrySent merge 0).native.pendingRelease.bind _) = none
+  rw [known]
+  rfl
+
+theorem configuredOriginalTimeoutCycle (merge : OpaqueMerge.State) :
+    let s := originalReleasePrefixState merge 29
+    RuleRunner.Step Original s .daemon (.fleet .tick) (elapsed s) ∧
+    RuleRunner.Step Original (elapsed s) .daemon (.fleet (.timeout 4)) (failedPulse s 4) ∧
+    RuleRunner.Step Original (failedPulse s 4) .daemon (.fleet .tick) (lastPulseSample s 4) ∧
+    RuleRunner.Step Original (lastPulseSample s 4) .daemon (.queueRelease 4 actor)
+      (queueNext (lastPulseSample s 4) 3) ∧
+    RuleRunner.Step Original (queueNext (lastPulseSample s 4) 3) .daemon (.releaseEndInput 3)
+      (ended (lastPulseSample s 4) 3) ∧
+    RuleRunner.Step Original (ended (lastPulseSample s 4) 3) .daemon (.fleet (.finishRelease 3)) (pulseGap s 3 4) := by
+  obtain ⟨tick, failure, backoff, _⟩ := pulseTimeoutAndBackoff (firstActiveRetry merge)
+  exact ⟨tick, failure, backoff, pulseEnds (firstActiveRetry merge)⟩
+
+#print axioms configuredOriginalTimeoutCycle
 
 end Engine.V7.Contracts.Proofs.R12a2

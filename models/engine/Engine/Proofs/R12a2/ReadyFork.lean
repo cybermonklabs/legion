@@ -238,7 +238,7 @@ private theorem timeoutStopCommit (merge : OpaqueMerge.State) (bad : Bool) :
   · cases bad <;> rfl
 
 private def reconcileLabel (bad : Bool) : RuleRunner.Event :=
-  if bad then .fleet ReleaseSample.releaseSample else .retireOlder 3
+  if bad then .fleet releaseSample else .retireOlder 3
 
 private theorem timeoutReconcile (merge : OpaqueMerge.State) (bad : Bool) :
     RuleRunner.Step (readyPolicy bad) (committedStop merge bad) .daemon (reconcileLabel bad) (endedAtStop merge bad) ∧
@@ -247,7 +247,7 @@ private theorem timeoutReconcile (merge : OpaqueMerge.State) (bad : Bool) :
   cases bad
   · exact CloseCleanup.retireAndRelease (row := active.withStop subject (.person 0)) rfl rfl rfl rfl rfl rfl
       (Nat.zero_lt_succ 0) rfl rfl rfl
-  · refine ⟨ReleaseSample.releaseSampleStep rfl rfl rfl rfl, ?_⟩
+  · refine ⟨releaseSampleStep rfl rfl rfl rfl, ?_⟩
     exact CloseCleanup.releaseEdge (row := active.withStop subject (.person 0))
       rfl rfl rfl rfl rfl rfl (by decide) rfl rfl
 
@@ -336,8 +336,8 @@ private def readyControlEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
   | 8 => .fleet (.send 3)
   | 9 => .ingress (.ready 3)
   | 10 => if bad then .fleet .tick else .acceptReady 3
-  | 11 => if bad then .fleet (.timeout 3) else .fleet ReleaseSample.releaseSample
-  | 12 => if bad then .discardReady 3 else .fleet ReleaseSample.releaseSample
+  | 11 => if bad then .fleet (.timeout 3) else .fleet releaseSample
+  | 12 => if bad then .discardReady 3 else .fleet releaseSample
   | 13 => .fleet StopCleanup.submit
   | 14 => .fleet StopCleanup.answer
   | 15 => reconcileLabel bad
@@ -402,10 +402,10 @@ private theorem readyControlStep (merge : OpaqueMerge.State) (bad : Bool) (n : N
         (show NativeUrgency.handles (.ready 3) (.acceptReady 3) from .inl rfl)⟩)⟩
     · exact readyComposed (tickEarly merge) rfl
   · cases bad
-    · exact readyComposed (ReleaseSample.releaseSampleStep rfl rfl rfl rfl) trivial
+    · exact readyComposed (releaseSampleStep rfl rfl rfl rfl) trivial
     · exact readyComposed (expireReadyFirst merge) rfl
   · cases bad
-    · exact readyComposed (ReleaseSample.releaseSampleStep rfl rfl rfl rfl) trivial
+    · exact readyComposed (releaseSampleStep rfl rfl rfl rfl) trivial
     · exact readyComposed (discardAfterTimeout merge) rfl
   · exact readyComposed (timeoutStopSubmit merge bad) (by cases bad <;> trivial)
   · exact readyComposed (timeoutStopCommit merge bad) (by cases bad <;> trivial)
@@ -516,7 +516,9 @@ private theorem readySettled (merge : OpaqueMerge.State) (bad : Bool) :
     right
     intro parent
     have found := parent.1
-    cases bad <;> cases found
+    cases bad <;>
+      change put (fun _ : IssueId => none) 0 none key.child.issue = some key.parent.issue at found <;>
+      by_cases root : key.child.issue = 0 <;> simp [put, root] at found
   · intro _ _ h; cases bad <;> cases h
   · intro _ _ h; cases bad <;> cases h
   · intro i
@@ -637,7 +639,7 @@ attribute [local simp] readyControlOwner readyControlEvent readyControlSenderEve
 attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
 attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand Seen Nat.add_assoc
 attribute [local simp] RuleRunner.EligibilityVerdict.event grantLaunchOwner reconcileLabel
-attribute [local simp] ReleaseSample.releaseSample StopCleanup.submit StopCleanup.answer CloseCleanup.releaseEvent
+attribute [local simp] releaseSample StopCleanup.submit StopCleanup.answer CloseCleanup.releaseEvent
 
 @[local simp] private theorem readyCreate : grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
 @[local simp] private theorem readyEligibility : grantLaunchEvent 1 = .eligibility grantLaunchVerdict := rfl
