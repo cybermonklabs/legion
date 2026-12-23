@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The reviewer prompt distinguishes a restart at a new head from a new review round. After a task's own review round ends, a later push alone needs no new review or handoff. GitHub's base rules still decide when a fresh approval is required, and checks still apply to the head that merges.
+time: 2026-12-23T16:26:07Z
+custom:
+    Issue: INFRA-6469
