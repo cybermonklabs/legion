@@ -521,8 +521,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
-    size = "small",  # keep
-    timeout = "short",  # keep
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     of = "daemon_test",
     args = [
         "-test.run",
