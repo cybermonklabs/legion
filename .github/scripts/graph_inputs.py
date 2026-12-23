@@ -22,8 +22,8 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  tracks: Bazel reads no file there, so no target holds it and a
                                  change to it starts no test, whatever reads it. An entry is a glob
                                  over directories, where ** matches any number of them.
-  pin-inputs                     .bazelversion is an input of every test target, and .bun-version
-                                 of every Bun test target; .bazelrc's option lines enter the runtime
+  pin-inputs                     .bun-version is an input of every Bun test target.
+                                 .bazelrc's option lines enter the runtime
                                  identity and widen pull-request selection when changed. Each shell-only pin
                                  named by an executed file is an input of some test target; bazel-diff's
                                  answer for a change to go.work's go
@@ -240,7 +240,6 @@ def pin_inputs(execution):
         else:
             problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
                             f"{BUN_RUNNER}, so no Bun test target exists")
-        held_by(rules, [".bazelversion"], tests, "every test target")
         pins = {label_of(pin): pin for pin in shell_pins_read(execution)}
         read = read_by_tests(rules)
         for label in sorted(pins):

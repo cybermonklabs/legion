@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// personNodesMarksRead is GET /api/v1/people/{login}/nodes as this file reads it: each row's
-// title and the marks an edit and a delete leave on it, under the JSON names every other read of
-// a post answers them by.
 type personNodesMarksRead struct {
 	Rows []struct {
 		ID        string       `json:"id"`

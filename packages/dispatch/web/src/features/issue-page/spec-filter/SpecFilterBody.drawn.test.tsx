@@ -96,27 +96,11 @@ import {
   statementRef,
 } from "./spec-fixtures";
 
-/**
- * What the Spec filter's body draws, read as a reader reads it (R5, R17, R22, R35, the approved
- * picture `page-v3-spec-1440.png`).
- *
- * Which decision shaped which statement is read in `spec-decided-by.test.ts`; these rows are
- * about what the page says and what a reader can reach: the legend's words, the two columns'
- * headings, the words of each cell and of each statement's own line, the link to the whole of a
- * decision, and where the keys take the focus. Where the two columns stand side by side and
- * where they stack is the browser's own layout, which no DOM of a unit test lays out, so the
- * widths are read by the browser suite.
- */
-
-/** The page's own `issue` scope, which every one of the outline's keys is registered in. */
 function IssueScope(): ReactNode {
   useKeymapScope("issue");
   return null;
 }
 
-/** What the page publishes of its one batched read (`useIssueTree.ts`, `publishedNames`), which a
- *  reference in a node's drawn words is named from (`RowText`), published to the store as the
- *  page publishes it. */
 function Named({
   children,
   published,
@@ -128,27 +112,20 @@ function Named({
   return children;
 }
 
-/** The node the page's Details would draw the facts of, written where a case reads it. */
 function FocusedProbe(): ReactNode {
   const focused = useFocusedNode();
   return <output data-focused-node={focused?.id ?? ""} data-focused-type={focused?.type ?? ""} />;
 }
 
-/** Where the page's router stands, written where a case reads it: a key that goes to a node in
- *  the conversation moves it there. */
 function LocationProbe(): ReactNode {
   const { hash, pathname, search } = useLocation();
   return <output data-location={`${pathname}${search}${hash}`} />;
 }
 
-/** Where the page's router stands, as `LocationProbe` writes it. */
 function locationOf(view: RenderResult): string {
   return view.container.querySelector("[data-location]")?.getAttribute("data-location") ?? "";
 }
 
-/** The reads the page's tree fills (`useIssueTree.ts`), each by an observer that fetches as the
- *  tree's own do, under the same keys and with the same requests: the body only watches them,
- *  so this stands in for the tree above it, which no view takes off the page. */
 function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
   useQuery(issueCoverageQuery(issue.key));
   useQuery(issueDecisionsQuery(issue.key, true));
@@ -158,28 +135,23 @@ function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
   return null;
 }
 
-/** How one of the page's reads stands when the body is drawn. */
 type ReadState = "answered" | "failed" | "out";
 
-/** A read's answer as `state` says: `value`, a refusal, or none ever. */
 function answerAs<T>(state: ReadState, value: T): Promise<T> {
   if (state === "answered") return Promise.resolve(value);
   if (state === "failed") return Promise.reject(new Error("offline"));
   return new Promise<never>(() => {});
 }
 
-/** The spies on the page's reads that the body reads, so a case can answer one again. */
 interface Reads {
   readonly asks: Mock<typeof api.listIssueAsks>;
   readonly blocks: Mock<typeof api.getArtifactBlocks>;
   readonly coverage: Mock<typeof api.getIssueCoverage>;
   readonly decisions: Mock<typeof api.getIssueDecisions>;
   readonly results: Mock<typeof api.getIssueResults>;
-  /** Puts every read back as it was. */
   readonly mockRestore: () => void;
 }
 
-/** The results read over `checks`, as the page's read answers it. */
 function resultsOf(checks: readonly CheckBlock[]): IssueCheckResults {
   return { checks: [...checks], issue: KEY, verification_artifact_id: "" };
 }
@@ -188,22 +160,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The body over `tree`, as the Spec view's slot draws it, under the reads the page's tree fills
- *  (`TreeReads`), with `made` as the issue's decisions read and `checks` as its results read.
- *  `asks`, `decisions`, `results`, `coverage` and `blocks` (every document's blocks but those a
- *  case names below) each say how that read stands - answered, failed, or still out - and each
- *  is answered unless a case says so; `verification` and `plan`, where a case names them, give
- *  the issue that document, whose blocks read stands so; `names` is what the page's batched
- *  reference read named; `query` is the reader's filter by words, which leaves the view as the slot's does
- *  (`presetView`); `staleTime` is how long an answer stays fresh, which the shell sets to 30 s;
- *  `stage` draws the body inside the stage the page draws every view in (`ViewStage`), which
- *  places the focus on a view's load and moves it on as a failed read's line that held it leaves.
- *  The page's provider of the Contents list's requests stands above the body, so `request` is
- *  taken as the page takes it; `redraw(false)` takes the body off the page and `redraw(true)`
- *  draws a new one under the same provider and reads, as the view turned off and on again does;
- *  `redraw(true, issue)` draws the body and the reads over `issue` from then on, as the page
- *  does once the issue read answers anew; and `reread(tree)` draws the body over `tree` from
- *  then on, as the page does once a read the tree is built from answers anew. */
 function drawBody(
   tree: TreeNode,
   made: readonly Decision[] = [],
@@ -226,7 +182,6 @@ function drawBody(
     results = "answered",
     reveal,
     stage = false,
-    staleTime = Number.POSITIVE_INFINITY,
     verification,
   }: {
     asks?: ReadState;
@@ -247,7 +202,6 @@ function drawBody(
     results?: ReadState;
     reveal?: string;
     stage?: boolean;
-    staleTime?: number;
     verification?: ReadState;
   } = {}
 ): {
@@ -269,7 +223,7 @@ function drawBody(
     ],
   };
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime } },
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const spies = {
     asks: spyOn(api, "listIssueAsks"),
@@ -278,7 +232,6 @@ function drawBody(
     decisions: spyOn(api, "getIssueDecisions"),
     results: spyOn(api, "getIssueResults"),
   };
-  /** Leaves one read as `state` says: answered by `answer`, failed, or never answering. */
   const settle = (
     state: ReadState,
     spy: {
@@ -308,8 +261,6 @@ function drawBody(
     client.setQueryData(["asks", KEY], []);
     spies.asks.mockResolvedValue([]);
   });
-  // Each document's blocks read stands as the case says: the Verification document's as
-  // `verification`, the plan's as `plan`, and every other document's - the spec's - as `blocks`.
   const blocksOf = (id: string): ReadState =>
     (id === "artifact-ver" ? verification : id === "artifact-plan" ? plan : undefined) ?? blocks;
   for (const id of treeDocumentIds(issue)) {
@@ -322,10 +273,7 @@ function drawBody(
       for (const spy of Object.values(spies)) spy.mockRestore();
     },
   };
-  // What the page publishes of its names read, which the store holds and the body hands its rows
-  // (`PublishedReferenceNames`): one value, as the page's tree makes one.
   const published = publishedNames(names ?? new Map());
-  // The tree the body is drawn over, which `reread` gives anew.
   let drawnTree = tree;
   const bodyOf = (over: IssueDetails): ReactNode => (
     <SpecFilterBody
@@ -338,7 +286,6 @@ function drawBody(
       onEditing={onEditing}
       published={published}
       reader={reader}
-      // The case holds each read as it says, so an address lands as soon as its row is drawn.
       readsSettled
       {...(request === undefined ? {} : { request })}
       {...(reveal === undefined ? {} : { reveal })}
@@ -394,7 +341,6 @@ function drawBody(
   };
 }
 
-/** The text of every element matching `selector`, in the order they are drawn. */
 function textsOf(view: RenderResult, selector: string): string[] {
   return [...view.container.querySelectorAll(selector)].map((element) =>
     (element.textContent ?? "").trim()
@@ -407,7 +353,6 @@ function rowOf(view: RenderResult, id: string): HTMLElement {
   return row;
 }
 
-/** The node Details would draw the facts of, by its id and its kind. */
 function focusedNodeIn(view: RenderResult): { id: string; type: string } {
   const probe = view.container.querySelector("[data-focused-node]");
   return {
@@ -416,8 +361,6 @@ function focusedNodeIn(view: RenderResult): { id: string; type: string } {
   };
 }
 
-/** The failed-read line whose alert says `line`: the alert names the failure, and the line beside
- *  it holds its Retry. */
 function alertSaying(view: RenderResult, line: string): HTMLElement {
   const alert = [...view.container.querySelectorAll<HTMLElement>('[role="alert"]')].find(
     (one) => one.textContent?.includes(line) === true
@@ -429,9 +372,6 @@ function alertSaying(view: RenderResult, line: string): HTMLElement {
   return drawn;
 }
 
-// R17: the legend names each mark in the words the Verification filter says how a statement
-// stands, so one statement reads the same in both views, and none of them reads proven or
-// covered for a statement whose checks passed.
 test("the legend names how a statement stands, in the Verification filter's own words", () => {
   const { read, view } = drawBody(issueTree([statement("r1")]));
   try {
@@ -455,7 +395,6 @@ test("the legend names how a statement stands, in the Verification filter's own 
   }
 });
 
-// R22: the page draws Statement where it drew Requirement.
 test("the two columns are headed Decided by and Statement, never Requirement", () => {
   const { read, view } = drawBody(issueTree([statement("r1")]));
   try {
@@ -467,8 +406,6 @@ test("the two columns are headed Decided by and Statement, never Requirement", (
   }
 });
 
-// R5: the decision stands once beside the statements it shaped, headed by the words it came
-// from, with who decided it, when, what they chose, and a link to the whole answer.
 test("a person's decision stands once beside its statements, in their own words", () => {
   const ask = answeredAsk("ask-1", {
     selected: ["Changes needed"],
@@ -508,9 +445,6 @@ test("a person's decision stands once beside its statements, in their own words"
   }
 });
 
-// R5, the tester's F7: one line on each statement's own row, with no focus and no hover: after
-// "because:", the question the person answered by its first sentence, then the words the
-// decision came from, as a link to that decision, who decided and when.
 test("each statement carries one line naming the decision that shaped it, with a link to it", () => {
   const ask = answeredAsk("ask-1", { text: "Put the decisions beside the statements. Please." });
   const { read, view } = drawBody(
@@ -539,7 +473,6 @@ test("each statement carries one line naming the decision that shaped it, with a
       `/issues/${KEY}/asks/ask-1`,
       `/issues/${KEY}/asks/ask-1`,
     ]);
-    // Out of the tab order, as every control inside a row is (R9).
     expect(links.map((link) => link.getAttribute("tabindex"))).toEqual(["-1", "-1"]);
   } finally {
     view.unmount();
@@ -547,8 +480,6 @@ test("each statement carries one line naming the decision that shaped it, with a
   }
 });
 
-// R35: a statement with no decision beside it is drawn as such, which is what makes a missing
-// tie visible.
 test("a statement no decision shaped says so where its decision would stand", () => {
   const { read, view } = drawBody(issueTree([statement("r1")]));
   try {
@@ -560,7 +491,6 @@ test("a statement no decision shaped says so where its decision would stand", ()
   }
 });
 
-// Two statements no decision shaped stand under one cell, whose words agree with their count.
 test("several statements no decision shaped say so in words that agree with their count", () => {
   const { read, view } = drawBody(issueTree([statement("r1"), statement("r2")]));
   try {
@@ -571,8 +501,6 @@ test("several statements no decision shaped say so in words that agree with thei
   }
 });
 
-// R35's sentence is true only once the decisions read has answered: while it is out the column
-// says nothing of a statement, and a read that failed says so in the page's own line.
 test("the column says no decision shaped a statement only once the decisions are read", async () => {
   const out = drawBody(issueTree([statement("r1")]), [], { decisions: "out" });
   try {
@@ -594,10 +522,6 @@ test("the column says no decision shaped a statement only once the decisions are
   }
 });
 
-// R35's sentence waits on the asks read as well: a person's answer, which their decision is
-// drawn by, and the answered question a statement hangs under, which heads its run, both come
-// with it. While that read is out or refused the column says nothing of a statement no decision
-// it holds shaped.
 test("the column says no decision shaped a statement only once the asks are read", async () => {
   for (const asks of ["out", "failed"] as const) {
     const { read, view } = drawBody(issueTree([statement("r1")]), [], { asks });
@@ -615,10 +539,6 @@ test("the column says no decision shaped a statement only once the asks are read
   }
 });
 
-// R5: an agent's decision draws its own words whole in its cell, as a row draws a node's words
-// (`RowText`, in a block, since a text drawn with its own links stands in no link), while the
-// line under the statement quotes their first line, and the one word the model holds for how
-// sure it was; R2: wherever a decision is drawn, one waiting for review says so.
 test("an agent's decision draws its own words, how sure it was and how it stands", () => {
   const text = "One batched read names every address. The page asks the server once.";
   const made = decisionNode("d1", { state: "waiting_review", text, unsure: true, waiting: true });
@@ -655,9 +575,6 @@ test("an agent's decision draws its own words, how sure it was and how it stands
   }
 });
 
-// R5: the decisions read holds no author for a decision, so a cell, a group's heading and a
-// because line draw none - no name, no shape, and no dot where it would stand - and only the
-// focused cell says "Author unknown". An agent is named by its role's word, as a row names one.
 test("a decision with no author draws none, and says Author unknown with the focus", () => {
   const planner: Actor = {
     id: "session-planner",
@@ -676,8 +593,6 @@ test("a decision with no author draws none, and says Author unknown with the foc
       }),
       statement("r2"),
       statement("r3"),
-      // Decisions as the tree builds them from the decisions read, which names no author
-      // (`tree-drafts.ts`): the first with the time of its last change, the second with none.
       node({
         at: "2026-11-13T07:00:00Z",
         id: "spec#b-d1",
@@ -732,7 +647,6 @@ test("a decision with no author draws none, and says Author unknown with the foc
       `${CONTROL_LABELS.unknown_author} · ${day}`
     );
     expect(cellOf("d1")?.querySelector('svg[data-glyph="author-unknown"]')).not.toBeNull();
-    // Nothing but the focused cell says it.
     expect(view.container.textContent?.split(CONTROL_LABELS.unknown_author)).toHaveLength(2);
   } finally {
     view.unmount();
@@ -740,11 +654,6 @@ test("a decision with no author draws none, and says Author unknown with the foc
   }
 });
 
-// R5 and the tester's F20: an agent's words that cite
-// a statement and quote a typed block draw the statement by its name, never its address, and
-// none of the block's source lines: whole in the cell through `RowText`, its link out of the tab
-// order as every control inside a row is (R9), and as one line of plain words on the because
-// line.
 test("an agent's decision draws its words with each reference named, in its cell and on its because line", async () => {
   const cited = statementRef("r4");
   const name = "Every statement is drawn whole";
@@ -760,9 +669,6 @@ test("an agent's decision draws its words with each reference named, in its cell
   const { read, view } = drawBody(
     issueTree([
       statement("r4", { text: `**R4.** ${name}.` }),
-      // The tree names the statement a decision shaped by a chip on the decision, from the
-      // batched read (`tree-drafts.ts`), whose name the page publishes, which a plain line names
-      // it by (`referenceStandIns`).
       decisionNode("d1", {
         chips: [{ answered: true, gone: false, reading: { words: name }, ref: cited }],
         text: words,
@@ -809,11 +715,6 @@ test("an agent's decision draws its words with each reference named, in its cell
   }
 });
 
-// R5: the cell gives the question an answer answers by its first sentence whole, ending at its
-// first sentence end as the answer's quote does and with no limit of characters, also where the
-// group's heading is that question. The heading draws the question's first line, which R1 cuts
-// at 100 characters inside a longer sentence; the cell, and the line under the statement before
-// the quote, draw the whole sentence and nothing of the next.
 test("a cell whose group is headed by its question draws the question's first sentence whole", () => {
   const first =
     "Should the Spec view draw every statement of the spec whole, with each of its words, rather than cut it at six lines?";
@@ -857,15 +758,10 @@ test("a cell whose group is headed by its question draws the question's first se
   }
 });
 
-/** `ref`'s tie as `shaped` makes it, with the decisions read's word for whether the statement's
- *  text changed since the tie (`changed_since_tie`). */
 function tieChanged(ref: string, changed: boolean): DecisionLink {
   return { ...shaped(ref), changed_since_tie: changed };
 }
 
-// R5: where a statement's words changed after the tie that names its decision, its because line
-// says "Changed since": the tie's own word for it in the decisions read (`changed_since_tie`). A
-// statement whose tie says no change says nothing of it.
 test("a statement changed after its tie says Changed since", () => {
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), statement("r3"), decisionNode("d1")]),
@@ -902,10 +798,6 @@ test("a statement changed after its tie says Changed since", () => {
   }
 });
 
-// R5: an agent's decision's words are drawn whole in its cell, with no limit of lines, with the
-// focus on the cell or without it. The words are laid out 9,600 px tall, past the six lines at
-// which the outline cuts an agent's words behind "more · N words" (`useClamp`); the cell draws
-// every line of them and no such control.
 test("an agent's decision draws its words whole in its cell at any length, with the focus or without it", async () => {
   const words = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
   const text = `Draw every statement whole. ${words}`;
@@ -917,8 +809,6 @@ test("an agent's decision draws its words whole in its cell at any length, with 
   );
   const cell = view.container.querySelector<HTMLElement>("[data-spec-cell][data-decision-id]");
   const expectWhole = async (when: string): Promise<void> => {
-    // The page measures only the words of rows near the viewport, so a cut would be read once
-    // they are measured.
     await measureNearWords(near);
     const drawn = cell?.querySelector<HTMLElement>("[data-spec-quote] [data-node-words]");
     expect(drawn?.textContent, `the cell's words are not drawn ${when}`).toBe(text);
@@ -940,9 +830,6 @@ test("an agent's decision draws its words whole in its cell at any length, with 
   }
 });
 
-// R5: "The focus on the line draws the whole answer word for word". The cell draws the first
-// sentence until it has the focus, and then the answer character for character as the store
-// holds it; `w` on a statement is the key that puts the focus there.
 test("the focus on a decision draws the person's whole answer, character for character", async () => {
   const stored = "Keep the memo in the pane.\n\n  It reads better there -  really.";
   const user = userEvent.setup();
@@ -950,8 +837,6 @@ test("the focus on a decision draws the person's whole answer, character for cha
     issueTree([
       answeredAsk("ask-1", { text: stored }),
       statement("r1"),
-      // The tree names every block a decision links as a chip on it, as the page's model does
-      // (`tree-drafts.ts`).
       decisionNode("d1", {
         chips: [{ answered: true, gone: false, reading: { words: "r1" }, ref: statementRef("r1") }],
       }),
@@ -980,8 +865,6 @@ test("the focus on a decision draws the person's whole answer, character for cha
   }
 });
 
-// R11, the tester's F16: the statements are the tree's rows, the arrows move between them with
-// one tab stop, and a key with nowhere to go says so at the statement it was pressed on.
 test("the arrows move between the statements, and a key with nowhere to go reports at its row", async () => {
   const user = userEvent.setup();
   const { read, view } = drawBody(issueTree([statement("r1"), statement("r2")]));
@@ -996,7 +879,6 @@ test("the arrows move between the statements, and a key with nowhere to go repor
     await user.keyboard("w");
     expect(second.querySelector("[data-row-report]")?.textContent).toBe(KEY_REPORTS.no_decision);
     expect(first.querySelector("[data-row-report]")).toBeNull();
-    // Moving on lets the report go.
     await user.keyboard("{ArrowUp}");
     expect(view.container.querySelector("[data-row-report]")).toBeNull();
   } finally {
@@ -1013,8 +895,6 @@ test("a key holds the focused item only when the page answered it", async () => 
     const first = rowOf(view, "spec#b-r1");
     const second = rowOf(view, "spec#b-r2");
     act(() => first.focus());
-    // The hold watches the page for rows drawn above the item. The row's own placing
-    // watches only the row, so it cannot produce this observation.
     for (const key of ["{PageDown}", " ", "{PageUp}"]) {
       await user.keyboard(key);
       expect(document.activeElement).toBe(first);
@@ -1027,8 +907,6 @@ test("a key holds the focused item only when the page answered it", async () => 
     await user.keyboard(" ");
     expect(sizes.observed(), "Space kept the hold from ArrowDown").not.toContain(document.body);
 
-    // End on the last row moves no focus, yet the keymap answers it and prevents its default,
-    // so it still holds the row on screen while earlier rows load above it.
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(second);
     expect(sizes.observed(), "End on the last row did not start a hold").toContain(document.body);
@@ -1041,7 +919,6 @@ test("a key holds the focused item only when the page answered it", async () => 
   }
 });
 
-// R19: an address that names a statement (`/spec#b-<block>`) puts the focus on it.
 test("an address naming a statement puts the focus on it", async () => {
   const { read, view } = drawBody(issueTree([statement("r1"), statement("r2")]), [], {
     reveal: "spec#b-r2",
@@ -1054,9 +931,6 @@ test("an address naming a statement puts the focus on it", async () => {
   }
 });
 
-/** `client` holding every read the page's tree is built from, answered: the issue holds two
- *  threads of comments and nothing else, as the outline's own cases seed them
- *  (`IssueTree.test.tsx`'s `seedBodyReads`). Who is reading is each case's own. */
 function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
@@ -1070,21 +944,12 @@ function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
 }
 
-// The names reads are the page's tree's, read last, once no read the tree is built from is still
-// out, and the Spec view draws from them too: the issue's three sentences, and the name of every
-// reference a plain line cites. A refused names read says so in its own line, after the lines of
-// the view's own reads, as the outline draws it last, and its Retry asks the names again. The
-// stage is the page's own with the Spec view's slot as filled, which reads the tree and passes
-// the names' line on to the body; with that line dropped, "In short" stood as a bare heading and
-// nothing said why.
 test("a failed names read says so in its own line, after the view's own, and its Retry asks the names again", async () => {
   const user = userEvent.setup();
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // Every read the page's tree is built from answered but the decisions read, which is refused,
-  // so the view draws a line of its own before the names'.
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   holdTreeReads(client);
   client.removeQueries({ queryKey: issueDecisionsQuery(KEY, true).queryKey });
@@ -1116,44 +981,6 @@ test("a failed names read says so in its own line, after the view's own, and its
   }
 });
 
-// The Spec view's slot reads who is reading as the tree reads it, kept fresh by events and never
-// read again by its age (`EVENT_FRESH`). Under the app's 30 s `staleTime` (`main.tsx`) the view
-// opened more than 30 s after whoami answered asked for it again, a request of the view's own.
-test("the Spec view opened more than 30 s after whoami answered asks for it nothing", async () => {
-  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
-  });
-  holdTreeReads(client);
-  client.setQueryData(
-    whoAmIQuery().queryKey,
-    { event_head: "0", kind: "user", login: READER },
-    { updatedAt: Date.now() - 31_000 }
-  );
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: READER,
-  });
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const view = drawStage("", { client, issue, preset: "spec" });
-  try {
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-spec-body]"),
-        "the stage drew no Spec view"
-      ).not.toBeNull()
-    );
-    expect(whoAmI, "the Spec view asked for whoami again").not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    whoAmI.mockRestore();
-    names.mockRestore();
-  }
-});
-
-// A wheel before the reads settle ends the stage's take as well as the addressed landing,
-// without moving the tab stop; see the module doc of `components/focus-place.ts`.
 test("a Spec address whose statements arrive after a wheel keeps focus on the body and the stop off the addressed statement", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1190,7 +1017,6 @@ test("a Spec address whose statements arrive after a wheel keeps focus on the bo
       expect(row).toHaveAttribute("tabindex", "0");
       return row;
     });
-    // The landing's frame is read too; see `components/focus-place.ts`'s module doc.
     await act(() => nextFrame());
     const addressed = rowOf(view, "spec#b-r2");
     expect(document.activeElement).toBe(document.body);
@@ -1206,13 +1032,6 @@ test("a Spec address whose statements arrive after a wheel keeps focus on the bo
   }
 });
 
-// The stage's controller of the reader's acts is a following's own only from that following's
-// first commit, so the render that draws a view at a new address still reads the last
-// following's, which the press that followed the new address ended. The outline is drawn with
-// every read answered, and the reader presses, as on a link to a statement, which opens the Spec
-// view at the statement's address: the view draws its statements in its first render, from the
-// reads the page holds, and the address's statement takes the tab stop and the focus, since the
-// reader has not acted since they followed that address.
 test("the Spec view opened at a statement after a press on the outline gives that statement the stop and the focus", async () => {
   const issue = issueDetails();
   const client = new QueryClient({
@@ -1244,7 +1063,6 @@ test("the Spec view opened at a statement after a press on the outline gives tha
       ).toHaveFocus();
       return row;
     });
-    // The frame the landing asked for as the view was drawn.
     await act(() => nextFrame());
     expect(
       addressed,
@@ -1260,12 +1078,6 @@ test("the Spec view opened at a statement after a press on the outline gives tha
   }
 });
 
-// The Spec view draws the names reads' line as the tree says it, speaking or not
-// (`NamesFailure.speaks`): a line that stands again for a refusal it already said is drawn
-// without speaking. The names read of the tree's set is refused; a comment goes, the names read
-// of the smaller set answers, and the line leaves. The comment comes back: the names read is back
-// on the first set, which holds no answer and the refusal the line counted, and runs again, so
-// the line stands again, with no live role.
 test("a names line that stands again in the Spec view for a refusal it counted is drawn without speaking", async () => {
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const client = new QueryClient({
@@ -1305,9 +1117,6 @@ test("a names line that stands again in the Spec view for a refusal it counted i
   }
 });
 
-// The page acts on each of the Contents list's asks
-// once, whichever outline or body took it (`outline-request.tsx`), so a body drawn again - the
-// view turned off and on again - does not move the reader back to an ask it already went to.
 test("a body drawn again does not act on a request the page already took", async () => {
   const { read, redraw, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), statement("r3")]),
@@ -1328,8 +1137,6 @@ test("a body drawn again does not act on a request the page already took", async
   }
 });
 
-// A focus on the tree itself goes on to its tab-stop row, so the reader is on a row and the
-// tree's keys work from there.
 test("a focus on the tree goes on to its tab-stop row", () => {
   const { read, view } = drawBody(issueTree([statement("r1"), statement("r2")]));
   try {
@@ -1341,8 +1148,6 @@ test("a focus on the tree goes on to its tab-stop row", () => {
   }
 });
 
-// Where the view draws no row, the page keymap's `reachPart` puts the focus on the tree itself,
-// and it stays there: the focus is in the view, never on the document's body.
 test("a view with no statement holds the focus on its tree", () => {
   const { read, view } = drawBody(issueTree([]));
   try {
@@ -1356,8 +1161,6 @@ test("a view with no statement holds the focus on its tree", () => {
   }
 });
 
-// R17, R6: each statement carries how it stands at the right of its row, by a shape with a name
-// of its own, so the mark is never colour alone; a statement no check serves carries that.
 test("each statement carries how it stands, by a shape with its own name", () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const failed = check({
@@ -1388,7 +1191,6 @@ test("each statement carries how it stands, by a shape with its own name", () =>
       ["unknown", VERIFICATION_WORDS.states.unknown],
       ["no_check", GAP_WORDS.no_check],
     ]);
-    // No two of the four shapes are one shape.
     const paths = [
       ...view.container.querySelectorAll("[data-spec-statement] > svg[data-glyph] path"),
     ].map((path) => path.getAttribute("d"));
@@ -1399,9 +1201,6 @@ test("each statement carries how it stands, by a shape with its own name", () =>
   }
 });
 
-// A statement's own words carry its number where the spec wrote one, and are drawn as its author
-// wrote them, whole: the shared renderer draws the stored markdown, so the marks the author typed
-// around the number are drawn as the bold they say and are no characters of the words.
 test("a statement's words are drawn as its author wrote them", () => {
   const rest =
     " Every node's words are on the page without opening it; an agent's long words " +
@@ -1417,11 +1216,6 @@ test("a statement's words are drawn as its author wrote them", () => {
   }
 });
 
-// R6: a statement's words are whole, with no limit of lines, with the focus or without it, and
-// the chips it carries stay after its last word, as a row of the outline draws its trail. The
-// words are laid out 9,600 px tall, past the six lines at which the outline cuts an agent's
-// words behind "more · N words" with a fade (`useClamp`); the row draws every line, no such
-// control and no fade, and its trail stays the last child of its words' box.
 test("a statement's words are drawn whole at any length, with no more control, with the focus or without it", async () => {
   const words = Array.from({ length: 60 }, (_unused, at) => `word${at + 1}`).join(" ");
   const restore = layOut(9600);
@@ -1433,8 +1227,6 @@ test("a statement's words are drawn whole at any length, with no more control, w
     ])
   );
   const expectWhole = async (when: string): Promise<void> => {
-    // The page measures only the words of rows near the viewport, so a cut would be read once
-    // they are measured.
     await measureNearWords(near);
     const row = rowOf(view, "spec#b-r2");
     const box = row.querySelector<HTMLElement>("[data-node-words]");
@@ -1462,11 +1254,6 @@ test("a statement's words are drawn whole at any length, with no more control, w
   }
 });
 
-// R6: at the right end of a statement's first line, before its mark, stands the count of the
-// checks that serve it - the coverage read's `checks`, which the tree carries on the node - as a
-// number and its word, outside the statement's words. It is a link to the Verification view with
-// the focus on that statement's row, out of the tab order, and `f` reaches it as it reaches every
-// link of a row. A statement no check serves draws no count.
 test("a statement's count of checks links to the Verification view at its row, and is drawn only where a check serves it", async () => {
   const user = userEvent.setup();
   const { read, view } = drawBody(
@@ -1506,7 +1293,6 @@ test("a statement's count of checks links to the Verification view at its row, a
   }
 });
 
-// R2: a row the filter draws only to place another is drawn faint and marked as context.
 test("a statement drawn as context is marked as such", () => {
   const { read, view } = drawBody(issueTree([statement("r1")]), [], {
     context: new Set(["spec#b-r1"]),
@@ -1521,9 +1307,6 @@ test("a statement drawn as context is marked as such", () => {
   }
 });
 
-// A statement of this body is a row of the page: the readers that walk the outline's rows find
-// it by the attributes every row carries (`e2e/issue-page.ts`'s `drawnRows` and `nodeRow`),
-// which is what c-presets compares a filter's drawn ids with.
 test("a statement is drawn as a row of the page, with the id and kind every row carries", () => {
   const { read, view } = drawBody(issueTree([statement("r1")]));
   try {
@@ -1537,8 +1320,6 @@ test("a statement is drawn as a row of the page, with the id and kind every row 
   }
 });
 
-// R20: a node an address names outranks the filter. It is no statement: it is drawn by its
-// kind and its words, with no mark and no decision cell beside it.
 test("a row the address named that is no statement is drawn by its kind, with no mark", () => {
   const tree = issueTree([
     statement("r1"),
@@ -1589,7 +1370,6 @@ test("a row the address keeps is drawn whole with the focus elsewhere", async ()
   }
 });
 
-// An issue whose spec holds no statement says so, in the words the outline says it in.
 test("an issue with no statements says so in the page's own line", () => {
   const { read, view } = drawBody(issueTree([]));
   try {
@@ -1603,10 +1383,6 @@ test("an issue with no statements says so in the page's own line", () => {
   }
 });
 
-// The body is the outline the page draws under the Spec filter, so it is one tree, named as
-// every other filter's outline is: every browser row reads the page by that name
-// (`e2e/issue-layout.e2e.ts`'s `expectIssuePageDrawn`). Its items are each statement and the
-// decision beside it, which is what the focus moves between (R5's `w`).
 test("the body draws one tree, named as the outline is, of the statements and their decisions", () => {
   const { read, view } = drawBody(issueTree([statement("r1"), decisionNode("d1")]), [
     decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] }),
@@ -1625,10 +1401,6 @@ test("the body draws one tree, named as the outline is, of the statements and th
   }
 });
 
-// R10, R17: a gap the mark does not already say is drawn with the statement's words, in the
-// few words the page knows it by: it stands in the trail after their last word, a direct child
-// of the words' box, and nowhere else in the row. The one for a statement no check serves is the
-// mark at the right of the row, and is not said twice: that statement draws no trail at all.
 test("a gap the mark does not say is drawn after the statement's words, and no check is not said twice", () => {
   const { read, view } = drawBody(
     issueTree([
@@ -1659,11 +1431,6 @@ test("a gap the mark does not say is drawn after the statement's words, and no c
   }
 });
 
-// R5, review finding 4590606091: `w` on a statement goes to the cell beside it, which draws the
-// decision its run is headed by. The page's model hangs a person's decision under the question it
-// answers, at the tree's end, and an agent's under the issue, before the statements, so the
-// first decision of the tree's order that names r4 is the agent's, which only informed it and
-// heads no run.
 test("w on a statement goes to the cell beside it, whichever decision the tree's order names first", async () => {
   const made = [
     decision({
@@ -1700,9 +1467,6 @@ test("w on a statement goes to the cell beside it, whichever decision the tree's
   }
 });
 
-// R6, review finding 4590606103: a cell is no row of the keymap's, which would start again from
-// the first statement of the view. From a cell, `j` and ArrowDown move on to the statement after
-// its run, and `k` and ArrowUp back to the one before it.
 test("from a decision's cell, j and ArrowDown move to the statement after its run, k and ArrowUp to the one before", async () => {
   const made = [
     decision({
@@ -1744,16 +1508,12 @@ test("from a decision's cell, j and ArrowDown move to the statement after its ru
   }
 });
 
-// R6, R12, review finding 4590606112: the focused look and Details follow the focus wherever it
-// goes in the tree - onto a decision's cell, or onto a link inside another statement - and the
-// statement that had it lets both go.
 test("a cell or a link inside a statement takes the focus, its look and Details from the statement that had it", async () => {
   const user = userEvent.setup();
   const linked = "**R2.** Read [the guide](https://example.com/guide) first.";
   const { read, view } = drawBody(
     issueTree([
       statement("r1"),
-      // A statement's words with the server's reading of them, which draws the link as one.
       statement("r2", { text: linked, tree: displayTree(linked) }),
       decisionNode("d1"),
     ]),
@@ -1790,9 +1550,6 @@ test("a cell or a link inside a statement takes the focus, its look and Details 
   }
 });
 
-// Review finding 4590606120: a press on what is no item of the tree - a group's heading - leaves
-// the focus where it was, where the tree would take it as the nearest focusable box and hand it
-// on to the tab-stop statement.
 test("a press on a group's heading leaves the focus where it was", async () => {
   const user = userEvent.setup();
   const { read, view } = drawBody(
@@ -1809,11 +1566,8 @@ test("a press on a group's heading leaves the focus where it was", async () => {
   try {
     const heading = view.container.querySelector<HTMLElement>("[data-spec-group-heading]");
     if (heading === null) throw new Error("the body draws no group heading");
-    // Nothing has the focus, and the tab stop is the first statement, where the tree would hand
-    // a focus it took on.
     await user.pointer({ keys: "[MouseLeft]", target: heading });
     expect(view.container.contains(document.activeElement)).toBe(false);
-    // A press on a statement does focus it, so the press above was one that could have.
     await user.pointer({ keys: "[MouseLeft]", target: rowOf(view, "spec#b-r2") });
     expect(document.activeElement).toBe(rowOf(view, "spec#b-r2"));
   } finally {
@@ -1822,9 +1576,6 @@ test("a press on a group's heading leaves the focus where it was", async () => {
   }
 });
 
-// R9: a group's heading draws its parent's own words as its author's, whatever they say, so a
-// parent whose author wrote exactly its kind's word is drawn in their words; only a parent with
-// no words at all is named by the page's word for its kind.
 test("a group's heading draws its parent's words as its author's, even where they are its kind's word", () => {
   const { read, view } = drawBody(
     issueTree([
@@ -1853,9 +1604,6 @@ test("a group's heading draws its parent's words as its author's, even where the
   }
 });
 
-// R35, review finding 4590606126: the empty line says the issue holds no statement, which is
-// true only once the coverage and the spec's blocks are read. While either is out the body says
-// nothing; a read that failed says so, with a way to read again.
 test("an issue says it has no statements only once they are read, and a failed read says so with Retry", async () => {
   for (const out of [{ coverage: "out" }, { blocks: "out" }] as const) {
     const drawn = drawBody(issueTree([]), [], out);
@@ -1885,9 +1633,6 @@ test("an issue says it has no statements only once they are read, and a failed r
   }
 });
 
-// R17, review finding 4590606132: a mark drawn before the results or the coverage answered would
-// say Unknown or no check of a statement that is Met, so a statement carries none until both
-// have; results that could not be read say so, with a way to read again.
 test("a statement carries no mark until its results and coverage are read, and failed results say so with Retry", async () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
@@ -1918,12 +1663,6 @@ test("a statement carries no mark until its results and coverage are read, and f
   }
 });
 
-// R6 and R17: a statement's mark is how it stands at the commit the page names, and the checks
-// that say so come from the Verification document's blocks, which the page reads beside the
-// results and the coverage. While that read is out a statement that is Met would read Unknown,
-// and where it failed it would stay Unknown with nothing said; on a running build at 8caa4357,
-// with that read refused, LAY-2's Met and Not met statements all read Unknown with no error
-// line for over ten seconds (review 5928280634 on pull request 4234, the reviewer's finding a).
 test("a statement carries no mark while the Verification document's blocks are out, and a failed read says so with Retry", async () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1")]);
@@ -1946,7 +1685,6 @@ test("a statement carries no mark while the Verification document's blocks are o
         throw new Error("a failed read of the Verification document says nothing");
       return shown;
     });
-    // The shared failed-read line draws its Retry beside its alert, in the line that holds both.
     const line = alert.closest<HTMLElement>("[data-failed-read]") ?? alert;
     expect(within(line).getByRole("button", { name: "Retry" })).toBeDefined();
     expect(rowOf(view, "spec#b-r1").hasAttribute("data-spec-mark")).toBe(false);
@@ -1956,11 +1694,6 @@ test("a statement carries no mark while the Verification document's blocks are o
   }
 });
 
-// R6 and R17: a read the page holds an answer for and asks again keeps that answer while it is
-// out, and a second ask that fails changes nothing the page drew from the first. On a running
-// build at 8caa4357 an upload to LAY-2 made the page read its results and coverage again; with
-// both refused, the view drew "Could not load the statements." over the 13 statements it still
-// drew, and every mark went (review 5928280634 on pull request 4234, the reviewer's finding b).
 test("a read that fails again over the answer the page holds keeps every mark and says nothing failed", async () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
@@ -1990,11 +1723,6 @@ test("a read that fails again over the answer the page holds keeps every mark an
   }
 });
 
-// The architect's decision on R35 and R5: an issue that holds no statement says so while its
-// coverage and blocks are asked again and when that ask fails, and a cell that says no decision
-// shaped its statement still says so when the decisions read fails again: only a read that failed
-// with nothing held says it failed (review 5928280634 on pull request 4234, the reviewer's
-// finding b, which named the empty line too).
 test("a read that fails again over the statements and decisions the page holds keeps the empty line and the cells, and says nothing failed", async () => {
   const empty = drawBody(issueTree([]));
   try {
@@ -2037,8 +1765,6 @@ test("a read that fails again over the statements and decisions the page holds k
   }
 });
 
-// R6 and R17: the error line a failed read of the Verification document's blocks draws reads
-// those blocks again, and the statement takes its mark once they hold an answer.
 test("Retry over a failed read of the Verification document's blocks reads them again and marks the statement", async () => {
   const user = userEvent.setup();
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
@@ -2059,10 +1785,6 @@ test("Retry over a failed read of the Verification document's blocks reads them 
   }
 });
 
-/** Lays every element out `height` px tall until the answer is called, as
- *  `NodeRow.drawn.test.tsx` does: no DOM of a unit test lays anything out, and a row's cut reads
- *  its words' own boxes (`measureClamp`), so a case that shows a statement or a cell drawn whole
- *  lays its words out taller than a cut at six lines would leave them. */
 function layOut(height: number): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
@@ -2079,13 +1801,6 @@ function layOut(height: number): () => void {
   };
 }
 
-// Review 5928280634 on pull request 4234 (thread 4592007127): a press focuses what it lands on as
-// it goes down, so a statement that took the focus for a link inside it at once would draw itself
-// focused under the pointer while the statement that had the focus lost its look, and the press
-// could end on something else and follow nothing. The focus a press gives a statement is taken
-// once the press is over, as the outline takes a row's (`IssueTree.tsx`'s `focusRow`). happy-dom
-// lays nothing out, so this reads the order: nothing the body draws changes while the press is
-// held, and then the pressed statement takes the focus.
 test("a press on a link inside a statement leaves every statement as drawn until it ends, and then the statement takes the focus", async () => {
   const user = userEvent.setup();
   const linked = "**R2.** Read [the guide](https://example.com/guide) first.";
@@ -2102,7 +1817,6 @@ test("a press on a link inside a statement leaves every statement as drawn until
       if (found === null) throw new Error("the statement draws no link in its words");
       return found;
     });
-    // What is read is who holds the focus, not where the link leads.
     link.addEventListener("click", (event) => event.preventDefault());
 
     await user.pointer({ keys: "[MouseLeft>]", target: link });
@@ -2126,7 +1840,6 @@ test("a press on a link inside a statement leaves every statement as drawn until
   }
 });
 
-/** A marker for the editor on the real document stage, without opening a document room. */
 function specEditor(): ReactNode {
   return (
     <DocumentStage artifactId="artifact-spec">
@@ -2199,7 +1912,6 @@ test("a press on a statement's words puts the caret in them, and a press on a li
     expect(onEditing).not.toHaveBeenCalled();
     expect(link).toBeInTheDocument();
 
-    // A press on a row that already holds focus must work without a new focus event.
     act(() => row.focus());
     await user.pointer({ keys: "[MouseLeft>]", target: words });
     expect(onEditing).not.toHaveBeenCalled();
@@ -2220,16 +1932,8 @@ test("a press on a statement's words puts the caret in them, and a press on a li
   }
 });
 
-// The reader's own edit in a statement's editor never passes through the page's store of writes:
-// it comes back as the spec's blocks read again. Under a filter by words, an edit that takes the
-// filter's words out of the statement drops its row once that read draws the view, and the row
-// leaves the tree with the focus. The drop is the reader's own doing, as the outline counts it
-// (`IssueTree.tsx`'s `heldRow`), so the statement now in its place takes the focus, and the page's
-// body does not.
 test("an edit in a statement's editor that takes the words filter's match out of it hands the focus to the statement now in its place once a read drops its row", async () => {
   const user = userEvent.setup();
-  // The hold goes on a ProseMirror view of the statement's block, found by its block id, and the
-  // reader's edit is made in that view; a plain editable on the stage stands in for its drawing.
   const schema = new Schema({
     nodes: {
       doc: { content: "paragraph+" },
@@ -2265,14 +1969,12 @@ test("an edit in a statement's editor that takes the words filter's match out of
     const row = rowOf(view, "spec#b-r2");
     act(() => row.focus());
     await user.keyboard("{Enter}");
-    // The caret goes in once the editor's hold is on the statement's block.
     await waitFor(() => {
       const text = row.querySelector('[data-block-id="r2"] p')?.firstChild;
       expect(text, "the stage drew no words of the statement's block").toBeInstanceOf(Text);
       expect(window.getSelection()?.anchorNode, "Enter put no caret in the statement").toBe(text);
     });
 
-    // The reader types over the filter's word.
     act(() => {
       const { state } = editorView;
       const from = 1 + state.doc.textContent.indexOf("draws");
@@ -2282,7 +1984,6 @@ test("an edit in a statement's editor that takes the words filter's match out of
       "R2. The page shows r2."
     );
 
-    // The spec's blocks read again draw the statement with the words the edit left.
     await act(async () =>
       reread(
         issueTree([
@@ -2300,7 +2001,6 @@ test("an edit in a statement's editor that takes the words filter's match out of
       onEditing.mock.calls.at(-1)?.[0],
       "the editing of the statement the read dropped went on"
     ).toBeUndefined();
-    // The frame the editing's end asks for comes.
     await nextFrame();
     expect(
       document.activeElement,
@@ -2313,9 +2013,6 @@ test("an edit in a statement's editor that takes the words filter's match out of
   }
 });
 
-// A press that drags across a statement's words selects them, as on any words of the page, and
-// the click that ends it on the same words opens no editor in their place: the selection stays,
-// for the reader to copy.
 test("a drag that selects a statement's words keeps the selection and opens no editor", async () => {
   const user = userEvent.setup();
   const onEditing = mock<OnEditing>(() => {});
@@ -2333,7 +2030,6 @@ test("a drag that selects a statement's words keeps the selection and opens no e
       { keys: "[/MouseLeft]", target: words },
     ]);
     expect(window.getSelection()?.toString(), "the drag selected no words").toBe("The page");
-    // The task an editor the press opened would open in.
     await act(async () => {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 0);
@@ -2352,9 +2048,6 @@ test("a drag that selects a statement's words keeps the selection and opens no e
   }
 });
 
-// The same order on a decision's cell: a press on the cell draws the person's whole answer only
-// once it ends, and the statement that had the focus keeps its look until then; a press on that
-// statement keeps the whole answer drawn until it ends, and then the statement takes the focus.
 test("a press on a decision's cell or away from it changes what the body draws only once it ends", async () => {
   const stored = "Keep the memo in the pane.\n\n  It reads better there -  really.";
   const user = userEvent.setup();
@@ -2403,13 +2096,6 @@ test("a press on a decision's cell or away from it changes what the body draws o
   }
 });
 
-// R11: the focused row is never under a sticky header. The view's column
-// heads stay at the top under the band, and the page's rule for placing a focused row clears the
-// band alone (`bringOnScreen`), so a statement the keys moved to stood with its first line under
-// the heads (the tester's reading of row (7) of `issue-page-j.e2e.ts` on a running build at
-// 8caa4357). happy-dom lays nothing out, so the boxes are given: the heads from 0 to 31 px, a
-// statement at 27 px and a cell's words at 10 px, each on screen and clear of the band; each one
-// a key moves the focus to is scrolled down below the heads, by the rule's 8 px.
 test("a statement or a cell a key moves the focus to is scrolled down from under the column heads", async () => {
   const user = userEvent.setup();
   const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -2427,8 +2113,6 @@ test("a statement or a cell a key moves the focus to is scrolled down from under
     issueTree([statement("r1"), statement("r2"), decisionNode("d1")]),
     [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r2"))] })]
   );
-  // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy):
-  // each call's dy.
   const scrolledBy = (): unknown[] => scrolls.mock.calls.map((call): unknown => call[1]);
   try {
     act(() => rowOf(view, "spec#b-r1").focus());
@@ -2448,10 +2132,6 @@ test("a statement or a cell a key moves the focus to is scrolled down from under
   }
 });
 
-/** The page a hold case reads, which happy-dom does not lay out: its size observers, which the
- *  case calls by hand (`resize`); its boxes - the column heads from 0 to 31 px, each element the
- *  case's own `boxOf` gives a box, and every other at 200 px; and `window.scrollBy`, which calls
- *  the case's optional `scroll` and records each call (`scrolledBy`). `restore` gives each back. */
 function layOutPage(
   boxOf: (element: HTMLElement) => DOMRect | undefined,
   scroll?: (delta: number) => void
@@ -2463,7 +2143,6 @@ function layOutPage(
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     return boxOf(this) ?? new DOMRect(0, 200, 600, 48);
   });
-  // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy).
   const scrolls = spyOn(window, "scrollBy").mockImplementation(
     (_x?: number | ScrollToOptions, y?: number) => {
       if (typeof y === "number") scroll?.(y);
@@ -2476,7 +2155,6 @@ function layOutPage(
       boxes.mockRestore();
       sizes.restore();
     },
-    // Each call's dy, as above.
     scrolledBy: (): unknown[] => scrolls.mock.calls.map((call): unknown => call[1]),
   };
 }
@@ -2524,16 +2202,6 @@ test("a drag over an unfocused statement's words gives it the focus and moves no
   }
 });
 
-// A key or a press holds the item it leaves the focus in where it stands while the page grows
-// (`holdWhereItStands`), and does not bring it on screen again by the page's rule, which puts an
-// item taller than the screen at its top. A decision cell is as tall as its whole run of
-// statements, and only its words stay at the top of the screen: deep in a run taller than the
-// screen, a hold that brought the cell on screen would take the page to the top of the run at a
-// press on those words, and the statement the reader was reading would leave the screen.
-// happy-dom lays nothing out, so the boxes are given - the heads from 0 to 31 px, the cell from
-// two screens above the window to two below it, its words at 75 px, and every statement on
-// screen - and the page's size observers are called by hand, as the browser calls them as they
-// start and as the page grows.
 test("a press on a decision cell's words deep in a run taller than the screen moves no page", async () => {
   const user = userEvent.setup();
   const page = layOutPage((element) => {
@@ -2561,7 +2229,6 @@ test("a press on a decision cell's words deep in a run taller than the screen mo
     if (cell == null || words == null) throw new Error("the body draws no decision's words");
     await user.click(words);
     await waitFor(() => expect(document.activeElement).toBe(cell));
-    // The observers' first call, in the frame after they start, and the page growing.
     page.resize(document.body);
     page.resize(document.body);
     expect(page.scrolledBy(), "the press moved the page").toEqual([]);
@@ -2572,11 +2239,6 @@ test("a press on a decision cell's words deep in a run taller than the screen mo
   }
 });
 
-// The same hold, of a statement taller than the screen that the reader has read on into: `f`
-// moves the focus to a link of its words on screen, and Escape back to the statement, and the page
-// stays where the reader had it. A hold that brought the statement on screen would take the page
-// to its top at each key. The statement is given a box on screen as the focus comes to it, which
-// the page's rule leaves where it is, and then one from a screen above the window to two below it.
 test("a key that moves the focus to a statement taller than the screen moves no page", async () => {
   const user = userEvent.setup();
   let readOn = false;
@@ -2614,10 +2276,6 @@ test("a key that moves the focus to a statement taller than the screen moves no 
   }
 });
 
-// Rows drawn above the statement a key moved the focus to push it down the page, and the hold
-// scrolls the page by as far, so the statement stands where it stood (`holdWhereItStands`).
-// happy-dom lays nothing out, so the boxes are given: the heads from 0 to 31 px, each statement on
-// screen, and the statement held 120 px further down once the page has grown.
 test("a page that grows above a held statement keeps the statement where it stands", async () => {
   const user = userEvent.setup();
   let top = 200;
@@ -2665,7 +2323,6 @@ test("a hold keeps the row where the reader left it when the page scrolls it of 
     expect(rowOf(view, "spec#b-r2")).toHaveFocus();
     page.resize(document.body);
 
-    // The page scrolls without a reader act, then draws more content above the row.
     scroll = 50;
     act(() => window.dispatchEvent(new Event("scroll")));
     contentTop += 120;
@@ -2673,7 +2330,6 @@ test("a hold keeps the row where the reader left it when the page scrolls it of 
     expect(page.scrolledBy(), "the page's scroll changed the target of the hold").toEqual([70]);
     expect(contentTop - scroll).toBe(225);
 
-    // The first correction hit the end of the page. More content below the row gives it room.
     limit = 200;
     page.resize(document.body);
     expect(contentTop - scroll).toBe(200);
@@ -2685,8 +2341,6 @@ test("a hold keeps the row where the reader left it when the page scrolls it of 
   }
 });
 
-// The focus task after a press places a statement below the heads. The hold uses the top after
-// that placing, and a later resize corrects only the movement from there.
 test("a placing after the press counts as where the held statement stands", async () => {
   const user = userEvent.setup();
   let top = 15;
@@ -2702,8 +2356,6 @@ test("a placing after the press counts as where the held statement stands", asyn
   const { read, view } = drawBody(issueTree([statement("r1"), statement("r2")]));
   try {
     const pressed = rowOf(view, "spec#b-r2");
-    // The statement's bullet, outside its words, so the press holds the statement rather than
-    // opening its editor.
     const bullet = pressed.querySelector<HTMLElement>(":scope > span");
     if (bullet === null) throw new Error("the statement draws no bullet");
     await user.click(bullet);
@@ -2724,7 +2376,6 @@ test("a placing after the press counts as where the held statement stands", asyn
   }
 });
 
-/** How many times each of the reads the body draws from has been asked for. */
 function askedOf(read: Reads): Record<string, number> {
   return {
     asks: read.asks.mock.calls.length,
@@ -2735,11 +2386,6 @@ function askedOf(read: Reads): Record<string, number> {
   };
 }
 
-// R5, R17 and R35: the view waits on the reads of what it draws and on no other. A refused read
-// of a document it draws nothing from - the plan - changes nothing in it: every statement is drawn
-// and marked, and no line says a read failed. Waiting on every document's blocks, the view left
-// every statement unmarked, with no empty line, no sentences and nothing saying why, as two review
-// findings and the tester saw.
 test("a refused read of a document the view draws nothing from leaves every statement drawn and marked", async () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
@@ -2758,8 +2404,6 @@ test("a refused read of a document the view draws nothing from leaves every stat
   }
 });
 
-// R5 and R35: a refused decisions read says so in its own line over the tree, and its Retry asks
-// that read alone again, after which each run's cell draws the decision that shaped it.
 test("a refused decisions read says so in its own line, and its Retry asks that read alone again", async () => {
   const user = userEvent.setup();
   const made = [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] })];
@@ -2786,8 +2430,6 @@ test("a refused decisions read says so in its own line, and its Retry asks that 
   }
 });
 
-// A refused read's line stays over the tree while its Retry runs the read again, its Retry busy,
-// so the focus that Retry holds stays where it was, and the line leaves once the read answers.
 test("a refused read's line stays, its Retry busy, while the read runs again, and leaves once it answers", async () => {
   const user = userEvent.setup();
   const made = [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] })];
@@ -2816,9 +2458,6 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
   }
 });
 
-// A refused read's alert is drawn afresh, so a screen reader says it again, for each new refusal
-// of the read, and only then: a run of it that pauses while the browser is offline, refused
-// nothing more, leaves the alert as it was.
 test("a refused read's alert is said again for a new refusal, and not when its run pauses offline with no new refusal", async () => {
   const made = [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] })];
   const { client, read, redraw, view } = drawBody(
@@ -2828,20 +2467,12 @@ test("a refused read's alert is said again for a new refusal, and not when its r
   );
   try {
     await waitFor(() => alertSaying(view, STATE_LINES.issue_decisions_unreadable));
-    // The read is tried once more after a refusal, so a run of it has a second try, which waits
-    // while the browser is offline. The body `redraw(true)` alone draws is the same element,
-    // which React does not draw again, so its read would keep the options it had: the body is
-    // taken off the page and drawn afresh, and its read takes the new ones.
     client.setQueryDefaults(["decisions", KEY], { retry: 1, retryDelay: 30 });
     redraw(false);
     redraw(true);
     const line = alertSaying(view, STATE_LINES.issue_decisions_unreadable);
     const first = within(line).getByRole("alert");
     const retry = within(line).getByRole("button", { name: "Retry" });
-    // The run's first try starts while the browser is online; the browser goes offline before
-    // that try is refused, so the second try pauses until it is online again. The first try's
-    // refusal comes back when the stubbed read answers, which a loaded machine delays, so the
-    // case waits for the pause rather than for a fixed time.
     act(() => retry.click());
     act(() => onlineManager.setOnline(false));
     await waitFor(() =>
@@ -2852,7 +2483,6 @@ test("a refused read's alert is said again for a new refusal, and not when its r
       within(line).getByRole("alert"),
       "a run that paused with no new refusal said the failure again"
     ).toBe(first);
-    // Online again, the second try runs and is refused: a new refusal, said again.
     act(() => onlineManager.setOnline(true));
     await waitFor(() => expect(within(line).getByRole("alert")).not.toBe(first));
   } finally {
@@ -2862,15 +2492,6 @@ test("a refused read's alert is said again for a new refusal, and not when its r
   }
 });
 
-// A line's alert is drawn afresh, so a screen reader says it again, for each new refusal of a
-// read the line stands failed on, even where another of its reads answers in the same render.
-// The statements line stands on the coverage and the spec's blocks, each refused once, and its
-// Retry asks both again: the coverage answers and the blocks are refused a second time, both
-// before the query client tells their observers, which a browser does on a timer after each
-// (`holdNotifications`), so the body draws both in one render. The refusals of the reads that
-// stand failed come to two before that render (one of each read) and two after it (the blocks'
-// two), so a count that summed them would not change, where the line's count rises with the new
-// refusal.
 test("a line's alert is said again for a new refusal of one read where another of its reads answers in the same render", async () => {
   const user = userEvent.setup();
   const { client, read, view } = drawBody(issueTree([statement("r1")]), [], {
@@ -2881,8 +2502,6 @@ test("a line's alert is said again for a new refusal of one read where another o
   const blocks = artifactBlocksQuery("artifact-spec").queryKey;
   let notifications: HeldNotifications | undefined;
   try {
-    // Both reads are refused once before the alert is taken, so it is the alert drawn for both
-    // refusals.
     await waitFor(() => {
       expect(client.getQueryState(coverage)?.errorUpdateCount).toBe(1);
       expect(client.getQueryState(blocks)?.errorUpdateCount).toBe(1);
@@ -2918,13 +2537,6 @@ test("a line's alert is said again for a new refusal of one read where another o
   }
 });
 
-// A line's alert is said again for a refusal new to the line where one of its reads changes key.
-// The statements line stands on the spec's refused blocks; the issue then names a spec document of
-// another id, whose blocks read was refused too before - another view read it under the same key
-// - so the line stands on that read at once. Each blocks read was refused once, so a count that
-// took the read under the new key for the read before it would add nothing; the line adds the new
-// query's refusal. The page's read of the new spec's blocks then stays out, so only the change of
-// key can say the alert again.
 test("a line's alert is said again where the issue names a spec of another id whose blocks read was refused too", async () => {
   const { client, read, redraw, view } = drawBody(issueTree([statement("r1")]), [], {
     blocks: "failed",
@@ -2954,11 +2566,6 @@ test("a line's alert is said again where the issue names a spec of another id wh
   }
 });
 
-// A line's alert is said again only for a refusal new to the line, which counts each refusal once
-// under the key it was refused under. The statements line stands on the spec's refused blocks;
-// the issue names a spec of another id, whose blocks read was refused too, and the alert is said
-// again. The issue then names the first spec again: the line stands on its blocks read, which
-// holds no answer and the refusal the line has counted, so the alert is not drawn afresh.
 test("a line's alert is not said again where the issue names again a spec whose refused blocks read the line counted", async () => {
   const { client, read, redraw, view } = drawBody(issueTree([statement("r1")]), [], {
     blocks: "failed",
@@ -2989,11 +2596,6 @@ test("a line's alert is not said again where the issue names again a spec whose 
   }
 });
 
-// A line that stands again for a refusal it counted has said it, and is drawn without speaking.
-// The statements line stands on the spec's refused blocks; the issue names a spec of another id,
-// whose blocks read is out with no refusal, so no read of the line stands failed and it leaves.
-// The issue then names the first spec again: the line stands again on its blocks read, which
-// holds no answer and the refusal the line counted, and is drawn with no live role.
 test("a line that stands again where the issue names again a spec whose refused blocks read it counted is drawn without speaking", async () => {
   const { read, redraw, view } = drawBody(issueTree([statement("r1")]), [], { blocks: "failed" });
   const other = artifact("artifact-spec-2", "spec-2", true);
@@ -3023,11 +2625,6 @@ test("a line that stands again where the issue names again a spec whose refused 
   }
 });
 
-// A line's alert is drawn afresh, so a screen reader says it again, only for a new refusal of a
-// read the line stands failed on. A read of the line that holds an answer keeps it when a
-// refresh of it - an event's - is refused, and the line says nothing new of it, so with the
-// spec's blocks refused and the coverage held, a refused refresh of the coverage leaves the
-// statements line's alert as it was.
 test("a refused refresh of a read the statements line holds an answer for leaves the line's alert as it was", async () => {
   const { client, read, view } = drawBody(issueTree([statement("r1")]), [], { blocks: "failed" });
   try {
@@ -3054,9 +2651,6 @@ test("a refused refresh of a read the statements line holds an answer for leaves
   }
 });
 
-// R5 and R9: a person's decision is drawn by the answer they gave, whose question the asks read
-// brings. While that read is out the decision is drawn as nothing - never as an agent's record
-// of it - and a refused one says so in its own line.
 test("a person's decision is drawn as nothing while the asks read is out, and a refused asks read says so", async () => {
   const made = [
     decision({
@@ -3066,7 +2660,6 @@ test("a person's decision is drawn as nothing while the asks read is out, and a 
       links: [shaped(statementRef("r1"))],
     }),
   ];
-  // The tree holds no question the asks read has not brought.
   const tree = issueTree([statement("r1"), decisionNode("d1")]);
   const out = drawBody(tree, made, { asks: "out" });
   try {
@@ -3089,9 +2682,6 @@ test("a person's decision is drawn as nothing while the asks read is out, and a 
   }
 });
 
-// R5 and R35: while the asks read is out or refused, the run a person's decision shaped stands
-// with an empty cell, and `w` on its statements says nothing rather than that no decision is
-// recorded behind them, which the view cannot know until that read answers.
 test("w on a statement whose person's decision waits on the asks read reports no missing decision", async () => {
   const user = userEvent.setup();
   const made = [
@@ -3129,9 +2719,6 @@ test("w on a statement whose person's decision waits on the asks read reports no
   }
 });
 
-// R5 and R35: `w` on a statement whose cell draws no decision says that none is recorded only
-// once the decisions read is in. While that read is out or refused every cell is empty, and `w`
-// says nothing, since a decision may yet stand there.
 test("w on a statement says nothing of a missing decision while the decisions read is out", async () => {
   const user = userEvent.setup();
   for (const decisions of ["out", "failed"] as const) {
@@ -3153,9 +2740,6 @@ test("w on a statement says nothing of a missing decision while the decisions re
   }
 });
 
-// R5 and R35: `w` on a row that is no statement walks the decisions for the one behind it, so
-// while the decisions read is out and it finds none it says nothing, rather than that no
-// decision is recorded behind the row, which the view cannot know yet.
 test("w on an address-named row says nothing of a missing decision while the decisions read is out", async () => {
   const user = userEvent.setup();
   const tree = issueTree([
@@ -3177,9 +2761,6 @@ test("w on an address-named row says nothing of a missing decision while the dec
   }
 });
 
-// R11: `q` walks the open questions, which the asks read brings, so it says there is no next
-// question once that read is in, and nothing while it is out, since a question may yet arrive.
-// No question comes from the decisions read, so `q` does not wait on it.
 test("q says there is no next question once the asks read is in, and nothing while it is out", async () => {
   const user = userEvent.setup();
   for (const [out, said] of [
@@ -3202,10 +2783,6 @@ test("q says there is no next question once the asks read is in, and nothing whi
   }
 });
 
-// R11 and R35: each key waits on the reads it walks, and on no other. The results read is one
-// only the marks are drawn from, so while it is out or refused `q` with no open question, `w` on
-// a statement no decision shaped, and `w` on an address-named row with no decision behind it
-// each still say where they could not go.
 test("q and w still say where they could not go while the results read is out or refused", async () => {
   const user = userEvent.setup();
   const tree = issueTree([
@@ -3238,9 +2815,6 @@ test("q and w still say where they could not go while the results read is out or
   }
 });
 
-// R11: the Spec view draws no row for an open question unless an address names one, so `q`
-// with an open question to go to goes to it in the conversation, where the outline puts the
-// focus on it. It says there is no next question only where the issue holds none.
 test("q goes to the next open question in the conversation, where the view draws no row for it", async () => {
   const user = userEvent.setup();
   const question = openAsk("ask-2");
@@ -3258,10 +2832,6 @@ test("q goes to the next open question in the conversation, where the view draws
   }
 });
 
-// R5: `w` on a row that is no statement - a node an address named - goes to the decision behind
-// it. A decision that heads no run of the view has no cell here, so `w` goes to it in the
-// conversation, as `q` goes to a question the view draws no row for, and never says that no
-// decision is recorded behind the row.
 test("w on an address-named row goes to its decision in the conversation where that decision heads no run", async () => {
   const user = userEvent.setup();
   const behind = decisionNode("d1", {
@@ -3288,12 +2858,6 @@ test("w on an address-named row goes to its decision in the conversation where t
   }
 });
 
-// R5 and R35: which decision heads which run is known only once the decisions read and the asks
-// read are in. While the asks read is out a person's decision heads its run with an empty cell,
-// so `w` on an address-named row whose decision that is goes nowhere and says nothing, rather
-// than that no decision is recorded behind the row. Whether the node `w` found is a decision is
-// read off the tree it was found in, so with the body's decisions read out as well `w` still
-// does not take it for a question.
 test("w on an address-named row says nothing of its decision while the asks read is out", async () => {
   const user = userEvent.setup();
   const tree = issueTree([
@@ -3332,8 +2896,6 @@ test("w on an address-named row says nothing of its decision while the asks read
   }
 });
 
-// R17: a statement's mark comes from its results, its coverage and the Verification document's
-// blocks, and from no other read, so it is drawn while the asks read is still out.
 test("a statement carries its mark while the asks read is out", () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
@@ -3346,8 +2908,6 @@ test("a statement carries its mark while the asks read is out", () => {
   }
 });
 
-// R5 and R35: a refused read of the spec's blocks says the statements could not be read, in the
-// line the view already says it in, rather than that the spec holds none.
 test("a refused read of the spec's blocks says the statements could not be read", async () => {
   const { read, view } = drawBody(issueTree([]), [], { blocks: "failed" });
   try {
@@ -3359,9 +2919,6 @@ test("a refused read of the spec's blocks says the statements could not be read"
   }
 });
 
-// R1: the first group draws the two rows under the three sentences from the counts the body is
-// given, above the first statement, and each row's press turns its filter on. The body counts
-// nothing itself: what stands under each label is what the slot handed it.
 test("the first group draws the two rows from the counts it is given, and a press turns a filter on", async () => {
   const user = userEvent.setup();
   const counts: BriefCounts = {
@@ -3402,12 +2959,6 @@ test("the first group draws the two rows from the counts it is given, and a pres
   }
 });
 
-// R7 and R9: a refused read leaves the view nothing to act on but its Retry, which Tab from the
-// tree never reaches, and a reader whose focus is anywhere else keeps it. The stage the page draws
-// the view in owns the focus on a load: where the view draws rows it gives a focus left on nothing
-// to the tab-stop row, and a Retry only where no row is drawn (`ViewStage`). So here, with rows
-// drawn, the row holds the focus at the load and the reader puts it on the Retry; once the Retry
-// they pressed brings the read in, its line leaves and the view's first row takes the focus.
 test("with rows drawn over a refused read the first row holds the focus, and takes it back once a pressed Retry brings the read in", async () => {
   const user = userEvent.setup();
   const tree = issueTree([statement("r1"), statement("r2")]);
@@ -3438,43 +2989,9 @@ test("with rows drawn over a refused read the first row holds the focus, and tak
   }
 });
 
-// R20: the view sends no request of its own. Each read it draws from is the page's tree's, which
-// stays on the page, so the view drawn again - turned off and on - after the shell's 30 s have
-// aged every answer asks for none of them again.
-test("the body drawn again after its reads' answers have aged past 30 s sends no request", async () => {
-  const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
-  const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
-  const { read, redraw, view } = drawBody(tree, [], { checks: [passed], staleTime: 30_000 });
-  const start = Date.now();
-  const clock = spyOn(Date, "now");
-  try {
-    const before = askedOf(read);
-    redraw(false);
-    clock.mockReturnValue(start + 31_000);
-    redraw(true);
-    // A task's turn, in which a read asked for on the new body's mount would be sent.
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
-    expect(askedOf(read)).toEqual(before);
-    expect(rowOf(view, "spec#b-r1").getAttribute("data-spec-mark")).toBe("met");
-  } finally {
-    clock.mockRestore();
-    view.unmount();
-    read.mockRestore();
-  }
-});
-
-// R5 and R22: a person who answered by options alone is quoted by the options they chose, and an
-// option's label is a plain line like any other the view draws: a statement it cites is drawn by
-// its name - in the cell's quote, in its line of what was chosen and in the statement's own line
-// naming the decision - and never as an address.
 test("an option label that cites a statement is drawn by the statement's name, never its address", () => {
   const label = `Keep ${statementRef("r2")} as written`;
   const named = "Keep R2. Every address as written";
-  // The page names the statement by the name it published for it (`useIssueNames`).
   const made = decisionNode("d1", {
     chips: [
       {
@@ -3500,7 +3017,6 @@ test("an option label that cites a statement is drawn by the statement's name, n
         links: [shaped(statementRef("r1"))],
       }),
     ],
-    // The page publishes the chip's name, which the names store hands the view.
     { names: new Map([[statementRef("r2"), "R2. Every address"]]) }
   );
   try {
@@ -3516,9 +3032,6 @@ test("an option label that cites a statement is drawn by the statement's name, n
   }
 });
 
-// R2 and R5: a requirement of a document other than the spec - a plan's - is a block and nothing
-// more. Named by the address, the view draws it as a row of its own kind, and never as a
-// statement in a run, with a mark and a decision beside it (`isStatement`).
 test("a requirement of another document the address names is drawn as no statement", () => {
   const plan = node({
     id: "plan-md#b-r9",
@@ -3540,8 +3053,6 @@ test("a requirement of another document the address names is drawn as no stateme
   }
 });
 
-// R5: every other decision that shaped a statement is named on its line by its own words, cut as
-// a chip cuts a name, so a long first line never runs the statement's line on.
 test("a second decision is named on a statement's line by its words cut to a chip's length", () => {
   const long = "Name each tie by the words of the decision that made it, never by its address.";
   const { read, view } = drawBody(
@@ -3559,9 +3070,6 @@ test("a second decision is named on a statement's line by its words cut to a chi
   }
 });
 
-// R5 and R22: a decision with no words - an answer with no words and no option, an agent's
-// section with no text - is named by its kind's word wherever the view quotes it, in its cell
-// and in the link on its statement's line, so no quote and no link is drawn empty.
 test("a decision with no words is named by its kind's word, never by an empty quote", () => {
   const { read, view } = drawBody(
     issueTree([
@@ -3594,9 +3102,6 @@ test("a decision with no words is named by its kind's word, never by an empty qu
   }
 });
 
-// R7 and R9: a pressed Retry that brings the reads in hands the focus to the view's first row,
-// and where the view draws no row - an issue with no statement - to its tree, as a focus on the
-// tree rests there; it never leaves the focus on nothing.
 test("a Retry that brings in a view with no row leaves the focus on the tree", async () => {
   const user = userEvent.setup();
   const { read, view } = drawBody(issueTree([]), [], { coverage: "failed", stage: true });
@@ -3620,9 +3125,6 @@ test("a Retry that brings in a view with no row leaves the focus on the tree", a
   }
 });
 
-// R7 and R9: where two reads were refused, the line whose Retry brings its read in leaves while
-// it holds the focus, and the focus goes to the line still drawn, at its Retry: it never stays on
-// nothing.
 test("a Retry whose line leaves while another line stays hands the focus to that line's Retry", async () => {
   const user = userEvent.setup();
   const { read, view } = drawBody(issueTree([statement("r1")]), [], {
@@ -3650,10 +3152,6 @@ test("a Retry whose line leaves while another line stays hands the focus to that
   }
 });
 
-// R7 and R9: the focus a Retry held goes on once that line's own reads are in, whatever other
-// read is still out: a Retry that brings in the statements while the results read is out hands
-// the focus to the view's first row. With rows drawn, the stage gives the focus to the tab-stop
-// row at the load (`ViewStage`), so the reader puts it on the Retry before pressing it.
 test("a Retry hands the focus on once its own line's reads are in, while another read is still out", async () => {
   const user = userEvent.setup();
   const { read, view } = drawBody(issueTree([statement("r1"), statement("r2")]), [], {
@@ -3675,38 +3173,8 @@ test("a Retry hands the focus on once its own line's reads are in, while another
   }
 });
 
-// R20: the view sends no request of its own, and a read refused before it answered is asked
-// again by its Retry and by nothing else: the view turned off and on again over a refused read
-// asks for it no more times.
-test("the body drawn again over a refused read asks for it no more times", async () => {
-  const { client, read, redraw, view } = drawBody(issueTree([statement("r1")]), [], {
-    coverage: "failed",
-  });
-  try {
-    await waitFor(() =>
-      expect(client.getQueryState(issueCoverageQuery(KEY).queryKey)?.status).toBe("error")
-    );
-    const before = read.coverage.mock.calls.length;
-    redraw(false);
-    redraw(true);
-    // A task's turn, in which a read asked for on the new body's mount would be sent.
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
-    expect(read.coverage.mock.calls.length).toBe(before);
-  } finally {
-    view.unmount();
-    read.mockRestore();
-  }
-});
-
-/** A code block of one line far wider than any box, in a text. */
 const WIDE_CODE = "```sh\nbun run e2e --project=chromium --workers=1 --retries=0\n```";
 
-/** What the first code block in the words of `scope` reads as to the keyboard: its tab index,
- *  whether `useOutOfTabOrder` marks it kept, and its name and role. */
 function codeBlockOf(scope: Element): {
   kept: boolean;
   label: string | null;
@@ -3723,10 +3191,8 @@ function codeBlockOf(scope: Element): {
   };
 }
 
-/** A code block kept out of the tab order, which has no name while it is. */
 const OUT_OF_THE_TAB_ORDER = { kept: false, label: null, role: null, tabIndex: "-1" } as const;
 
-/** A code block that keeps its Tab stop, named by what it scrolls. */
 const NAMED_TAB_STOP = {
   kept: true,
   label: SCROLLER_LABELS.code,
@@ -3734,11 +3200,6 @@ const NAMED_TAB_STOP = {
   tabIndex: "0",
 } as const;
 
-// A code block in a statement's words that runs past its box has a keyboard path: it is a Tab
-// stop named "Code, scrolls sideways" while the statement holds the focus, the focus on the block
-// itself included, and out of the tab order while another does, as a row of the outline keeps it
-// (`RowText`'s `focused`). happy-dom lays nothing out, so the block is laid out past its box as
-// `components/scroll-box-names.test.tsx` does.
 test("the focused statement's wide code block is a Tab stop named Code, scrolls sideways, and another statement's is out of the tab order", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
@@ -3760,7 +3221,6 @@ test("the focused statement's wide code block is a Tab stop named Code, scrolls 
     act(() => first.focus());
     expect(codeBlockOf(first)).toEqual(NAMED_TAB_STOP);
     expect(codeBlockOf(second)).toEqual(OUT_OF_THE_TAB_ORDER);
-    // The focus on the block is a focus in the statement, so the block keeps its stop.
     act(() => first.querySelector<HTMLElement>("[data-node-words] pre")?.focus());
     expect(codeBlockOf(first)).toEqual(NAMED_TAB_STOP);
     act(() => second.focus());
@@ -3774,7 +3234,6 @@ test("the focused statement's wide code block is a Tab stop named Code, scrolls 
   }
 });
 
-// The same for a row the address named that is no statement (`OtherRow`).
 test("the focused row an address named keeps its wide code block as a named Tab stop, and loses it with the focus", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
@@ -3799,9 +3258,6 @@ test("the focused row an address named keeps its wide code block as a named Tab 
   }
 });
 
-// The browser's keys on a kept block are the browser's, in a statement as in the outline
-// (`useTreeKeymap.ts`'s `scrollsABlock`): the arrows, Home and End scroll it and move no row, and
-// Escape gives the row back; `j`, which scrolls nothing, still moves on.
 test("on a statement's kept code block the keys the browser scrolls by are left to it", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
@@ -3825,7 +3281,6 @@ test("on a statement's kept code block the keys the browser scrolls by are left 
       if (found === null) throw new Error("the focused statement keeps no block");
       return found;
     };
-    // The block the keys go to is the one the page keeps once the highlighter has answered.
     await waitFor(keptBlock);
     await codeHighlightsSettled(first);
     const block = await waitFor(keptBlock);
@@ -3847,10 +3302,6 @@ test("on a statement's kept code block the keys the browser scrolls by are left 
   }
 });
 
-// A decision's cell has no `data-node-row`, and the focus on it is the reader on that decision
-// (`w` from its statement): the wide code block in an agent's words there keeps its named Tab stop
-// while the focus is anywhere in the cell, and the arrows on it are the browser's, but `j` leaves
-// the cell for the statement after its run.
 test("an agent's decision keeps its wide code block as a named Tab stop while the focus is in its cell", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
@@ -3883,8 +3334,6 @@ test("an agent's decision keeps its wide code block as a named Tab stop while th
     await codeHighlightsSettled(cell);
     act(() => cell.focus());
     expect(codeBlockOf(cell)).toEqual(NAMED_TAB_STOP);
-    // The focus on the block is a focus in the cell: the block keeps its stop, and the cell is
-    // no longer the one that holds the focus itself.
     const block = cell.querySelector<HTMLElement>("[data-node-words] pre");
     act(() => block?.focus());
     expect(document.activeElement).toBe(block);

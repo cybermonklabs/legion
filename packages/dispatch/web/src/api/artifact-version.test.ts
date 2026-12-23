@@ -6,7 +6,6 @@ const pending: ComparedRead = { data: undefined, isError: false, isSuccess: fals
 
 const failed: ComparedRead = { data: undefined, isError: true, isSuccess: false };
 
-/** A read that answered a document version holding `markdown`. */
 function text(markdown: string): ComparedRead {
   return {
     data: {
@@ -22,8 +21,6 @@ function text(markdown: string): ComparedRead {
   };
 }
 
-/** A read that answered a stored file's bytes: a file saved as JSON whose fields spell a document
- *  version holding "", kept as the blob it is. */
 const storedFile: ComparedRead = {
   data: {
     blob: new Blob(['{"markdown":"","number":1}'], { type: "application/json" }),

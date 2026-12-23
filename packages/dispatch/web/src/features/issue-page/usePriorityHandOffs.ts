@@ -4,17 +4,12 @@ import { type RefCallback, type RefObject, useRef } from "react";
 import type { Issue, IssueDetails, UpdateIssueInput } from "../../api/types";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { priorityTriggerName } from "../priorities/IssuePriorityLine";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import type { KeyedPress } from "../writes/useKeyedWrite";
 import { firstUsable } from "./usable-control";
 
-/** The priority line's write as the mutation cache holds it (`IssuePriorityLine`): the press its
- *  keyed write made (`KeyedPress`), with the set of the issue's own priorities it sends and the
- *  revision of the read that set was drawn from, as the issue's PATCH body names them. */
 type AdvancesSave = KeyedPress<Pick<UpdateIssueInput, "advances" | "advances_revision">>;
 
-/** The set of priorities `press` sent, where it is a priority line's write (`AdvancesSave`), else
- *  `undefined`. That write carries no mutation key, so it is told from every other write by the
- *  revision only it sends. */
 function advancesSent(press: unknown): readonly string[] | undefined {
   const save = press as Partial<AdvancesSave> | undefined;
   return typeof save?.variables?.advances_revision === "number"
@@ -22,8 +17,6 @@ function advancesSent(press: unknown): readonly string[] | undefined {
     : undefined;
 }
 
-/** Whether `a` and `b`, lists that hold no member twice (a set's ids, a set's id and inheritance
- *  pairs), hold the same members, each matched by `same`, in any order. */
 function sameMembers<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean): boolean {
   return a.length === b.length && a.every((x) => b.some((y) => same(x, y)));
 }
@@ -41,16 +34,18 @@ function sameMembers<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => 
  * it states: a write to another issue, made on that issue's page, can send the same set and be
  * answered the same revision, a change made elsewhere after it landed draws a newer revision, and
  * a priority an issue above it gains or loses moves the line with neither the issue's own set nor
- * its revision changed. A write still out, or one Dispatch gave no answer for (`null`: a write it
- * made and kept no answer for), cannot be told by issue, since its press carries no more than the
- * set and the revision, so it is matched on the set alone. The line's own `aria-disabled` cannot
- * tell, since the write and the read it sets off as it settles can end while the line is still
- * drawn in its old place, the issue Details draws being drawn after them. A write Dispatch refused
- * (409 ADVANCES_REVISION) or that failed moves nothing once it has ended: the read it sets off as
- * it settles draws the set another session saved, and an event read that lands while the write is
- * out and draws another set moves nothing either. While the write is out, which includes the
- * reread after a refusal, a read that draws the very set it sent is handed on, since the line
- * cannot tell that set from its own write's.
+ * its revision changed. A write still out, one Dispatch gave no answer for (`null`: a write it
+ * made and kept no answer for), or one that ended without Dispatch's verdict
+ * (`endedWithoutVerdict`: stopped, or refused after an attempt that may have landed unseen)
+ * cannot be told by issue, since its press carries no more than the set and the revision, so it
+ * is matched on the set alone. The line's own `aria-disabled` cannot tell, since the write and
+ * the read it sets off as it settles can end while the line is still drawn in its old place, the
+ * issue Details draws being drawn after them. A write Dispatch refused with its verdict (409
+ * ADVANCES_REVISION) moves nothing once it has ended: the read it sets off as it settles draws the
+ * set another session saved, and an event read that lands while the write is out and draws
+ * another set moves nothing either. While the write is out, which includes the reread after a
+ * refusal, a read that draws the very set it sent is handed on, since the line cannot tell that
+ * set from its own write's.
  *
  * Out of the place beside Add the focus goes to the Advances row's picker trigger, "Edit
  * priorities": the trigger beside Add is where the focus is once an add lands, as the picker gives
@@ -78,11 +73,6 @@ export function usePriorityHandOffs(
   const queryClient = useQueryClient();
   const advancesValue = useRef<HTMLDivElement>(null);
   const addRow = useRef<HTMLDivElement>(null);
-  // The line's picker trigger in `box`, found by the name it carries there: the add name beside
-  // Add (`adds`), "Edit priorities" in the Advances row. The line there is the one the read that
-  // moved it drew afresh, with no write of its own out, so its trigger carries the name it has
-  // with no save in flight (`priorityTriggerName`). Only a hand-off reads it, so the name is
-  // escaped then rather than in every render.
   const triggerIn = (box: HTMLDivElement | null, adds: boolean) =>
     box?.querySelector<HTMLElement>(
       `[aria-label="${CSS.escape(priorityTriggerName(issue.key, adds))}"]`
@@ -95,13 +85,10 @@ export function usePriorityHandOffs(
     const sent = advancesSent(newest?.state.variables);
     const drawn = issue.advances ?? [];
     const own = drawn.filter((entry) => !entry.inherited).map((entry) => entry.id);
-    // Compared in any order: the read need not answer the set in the order the write sent it.
     const sameSet = sent !== undefined && sameMembers(sent, own, (x, y) => x === y);
     if (newest === undefined || !sameSet) return false;
     if (newest.state.status === "pending") return true;
-    // Dispatch answers the PATCH with the issue it wrote, named by its key, whose revision is that
-    // of the set saved and whose priorities are every one it advanced then, inherited ones
-    // included.
+    if (newest.state.status === "error") return endedWithoutVerdict(newest.state.error);
     const answer = newest.state.data as
       | Pick<Issue, "advances" | "advances_revision" | "key">
       | null
@@ -112,7 +99,6 @@ export function usePriorityHandOffs(
       (answer == null ||
         (answer.key === issue.key &&
           answer.advances_revision === issue.advances_revision &&
-          // Each by its id and whether it is inherited, in any order, as the own set above.
           sameMembers(answered, drawn, (x, y) => x.id === y.id && x.inherited === y.inherited)))
     );
   };

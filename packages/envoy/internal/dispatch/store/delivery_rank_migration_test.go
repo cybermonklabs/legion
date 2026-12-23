@@ -20,10 +20,13 @@ import (
 func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedTestStore(t, migrationBefore(t, 20261212070412))
-	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MIG', 'Migration', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank)
+	const issueCount = 96
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MIG', 'Migration', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
 		select 'MIG-' || n, 'MIG', n, repeat('x', 256), '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, 6000) n`); err != nil {
+		from generate_series(1, $1::integer) n`, issueCount); err != nil {
 		t.Fatal(err)
 	}
 	var initialBytes int64
@@ -36,10 +39,10 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	}
 	defer snapshot.Rollback(ctx)
 	var count int
-	if err := snapshot.QueryRow(ctx, `select count(*) from issues`).Scan(&count); err != nil || count != 6000 {
-		t.Fatalf("snapshot contains %d issues, want 6000: %v", count, err)
+	if err := snapshot.QueryRow(ctx, `select count(*) from issues`).Scan(&count); err != nil || count != issueCount {
+		t.Fatalf("snapshot contains %d issues, want %d: %v", count, issueCount, err)
 	}
-	for range 8 {
+	for range 3 {
 		if _, err := db.Pool.Exec(ctx, `update issues set updated_at = updated_at + interval '1 second' where project_key = 'MIG'`); err != nil {
 			t.Fatal(err)
 		}

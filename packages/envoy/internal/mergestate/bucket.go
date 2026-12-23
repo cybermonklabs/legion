@@ -17,27 +17,18 @@ import (
 // compare-and-swap update, and a scan of the keys a filter names. bus.KeyValue serves it through
 // KV; a test serves it from memory.
 type Bucket interface {
-	// Get answers a key's value and revision, and nats.ErrKeyNotFound when it holds none.
 	Get(key string) (value []byte, revision uint64, err error)
-	// Create writes a key that holds no value, and fails when it holds one.
 	Create(key string, value []byte) (uint64, error)
-	// Update writes a key whose revision is still last, and fails otherwise.
 	Update(key string, value []byte, last uint64) (uint64, error)
-	// Delete removes generations through revision, retaining any newer generation.
 	Delete(key string, revision uint64) error
-	// Scan visits each live key the filter names, with its value.
 	Scan(ctx context.Context, filter string, visit func(key string, value []byte) error) error
 }
 
-// updateAttempts bounds the compare-and-swap retries of one update.
 const updateAttempts = 8
 
 // ErrUnchanged is what an update's change answers to write nothing.
 var ErrUnchanged = errors.New("mergestate: unchanged")
 
-// update reads key's record, applies change and writes it back under the read's revision, again
-// from a fresh read when another writer moved it first. create says a missing key starts as a
-// record of p; otherwise a missing key is left missing and update answers false.
 func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (Record, bool, error) {
 	key := Key(p)
 	for range updateAttempts {
@@ -81,7 +72,6 @@ func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (R
 	return Record{}, false, fmt.Errorf("write the merge-state record %s: %d writers moved it first", key, updateAttempts)
 }
 
-// records scans every record the filter names; one it cannot decode is logged and left out.
 func records(ctx context.Context, b Bucket, filter string, log *slog.Logger) ([]Record, error) {
 	var out []Record
 	err := b.Scan(ctx, filter, func(key string, value []byte) error {
@@ -106,7 +96,6 @@ type KV struct {
 	Log *slog.Logger
 }
 
-// scanIdle bounds how long a scan waits for the bucket's next key before it ends (kvwatch).
 const scanIdle = 5 * time.Second
 
 func (k KV) Get(key string) ([]byte, uint64, error) {
@@ -124,8 +113,6 @@ func (k KV) Update(key string, value []byte, last uint64) (uint64, error) {
 }
 
 func (k KV) Delete(key string, revision uint64) error {
-	// A KV delete would retain a tombstone forever in this non-expiring bucket. Purge only
-	// through the observed revision: a concurrent reopened generation has a larger sequence.
 	return k.JS.PurgeStream("KV_"+k.KV.Bucket(), &nats.StreamPurgeRequest{
 		Subject: "$KV." + k.KV.Bucket() + "." + key, Sequence: revision + 1,
 	})

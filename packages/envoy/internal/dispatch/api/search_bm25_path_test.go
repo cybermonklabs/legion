@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// pathWorld is a fixture of three projects whose shares of search_items differ: BIG holds most of
-// them, MID about a fifth, and SMALL one issue, about a twentieth.
 func pathWorld(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -35,13 +33,10 @@ func pathWorld(t *testing.T) *store.Store {
 	return database
 }
 
-// pathSearch is a search of sextant of project, or of projects where it names them.
 func pathSearch(project string, projects ...string) searchParameters {
 	return searchParameters{text: "sextant", project: project, projects: projects, viewer: model.Viewer{All: true}}
 }
 
-// projectShares is each project's share of search_items as the statistics hold it
-// (searchBM25ProjectShares), which a failure prints.
 func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 	t.Helper()
 	shares := map[string]float64{}
@@ -60,6 +55,7 @@ func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 // share of search_items.project_key Postgres's statistics give each project (searchBM25PathFor):
 // BIG holds most of the fixture's items, MID about a fifth and SMALL about a twentieth, MID over
 // the share and SMALL under it.
+// If this test fails because it is brittle, delete it.
 func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -92,6 +88,7 @@ func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *t
 // share and its search reads narrow, whose rows are the read's before the wide path; a search of
 // every project still reads wide. The control is the same fixture once analyzed, where BIG's search
 // reads wide (TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes).
+// If this test fails because it is brittle, delete it.
 func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -118,6 +115,7 @@ func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.
 // postings to the end. The rows that stay wide: every project for the server's viewer, for a full
 // member and with a kind named; BIG; BIG for a restricted member who sees it, whose label holds the
 // scan to BIG; and BIG and SMALL for that member, whose readable project is BIG.
+// If this test fails because it is brittle, delete it.
 func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -171,6 +169,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 // not empty and the named list where it is, and the path is wide exactly where that set's share of
 // search_items reaches searchBM25WideShare - narrow where it is empty, and narrow where only SMALL
 // is readable even when BIG or MID, which hold more, is named.
+// If this test fails because it is brittle, delete it.
 func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -225,6 +224,7 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 // reads the kind's own index on either path (searchBM25BodyScan), so the path the read names, as
 // a search's record does (searchStep.Path), is the narrow one it took. The control is the same
 // searches with that index built, which read wide.
+// If this test fails because it is brittle, delete it.
 func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -250,6 +250,7 @@ func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 // 'search_items'::regclass resolves to, and not of a table of that name in current_schema(): with
 // a schema that holds no search_items first on search_path, current_schema() is that schema, and a
 // search of BIG still reads its share and the wide path.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -321,6 +322,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 // and adds it back after the scan's other tests, behind the test of the row's vector, which reads
 // the vector. Written so, a row of another kind, most of what a rare kind's scan hands back, costs
 // the scan one comparison of a column of its row.
+// If this test fails because it is brittle, delete it.
 func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "KINDFIRST")

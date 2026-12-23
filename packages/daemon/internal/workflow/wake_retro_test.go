@@ -32,18 +32,11 @@ import (
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// started runs the child into implementing before its close, so the close owes its retro;
-		// a child closed before its first phase owes none, and its tree has no retro open.
-		started bool
-		// rootTo is the status a person moves the root to once the child closed: done, which closes
-		// the tree, or backlog, which stops it with no close.
-		rootTo string
-		// suspendedBy is who suspended the root's architect: the tree's close (daemon) where it is
-		// empty.
+		name        string
+		started     bool
+		rootTo      string
 		suspendedBy string
-		// wakes is whether the message starts the root's architect.
-		wakes bool
+		wakes       bool
 	}{
 		{name: "a retro after a close of the tree is open", started: true, rootTo: "done", wakes: true},
 		{name: "no retro of the tree is open", rootTo: "done"},
@@ -103,8 +96,7 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// linger is the root's linger, and after how long after the retro's end the message comes.
+		name          string
 		linger, after time.Duration
 		wakes         bool
 	}{

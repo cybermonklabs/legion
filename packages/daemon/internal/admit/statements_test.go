@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// statementCounter counts every statement a pool's connections send, and the rows every query
-// among them returns.
 type statementCounter struct{ sent, rows atomic.Int64 }
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -35,7 +33,6 @@ func (c *statementCounter) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pg
 	}
 }
 
-// countedPool is a pool on pool's database whose statements counter counts.
 func countedPool(t *testing.T, pool *pgxpool.Pool, counter *statementCounter) *pgxpool.Pool {
 	t.Helper()
 	config := pool.Config().Copy()
@@ -50,14 +47,8 @@ func countedPool(t *testing.T, pool *pgxpool.Pool, counter *statementCounter) *p
 
 func slottedKey(i int) string { return fmt.Sprintf("LEGION-%d", 1000+i) }
 
-// slottedWorkerKey is the key of the i-th slotted issue seedSlottedWorker seeds.
 func slottedWorkerKey(i int) string { return fmt.Sprintf("LEGION-%d", 3000+i) }
 
-// seedSlottedWorker records key as a running root of its own tree in implementing, as
-// seedSlottedInPhase records one, whose plan holds one task, a, `implementer reviewer`, running at
-// its implementer's step: a candidate whose phase worker the slot repair names from the open runs
-// of its steps (readSlotHolders, admit's phaseWorkersOf). Its implementer stands on no entry and
-// it holds no claim, so the repair owes it nothing and sends it nothing.
 func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, key, rank, phase.Implementing, nil)
@@ -140,8 +131,6 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 				}
 			}
 		}
-		// The document the version fact names is the first root's registered spec, at the
-		// version before the fact's, so the fact writes the gate and its pass is counted.
 		seedGate(t, pool, record.DesignGate{Issue: slottedKey(0), ArtifactID: "spec", LatestVersion: 1})
 		sent := make([]int64, len(facts))
 		for i, tc := range facts {
@@ -150,8 +139,6 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", tc.name, tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s with %d slots held: %v", tc.name, held, err)
 			}
-			// The fact owes its pass (Apply's pass rule), so the count is the fact's and the owed
-			// pass's, which runs on the same counted pool.
 			settleOwedPasses(t, counted, admission)
 			if reads.live == 0 {
 				t.Fatalf("apply %s with %d slots held: the fact ran no admission pass, so its count measures no pass", tc.name, held)
@@ -187,8 +174,6 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		}
 	}
 
-	// LEGION-100 sorts before every other slotted key but holds the project's last slot, so the two
-	// releases come in slot order only if releaseSlots keeps it rather than the records' key order.
 	seedSlotted(t, pool, "LEGION-100", "B")
 	for _, key := range []string{slottedKey(7), "LEGION-100"} {
 		finished := issue(t, pool, key)

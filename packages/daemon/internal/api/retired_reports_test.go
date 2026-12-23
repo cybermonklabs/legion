@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// retire closes the claim's issue through its machine, which retires the claim.
 func (h *harness) retire(token claim.Token) {
 	h.t.Helper()
 	machine, ok := h.supervisor.Machine(token)
@@ -26,8 +25,6 @@ func (h *harness) retire(token claim.Token) {
 	}
 }
 
-// evict removes the claim's machine from the supervisor's memory and leaves the stored claim, as
-// a daemon that evicts claims from memory will.
 func (h *harness) evict(token claim.Token) {
 	h.supervisor.mu.Lock()
 	defer h.supervisor.mu.Unlock()
@@ -93,7 +90,6 @@ func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T
 	h.evict(token)
 	refused(t, secretClaimReport(h, "activity", token, session, registered.Secret, registered.Generation),
 		http.StatusConflict, claim.RetiredClaimCode)
-	// An older daemon updates the generation without writing the retained credential columns.
 	if _, err := h.store.Pool().Exec(h.ctx, `update claims set generation = generation + 1 where token = $1`, string(token)); err != nil {
 		t.Fatal(err)
 	}
@@ -325,6 +321,7 @@ func retiredClaimOwesNothingToItsSession(t *testing.T) {
 // TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement; this is the claim after its machine
 // has left memory.
 func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
@@ -333,8 +330,6 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	request := claim.TurnOutcomeRequest{BootToken: boot, Generation: 1, Sequence: 1, Outcome: claim.TurnClean}
 	recorder, _ := h.turnOutcome(request)
 	refused(t, recorder, http.StatusConflict, "CLAIM_RETIRED")
-	// A report for another generation is not the current launch's, so the retirement is not named:
-	// it is refused as a stale generation, as it is while the machine is held.
 	other := request
 	other.Generation = 2
 	recorder, _ = h.turnOutcome(other)
@@ -366,6 +361,7 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 // live claim whose machine the daemon no longer holds keeps its refusals: the owed read from its
 // recorded session with a wrong secret, and its current boot token for its own generation.
 func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -383,6 +379,7 @@ func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
 
 // A boot token can be replaced after it resolves but before the retired row is read.
 func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")
@@ -403,6 +400,7 @@ func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
 // A failed claim the daemon no longer holds is not answered from the store: the failed-claim
 // answer stays a claim in memory's, as the owed route's doc says.
 func TestAFailedClaimWithNoMachineIsRefusedItsOwedRead(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-208", claim.RoleImplementer)
 	if _, err := h.store.Pool().Exec(h.ctx, `update claims set state = 'failed' where token = $1`, string(token)); err != nil {
@@ -444,6 +442,7 @@ func failedClaimOwesNothingToItsSession(t *testing.T) {
 // lookup, after the boot token resolved, so the store read of claimWithoutSecret is the read that
 // fails.
 func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, path, logged, answered string
 		body                         func(token claim.Token, boot string) any

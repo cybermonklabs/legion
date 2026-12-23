@@ -17,11 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// basisPerson is the person whose acts on LEGION-100's document these tests apply.
 var basisPerson = dispatch.Actor{Kind: "user", ID: "alice"}
 
-// ancestorReview is an event of version of LEGION-100's primary document: a person's review of
-// kind, or a version event, at seq in LEGION-100's event log.
 func ancestorReview(kind intake.DispatchArtifactKind, version int, seq int64, reason string) intake.DispatchArtifact {
 	fact := intake.DispatchArtifact{Key: basisAncestor, ArtifactID: basisDoc, Kind: kind, Version: version, Reason: reason,
 		Mark: record.EventMark{Seq: seq, At: basisApprovedAt.Add(time.Duration(seq) * time.Minute)}}
@@ -31,25 +28,16 @@ func ancestorReview(kind intake.DispatchArtifactKind, version int, seq int64, re
 	return fact
 }
 
-// ancestorAtWork is LEGION-100's issue as Dispatch shows it at work: in progress and carrying the
-// legion label, as R1's first condition asks.
 var ancestorAtWork = intake.AncestorRead{Status: "in_progress", HandedOver: true}
 
-// requestOpen is Dispatch's approval of LEGION-100's document while ask-100 asks the person to
-// approve version 4 and nobody has reviewed that version.
 func requestOpen() dispatch.Approval {
 	return dispatch.Approval{IssueKey: basisAncestor, State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human"}
 }
 
-// requestClosed is Dispatch's approval of LEGION-100's document once ask-100 closed with no review
-// of version 4.
 func requestClosed() dispatch.Approval {
 	return dispatch.Approval{IssueKey: basisAncestor, State: "draft", LatestVersion: 4}
 }
 
-// latestOf is Dispatch's approval of LEGION-100's document once act, an event of it, is the last
-// thing done to it: act's review as the latest review of its version, or for a version event that
-// version as the latest, which moves ask-100 to its agent.
 func latestOf(act intake.DispatchArtifact) dispatch.Approval {
 	if act.Kind == intake.DispatchArtifactVersion {
 		return dispatch.Approval{IssueKey: basisAncestor, State: "awaiting", LatestVersion: act.Version, AskID: "ask-100", WaitingOn: "agent"}
@@ -62,43 +50,28 @@ func latestOf(act intake.DispatchArtifact) dispatch.Approval {
 	return approval
 }
 
-// seedRead is the pending-basis seed's read (intake.PendingBasisRead) of LEGION-208's spec step
-// waiting on ask-100 at version 4, as registeredPending registers it, when Dispatch shows approval
-// for LEGION-100's document and ancestor for its issue.
 func seedRead(approval dispatch.Approval, ancestor intake.AncestorRead) intake.PendingBasisRead {
 	return intake.PendingBasisRead{Issue: gatedRoot, Step: record.DesignStepSpec, Generation: 1, ArtifactID: gateDoc, BasisArtifactID: basisDoc,
 		BasisVersion: 4, Ask: "ask-100", RegisteredAt: basisEngineNow, Read: intake.BasisRead{Approval: approval, Ancestor: ancestor}}
 }
 
-// closedBy is the pending-basis seed's read (seedRead) once actor closed ask-100 with no review of
-// version 4 (requestClosed), with ancestor for LEGION-100's issue: the seed reads that close by the
-// request's id as well (intake.BasisRead.Closed), resolved by actor.
 func closedBy(actor dispatch.Actor, ancestor intake.AncestorRead) intake.PendingBasisRead {
 	read := seedRead(requestClosed(), ancestor)
 	read.Read.Closed = &intake.BasisClose{Actor: actor, State: "resolved"}
 	return read
 }
 
-// closedSentence is the act that ends LEGION-208's wait once closer, an actor's name or the words
-// for none, closed ask-100 with no approval of version 4 (closedBy).
 func closedSentence(closer string) string {
 	return closer + " closed approval request ask-100 of version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec), as resolved, with no approval of that version."
 }
 
-// currentRead is the seed's read (seedRead) when act is the last thing done to LEGION-100's
-// document (latestOf) and LEGION-100 is at work.
 func currentRead(act intake.DispatchArtifact) intake.PendingBasisRead {
 	return seedRead(latestOf(act), ancestorAtWork)
 }
 
-// theSeed is the pending-basis seed of LEGION-208's spec step waiting on ask-100 at version 4, as
-// registeredPending registers it: the one row its registration and each cue for it queue.
 var theSeed = record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: gateDoc, BasisArtifactID: basisDoc, BasisVersion: 4, Ask: "ask-100",
 	Generation: 1, RegisteredAt: basisEngineNow}
 
-// basisTold is how many notices tell of LEGION-208's step on the ancestor's approval: the root's
-// design-approved, basis-ended and basis-changes-requested notices, and the ancestor's
-// resting-root notices.
 func basisTold(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	told := len(noticesOfKind(t, pool, basisAncestor, "resting-root"))
@@ -108,13 +81,6 @@ func basisTold(t *testing.T, pool *pgxpool.Pool) int {
 	return told
 }
 
-// cueThenRead applies fact under id, an event that is a cue for LEGION-208's spec step waiting on
-// ask-100 (pendingBasisCue), and then read under id-read, the read of Dispatch the pending-basis
-// seed the event queued makes. The event queues that one seed (theSeed) and moves nothing: the step
-// still waits on ask-100 at version 4, and nobody is told anything of it. The read then decides.
-// The event reaches the engine with no copy of Dispatch before it (blockers.Mirror), so an event of
-// the ancestor's issue finds no reading of it there and ends nothing itself (endPendingOnLeave), as
-// one delivered late finds the copy's later reading: each such case tests the seed's path alone.
 func cueThenRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, id string, fact intake.Fact, read intake.PendingBasisRead) {
 	t.Helper()
 	seeds, told := pendingSeeds(t, pool, gatedRoot), basisTold(t, pool)
@@ -135,9 +101,6 @@ func cueThenRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fac
 	apply(id+"-read", read)
 }
 
-// registeredPending is LEGION-208 admitted in its slot with its spec step registered at version 4
-// on LEGION-100's version 4, pending on request ask-100, while LEGION-100 runs as a tree of its
-// own: the point every pending case below starts from.
 func registeredPending(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -152,8 +115,6 @@ func registeredPending(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intak
 	return pool, engine, apply
 }
 
-// ancestorStandsIn moves basisAncestor, as the store holds it, to at with the Dispatch status
-// needs_review, as the work of its tree leaves it there (seedAt).
 func ancestorStandsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 	t.Helper()
 	ancestor := issueRecord(t, pool, basisAncestor)
@@ -254,21 +215,14 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 	changes := ancestorReview(intake.DispatchArtifactChangesRequested, 4, 61, "name the rollback path")
 	newer := ancestorReview(intake.DispatchArtifactVersion, 5, 61, "")
 	for _, tc := range []struct {
-		name string
-		fact intake.Fact
-		// read is the pending-basis seed's read the event's seed makes, nil for an event of the
-		// root's own document, which ends the wait itself.
-		read *intake.PendingBasisRead
-		act  string
-		// actor is who made the act, as the basis-ended notice names it ("" for nobody).
-		actor   string
-		version int
-		changes int
-		// member records LEGION-100 as a member issue of another live tree, LEGION-090, rather
-		// than as the root of its own.
-		member bool
-		// unrecorded leaves LEGION-100 an issue the daemon does not record, so it records no tree
-		// of it, from before the registration.
+		name       string
+		fact       intake.Fact
+		read       *intake.PendingBasisRead
+		act        string
+		actor      string
+		version    int
+		changes    int
+		member     bool
 		unrecorded bool
 	}{
 		{name: "a changes request on the ancestor's version", fact: changes, read: new(currentRead(changes)),
@@ -281,8 +235,6 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 			act: closedSentence("user:alice"), actor: "user:alice"},
 		{name: "the ancestor's close, which withdraws the request", fact: closed(basisPerson), read: new(closedBy(basisPerson, done)),
 			act: "Dispatch shows LEGION-100 done, so LEGION-100 is accepted. " + closedSentence("user:alice"), actor: "user:alice"},
-		// The withdrawal read after the ancestor's reopen, which left ask-100 closed: the read shows
-		// the ancestor at work, so the end names no acceptance of it.
 		{name: "the ancestor's close, which withdraws the request, read after its reopen", fact: closed(basisPerson),
 			read: new(closedBy(basisPerson, ancestorAtWork)), act: closedSentence("user:alice"), actor: "user:alice"},
 		{name: "the ancestor done", fact: ancestorAt("done", true), read: shown("done", true), act: "Dispatch shows LEGION-100 done"},
@@ -377,7 +329,6 @@ func TestAPendingBasisOfAStepTheDeploymentDoesNotGateTakesNoEvent(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, _, _ := registeredPending(t)
-			// The next boot gates the criteria step alone.
 			criteriaOnly := applyFacts(t, pool, stepsEngine([]record.DesignStep{record.DesignStepCriteria}, nil))
 
 			criteriaOnly("act", tc.fact)
@@ -470,7 +421,6 @@ func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *tes
 		t.Fatalf("the spec step after the refused sign-off = %#v, want it still pending on ask-100: the acceptance is written back", gate)
 	}
 
-	// The control: the same retro written by a person is a cue, and queues the step's seed.
 	apply("person-retro", intake.DispatchIssue{Key: basisAncestor, Seq: 6, Type: "issue.updated", Status: "retro", Title: "ancestor", Rank: "T",
 		HandedOver: true})
 	if queued := pendingSeeds(t, pool, gatedRoot); len(queued) != len(seeds)+1 || queued[len(queued)-1] != theSeed {
@@ -529,8 +479,6 @@ func TestARootWhoseWaitARefusedAcceptanceEndedRegistersAgainOnceTheAncestorIsOpe
 				t.Fatalf("basis-ended notices = %#v, want one naming %q: what the root's architect sees", ended, tc.act)
 			}
 
-			// The fact was refused and its status written back: the daemon never recorded the
-			// ancestor accepted, so it is open, and the root's architect registers again.
 			result := apply("registered-again", onBasis(tc.again(), 8))
 			if result.Refusal != nil {
 				t.Fatalf("the registration again = %+v, want it taken: the ancestor is open", result.Refusal)
@@ -588,10 +536,8 @@ func TestAPendingBasisAnswersARootAwaitingAPersonWithNoNotice(t *testing.T) {
 		approved := ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")
 		changes := ancestorReview(intake.DispatchArtifactChangesRequested, 4, 61, "name the rollback path")
 		for _, tc := range []struct {
-			name string
-			fact intake.Fact
-			// read is the read the pending-basis seed the ancestor's event queues makes, nil for
-			// an event of the root's own document.
+			name   string
+			fact   intake.Fact
 			read   *intake.PendingBasisRead
 			by     record.Answer
 			detail string
@@ -998,7 +944,6 @@ func TestAnApprovalEventOpensNoPendingStepOnAnAncestorThatLeftR1(t *testing.T) {
 func TestAPendingBasisOpensBesideARowAnEarlierReleaseMoved(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := registeredPending(t)
-	// LEGION-207 sorts before LEGION-208, whose step waits on ask-100.
 	const moved = "LEGION-207"
 	seedIssue(t, pool, record.Issue{Key: moved, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: moved, Project: "LEGION", Title: "moved", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "S",

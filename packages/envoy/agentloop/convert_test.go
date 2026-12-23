@@ -10,15 +10,12 @@ import (
 	"testing"
 )
 
-// The base64 payloads a replayed conversation carries, with the characters base64 holds that JSON
-// could escape or a converter could re-encode.
 const (
 	screenshotData = "iVBORw0KGgo+/A=="
 	diagramData    = "R0lGODlhAQABAIA+/A=="
 	redactedData   = "EvAFCkYIBRgCKkCp+/redacted==ThInKiNg"
 )
 
-// blocksOfKind are every JSON object anywhere in v whose "type" is kind, in the order they appear.
 func blocksOfKind(v any, kind string) []map[string]any {
 	var found []map[string]any
 	switch v := v.(type) {

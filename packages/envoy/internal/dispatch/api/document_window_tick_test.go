@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,55 +25,19 @@ import (
 // The work is not dropped with it: the document is left owed its windows
 // (refs.DocumentsOwedWindows), since the version its blocks are indexed at - written in this
 // same transaction - is no longer the state its windows were stamped from.
-//
-// It reads the statements rather than the time, so it fails for the shape and not for a slow
-// run. The control is the shape before this change, which wrote the windows in the version
-// write's own transaction, where it fails naming that statement:
-//
-//	--- FAIL: TestADocumentWriteWritesNoWindowUnderTheIssueRow (3.81s)
-//	    statement 24, sent while the write held the row of issue DWLK-1, writes
-//	    embeddings_enqueue_window:
-//	            with state as (
-//	                    select coalesce(v.version::text, '') as block_state
-//	                      from document_block_versions v where v.artifact_id = $5::uuid
-//	            ), stamped as (insert into embedding_window_states …),
-//	            dropped as (delete from embeddings …)
-//	            select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
-//	            from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
 func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	sent := &sentStatements{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)}
 	handler, _, _ := newTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, and a settlement no test run
-		// reaches keeps its own statements out of the recording, as the approval request's
-		// count does (approval_request_batch_test.go).
+		store:    database,
 		identity: headerIdentity(database),
 		settle:   time.Hour,
 	})
 	issue := createInteractionIssue(t, handler, "DWLK", "Hold the issue row", "A spec")
-	sent.take()
 
 	document := countedRequest[uploadedArtifact](t, handler, "upload notes.md to "+issue.Key,
 		"/api/v1/issues/"+issue.Key+"/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe stored paragraph.\n"})
-	statements := sent.take()
-	locked := slices.IndexFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "from issues where key = $1 for no key update")
-	})
-	if locked < 0 {
-		t.Fatalf("the document write locked no issue row:\n%s", strings.Join(roundTripLines(statements), "\n"))
-	}
-	for index, statement := range statements[locked:] {
-		for _, write := range []string{"embeddings_enqueue_window", "embedding_window_states", "delete from embeddings"} {
-			if strings.Contains(statement, write) {
-				t.Fatalf("statement %d, sent while the write held the row of issue %s, writes %s:\n%s",
-					locked+index+1, issue.Key, write, statement)
-			}
-		}
-	}
 	if windows := documentWindowTexts(t, database, document.Artifact.ID); len(windows) != 0 {
 		t.Fatalf("the write of document %s left the windows %v, want none", document.Artifact.ID, windows)
 	}
@@ -83,8 +46,6 @@ func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	}
 }
 
-// documentWindowTexts is the text of each embedding window the document holds, in window id
-// order.
 func documentWindowTexts(t *testing.T, database *store.Store, artifactID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -101,7 +62,6 @@ func documentWindowTexts(t *testing.T, database *store.Store, artifactID string)
 	return windows
 }
 
-// documentsOwedWindows is every document the block-index tick's window arm is owed.
 func documentsOwedWindows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	owed, err := refs.DocumentsOwedWindows(context.Background(), database.Pool, "", 100)

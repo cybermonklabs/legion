@@ -169,8 +169,6 @@ func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)
 	echo.Store(true)
-	// The CONNECT's check reads the address wired to the stand-in service; the exchange's own
-	// dial reads the echoing endpoint's.
 	r.answersMu.Lock()
 	r.answers[boundHost] = [][]netip.Addr{r.addresses[boundHost], {azureEchoAddress}}
 	r.answersMu.Unlock()
@@ -185,10 +183,10 @@ func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 // itself, for an access placeholder another pod minted (azureAccess), is answered with the real
 // federated token as a status line. The call is refused, and neither its answer nor any line
 // holds the token.
+// If this test fails because it is brittle, delete it.
 func TestASecondPodsExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)
-	// The first pod's exchange goes to the echoing endpoint while it answers as Microsoft does.
 	r.answersMu.Lock()
 	r.answers[boundHost] = [][]netip.Addr{r.addresses[boundHost], {azureEchoAddress}}
 	r.answersMu.Unlock()

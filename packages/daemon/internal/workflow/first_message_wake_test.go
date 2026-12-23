@@ -23,7 +23,6 @@ func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
 			})
 			token := wakeToken(t, role)
 			fact := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: true, At: wakeAt}
-			// The same report replay must not queue a second process.
 			rig.apply("first-message", fact)
 			rig.apply("first-message-replayed", fact)
 			starts := wakeStarts(t, rig.pool)

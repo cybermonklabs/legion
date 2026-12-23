@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// widgetAnswer is a made-up state body, as a PUT of an answer carries one.
 type widgetAnswer struct {
 	State    string     `json:"state"`
 	Selected []string   `json:"selected"`

@@ -26,14 +26,11 @@ var (
 
 func askSeq(seq int64) record.EventMark { return record.EventMark{Seq: seq} }
 
-// askRoot is LEGION-208, an admitted root whose architect's session holds a claim in its tree.
 func askRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 }
 
-// askRig is a migrated database holding askRoot and its architect's claim, and the facts applied
-// to it through the engine.
 func askRig(t *testing.T) (*pgxpool.Pool, func(id string, fact intake.Fact)) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -48,7 +45,6 @@ func askRig(t *testing.T) (*pgxpool.Pool, func(id string, fact intake.Fact)) {
 	}
 }
 
-// mirroredAsk is the mirror row of ask on LEGION-208, nil when it has none.
 func mirroredAsk(t *testing.T, pool *pgxpool.Pool, ask string) *record.RootAsk {
 	t.Helper()
 	var row *record.RootAsk
@@ -163,20 +159,17 @@ func TestAClosedAskKeepsItsTurnAndARestoredAskReopensOnIt(t *testing.T) {
 		t.Fatalf("restored ask = %#v, want %#v", *got, want)
 	}
 
-	// An ask the mirror saw only closed has no turn: restored, it is with the person.
 	apply("closed-only", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-r", State: "resolved", Actor: dispatch.SettlementActor, Mark: askSeq(9)})
 	apply("restored-r", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-r", Open: true, Mark: askSeq(10)})
 	if got := mirroredAsk(t, pool, "ask-r"); !got.WithHuman() || got.PersonActSeq("") != 0 {
 		t.Fatalf("restored ask with no turn = %#v, want it open on the person's turn with no person's act", got)
 	}
-	// A restore of the answer closes it again and keeps the turn.
 	apply("re-answered", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Mark: askSeq(11)})
 	if got := mirroredAsk(t, pool, "ask-q"); got.Open || got.WaitingOn != "agent" || got.ClosedBy != record.ClosedByOther || got.PersonActSeq("") != 0 {
 		t.Fatalf("ask closed again by a restore = %#v, want it closed on its turn with no person's act", got)
 	}
 }
 
-// gateDoc is the document LEGION-208's design gate is registered on in these tests.
 const gateDoc = "artifact-208"
 
 // Every act of a person that would answer a root waiting on them is recorded on the ask's row, by
@@ -511,8 +504,6 @@ func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 	}
 }
 
-// parkedAskRoot is LEGION-208 as a person's park leaves a root that ran: its phase done, its tree
-// lingering, in backlog, so nobody in its tree hears a decision made on it (relayParkedDecision).
 func parkedAskRoot() record.Issue {
 	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -520,7 +511,6 @@ func parkedAskRoot() record.Issue {
 		HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}
 }
 
-// keptDecision is the decision LEGION-208 keeps under ref, nil when it keeps none.
 func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDecision {
 	t.Helper()
 	var kept *record.ParkedDecision
@@ -536,8 +526,6 @@ func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDe
 	return kept
 }
 
-// parkedDecisionRefs is the decision and the ref of every parked-decision controller notice in
-// the outbox, oldest first.
 func parkedDecisionRefs(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	return outboxStrings(t, pool, "select (payload->>'decision') || ' ' || (payload->>'ref') from outbox where kind = 'controller_notice' and payload->>'kind' = $1 order by id",
@@ -560,9 +548,8 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	}
 	const ref = "dispatch://LEGION-208/ask/ask-q"
 	for _, tc := range []struct {
-		name string
-		late intake.Fact
-		// relayed is every parked-decision notice the outbox holds after the late fact.
+		name    string
+		late    intake.Fact
 		relayed []string
 	}{
 		{name: "an earlier close of the question",
@@ -579,7 +566,6 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})
 			apply("resolved", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: at(7)})
-			// The start that names the decision claims it (record.Store.ClaimKeptDecisions).
 			if _, err := pool.Exec(context.Background(), `update parked_decisions set claimed_by = (select max(id) from outbox) where issue = 'LEGION-208'`); err != nil {
 				t.Fatalf("claim the kept resolution: %v", err)
 			}
