@@ -286,7 +286,7 @@ theorem drainingHasEarlierLedgerOrAlignedRow {s t : RuleRunner.State} {p event i
     cases step <;> try exact Or.inl (matchingControlBack rfl post)
     case fleet | admission | parent | acceptReady | recoverReady | eligibility =>
       cases (show some _ = (none : Option TimedFleet.Event) from captured)
-    case mode => exact attachedDrainBack _ _ _ _ _ config (by assumption) post
+    case mode => exact attachedDrainBack _ _ _ _ _ _ config (by assumption) post
     case drain => exact nativeDrainBack (by assumption) (by assumption) post
     case gap => exact Or.inl (matchingControlBack (congrFun (quietGapControl _ _ _ _ captured) i) post)
     case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl (matchingControlBack rfl post)

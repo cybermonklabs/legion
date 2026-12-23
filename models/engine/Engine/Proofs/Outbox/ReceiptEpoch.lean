@@ -93,8 +93,7 @@ theorem nativeReceiptPersists (r : Runner Original) (boot : Boots r) (limits : L
         split
         · obtain ⟨effect, known, _⟩ := effectAtNextWithReceipt boot j issue addr stamp ih
           have exactStamp := receiptReadsQueuedEpoch r boot limits config j issue addr effect stamp known ih
-          rw [known, exactStamp]
-          rfl
+          simp [known, exactStamp]
         · exact ih
 
 #print axioms nativeReceiptPersists

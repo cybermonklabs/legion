@@ -20,8 +20,13 @@ private theorem capturedGrantOrigin {r : Runner Original} {n i gen id : Nat} {la
       (.admissionGrant gen, id) with
   | none => rw [wrote] at seen; exact Or.inl seen
   | some _ =>
-    obtain ⟨fresh, someGrant, scoped⟩ := capturedGrantWasFresh wrote
-    exact Or.inr ⟨fresh, fun blank => by rw [blank] at someGrant; cases someGrant, scoped⟩
+    obtain ⟨fresh, someGrant, generationAtRow⟩ := capturedGrantWasFresh wrote
+    have granted : (fleet (r.state (n+1))).grants id ≠ none := by
+      intro blank
+      change ((fleet (r.state (n+1))).grants id).isSome = true at someGrant
+      rw [blank] at someGrant
+      cases someGrant
+    exact Or.inr ⟨fresh, granted, generationAtRow⟩
 
 private theorem grantOriginNoExit (r : Runner Original) (limits : Limits)
     (config : (r.state 0).native.limits = some limits) (n i gen id : Nat)

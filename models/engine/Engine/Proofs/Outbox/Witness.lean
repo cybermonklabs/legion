@@ -14,9 +14,9 @@ theorem configuredOutboxPremises :
       (fleet (r.state 3)).grantReplies 3 = none ∧
       (fleet (r.state 4)).grantReplies 3 = some ((fleet (r.state 3)).admission.answer res).1 := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-  let prefix := R9A.alternatingPrefix merge
+  let beginning := R9A.alternatingPrefix merge
   let tail := R9A.alternatingSettledTail merge
-  let run := prefix.join tail rfl rfl rfl
+  let run := beginning.join tail rfl rfl rfl
   have fair : Temporal run := R9A.alternatingTemporal merge
   have causal := R9A.alternatingCausalInputs merge
   have boot : Boots run := by
@@ -25,7 +25,8 @@ theorem configuredOutboxPremises :
       exact (Option.some.inj tracked).symm
     · intro cursor impossible
       cases impossible
-  refine ⟨run, _, _, _, boot, causal, fair.2.1, fair.1, rfl, rfl, rfl, rfl, rfl⟩
+  let res : Admission.Reservation := ⟨3, ⟨0, 0⟩, ⟨1, 0⟩, .needsGrant⟩
+  refine ⟨run, _, {}, res, boot, causal, fair.2.1, fair.1, rfl, rfl, rfl, rfl, rfl⟩
 
 #print axioms configuredOutboxPremises
 

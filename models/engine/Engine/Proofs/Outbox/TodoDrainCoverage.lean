@@ -242,7 +242,7 @@ theorem todoDrainTypedCoverage (r : Runner Original) (boot : Boots r) (limits : 
           | stable snapshots proposals =>
             intro duty
             exact ⟨(congrFun snapshots _).trans (ih duty).1, (congrFun proposals _).trans (ih duty).2⟩
-          | fence owner from goal x y label before after stamp written =>
+          | fence owner _ _ _ _ _ _ _ _ written =>
             rw [written]
             apply typedFenceEmpty _ _ _ _ _ _ _ ih
             intro same _ duty
