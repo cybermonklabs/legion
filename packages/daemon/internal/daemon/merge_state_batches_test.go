@@ -364,8 +364,6 @@ func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 		follows[0]["wait"] != float64(2*readRigWait) || follows[0]["answered"] != string(record.MergeStateBlocked) || follows[0]["head"] != "head-86" {
 		t.Fatalf("the reads after the climb logged %v, want one for CAPTURE-1, after twice the ladder's wait, answering blocked", follows)
 	}
-	// The batch's one ladder has returned, so it queries no more: the batch has ended, and a ladder
-	// that kept reading on climbBase's or baseFollowWait's timers would not return.
 	mark := rig.queries.Load()
 	laddersReturned(t, "the ladder of main's batch to return")
 	if got := rig.queries.Load(); got != mark || !rig.ended() {
@@ -692,7 +690,6 @@ func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 
 			pushOntoMain(t, pool, rig.w, "main-2")
 			testwait.Eventually(t, "the batch to end", rig.ended)
-			// The batch's one ladder has returned, so no query of it can come after this count.
 			laddersReturned(t, "the ladder of main's batch to return")
 			if got := rig.queries.Load(); got != 2 || !rig.ended() {
 				t.Fatalf("GitHub was queried %d times (the batch ended %t), want twice: the first read nothing of the pull request, the second was its one read", got, rig.ended())
@@ -1160,9 +1157,6 @@ func TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit(t *testing.T) {
 			defer gate.mu.Unlock()
 			return time.Until(gate.hold) > 55*time.Second
 		})
-		// The ladder's next query waits in the installation's gate: every query of the read that met
-		// the limit, a split query or a later chunk among them, was made on the same goroutine before
-		// that wait, so each is counted by now.
 		testwait.Eventually(t, "the ladder's next query to wait in the installation's gate", func() bool {
 			return slices.ContainsFunc(ownLadders(), waitsInGate.MatchString)
 		})
