@@ -122,21 +122,25 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
-// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
-// them still takes or holds it is read off no entry here.
+// Twenty-six entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders
+// share one, going/eval's three writers share another, the migration runners' five writers of
+// their version tables share a third, the broker's hold store's five writers share a fourth,
+// the baseline cut's two writers share a fifth, and the relay's two claims share a sixth.
+// Everything else on the list holds the item's owner, which is what makes the advisory lock at
+// refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
+// table, which proves it by holding it (item_row_owner_lock_test.go). Those that write inside
+// a transaction their caller opened rest on the lock that caller took, which no test here or
+// there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go) names each with why.
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
 // declares alone, and the rule reports a CursorFill on any other table.
 var ItemRowWriters = map[string]map[string]string{
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         seedLoaderException,
+		"writeReaderConversations": seedLoaderException,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
@@ -205,6 +209,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
 			"are comment_deliveries and message_deliveries, no item row",
 	},
+	"internal/dispatch/api/relay_intent.go": {
+		"intentClaimMirrorSQL": relayClaimException,
+	},
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
@@ -235,11 +242,8 @@ var ItemRowWriters = map[string]map[string]string{
 		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
-		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
-			"RestoreDecidedWordings runs it once at boot under the copy locks alone, holding no " +
-			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
-			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
-			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+		"restoreWordings": "the ask's owner lock, taken by the leased pass (restoreDecidedWording) " +
+			"or held by the document settlement (restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decision_restore.go": {
 		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +
@@ -248,6 +252,9 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
+	},
+	"internal/dispatch/outbox/intents_adoption.go": {
+		"adoptAttempt": relayClaimException,
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -285,12 +292,19 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
 	},
+	"internal/dispatch/store/cmd/baseline/cut.go": {
+		"freezeVarying":    baselineCutException,
+		"recomputeVarying": baselineCutException,
+	},
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": versionTableException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -302,12 +316,12 @@ var ItemRowWriters = map[string]map[string]string{
 	},
 }
 
-// seedLoaderException is why the seed's three loaders are on the census with no lock, written so
+// seedLoaderException is why the seed's five loaders are on the census with no lock, written so
 // that a reader of the allowlist can weigh the exception without leaving the file. An owner lock
 // serialises writers of one owner against each other, and cmd/dispatch-seed is a command a person
 // runs from a shell against an empty, migrated database, filling it before any server is started
 // on it (cmd/dispatch-seed/main.go): while it writes there is no second writer for a lock to
-// serialise it against. Run instead against a database a server serves, these three would write
+// serialise it against. Run instead against a database a server serves, these five would write
 // comment, ask and message rows beside the routes, and each would need the owner lock every
 // serving writer takes; that is the line this exception sits on.
 const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a command run from a " +
@@ -372,6 +386,29 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
+
+// relayClaimException is why the relay's claim statements are on the census with no owner lock.
+// Each builds its statement from a table name its caller passes - comment_deliveries or
+// message_deliveries beside delivery_intents - which the rule cannot read, and none of those is an
+// item row: the relay writes no comment, message or ask and no block-state row of one. What
+// serialises them is the pair the delivery intents rest on (dispatch://INFRA-7343, Decision 1):
+// the outbox's publisher hold, which one process holds, and the attempt row's own lock, taken in
+// the short transaction each runs in (commentRelay.inspectAndClaim). An owner lock would serialise
+// the relay against the routes, which is the one thing the claim must not do: the relay sends
+// behind a request that has already answered.
+const relayClaimException = "none, and none to take: these build a claim statement from the " +
+	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +
+	"delivery_intents, never an item row; the publisher hold and the attempt row's own lock " +
+	"are what serialise them (dispatch://INFRA-7343, Decision 1)"
+
+// baselineCutException is why the baseline cut's writers are on the census with no lock. Each
+// writes a replay-varying cell of a table a migration seeds, which it names at run time from the
+// catalog, so the rule cannot read it: freezeVarying in a scratch database the cut made and drops,
+// and recomputeVarying in the text of the baseline's statement that computes the cell again, which
+// a runner runs on an empty database. Neither is an item row, and no server runs either.
+const baselineCutException = "none, and none to take: it writes a replay-varying cell of a " +
+	"scratch database the baseline cut made, or the baseline's statement that computes it again, " +
+	"never an item row, and no server runs it"
 
 // located is one write the rule finds in a function: where it is, the function by its own name,
 // and the statement as the rule reads it.

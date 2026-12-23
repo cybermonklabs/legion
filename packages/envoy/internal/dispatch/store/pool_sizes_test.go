@@ -15,12 +15,13 @@ import (
 )
 
 // PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
-// the same size: the health probe's and registry's pools of one connection each, the HNSW
-// freeze's direct connection and the listener connections. A pool added to the sum and not
-// here would open at production's size in a test process whatever its budget.
+// the same size: the health probe's pool and retirement allowance, the registry's pool of one
+// connection, the HNSW freeze's direct connection and the listener connections
+// (listenerConnections). A pool added to the sum and not here would open at production's size in a
+// test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + registryPoolSize + listenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
@@ -55,7 +56,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolSizes{
-		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {

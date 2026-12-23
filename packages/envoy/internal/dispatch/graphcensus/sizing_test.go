@@ -561,8 +561,8 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 		args      []any
 	}{
 		{"write the mention", `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1::uuid, 'role:sizer', 'btw', 'ses_sized')`, []any{comment}},
+			insert into comment_mentions (comment_id, target, delivery)
+			values ($1::uuid, 'role:sizer', 'btw')`, []any{comment}},
 		{"write the mention's attempt", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 			values ($1::uuid, 'role:sizer', 1, 'btw', 'ses_sized', 'sent')`, []any{comment}},
@@ -937,9 +937,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the seed
-// (seedRunDrives), and the drives of the sites whose packages import this one, which this
-// package's external test registers (ImportedDrives). It holds them to driving every site the
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
+// passes (askBackfillDrives), the seed (seedRunDrives), and the drives of the sites whose packages
+// import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
 // appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
@@ -948,8 +948,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
-	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t), askBackfillDrives(t),
-		seedRunDrives(t))
+	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
+		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1072,7 +1072,7 @@ func publishTheLog(t *testing.T, database *store.Store) {
 }
 
 // appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
-// the mention's settle appends one (api's completeCommentDelivery) once the listener took the
+// the mention's settle appends one (api's settleRelayIntent) once the listener took the
 // send: owned by the comment's document and notifying nobody.
 func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1213,8 +1213,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"dismissal": {tuples: 1, writes: 1}, "snooze": {tuples: 1, writes: 1},
 		"message": {tuples: 3, writes: 2}, "message_relation": {tuples: 2, writes: 2}, "message_pointer": {tuples: 1, writes: 1},
 		"reply": {tuples: 2, writes: 1},
-		// The mention is one tuple to its role and one to the session the role resolved to.
-		"mention": {tuples: 1, writes: 2}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
+		// The mention is one tuple to its target.
+		"mention": {tuples: 1, writes: 1}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
 		"ask_asked_of": {tuples: 4, writes: 1}, "body_block": {tuples: 3, writes: 2}, "body_block_gone": {tuples: 1, writes: 1},
 		// The attempts are the mention's and the message's.
 		"body_block_ref": {tuples: 2, writes: 1}, "delivery_attempt": {tuples: 14, writes: 2},
@@ -1247,6 +1247,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
 		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
 		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
+
+		"command_bar_run": {tuples: 7, writes: 10 * sizingWindowDays, assumed: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, printedTerm := terms[name]
@@ -1270,6 +1272,15 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 			t.Errorf("the sizing prints term %s, which this test does not know", name)
 		}
 		tuples += term.writes * term.tuples
+	}
+	var runTuples int64
+	for written, count := range appended {
+		if slices.Contains(countedBy[written], "command_bar_run") {
+			runTuples += count
+		}
+	}
+	if budget := terms["command_bar_run"].tuples; runTuples != budget {
+		t.Errorf("command-bar run creation and expiry append %d interaction tuples, sizing counts %d", runTuples, budget)
 	}
 	match := tuplesADayLine.FindStringSubmatch(printed)
 	if wantADay := fmt.Sprintf("%.2f", float64(tuples)/sizingWindowDays); match == nil || match[1] != wantADay {

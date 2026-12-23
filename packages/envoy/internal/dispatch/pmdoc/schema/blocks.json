@@ -1,5 +1,5 @@
 {
-  "version": 21,
+  "version": 22,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -131,14 +131,14 @@
           "kind": "block[]",
           "targets": ["plan_task"],
           "scope": "document",
-          "issue_tree_creatable_since": 22
+          "issue_tree_creatable_since": 24
         },
         "attests": {
           "kind": "block[]",
           "targets": ["plan_task"],
           "scope": "document",
           "since": 20,
-          "creatable_since": 22
+          "creatable_since": 24
         },
         "steps": {
           "kind": "string",
@@ -184,7 +184,13 @@
         "pull_request": {
           "kind": "string",
           "since": 20,
-          "creatable_since": 22
+          "creatable_since": 23
+        },
+        "workspace": {
+          "kind": "enum",
+          "choices": ["issue", "worktree", "pod"],
+          "since": 22,
+          "creatable_since": 24
         }
       },
       "since": 3,

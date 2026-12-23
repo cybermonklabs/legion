@@ -429,6 +429,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | AnsweredCardRow | form | <div hidden={readingView}>", {
     reason: REASONS[17],
   }),
+  ...answers("InboxBody | AnsweredCardRow | form | <ul className>", { reason: REASONS[17] }),
   ...answers("DismissedRows | AnsweredCardRow | key | <WindowSlotContext key={rowId(row)}>", {
     reason: REASONS[17],
   }),
@@ -534,6 +535,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("InboxBody | ThreadCardRow | form | <div className>", { reason: REASONS[13] }),
   ...answers("InboxBody | ThreadCardRow | form | <section className>", { reason: REASONS[13] }),
+  ...answers("InboxBody | ThreadCardRow | form | <ul className>", { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage || allRows) ? …", { reason: REASONS[13] }),

@@ -94,9 +94,9 @@ type RoleHoldersPublish struct {
 
 func (RoleHoldersPublish) OutboxKind() OutboxKind { return OutboxKindRoleHoldersPublish }
 
-// StateChange is a state_change row's payload: what one write moved of what Dispatch observes of
-// one issue, one row for each issue the write moved (stateevent.Change, which documents its
-// fields). Its shape and its checks are package stateevent's, which the claim writes of
+// StateChange is a state_change row's payload: one issue's changed fields, including generation
+// observed by Dispatch and designGate, which Dispatch does not observe (stateevent.Change).
+// Its shape and its checks are package stateevent's, which the claim writes of
 // internal/store build too, so every state row has one shape. It is a type of its own over that
 // shape, not an alias, only because an outbox payload carries its kind as a method
 // (OutboxPayload), and a method cannot be declared on another package's type; StateChange(change)
@@ -108,8 +108,8 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them, and the
-// design gate's answer at one step, which the lane carries beside them (stateevent.FieldDesignGate).
+// State field aliases for record writers. The design gate's answer travels on the same lane but
+// is not a Dispatch observation.
 const (
 	StateFieldPhase      = stateevent.FieldPhase
 	StateFieldTree       = stateevent.FieldTree
@@ -306,6 +306,7 @@ type PlanDocument struct {
 // writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs,omitempty"`
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
@@ -326,10 +327,9 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // at Place of task Attester gave in the plan's Generation on the work of Task, as task_attestations
 // holds it (Attestation), queued in the transaction of each write of that row (PutAttestation, and
 // CarryPlan's copy of a run's attestations to its next generation). The row's issue column is the
-// issue. Step is the id of the attesting run's step record (StepRecord.ID), read from the run of
-// the attester's place whose entry is Entry: the run's kept record names it, "" where the store
-// found no such run (queueAttestationRecord), a row whose publication ends with the line that says
-// Dispatch does not hold the attestation. Entry and Attempt are that run's entry and join attempt,
+// issue. TaskBlockID and AttesterBlockID scope the verdict to the registered plan blocks. Step
+// names the run captured with the verdict; a legacy verdict of no identifiable run cannot be
+// published. Entry and Attempt are that run's entry and join attempt,
 // SourceHead the head of Task the step read, ReadHead the head it read it at, Verdict pass, fail or
 // read, and Report the handoff its completion named, "" for none. Dispatch replaces the
 // attestation's fact with a write whose attempt and entry are not below the ones it holds, as
@@ -340,17 +340,19 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md deletes each
 // queued row of the kind.
 type AttestationRecord struct {
-	Generation uint64 `json:"generation"`
-	Task       string `json:"task"`
-	Attester   string `json:"attester"`
-	Place      int    `json:"place"`
-	Step       string `json:"step"`
-	Entry      int64  `json:"entry"`
-	Attempt    int    `json:"attempt"`
-	SourceHead string `json:"source_head"`
-	ReadHead   string `json:"read_head"`
-	Verdict    string `json:"verdict"`
-	Report     string `json:"report,omitempty"`
+	Generation      uint64 `json:"generation"`
+	Task            string `json:"task"`
+	Attester        string `json:"attester"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Place           int    `json:"place"`
+	Step            string `json:"step"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
 }
 
 func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }
