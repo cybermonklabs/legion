@@ -427,6 +427,39 @@ test("a pull request finalization advances the cursor without refreshing the iss
   });
 });
 
+test("a moved receipt's old obligation cancellation does not refresh the issue or ask for Reload", async () => {
+  const type = "work.obligation_cancelled";
+  const event = {
+    type,
+    issue_key: "CORE-1",
+    project: "CORE",
+    actor: { kind: "system", id: "delivery-timeline" },
+    created_at: "2026-09-09T00:00:00Z",
+    payload: {
+      event_id: "dispatch-9",
+      event_seq: 9,
+      type,
+      issue_key: "CORE-1",
+      project: "CORE",
+      revision: 9,
+      run_epoch: 1,
+      mode: "a2",
+      mode_epoch: 1,
+      committed_at: "2026-09-09T00:00:00Z",
+      payload: {
+        obligation_id: "1e7d2c7d-2814-4312-8fab-994d7eb6775c",
+        reason: "premise_stale",
+        detail: "The finalized pull request no longer belongs to this issue.",
+      },
+    },
+  };
+  expect(await deliverToFeed(event, { completeReplay: true })).toEqual({
+    logKept: true,
+    refreshed: [],
+    reload: false,
+  });
+});
+
 test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {
   const event = { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} };
   expect(await deliverToFeed(event, { completeReplay: true })).toEqual({

@@ -210,7 +210,7 @@ func TestWorkFactsDoNotWakeIssueFollowers(t *testing.T) {
 	broker := NewBroker()
 	for _, kind := range []string{
 		"pull_request.finalized", "request.answered", "work.obligation_opened",
-		"work.obligation_decided", "work.session_requested", "work.task_terminal",
+		"work.obligation_cancelled", "work.obligation_decided", "work.session_requested", "work.task_terminal",
 		"work.report_recorded", "session.fact_recorded", "issue.close_basis",
 	} {
 		event := model.Event{Type: kind, Actor: model.Actor{Kind: "user", ID: "alice"}}

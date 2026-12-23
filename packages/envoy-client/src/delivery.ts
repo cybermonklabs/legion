@@ -58,6 +58,7 @@ const QUIET_WORK_FACTS: Readonly<Record<string, true>> = {
   "pull_request.finalized": true,
   "request.answered": true,
   "session.fact_recorded": true,
+  "work.obligation_cancelled": true,
   "work.obligation_decided": true,
   "work.obligation_opened": true,
   "work.report_recorded": true,

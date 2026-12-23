@@ -581,7 +581,7 @@ func Quiet(e model.Event) bool {
 	case "issue.status_changed", "issue.labels_changed", "issue.parent_changed":
 		return true
 	case engineevent.EngineEventPullRequestFinalized, engineevent.EngineEventRequestAnswered,
-		engineevent.EngineEventWorkObligationOpened, engineevent.EngineEventWorkObligationDecided,
+		engineevent.EngineEventWorkObligationOpened, engineevent.EngineEventWorkObligationDecided, engineevent.EngineEventWorkObligationCancelled,
 		engineevent.EngineEventWorkSessionRequested, engineevent.EngineEventWorkTaskTerminal,
 		engineevent.EngineEventWorkReportRecorded, engineevent.EngineEventSessionFactRecorded,
 		engineevent.EngineEventIssueCloseBasis:

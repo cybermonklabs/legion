@@ -2704,6 +2704,7 @@ export function isQuietWorkFact(type: string): boolean {
     case "pull_request.finalized":
     case "request.answered":
     case "session.fact_recorded":
+    case "work.obligation_cancelled":
     case "work.obligation_decided":
     case "work.obligation_opened":
     case "work.report_recorded":
