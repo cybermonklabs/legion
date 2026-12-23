@@ -147,6 +147,7 @@ with_tools_test(
         test = "//bazel/sh:checkout.sh",
         tools = [
             "git",
+            "go",  # Manifest validation inspects Go-replay modules on each formal leg.
             "model_tools",
             "source_tree",
         ],
