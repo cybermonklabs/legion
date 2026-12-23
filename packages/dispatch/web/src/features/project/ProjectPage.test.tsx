@@ -16,7 +16,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
@@ -73,7 +73,8 @@ function renderPage(
   login: string | null = "alice",
   blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = [],
-  memberKind: "full" | "restricted" = "full"
+  memberKind: "full" | "restricted" = "full",
+  identityReady?: Promise<void>
 ) {
   // The project's issue list is read through `api.listIssues`, which the spy below answers -
   // except for a fetch the last assertion of a test starts: its query function awaits the
@@ -89,17 +90,20 @@ function renderPage(
   } else {
     whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login });
   }
-  const getMe = spyOn(api, "getMe").mockResolvedValue({
-    kind: "user",
-    person: login,
-    member_kind: memberKind,
-    scopes: [],
-    cut: null,
-    project: null,
-    project_scope: null,
-    service: null,
-    session: null,
-    sign_in_required: false,
+  const getMe = spyOn(api, "getMe").mockImplementation(async () => {
+    if (identityReady !== undefined) await identityReady;
+    return {
+      kind: "user",
+      person: login,
+      member_kind: memberKind,
+      scopes: [],
+      cut: null,
+      project: null,
+      project_scope: null,
+      service: null,
+      session: null,
+      sign_in_required: false,
+    };
   });
 
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
@@ -329,10 +333,84 @@ test("a restricted owner does not see project edit controls", async () => {
     "restricted"
   );
   try {
-    await screen.findByText("guest@example.com");
+    await screen.findByText(coreAccess.owner);
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    const people = within(screen.getByRole("region", { name: "People on the access list" }));
+    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(people.queryByText("No people on the access list.")).not.toBeInTheDocument();
   } finally {
+    page.restore();
+  }
+});
+
+test("a limited member's Access page lists only themself and the owner", async () => {
+  const guest = "guest@example.com";
+  const other = "other@example.com";
+  const record = {
+    ...coreAccess,
+    owner: coreAccess.owner.toUpperCase(),
+    people: [coreAccess.owner, guest, other],
+    groups: ["operators"],
+    not_signed_in: [other, guest],
+  };
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(record)));
+  const identity = Promise.withResolvers<void>();
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    guest,
+    0,
+    [],
+    "restricted",
+    identity.promise
+  );
+  try {
+    await screen.findByRole("region", { name: "People on the access list" });
+    expect(screen.queryByText(other)).not.toBeInTheDocument();
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
+    identity.resolve();
+    await screen.findByText(guest);
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+    const people = within(screen.getByRole("region", { name: "People on the access list" }));
+    expect(people.queryByText(other)).not.toBeInTheDocument();
+    expect(people.getByText(coreAccess.owner)).toBeInTheDocument();
+    expect(people.getByText(guest)).toBeInTheDocument();
+    expect(people.queryByText("Not signed in yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Groups on the access list" })
+    ).not.toBeInTheDocument();
+  } finally {
+    identity.resolve();
+    page.restore();
+  }
+});
+
+test.each([
+  { status: 403, error: new ApiError(403, { code: "FORBIDDEN", error: "Forbidden" }) },
+  { status: 404, error: notOfferedYetError() },
+])("Access explains why the list is hidden when identity returns $status", async ({ error }) => {
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+  const identity = Promise.withResolvers<void>();
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    coreAccess.owner,
+    0,
+    [],
+    "full",
+    identity.promise
+  );
+  try {
+    const people = within(await screen.findByRole("region", { name: "People on the access list" }));
+    identity.reject(error);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check project access permissions.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+  } finally {
+    identity.resolve();
     page.restore();
   }
 });

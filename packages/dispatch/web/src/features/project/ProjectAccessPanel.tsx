@@ -92,9 +92,10 @@ export function ProjectAccessPanel({
   const canEdit = owner || (full && admin.isSuccess);
   const permission = me.isError ? me : admin;
   const permissionFailed =
-    permission.isError &&
-    !isNotOfferedYet(permission.error) &&
-    !(permission.error instanceof ApiError && permission.error.status === 403);
+    me.isError ||
+    (admin.isError &&
+      !isNotOfferedYet(admin.error) &&
+      !(admin.error instanceof ApiError && admin.error.status === 403));
   const accessHeading = useRef<HTMLHeadingElement>(null);
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
@@ -161,9 +162,19 @@ export function ProjectAccessPanel({
   const isPrivate = record.visibility === "private";
   const refusal = change.error;
   const unavailable = refusal instanceof ApiError && refusal.code === "PRIVATE_SWITCH_UNAVAILABLE";
-  const people = record.people ?? [];
+  const restricted = me.data?.member_kind === "restricted";
+  const person = me.data?.person;
+  const listedPeople = record.people ?? [];
+  const listedOwner = restricted ? record.owner.trim().toLowerCase() : record.owner;
+  // Do not render an older server's unfiltered answer before the viewer's member kind is known.
+  const people = !me.isSuccess
+    ? []
+    : restricted
+      ? listedPeople.filter((email) => email === person || email === listedOwner)
+      : listedPeople;
+  const showFullList = me.isSuccess && !restricted;
   const groups = record.groups ?? [];
-  const notSignedIn = new Set(record.not_signed_in);
+  const notSignedIn = showFullList ? new Set(record.not_signed_in) : undefined;
   return (
     <div className="max-w-2xl space-y-6">
       <section aria-labelledby="project-access-heading" className="space-y-2">
@@ -238,9 +249,12 @@ export function ProjectAccessPanel({
         <h2 className={headingClass} id="project-access-people" ref={peopleHeading} tabIndex={-1}>
           People on the access list
         </h2>
-        {people.length === 0 ? (
-          <p className={`text-sm ${textSecondaryOnCanvas}`}>No people on the access list.</p>
-        ) : (
+        {restricted ? (
+          <p className={`text-sm ${textSecondaryOnCanvas}`}>
+            Limited members see only their own entry and the owner's.
+          </p>
+        ) : null}
+        {people.length > 0 ? (
           <ul className={`rounded-lg border ${card} ${borderDefault}`}>
             {people.map((email) => (
               <li
@@ -249,7 +263,7 @@ export function ProjectAccessPanel({
               >
                 <div className={wrap}>
                   <p>{email}</p>
-                  {notSignedIn.has(email) ? (
+                  {notSignedIn?.has(email) ? (
                     <p className={`text-sm ${textSecondaryOnCanvas}`}>Not signed in yet</p>
                   ) : null}
                 </div>
@@ -271,7 +285,9 @@ export function ProjectAccessPanel({
               </li>
             ))}
           </ul>
-        )}
+        ) : showFullList ? (
+          <p className={`text-sm ${textSecondaryOnCanvas}`}>No people on the access list.</p>
+        ) : null}
         {canEdit ? (
           <EmailForm
             action="Add person"
@@ -283,7 +299,7 @@ export function ProjectAccessPanel({
           />
         ) : null}
       </section>
-      {groups.length > 0 ? (
+      {showFullList && groups.length > 0 ? (
         <section aria-labelledby="project-access-groups" className="space-y-2">
           <h2 className={headingClass} id="project-access-groups">
             Groups on the access list
