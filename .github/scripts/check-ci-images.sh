@@ -583,19 +583,16 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 
 # Every file outside the reach that may name mirror.gcr.io, and the one ground that admits it.
 # `no CI job runs it`: the devbox live proofs and their libraries, single-node Compose,
-# the walkthrough recorder, and documentation.
+# the walkthrough recorder, documentation, and the legacy-subjects gate
+# (packages/envoy/scripts/legacy-subjects-gate.sh) and its purge driver (legacy-subjects-purge.sh),
+# whose nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled
+# only by the cluster an operator runs the gate against.
 # `a CI job runs it, and it fetches nothing`: a script a CI job runs whose mirror.gcr.io text no
-# job ever hands to a registry — dev-postgres.test.sh, which a test-x86_64 leg runs
-# (//packages/envoy/scripts:dev_postgres_test), installs a fake `docker` on PATH; the load test's
-# cluster copy (packages/envoy/loadtest/cluster/), whose cluster.test.sh a test-x86_64 leg runs
-# (//packages/envoy/loadtest:cluster_test) with a fake `kubectl` on PATH, sources
-# cluster.sh, templates nats.yaml and runs render-nats.sh --pin-from, which takes each digest from
-# the committed nats.yaml; the images are pulled only by a cluster an operator points cluster.sh at;
-# and the legacy-subjects gate (packages/envoy/scripts/legacy-subjects-gate.sh) and its purge
-# driver (legacy-subjects-purge.sh), whose legacy-subjects-gate.test.sh and
-# legacy-subjects-purge.test.sh a test-x86_64 leg runs with a fake `kubectl` on PATH, so the
-# nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled only by
-# the cluster an operator runs the gate against.
+# job ever hands to a registry — the load test's cluster copy (packages/envoy/loadtest/cluster/),
+# whose cluster.test.sh a test-x86_64 leg runs (//packages/envoy/loadtest:cluster_test) with a
+# fake `kubectl` on PATH, sources cluster.sh, templates nats.yaml and runs render-nats.sh
+# --pin-from, which takes each digest from the committed nats.yaml; the images are pulled only by
+# a cluster an operator points cluster.sh at.
 EXCEPTIONS = {
     "docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md": NO_CI_JOB,
     "docs/plans/2026-10-14-dispatch-gcp-plan.md": NO_CI_JOB,
@@ -607,16 +604,14 @@ EXCEPTIONS = {
     "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
     "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
     "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,
-    "packages/envoy/scripts/dev-postgres.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/cluster.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/cluster.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/manifests/nats.yaml": FETCHES_NOTHING,
     "packages/envoy/loadtest/cluster/render-nats.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/vm/vm.test.sh": FETCHES_NOTHING,
     "packages/envoy/loadtest/vm/deployment.example.json": FETCHES_NOTHING,
-    "packages/envoy/scripts/legacy-subjects-gate.sh": FETCHES_NOTHING,
-    "packages/envoy/scripts/legacy-subjects-gate.test.sh": FETCHES_NOTHING,
-    "packages/envoy/scripts/legacy-subjects-purge.sh": FETCHES_NOTHING,
+    "packages/envoy/scripts/legacy-subjects-gate.sh": NO_CI_JOB,
+    "packages/envoy/scripts/legacy-subjects-purge.sh": NO_CI_JOB,
 }
 
 # ---------------------------------------------------------------- reference grammar

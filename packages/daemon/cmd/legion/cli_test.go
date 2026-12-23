@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// legionFixtureDir holds the CLI fixture and its wait bounds. TestMain owns it.
 var legionFixtureDir string
 
 func fixturePath(variable string) (string, error) {
@@ -76,8 +75,6 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 	return path, nil
 })
 
-// Copy into the private directory so os.Executable and any re-exec of the
-// command name the same executable and its adjacent wait bounds file.
 func copyFixtureExecutable(from, to string) error {
 	src, err := os.Open(from)
 	if err != nil {
@@ -96,7 +93,6 @@ func buildLegion(t *testing.T) string {
 	return path
 }
 
-// legionCommands lists the visible commands clitest exercises, including groups.
 var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
@@ -117,8 +113,6 @@ var legionCommands = [][]string{
 	{"working-copy"},
 }
 
-// legionHidden lists commands for programs rather than people. The test checks that their
-// groups' help and completion omit them.
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
 	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
@@ -129,6 +123,7 @@ var legionHidden = [][]string{
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
+// If this test fails because it is brittle, delete it.
 // The built `legion` keeps the rules every command line on cobra keeps (clitest's package
 // documentation): help on every command, a usage error that exits 2 and asks the daemon nothing,
 // flags read after a positional, and completion scripts each shell reads. Every address legion
@@ -147,7 +142,6 @@ func TestLegionConformance(t *testing.T) {
 		Server:   recorder,
 	})
 	t.Run("hidden", func(t *testing.T) {
-		// Each group holding a hidden command, with the names of those commands.
 		var groups [][]string
 		names := map[string][]string{}
 		for _, command := range legionHidden {
@@ -215,6 +209,7 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A pass-through command hands every word after its name to the program it wraps, unread: a flag
 // of git's or gh's is git's or gh's, and cobra parsing it would refuse it or take it away. Each
 // case runs the built legion as its runtime's wrapper runs it and reads what the stand-in for the
@@ -223,8 +218,6 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)
 	t.Run("git", func(t *testing.T) {
-		// A tmux pane's git (trailerWrapperDir's shape, around the built binary) runs the next git
-		// on PATH, here a script that records its arguments and then runs a real git.
 		git := fixturegit.CompiledGit(t)
 		bin := trailerWrapperDir(t, legion)
 		host := t.TempDir()
@@ -244,15 +237,6 @@ func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 		}
 	})
 	t.Run("gh", func(t *testing.T) {
-		// A pod's gh (packages/daemon/docker/gh's shape) runs `legion gh`, which runs the real gh
-		// (LEGION_GH_PATH), here a stand-in that prints its arguments.
-		//
-		// The guard's reads of acme/widgets stay on this machine. When the guard's REST read
-		// through the stand-in gh fails on its connection, or its bound stops it, the guard reads
-		// through curl, and then with ls-remote. The CLI fixture has no curl, and a
-		// stand-in git answers the ls-remote. A guard that reads through curl first asks `gh auth
-		// git-credential get` for the token, and `legion gh` writes each such request to its call
-		// log. So the row reads that the log holds none.
 		root, defaultDir := gitCredentialBundle(t)
 		help, err := filepath.Abs(ghHelpDir)
 		if err != nil {
@@ -335,9 +319,6 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 	const unserved, served = "other-owner/invented-repo", "acme/widgets"
 	tlsTimeout := ghStandInHelp(help) + "case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" +
 		"  echo 'Get \"https://api.github.com/repos/" + served + "\": net/http: TLS handshake timeout' >&2\n  exit 1;;\nesac\nexit 0\n"
-	// repository is a repository whose visibility a command's guard reads: its case's name, its
-	// slug, the whole stand-in gh (stub: ghStandInPrefix's, which answers every visibility read,
-	// unless the case fails those reads) and what the refusal names beside ls-remote's (says).
 	type repository struct {
 		name, slug, stub string
 		says             []string
@@ -346,8 +327,6 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 	tlsFailure := repository{name: "gh fails its TLS handshake", slug: served, stub: tlsTimeout, says: []string{"there is no curl at " + leakguardtest.NoCurl}}
 	for _, legion := range []struct {
 		name string
-		// path is the program the gh wrapper runs as `legion gh`, and env what it runs with
-		// beside each case's own.
 		path func(t *testing.T) string
 		env  []string
 	}{
@@ -355,14 +334,11 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 		{"the built legion", buildLegion, nil},
 	} {
 		for _, command := range []struct {
-			name string
-			// args is the command after `legion` for a repository's slug, env what it runs with
-			// beside the rest, stdin what it reads, and code the status it refuses with.
-			args  func(slug string) []string
-			env   func(slug string) []string
-			stdin string
-			code  int
-			// repositories are the repositories the command's guard reads, a case each.
+			name         string
+			args         func(slug string) []string
+			env          func(slug string) []string
+			stdin        string
+			code         int
 			repositories []repository
 		}{
 			{
@@ -433,7 +409,6 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 	}
 }
 
-// stderrOf is what a run that failed printed on stderr, as exec.Cmd.Output keeps it.
 func stderrOf(err error) string {
 	if exit, ok := err.(*exec.ExitError); ok {
 		return string(exit.Stderr)

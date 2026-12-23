@@ -37,7 +37,6 @@ func TestMyReviewsFilters(t *testing.T) {
 		}
 		reviews = append(reviews, decodeBody[model.ArtifactReview](t, response))
 	}
-	// An approval made through an ask belongs to /me/answers, not to this list.
 	requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+other.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": sessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request: %d %s", requested.Code, requested.Body)
@@ -159,8 +158,6 @@ func TestMyReviewsOrderMatchesAnswersAcrossOwners(t *testing.T) {
 		}
 	}
 	requireOrder()
-	// Equal recorded times use the same global event-id tie break as /me/answers.
-	// Reverse UUID order so random review ids cannot make a broken query pass.
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	for index, entry := range []struct {
 		review, id string

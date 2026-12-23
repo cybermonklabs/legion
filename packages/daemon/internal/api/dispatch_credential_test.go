@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// dispatchCredentialServed is the `dispatchCredential` of a state body, as the plugin's reader sees
-// it, and whether the key is on the wire at all.
 func dispatchCredentialServed(t *testing.T, body []byte) (map[string]any, bool) {
 	t.Helper()
 	raw, carried := keysOf(t, body)["dispatchCredential"]
@@ -24,6 +22,7 @@ func dispatchCredentialServed(t *testing.T, body []byte) (map[string]any, bool) 
 // its own calls run under and the two counts a deployment reads before it removes
 // dispatch_token_transition_file, the time of the last transition launch null before the first.
 func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 	credential, carried := dispatchCredentialServed(t, body)
 	want := map[string]any{

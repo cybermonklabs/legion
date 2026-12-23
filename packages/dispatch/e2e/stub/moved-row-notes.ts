@@ -37,7 +37,6 @@ const NEW_IN_THE_STUBBED_LAYER =
 /** The stubbed spec files whose rows were written there from the start, by file. */
 export const newInTheStubbedLayer: Readonly<Record<string, string>> = {
   "inbox-approval-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
-  "issue-details.diagnostic.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "issue-header-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-measure.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-measure-column.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
@@ -60,8 +59,6 @@ export const movedRowNotes: Record<string, string> = {
     "the bands are the table's status groups, collapsed through their heading buttons; what the row asserts - no rows, the keys doing nothing, the two shortcuts greyed, and both restored when one group opens - is main's",
   "keyboard-palette.stub.e2e.ts › a List row's own row runs on the row that opened the palette, and its movement keys are no rows":
     "the row is read inside the issues table; everything the palette does in it is main's",
-  "polish.stub.e2e.ts › project filters stay collapsed until needed and margin asks use the compact composer":
-    "the project list half is the table: there is no collapsed filter strip to open, so the row asserts the table is drawn with no popover open, picks a label in the column filter and reads the trigger's own name. The board, inbox, margin and agents halves, and every screenshot, are main's",
   "project.stub.e2e.ts › a 1,000-character table search stays inside the page @phone":
     'renamed from "a 1,000-character search filter\'s chip ends in an ellipsis inside its row": the table has no filter chip, so the claim the same 1,000 characters make is that the search box and the page stay inside the viewport at both widths',
   "project.stub.e2e.ts › a table keeps its key whole and uses its title cell without overflowing the phone @phone":

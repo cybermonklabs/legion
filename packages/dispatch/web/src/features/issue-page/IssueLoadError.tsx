@@ -10,9 +10,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 
-/** What both issue pages draw in place of an issue whose read failed: "Issue not found" for a 404,
- *  else the error with its Retry, and the way back to the Inbox. `elementTiming` marks its heading,
- *  whose paint is today's page's first screen there (`lib/first-load.ts`). */
 export function IssueLoadError({
   className,
   elementTiming,

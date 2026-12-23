@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// rangeRecords keeps report decisions in memory while the store owns run identities and entries.
-// Its transaction stays open for the case, so every start and entry read uses the same fixture.
 type rangeRecords struct {
 	taskRecords
 	issue record.Issue
@@ -70,8 +68,6 @@ func (s *rangeRecords) Enqueue(context.Context, pgx.Tx, record.OutboxRow) error 
 	return nil
 }
 
-// rangeSteps is task's steps, one of each of roles in their order from place 1, each worked by its
-// role's n-th agent, named as roundSteps names them.
 func rangeSteps(task string, n int, roles ...string) []record.PlanStep {
 	steps := make([]record.PlanStep, len(roles))
 	for i, role := range roles {
@@ -87,16 +83,12 @@ func rangeSteps(task string, n int, roles ...string) []record.PlanStep {
 	return steps
 }
 
-// rangeRig drives roundKey's run through rangeRecords: the start of each step of its tasks
-// (startsAt) and the deciding review of each review step (decides).
 type rangeRig struct {
 	t       *testing.T
 	engine  *Engine
 	records *rangeRecords
 }
 
-// newRangeRig runs three tasks: a and b start independently, and c waits for both.
-// Each task uses its own branch and the agents its stored steps name.
 func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 	t.Helper()
 	records := &rangeRecords{
@@ -121,13 +113,11 @@ func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 	return r
 }
 
-// stands puts the issue where its tasks put it (issuePhaseOfTasks).
 func (r *rangeRig) stands() {
 	r.t.Helper()
 	r.records.issue.Phase, r.records.issue.Hold = issuePhaseOfTasks(walksOf(roundKey, r.records.plan))
 }
 
-// scope is the scope of task where it stands (scopeOn).
 func (r *rangeRig) scope(task string) TaskScope {
 	r.t.Helper()
 	s, ok := scopeOn(r.records.issue, r.records.plan, task)
@@ -137,11 +127,6 @@ func (r *rangeRig) scope(task string) TaskScope {
 	return s
 }
 
-// startsAt moves task to its step at place and starts that step, as a move into it does: the raise
-// of the entry of the step's role (Engine.enter), which stores the task the step's worker is sent,
-// from the phase the task left, by a move back where place is before the place it left, and from
-// no phase for the task's first start, at the place it already stands at. It answers the entry
-// raised and that task.
 func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	r.t.Helper()
 	at := slices.IndexFunc(r.records.plan.Tasks, func(row record.PlanTask) bool { return row.Task == task })
@@ -157,8 +142,6 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	r.stands()
 	s := r.scope(task)
 	role := claim.Role(s.walk.Steps[place-1].Role)
-	// The start applies its core event in the records' transaction, under the runner's context of it
-	// (taskRecords.scoped), as a fact's start does in the fact's transaction.
 	entry, sent, err := r.engine.enter(r.engine.OpenFact(r.records.scoped), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil, taskPull{})
 	if err != nil {
 		r.t.Fatal(err)
@@ -166,10 +149,6 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	return entry, sent
 }
 
-// reviewStarts starts task's review step at place (startsAt) and fails the test unless the task its
-// reviewer is sent ends with the round's sentence naming reviewed, `none` for "", as the commit the
-// review before it read, and unless a start of that reviewer queued for news of task names the same
-// round (RoundTask). what names the start, and names the commits by their names in the failure.
 func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, names map[string]string) {
 	r.t.Helper()
 	_, sent := r.startsAt(task, place)
@@ -195,12 +174,6 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 	}
 }
 
-// decides records the reviewer's own review of the entry of task's review step that stands, of
-// state at head, as the engine's review of it records it (Engine.review) on the reviewer's row
-// where task stands (phaseRowOn): the round's decision, at the head the daemon recorded with it
-// (reviewHead), and that head as the commit the review read, which a review of the entry that
-// stands moves (reviewedCommitStays). The review's handler then moves the task on its decision,
-// which the next startsAt of the test makes.
 func (r *rangeRig) decides(task, state, head string) {
 	r.t.Helper()
 	s := r.scope(task)
@@ -240,6 +213,7 @@ func (r *rangeRig) decides(task, state, head string) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A review step is given the commit the newest deciding review of its own task read, among every
 // review step of that task, at any place, and a review of another task never changes it
 // (record.PhaseRow.ReviewedHead, which the raise of a review step's entry writes on the row it

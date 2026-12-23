@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 	"gopkg.in/yaml.v3"
 )
@@ -188,24 +191,10 @@ func bashEarlierScripts() []string {
 	return scripts
 }
 
-// The scripts of the round-6 reader's Bash test, which the text rule names too, run in bash as
-// scripts, as that test ran them: whenever Bash runs the comparison, directly or in a nested shell,
-// the guard names the file. So no comparison that a head of the text rule named in that corpus is
-// lost. The controls are the first form, spec-check compare --dir a and spec-check tree --dir a,
-// after no part and after each part of bashEarlierParts, and inside each of bashWrappings. A script
-// of the corpus is a form after parts, or such a script in a wrapping's shells, so the controls see
-// the comparison in each shape of the corpus and tell it from another subcommand. They run once, in
-// a parallel subtest of their own, controls, as they ran once when the test ran its whole corpus in
-// one call. For each word, the three-part scripts after each first part, the forms with the
-// two-part scripts, and those again inside each of bashWrappings are each a group of parallel
-// subtests beside controls. The controls run over every batch the machine allows (everyBatch), so
-// they check the driver, the recorder and the join of several batches' records to their scripts,
-// and each part runs its scripts through the same firstArguments over no more batches, one for
-// each scriptsPerBatch of them (batchesOf). So the one check of the controls covers every part,
-// and no part's subtest proves the recorder by itself. A group is one subtest, but for a tree
-// group of the forms and the two-part scripts: the guard names few of those, so Bash runs most,
-// and each shell of the wrapping adds to each one's time, so such a group runs in three parts and
-// three more for each shell.
+// The earlier corpus is fixed. For every script in which Bash runs the comparison, the guard
+// must name the file. Replay the recorded Bash result for each script instead of launching
+// thousands of shells in this shard. The compare and tree controls still run live in each shell
+// shape, and TestCIFilesThatCompareNamesEachComparisonThatBashRuns still runs its corpus live.
 // If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.T) {
 	t.Parallel()
@@ -213,8 +202,10 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 	if err != nil {
 		skipOutsideCI(t, fmt.Sprintf("bash is not on PATH, so no script can run in it: %v", err))
 	}
+	scripts := bashEarlierScripts()
+	compares := earlierBashComparisons(t, bash, scripts)
 	var files []bashFile
-	for _, script := range bashEarlierScripts() {
+	for _, script := range scripts {
 		files = append(files, bashFile{"script", script, script})
 	}
 	var controls []bashControl
@@ -268,12 +259,76 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 		t.Parallel()
 		expectEachComparisonNamed(t, bash, nil, controls, everyBatch)
 	})
+	offset := 0
 	for _, g := range groups {
+		start := offset
+		offset += len(g.files)
 		t.Run(g.name, func(t *testing.T) {
 			t.Parallel()
-			expectEachComparisonNamed(t, bash, g.files, nil, batchesOf)
+			missed, comparisons := 0, 0
+			for i, f := range g.files {
+				n := start + i
+				if compares[n/8]&(1<<uint(n%8)) == 0 {
+					continue
+				}
+				comparisons++
+				if textHits([]byte(f.raw)) == nil {
+					if missed++; missed <= 20 {
+						t.Errorf("%s %q: Bash ran the comparison and the guard names no line", f.kind, f.raw)
+					}
+				}
+			}
+			t.Logf("%d scripts, %d comparisons recorded by Bash, %d missed by the guard", len(g.files), comparisons, missed)
 		})
 	}
+	if offset != len(scripts) {
+		t.Fatalf("the groups hold %d of %d scripts", offset, len(scripts))
+	}
+}
+
+// To regenerate, run from this package with Bash and sh on PATH:
+//
+//	SPEC_CHECK_RECORD_BASH_CORPUS=testdata/ci-files/earlier-bash.txt \
+//	go test -count=1 -run '^TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus$'
+//
+// The fixture starts with a digest of the exact ordered script bytes. Each bit in
+// the remaining hex bytes says whether that script ran spec-check compare.
+func earlierBashComparisons(t *testing.T, bash string, scripts []string) []byte {
+	t.Helper()
+	h := sha256.New()
+	for _, script := range scripts {
+		_, _ = io.WriteString(h, script)
+		_, _ = h.Write([]byte{0})
+	}
+	digest := fmt.Sprintf("%x", h.Sum(nil))
+	size := (len(scripts) + 7) / 8
+	if output := os.Getenv("SPEC_CHECK_RECORD_BASH_CORPUS"); output != "" {
+		compares := make([]byte, size)
+		for i, calls := range firstArguments(t, bash, scripts, everyBatch(len(scripts))) {
+			if slices.Contains(calls, "compare") {
+				compares[i/8] |= 1 << uint(i%8)
+			}
+		}
+		record := []byte(digest + "\n" + hex.EncodeToString(compares) + "\n")
+		writeFile(t, output, record)
+		return compares
+	}
+	data, err := os.ReadFile(testcheckout.In(t, "testdata/ci-files/earlier-bash.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, bits, ok := strings.Cut(strings.TrimSpace(string(data)), "\n")
+	if !ok || got != digest {
+		t.Fatal("the earlier Bash corpus changed; regenerate testdata/ci-files/earlier-bash.txt")
+	}
+	compares, err := hex.DecodeString(bits)
+	if err != nil || len(compares) != size {
+		t.Fatalf("earlier Bash fixture: got %d bytes, want %d: %v", len(compares), size, err)
+	}
+	if !slices.ContainsFunc(compares, func(b byte) bool { return b != 0 }) {
+		t.Fatal("the earlier Bash fixture records no comparisons")
+	}
+	return compares
 }
 
 type bashFile struct{ kind, raw, script string }

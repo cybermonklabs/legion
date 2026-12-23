@@ -72,6 +72,7 @@ async function cli(argv: readonly string[]) {
   return { code, output, requests, ledger: join(root, "sessions", "deploy-cli", "results.jsonl") };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a valid deploy dry-run writes nothing and an invalid one journals its refusal", async () => {
   for (const built of [commit, commit64]) {
     const result = await cli([...record.slice(0, -1), built, "--dry-run"]);

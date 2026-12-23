@@ -1,5 +1,3 @@
-// packages/envoy/internal/buildversion/buildversion.go
-
 // Package buildversion names the build a binary was made from: the release a host binary
 // (agent-secrets, agent-secrets-helper) was built as, for `--version` and the helper's startup
 // line, and the commit every program that connects to NATS names in its connection name
@@ -16,20 +14,8 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 )
 
-// tag is the release tag, stamped only by the release_build job of
-// .github/workflows/release-envoy-listener.yaml:
-//
-//	-ldflags "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-vX.Y.Z"
-//
-// Every other build leaves it empty.
 var tag string
 
-// commit is the legion commit the binary was built from, stamped by the image build
-// (packages/envoy/docker/Dockerfile passes its LEGION_COMMIT build argument):
-//
-//	-ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=<commit>"
-//
-// Every other build leaves it empty.
 var commit string
 
 // ConnectionBuild is the build a NATS connection of this binary names after its name:
@@ -63,15 +49,9 @@ func ConnectionBuild() string {
 // Build is the parts that name the build a binary was made from, for a caller that must give them
 // in a form of its own rather than String's wording.
 type Build struct {
-	// Tag is the stamped release tag, "" for any other build.
-	Tag string
-	// Commit is the stamped commit, as an image build stamps it from a copy of the tree that holds
-	// no .git, "" for any other build.
-	Commit string
-	// Revision is the commit Go recorded when it built from a checkout (vcs.revision), "" where it
-	// recorded none, as for a release, which builds with -buildvcs=false, and a test binary.
+	Tag      string
+	Commit   string
 	Revision string
-	// Modified is whether that checkout held changes (vcs.modified).
 	Modified bool
 }
 

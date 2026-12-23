@@ -97,11 +97,11 @@ bun_test(
 
 web_test_shards(
     name = "bun_test_web_main",
+    data = _WEB_DATA,
     files = glob(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
-    data = _WEB_DATA,
 )
 
 test_suite(
@@ -296,6 +296,17 @@ bun_build(
     out_dir = "web/dist",
     script = "build:web",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# keep
+bun_build(
+    name = "envoy_image_web_dist",
+    srcs = _BUILD_DATA,
+    env = {"DISPATCH_BUILD": "bazel"},
+    memory = 5600,
+    out_dir = "web/dist",
+    script = "build:web",
+    visibility = ["//packages/envoy:__subpackages__"],
 )
 
 dispatch_web_build(
@@ -629,10 +640,8 @@ _REAL_BROWSER_DATA = [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
-_browser_group_test = bun_script_test
-
 [
-    _browser_group_test(
+    bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
         size = "medium",
         command = [
