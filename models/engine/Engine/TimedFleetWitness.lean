@@ -53,7 +53,7 @@ theorem timeoutAndUniqueReplacementTrace : ∃ fresh staged expired failed later
     cases impossible
   have first : Step fresh .daemon (.start root 8) staged :=
     .start fresh root 8 _ (recordArchitectStep base 8 0 wanted slot openRelease (by simp [empty]) beforeDue)
-      beforeDue freshAttempt rfl
+      beforeDue freshAttempt rfl rfl
   have pending : expired.pending 8 clock := ⟨rfl, rfl, rfl⟩
   have retryNotDue : ((failed.fleet.engine.retries root).getD {}).nextAt = 2 := by
     simp [failed, expired, staged, fresh, State.afterFailure, recordArchitect, put, clock, Retry.failed, backoffs]
@@ -78,7 +78,7 @@ theorem timeoutAndUniqueReplacementTrace : ∃ fresh staged expired failed later
       rw [retryNotDue]
       exact Nat.le_refl _
     exact .start later root 9 _ (recordArchitectStep later.fleet 9 2 wanted slot openRelease
-      (by exact attempts 9) due) due noBeforeRetry rfl
+      (by exact attempts 9) due) due noBeforeRetry rfl rfl
   refine ⟨fresh, staged, expired, failed, later, replacement, reachable, first, .tick staged,
     .timeout expired 8 clock pending (by decide : 1 ≤ 1), rfl, ?_, .tick failed, second, ?_, ?_⟩
   · intro t move
@@ -176,7 +176,7 @@ theorem backToBackReleasesDefeatWeakStartFairness : ∃ run : Run,
       simp [backoffs]
     have openRelease : (run.state m).fleet.startsOpen := ⟨m / 2, by simp [snap]⟩
     exact ⟨m, by dsimp [m]; omega, .start root 8, _, .start _ _ _ _
-      (recordArchitectStep _ _ _ since slot openRelease unused due) due unique rfl, rfl⟩
+      (recordArchitectStep _ _ _ since slot openRelease unused due) due unique rfl rfl, rfl⟩
   refine ⟨run, ?_, ?_, gaps, ?_⟩
   · intro n episode active
     by_cases even : n % 2 = 0

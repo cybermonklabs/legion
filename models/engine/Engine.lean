@@ -5,6 +5,7 @@ import Engine.AdmissionV19
 import Engine.V6Controls
 import Engine.FleetAdmissionWitness
 import Engine.TimedFleetWitness
+import Engine.FleetNoStranding
 
 #print axioms Engine.V6.everyWriteUsesFactOwner
 #print axioms Engine.V6.onlyAuthorizedCloseWritesDone
@@ -70,3 +71,10 @@ import Engine.TimedFleetWitness
 #print axioms Engine.V7.TimedFleet.activeReleaseDoesNotEndOnDaemonTicks
 #print axioms Engine.V7.TimedFleet.r9A_startSendAtReleaseGaps
 #print axioms Engine.V7.TimedFleet.backToBackReleasesDefeatWeakStartFairness
+#print axioms Engine.V7.TimedFleet.reachableTracksAttempts
+#print axioms Engine.V7.TimedFleet.reachablePendingUnanswered
+#print axioms Engine.V7.TimedFleet.r9B_noStrandingOnRun
+#print axioms Engine.V7.TimedFleet.personWaitSuppressesArchitectStart
+#print axioms Engine.V7.TimedFleet.answeredWaitWithNoArchitectEnablesRestart
+#print axioms Engine.V7.TimedFleet.refusalRecordsCurrentArchitectDuty
+#print axioms Engine.V7.TimedFleet.currentArchitectCanDecideRefusal

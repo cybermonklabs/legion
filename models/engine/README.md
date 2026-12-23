@@ -18,6 +18,8 @@ Dispatch owns the issue, current run epoch, custody, committed rank, check and d
 
 An active release is a recorded wait on its operator or release lane, with the named external assumption `releaseEventuallyEnds`. The daemon does not set a release deadline or close it automatically. `daemonStartStrongFair` is a daemon implementation obligation: a start that is enabled in arbitrarily late release gaps must be selected. It does not assume a release-free suffix. `backToBackReleasesDefeatWeakStartFairness` checks that all releases can end and a start can still be skipped forever under weak start fairness alone. Neither release assumption is used by the per-attempt timeout theorem.
 
+`r9B_noStrandingOnRun` classifies every reachable, current-epoch issue with an admitted slot or an unanswered reservation. The invariant links live and pending attempts to their durable work ticket and clock; the other cases name a recorded refusal decision, an unanswered grant, a durable reservation and retry deadline, a current person wait/answer, or the recorded release actor. An answered person wait can wake even when no architect runs, keeping the slot and making the architect wanted again. A refusal writes the current architect's next duty atomically with the reply and the current architect can record its decision.
+
 ## R9: what the proof checks
 
 | Result | Model theorem and assumptions |

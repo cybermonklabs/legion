@@ -21,6 +21,15 @@ inductive ReleaseActor where
   | operator (person : Nat) | releaseLane (job : Nat)
   deriving DecidableEq, Repr
 
+structure RefusalDuty where
+  key : EscalationKey
+  nextBy : Nat
+  deriving DecidableEq, Repr
+
+inductive RefusalDecision where
+  | retryWithNewRequest | stopInstead | replan
+  deriving DecidableEq, Repr
+
 structure State where
   fleet : Fleet.State
   now : Nat := 0
@@ -31,6 +40,8 @@ structure State where
   results : Table SessionId StartResult := fun _ => none
   releaseActor : Option ReleaseActor := none
   deliveries : Table (ParentDutyKey × SessionId) Unit := fun _ => none
+  refusalDuties : Table Nat RefusalDuty := fun _ => none
+  refusalDecisions : Table Nat RefusalDecision := fun _ => none
 
 inductive Event where
   | base (event : Fleet.Action) | tick
@@ -40,11 +51,12 @@ inductive Event where
   | timeout (id : SessionId) | runtimeRefused (id : SessionId) | retire (id : SessionId)
   | beginRelease (episode : Nat) | finishRelease (episode : Nat)
   | parentDelivered (key : ParentDutyKey) (id : SessionId)
+  | refusalDecided (id : Nat)
   deriving DecidableEq, Repr
 
 def Event.project : Event → Fleet.Action
   | .base e => e
-  | .tick | .parentDelivered .. => .clock
+  | .tick | .parentDelivered .. | .refusalDecided _ => .clock
   | .start k id => .engine (.retryArchitect k id)
   | .worker k id => .engine (.workerIntent k id)
   | .send id => .engine (.engine (.sendStart id))
@@ -64,9 +76,18 @@ def regular : Fleet.Action → Prop
 def State.current (s : State) (key : EscalationKey) : Prop :=
   ∃ x, s.fleet.engine.world.dispatch.issues key.issue = some x ∧ key = x.key key.issue ∧ x.active
 
-def State.endAllowed (s : State) : Fleet.Action → Prop
+def State.wakeReady (s : State) (issue : IssueId) : Prop :=
+  ∃ id ask row,
+    s.fleet.engine.world.daemon.personWaits issue = some id ∧
+    s.fleet.engine.world.dispatch.personAnswers id = some () ∧
+    s.fleet.engine.world.dispatch.personAsks id = some ask ∧
+    s.fleet.engine.world.dispatch.issues issue = some row ∧
+    ask.key = row.key issue ∧ row.active
+
+def State.baseGuard (s : State) : Fleet.Action → Prop
   | .engine (.engine (.attemptEnded id)) =>
     ∃ a, s.fleet.engine.world.daemon.attempts id = some a ∧ a.phase = .running
+  | .engine (.engine (.wakePersonWait i)) => s.wakeReady i
   | _ => True
 
 def State.pending (s : State) (id : SessionId) (ticket : StartClock) : Prop :=
@@ -93,20 +114,61 @@ private theorem failureProjects (s : State) (id : SessionId) (ticket : StartCloc
   .engine _ _ _ _ (.failAttempt _ id ⟨ticket.key, ticket.role, .pending⟩ s.now s.backoffCap
     why pending.2.2 (by decide : AttemptPhase.pending ≠ .ended)) trivial trivial
 
+def State.afterBase (s : State) (e : Fleet.Action) (next : Fleet.State) : State :=
+  let updated := { s with fleet := next }
+  match e with
+  | .terminal (.answer id) =>
+    match next.finalReplies id, next.refusalActs id with
+    | some .refused, some issue =>
+      match next.engine.world.dispatch.issues issue with
+      | some row => { updated with
+          refusalDuties := put updated.refusalDuties id (some ⟨row.key issue, s.now + s.startLimit⟩) }
+      | none => updated
+    | _, _ => updated
+  | _ => updated
+
+theorem afterBaseFleet (s : State) (e : Fleet.Action) (next : Fleet.State) :
+    (s.afterBase e next).fleet = next := by
+  unfold State.afterBase
+  split
+  · split
+    · split <;> rfl
+    · rfl
+  · rfl
+
+theorem afterBaseClockAndStarts (s : State) (e : Fleet.Action) (next : Fleet.State) :
+    (s.afterBase e next).now = s.now ∧ (s.afterBase e next).starts = s.starts := by
+  unfold State.afterBase
+  split
+  · split
+    · split <;> exact ⟨rfl, rfl⟩
+    · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
+theorem afterBaseResults (s : State) (e : Fleet.Action) (next : Fleet.State) :
+    (s.afterBase e next).results = s.results := by
+  unfold State.afterBase
+  split
+  · split
+    · split <;> rfl
+    · rfl
+  · rfl
+
+
 inductive Step : State → Part → Event → State → Prop where
   | base (s : State) (p : Part) (e : Fleet.Action) (next : Fleet.State)
-      (move : Fleet.Step s.fleet p e next) (allowed : regular e) (endAllowed : s.endAllowed e) :
-      Step s p (.base e) { s with fleet := next }
+      (move : Fleet.Step s.fleet p e next) (allowed : regular e) (guard : s.baseGuard e) :
+      Step s p (.base e) (s.afterBase e next)
   | tick (s : State) : Step s .daemon .tick { s with now := s.now + 1 }
   | start (s : State) (key : EscalationKey) (id : SessionId) (next : Fleet.State)
       (move : Fleet.Step s.fleet .daemon (.engine (.retryArchitect key id)) next)
       (retryDue : ((s.fleet.engine.retries key).getD {}).nextAt ≤ s.now)
-      (unique : ¬ LiveOrReplacing s.fleet.engine.world key) (fresh : s.starts id = none) :
+      (unique : ¬ LiveOrReplacing s.fleet.engine.world key) (fresh : s.starts id = none)
+      (unanswered : s.results id = none) :
       Step s .daemon (.start key id) { s with
         fleet := next, starts := put s.starts id (some ⟨key, .architect, s.now + s.startLimit⟩) }
   | worker (s : State) (key : EscalationKey) (id : SessionId) (next : Fleet.State)
       (move : Fleet.Step s.fleet .daemon (.engine (.workerIntent key id)) next)
-      (fresh : s.starts id = none) :
+      (fresh : s.starts id = none) (unanswered : s.results id = none) :
       Step s .daemon (.worker key id) { s with
         fleet := next, starts := put s.starts id (some ⟨key, .worker, s.now + s.startLimit⟩) }
   | send (s : State) (id : SessionId) (ticket : StartClock) (next : Fleet.State)
@@ -148,15 +210,26 @@ inductive Step : State → Part → Event → State → Prop where
       (recorded : s.fleet.engine.owed key = some duty)
       (live : s.fleet.engine.world.daemon.attempts id = some ⟨key.parent, .architect, .running⟩)
       (fresh : s.deliveries (key, id) = none) :
-      Step s .agent (.parentDelivered key id) { s with deliveries := put s.deliveries (key, id) (some ()) }
+      Step s .daemon (.parentDelivered key id) { s with deliveries := put s.deliveries (key, id) (some ()) }
+  | refusalDecided (s : State) (id actor : Nat) (architect : SessionId)
+      (duty : RefusalDuty) (issue : Issue) (decision : RefusalDecision)
+      (owed : s.refusalDuties id = some duty) (undecided : s.refusalDecisions id = none)
+      (found : s.fleet.engine.world.dispatch.issues duty.key.issue = some issue)
+      (epoch : duty.key = issue.key duty.key.issue) (custody : actor = issue.custody.architect)
+      (live : s.fleet.engine.world.daemon.attempts architect = some ⟨duty.key, .architect, .running⟩) :
+      Step s .agent (.refusalDecided id) { s with refusalDecisions := put s.refusalDecisions id (some decision) }
 
 def Event.projectOwner (e : Event) (owner : Part) : Part :=
-  match e with | .parentDelivered .. => .daemon | _ => owner
+  match e with | .refusalDecided _ => .daemon | _ => owner
 
 -- Projected clock and delivery events are observation ticks of the core.
 theorem projectsFleet {s t : State} {p : Part} {e : Event} (step : Step s p e t) :
     Fleet.Step s.fleet (e.projectOwner p) e.project t.fleet := by
-  cases step <;> first | assumption | exact .clock _ | exact failureProjects _ _ _ _ (by assumption)
+  cases step <;> first
+  | exact (by simpa only [afterBaseFleet] using (by assumption : Fleet.Step _ _ _ _))
+  | assumption
+  | exact .clock _
+  | exact failureProjects _ _ _ _ (by assumption)
 
 structure Run where
   state : Nat → State
@@ -219,11 +292,11 @@ private theorem moveFramesAttempt {s t : World} {p : Part} {e : V6.Event} {id : 
     simp [mayTouch] at untouched
     simp [put, Ne.symm untouched]
 
-private def fleetTouch (id : SessionId) : Fleet.Action → Prop
+def fleetTouch (id : SessionId) : Fleet.Action → Prop
   | .engine e => mayTouch id e.worldEvent
   | _ => False
 
-private theorem fleetFramesAttempt {s t : Fleet.State} {p : Part} {e : Fleet.Action} {id : SessionId}
+theorem fleetFramesAttempt {s t : Fleet.State} {p : Part} {e : Fleet.Action} {id : SessionId}
     (move : Fleet.Step s p e t) (untouched : ¬ fleetTouch id e) :
     t.engine.world.daemon.attempts id = s.engine.world.daemon.attempts id := by
   cases move with
@@ -251,8 +324,40 @@ private theorem fleetFramesAttempt {s t : Fleet.State} {p : Part} {e : Fleet.Act
     exact congrFun (frame step allowed) id
   | releaseBegan | releaseFinished | clock => rfl
 
+def createdAttemptBy : V6.Event → Prop
+  | .intent .. => True
+  | _ => False
+
+def fleetCreatesAttempt : Fleet.Action → Prop
+  | .engine task => createdAttemptBy task.worldEvent
+  | _ => False
+
+private theorem corePendingBefore {s t : World} {p : Part} {e : V6.Event} {id : SessionId} {a : Attempt}
+    (move : Move s p e t) (noNew : ¬ createdAttemptBy e)
+    (row : t.daemon.attempts id = some a) (pending : a.phase = .pending) :
+    s.daemon.attempts id = some a := by
+  cases move <;> try exact row
+  · exact False.elim (noNew trivial)
+  all_goals
+    simp only [put] at row
+    split at row
+    · have same := Option.some.inj row
+      subst a
+      cases pending
+    · exact row
+
+theorem fleetPendingBefore {s t : Fleet.State} {p : Part} {e : Fleet.Action} {id : SessionId} {a : Attempt}
+    (step : Fleet.Step s p e t) (noNew : ¬ fleetCreatesAttempt e)
+    (row : t.engine.world.daemon.attempts id = some a) (pending : a.phase = .pending) :
+    s.engine.world.daemon.attempts id = some a := by
+  by_cases changed : fleetTouch id e
+  · cases e <;> try exact False.elim changed
+    cases step
+    exact corePendingBefore (projectsWorldStep (by assumption)) noNew row pending
+  · exact (fleetFramesAttempt step changed).symm.trans row
+
 private theorem regularUntouched {s : State} {e : Fleet.Action} {id : SessionId} {ticket : StartClock}
-    (ok : regular e) (endAllowed : s.endAllowed e) (pending : s.pending id ticket) :
+    (ok : regular e) (endAllowed : s.baseGuard e) (pending : s.pending id ticket) :
     ¬ fleetTouch id e := by
   cases e with
   | engine action =>
@@ -284,11 +389,12 @@ private theorem pendingCarries {s t : State} {p : Part} {e : Event} {id : Sessio
   cases step <;> try exact before
   case base =>
     have frame {next : Fleet.State} {event : Fleet.Action} {owner : Part}
-        (move : Fleet.Step s.fleet owner event next) (ok : regular event) (ends : s.endAllowed event) :
+        (move : Fleet.Step s.fleet owner event next) (ok : regular event) (ends : s.baseGuard event) :
         next.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ :=
       unchanged move (regularUntouched ok ends before)
+    simp only [State.pending, afterBaseFleet, (afterBaseClockAndStarts _ _ _).2]
     exact ⟨before.1, still, frame (by assumption) (by assumption) (by assumption)⟩
-  case start key target next move due unique fresh =>
+  case start key target next move due unique fresh unanswered =>
     have other : id ≠ target := by
       intro same
       subst target
@@ -296,7 +402,7 @@ private theorem pendingCarries {s t : State} {p : Part} {e : Event} {id : Sessio
       rw [fresh] at registered
       cases registered
     exact ⟨by simpa [put, other] using before.1, still, unchanged move (Ne.symm other)⟩
-  case worker key target next move fresh =>
+  case worker key target next move fresh unanswered =>
     have other : id ≠ target := by
       intro same
       subst target
@@ -323,7 +429,10 @@ private theorem pendingCarries {s t : State} {p : Part} {e : Event} {id : Sessio
 
 private theorem stepTimeMonotone {s t : State} {p : Part} {e : Event} (step : Step s p e t) :
     s.now ≤ t.now := by
-  cases step <;> first | exact Nat.le_refl _ | exact Nat.le_succ _
+  cases step <;> first
+  | exact Nat.le_refl _
+  | exact Nat.le_succ _
+  | rw [(afterBaseClockAndStarts _ _ _).1]; exact Nat.le_refl _
 
 private theorem timeMonotone (run : Run) {n m : Nat} (later : n ≤ m) :
     (run.state n).now ≤ (run.state m).now := by
