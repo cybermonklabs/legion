@@ -18,10 +18,11 @@
 -- of written_at.
 --
 -- state tracks whether a row is pending, done or failed (with attempts, next_attempt_at and
--- last_error for retryable event classification). A done row holds its verdict, model (the model
--- the provider served), and words (the words the person asked about). about_words is true when
--- verdict is one of the three about words ('asks_word_meaning', 'cannot_understand',
--- 'jargon_complaint'), which store.ReaderWords reads.
+-- last_error for retryable event classification). A done row holds its verdict, model (for a
+-- Define use, the model the provider says served its define call, else the configured deployment
+-- that call names; null where neither is known), and words (the words the person asked about).
+-- about_words is true when verdict is one of the three about words ('asks_word_meaning',
+-- 'cannot_understand', 'jargon_complaint'), which store.ReaderWords reads.
 --
 -- word_records_cursor is a singleton table (singleton = true, event_id starting null) reserved
 -- for tracking the highest events.id read by an event-classification pass. Nothing at this head

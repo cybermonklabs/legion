@@ -42,10 +42,15 @@
 --                      decide no answer: they bound which open issues a recorded deploy is
 --                      announced on. check_results_live holds the rows that name a subject.
 --
--- How the merge columns fill. This release raises delivery.AttributionRuleVersion, so the
--- reconcile's rule arm offers each stored merged row once more (ListStalePullRequestHeads), and its
--- refresh writes the merge commit and its time from GitHub's answer. Until the offer reaches a row,
--- a read that must order it refreshes it first. A write that carries neither keeps both as stored.
+-- How the merge columns fill. Raising delivery.AttributionRuleVersion, as this release did (to 6),
+-- makes the reconcile offer each stored merged row once more (ListStalePullRequestHeads: its rule
+-- arm a row a read has stamped, its unread arm one no read has), and its refresh writes the merge
+-- commit and its time from GitHub's answer. Neither arm offers a row with a read_via, a pull
+-- request of a fork's parent: the parent pull requests step reads it instead, a merged one only
+-- while no read has stamped it (Reconcile.ReadParentPullRequests). A read that must order a merged
+-- row with no merge time refreshes it first where a rule older than
+-- delivery.AttributionRuleVersion last judged it (api's fillMergeTimes). A write that carries
+-- neither keeps both as stored.
 -- No result recorded before this migration could name a subject or a program, since no build then
 -- let an author write either, so no backfill was owed; block schema version 7 and later let an
 -- author create both.
@@ -76,12 +81,13 @@
 -- hold, deploy, merge commit, merge time, run attempt and mark, and it deletes this migration's
 -- version row, so a release that carries this migration applies it again at its next boot with
 -- DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on, and the release
--- then reads each hold from GitHub again and holds no deploy until the next one is recorded. A
--- results read then refreshes a merged row with no merge time only where a rule older than
--- delivery.AttributionRuleVersion last judged it, and a set of merges that still holds a row with
--- no merge time stays unordered. Run that file as it is: it is one statement, so its drops and
--- its delete are one transaction however it is run, and a failure of any part leaves the schema
--- and the version row.
+-- then reads each hold from GitHub again and holds no deploy until the next one is recorded. To
+-- order merges, a results read then refreshes a merged row with no merge time only where a rule
+-- older than delivery.AttributionRuleVersion last judged it, but it refreshes a row whose merge
+-- commit it needs whatever its rule (mergeCommitOf), which stores that row's merge time too; a set
+-- of two or more merges that still holds a row with no merge time stays unordered. Run that file
+-- as it is: it is one statement, so its drops and its delete are one transaction however it is
+-- run, and a failure of any part leaves the schema and the version row.
 --
 -- The first text of this version, which the first replaces line names, differs in its comment
 -- alone: it copied the down file's drops and delete as separate statements, which psql with
@@ -91,9 +97,9 @@
 -- `pull_request_heads.merge_commit_sha` has default `''`, and `merged_at` is nullable. An open row
 -- stores neither: GitHub's open-pull-request `merge_commit_sha` is a test merge. Stored merges sort
 -- by `merged_at` newest first, nulls last, then by descending pull request number
--- (`delivery.Attributor.MergeOfIssue`, `delivery.Attributor.MergeIn`, `delivery.LandingOf`). If a
--- needed merge time is still unknown after the results reader attempts a refresh, the merged set
--- stays unordered.
+-- (`delivery.Attributor.MergeOfIssue`, `delivery.Attributor.MergeIn`, `delivery.LandingOf`). A
+-- set of two or more merges that still holds a row with no merge time after the results read's
+-- refreshes (api's fillMergeTimes) stays unordered.
 --
 -- The release that shipped this migration raised `delivery.AttributionRuleVersion` to 6. Later
 -- releases raised it again. Rule 8 broke ties between candidates by issue key in byte order.
@@ -116,7 +122,9 @@
 -- Reconciliation overlaps its last progress by up to one hour (`reconcileOverlap`), within the
 -- backfill window. The existing progress keys did not restart for `run_attempt`, so an older row
 -- outside those reads can remain unknown indefinitely. A GitHub answer that omits the attempt
--- leaves it unknown; Dispatch does not substitute attempt 1.
+-- leaves delivery_runs.run_attempt unknown: the delivery writes (UpsertRun) store no attempt rather
+-- than attempt 1. The CI-results reconcile alone keys such a run as its first attempt
+-- (cireconcile.latestAttempt).
 --
 -- The release that shipped this migration refused introducing `subject` or `program` in a document
 -- that did not already have the attribute. The transaction holds its locks until commit.

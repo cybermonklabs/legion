@@ -2,11 +2,13 @@
 -- replaces: 20261101144855_block_pointer_links.up.sql sha256:28b5021e0cf353c37c278f3df0146918208bb85583a6cad142e29437699c102f
 --
 -- A typed block's `block[]` attribute is a link of the attribute's kind from the block to each
--- block it names, and the attribute can limit the types it points at. The link is listed only
--- while its target has an allowed type, read at each listing, so retyping the target hides or
--- shows the link with no rewrite of the citing document's rows. Additive while the previous build
--- serves: a nullable column it neither reads nor writes (its rows keep null: no limit), a
--- function, and the view restated with its block_refs arm filtered.
+-- block it names, and the attribute can limit the types it points at. A link to a document's block
+-- is listed only while that block has an allowed type, read at each listing, so retyping the
+-- target hides or shows the link with no rewrite of the citing document's rows. block_ref_listed
+-- reads document_blocks alone, so a pointer into a block of an ask, a comment or a message is
+-- listed whatever that block's type. Additive while the previous build serves: a nullable column
+-- it neither reads nor writes (its rows keep null: no limit), a function, and the view restated
+-- with its block_refs arm filtered.
 --
 -- This migration adds `block_refs.to_types text[]` with no default, so it rewrites no row.
 -- `block_ref_listed(to_types, to_id)` is true if `to_types` is null or no current `document_blocks`

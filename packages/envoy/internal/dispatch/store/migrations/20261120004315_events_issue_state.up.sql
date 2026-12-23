@@ -16,8 +16,8 @@
 -- The predicate must stay the shadow's word for word. The shadow writes its type list from
 -- issueStateTypes (internal/dispatch/asof/shadows_issues.go). The planner uses a partial index
 -- only when it can prove that the condition of the read implies the predicate of the index. When
--- the two lists do not agree, the answer stays correct, but the read does not use this index
--- (asof.TestTheShadowsUseTheirIndexes).
+-- the two lists do not agree, the answer stays correct, but the read does not use this index, or
+-- the index holds events that no read uses (asof.TestTheShadowsUseTheirIndexes).
 --
 -- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
 -- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old

@@ -23,7 +23,8 @@
 -- The predicate is the shadow's type list and `issue_key is not null`. The types are
 -- asof.IssueStateTypes (internal/dispatch/asof/shadows_issues.go), in its order, named as
 -- `type not in`, and the shadow writes its type list from them (issueActivityAt). When the two
--- lists do not agree, the answer stays correct, but the read does not use this index.
+-- lists do not agree, the answer stays correct, but the read does not use this index, or the
+-- index holds events that no read uses.
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads reads this file and compares the two lists,
 -- and asof.TestTheShadowsUseTheirIndexes reads the plan.
 --

@@ -37,7 +37,8 @@
 -- Its identifier is a UTC timestamp; `migrationid` requires one, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
--- next boot (internal/dispatch/store/migrate_out_of_order_test.go).
+-- next boot with DISPATCH_MIGRATE_STEP off, or at its next `envoy-dispatch migrate` with it on
+-- (internal/dispatch/store/migrate_out_of_order_test.go).
 create table ask_rewrites (
   ask_id uuid primary key references asks (id) on delete cascade,
   run uuid not null,

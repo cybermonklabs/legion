@@ -19,9 +19,10 @@
 -- stages: the block types `decision` and `reading`, `decision`'s eight attributes (`uncertainty`,
 -- `uncertainty_reason`, `shaped`, `from_ask`, `replaced`, `decided_by`, `kept_by` and
 -- `kept_text_sum`) and `ask`'s `shaped`, each read from version 12. A raise of the version by a
--- change that is not an element's writer sets that element's `creatable_since` to the new version
--- plus one where it was the new version or less, so none of them is created before the release
--- that holds the pass that writes their nodes. This migration moves the `creatable_since` of each
+-- change that is not the writer of a staged element sets that staged element's `creatable_since`
+-- to the new version plus one where it was the new version or less, so none of them is created
+-- before the release that holds the pass that writes their nodes; an element a build already
+-- creates keeps its `creatable_since`. This migration moves the `creatable_since` of each
 -- of their nodes from 13 to 14 and leaves its `since` at 12: a store at version 13 whose nodes
 -- kept 13 would have every build of this release create them.
 --

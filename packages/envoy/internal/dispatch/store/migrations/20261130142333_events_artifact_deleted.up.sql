@@ -22,8 +22,8 @@
 --
 -- The predicate must stay the shadow's word for word: artifactDeletionsShadow names the two types
 -- in its read, in this order (asof.ArtifactDeletedTypes). When the two do not agree, the answer
--- stays correct, but the read does not use this index (asof.TestTheShadowsUseTheirIndexes,
--- asof.TestEachEventIndexNamesTheTypesItsShadowReads).
+-- stays correct, but the read does not use this index, or the index holds events that no read
+-- uses (asof.TestTheShadowsUseTheirIndexes, asof.TestEachEventIndexNamesTheTypesItsShadowReads).
 --
 -- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, Dispatch applies this
 -- migration before it serves: it is not one of the six optional index migrations that a step-off

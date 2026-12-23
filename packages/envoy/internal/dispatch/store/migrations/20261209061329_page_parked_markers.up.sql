@@ -14,14 +14,16 @@
 --                      A range names the smallest stored row at or above its version: a compaction
 --                      of either build folds the rows at or below its point into the point's row
 --                      and deletes the rest, so that row still holds the bytes. Every read of the
---                      stored rows reads these in the snapshot it reads the rows in, takes the
---                      named ranges out of the named rows and lands them only through the check
---                      (docs.guardedCuts). The append that stores a commit landing them moves the
---                      landed bytes out of the named rows, leaving a skip, and deletes their
---                      rows, in its own transaction (docs.landedGuardRewrites); a refusal deletes
---                      the rows of the clocks it refuses (docs.PgVersioned.RefuseGuarded); a
---                      rebuild, a prune and a deletion of the room's stored history
---                      (docs.PgVersioned.Delete) delete them with the history they mark.
+--                      stored rows but a compaction's reads these in the snapshot it reads the
+--                      rows in, takes the named ranges out of the named rows and lands them only
+--                      through the check (docs.guardedCuts). A compaction reads the rows without
+--                      them and folds the marked bytes into the point's row with the rest. The
+--                      append that stores a commit landing them moves the landed bytes out of the
+--                      named rows, leaving a skip, and deletes their rows, in its own transaction
+--                      (docs.landedGuardRewrites); a refusal deletes the rows of the clocks it
+--                      refuses (docs.PgVersioned.RefuseGuarded); a rebuild, a prune and a
+--                      deletion of the room's stored history (docs.PgVersioned.Delete) delete them
+--                      with the history they mark.
 --
 --   doc_refused_clients
 --                      one row per document and Yjs client whose guarded part the check refused,

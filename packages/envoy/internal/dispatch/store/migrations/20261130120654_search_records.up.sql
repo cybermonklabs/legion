@@ -1,10 +1,11 @@
 -- 20261130120654_search_records.up.sql
 -- replaces: 20261130120654_search_records.up.sql sha256:ce0b842c25950bbda79be338a76b6c167ba4d516e74de7b75970248e65ffec59
 --
--- A record of each search Dispatch answers, from every caller, and of each hit a person opens
--- from a search in the command bar. The request log holds no query text (accesslog's package
--- comment), so these tables are where what a search asked, who asked it, which client sent it,
--- why it fell back to keywords and how long each step took are kept.
+-- A record of each search runSearch handles, which search_records below lists, and of each hit a
+-- person opens from a search in the command bar. A related-item check searches outside runSearch
+-- and stores no record. The request log holds no query text (accesslog's package comment), so
+-- these tables are where what a search asked, who asked it, which client sent it, why it fell
+-- back to keywords and how long each step took are kept.
 --
 --   search_records
 --                      one row per search runSearch handles: GET /api/v1/search, GET

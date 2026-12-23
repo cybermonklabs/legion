@@ -45,8 +45,11 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:915050394be01c6c8e717c6ea994ff6173e515ece5e2c5f66260a6aa133ac999
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:0a7dbf52cb85b56c02623ad50c1bfac0f965342a5175b4700bf0636b4d6ef1cd
 --
--- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
--- rows without a `pull_request` event.
+-- `repo` is the repository as the pull request's first write spelled it: a later write that spells
+-- it in another letter case lands on that stored row and keeps its spelling (storedHeadSpelling).
+-- The reconcile's parent pull requests step moves a row an earlier release keyed under a fork to
+-- the key of the fork's parent (delivery.Reconcile.ReadParentPullRequests). Read-throughs can also
+-- create head rows without a `pull_request` event.
 --
 -- The ranks are declared in `delivery/attribution.go`, and the first rank that yields a candidate
 -- supplies the candidates (`attributionCandidates`). An issue's external link to the pull request
