@@ -1873,7 +1873,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 
 	var queueLive func(*pgx.Batch) error
-	if storedRead && !stored.Stored && parts.countForm != backlinkCountStored {
+	if storedRead && !stored.Stored {
 		queueLive = func(batch *pgx.Batch) error {
 			queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
 			queueLocalSetting(batch, "work_mem", "8MB")
