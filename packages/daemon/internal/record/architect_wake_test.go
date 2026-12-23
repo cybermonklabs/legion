@@ -13,6 +13,7 @@ import (
 )
 
 func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
+	t.Parallel()
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
 	}
@@ -33,6 +34,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 }
 
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
+	t.Parallel()
 	said := map[string]ArchitectStallArm{}
 	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
 		words := arm.Words()
@@ -50,6 +52,7 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 }
 
 func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -96,6 +99,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 }
 
 func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -208,8 +208,6 @@ def images_targets():
         tools = _PYYAML + ["tar"],
     )
 
-    # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
-    # trees.
     tool_harness_test(
         name = "check_ci_tools_test",
         src = "check-ci-tools.test.sh",
@@ -218,7 +216,6 @@ def images_targets():
             "ci-tools.sh",
             "repo-paths.sh",
             "test-lib.sh",
-            "//.github/actions/install-model-tools:install.sh",
         ],
         tools = _PYYAML,
     )
