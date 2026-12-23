@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,10 +56,27 @@ func serviceOn(t testing.TB, st *store.Store) *Service {
 	return svc
 }
 
+type issuerTestKey struct {
+	once sync.Once
+	key  *oidctest.Key
+}
+
+func (k *issuerTestKey) publish(t *testing.T, issuer *oidctest.Issuer, kid string) *oidctest.Key {
+	t.Helper()
+	k.once.Do(func() { k.key = oidctest.NewKey(t, kid) })
+	if k.key == nil {
+		t.Fatalf("the test issuer's key %q could not be generated", kid)
+	}
+	issuer.Publish(k.key)
+	return k.key
+}
+
+var podVerifierTestKey issuerTestKey
+
 func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "signing-key")
+	key := podVerifierTestKey.publish(t, issuer, "signing-key")
 	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, WaitArm: testwait.BoundArm(t)})
 	if err != nil {

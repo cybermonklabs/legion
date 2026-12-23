@@ -114,8 +114,10 @@ func wantCarried(t *testing.T, what string, got []CarriedEnrollment, want ...Car
 // enrollment comes; a dormant one is answered while it holds a live grant or a pending request.
 // A row an older broker replica wrote under the account alone is the daemon's own all the same.
 func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
+	t.Parallel()
 	const session = "ses_acme"
 	t.Run("a live row holding a grant is answered live with its lease end", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertLiveGrant(t, svc, row.ID)
@@ -123,6 +125,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "live", EndsAt: leaseEnd(t, svc, row.ID)})
 	})
 	t.Run("a live row holding nothing is answered live", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		if held := readCarryState(t, svc, row.ID); held.LiveGrants != 0 || held.Pending != 0 {
@@ -132,6 +135,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "live", EndsAt: leaseEnd(t, svc, row.ID)})
 	})
 	t.Run("a dormant row holding a live grant is answered dormant with its carry window end", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertLiveGrant(t, svc, row.ID)
@@ -140,6 +144,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "dormant", EndsAt: carryWindowEnd(t, svc, row.ID)})
 	})
 	t.Run("a dormant row holding only a pending request is answered dormant", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertPendingRequest(t, svc, row.ID)
@@ -153,6 +158,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 			CarriedEnrollment{SessionID: session, EnrollmentID: row.ID, State: "dormant", EndsAt: carryWindowEnd(t, svc, row.ID)})
 	})
 	t.Run("a row an older broker replica wrote under the account alone is answered", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		spellAccountAlone(t, svc, row.ID)
@@ -165,8 +171,10 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 // not answered, since adopt takes nothing from it: a row ended for good, a dormant row whose
 // grant has been revoked since it went dormant, and a dormant row the carry sweep ended.
 func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
+	t.Parallel()
 	const session = "ses_acme"
 	t.Run("a row ended for good", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		if err := svc.Revoke(context.Background(), acme, row.ID.String(), "launcher"); err != nil {
@@ -178,6 +186,7 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 		wantCarried(t, "a row ended for good", askCarried(t, svc, acme, session))
 	})
 	t.Run("a dormant row whose grant was revoked since", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		grant := insertLiveGrant(t, svc, row.ID)
@@ -191,6 +200,7 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 		wantCarried(t, "a dormant row holding nothing", askCarried(t, svc, acme, session))
 	})
 	t.Run("a dormant row the carry sweep ended", func(t *testing.T) {
+		t.Parallel()
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertLiveGrant(t, svc, row.ID)
@@ -213,6 +223,7 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 // matched on its pod account alone, the legacy row on its credential having any subject); ACME
 // is answered GLOBEX's row, and the test fails naming it (the pull request records the run).
 func TestCarriedAnswersNoOtherDaemonsEnrollment(t *testing.T) {
+	t.Parallel()
 	for _, spelling := range []struct {
 		name   string
 		legacy bool
@@ -221,6 +232,7 @@ func TestCarriedAnswersNoOtherDaemonsEnrollment(t *testing.T) {
 		{"rows an older broker replica wrote under the account alone", true},
 	} {
 		t.Run(spelling.name, func(t *testing.T) {
+			t.Parallel()
 			svc, enrol, acme, globex := carriedDaemons(t)
 			const session = "ses_shared"
 			globexRow := enrol(globex, session, "globex-pod-1")
@@ -372,6 +384,7 @@ func TestCarriedRefusesSessionIDsOutsideItsBounds(t *testing.T) {
 // ACME's enrolment, which Carried did not answer, and the test fails naming each.
 // If this test fails because it is brittle, delete it.
 func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
+	t.Parallel()
 	const session = "ses_next"
 	type rig struct {
 		svc          *Service
@@ -477,6 +490,7 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			svc, enrol, enrolAs, acme, globex := carriedDaemonsEnrollingAs(t)
 			id := c.row(t, rig{svc: svc, enrol: enrol, enrolAs: enrolAs, acme: acme, globex: globex})
 			wantNextEnrolmentBound(t, svc, acme, session, id, func() Enrollment { return enrol(acme, session, "acme-pod-next") }, c.moves)
