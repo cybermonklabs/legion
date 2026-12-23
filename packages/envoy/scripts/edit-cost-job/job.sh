@@ -251,6 +251,9 @@ readonly -a copySkipped=(
   # Leading-mark regressions use the head's block reads, carry records and derived mention scan.
   packages/envoy/internal/dispatch/pmdoc/leading_mark_blocks_test.go
   packages/envoy/internal/dispatch/docs/index_mentions_bom_test.go
+  # The version's stored states and totals, through storedVersionState, markdownSum and pmdoc.DocumentTotals.
+  packages/envoy/internal/dispatch/docs/version_states_test.go
+  packages/envoy/internal/dispatch/docs/version_totals_test.go
 )
 
 # skipCopy answers whether copySkipped names this path.
