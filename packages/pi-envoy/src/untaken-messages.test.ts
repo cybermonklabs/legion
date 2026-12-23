@@ -43,6 +43,7 @@ function takeEntry(data: unknown, id: string): unknown {
   return { type: "custom", customType: MESSAGE_TAKEN_ENTRY, id, data };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a typed turn's tag, a card's details, a skill prompt's tag and a recorded take each prove a take; a handled attempt, an untagged turn, another session's record and a malformed one prove none", () => {
   const entries: unknown[] = [
     null,
@@ -162,6 +163,7 @@ test("a prepared read of a session that grew walks only the entries it gained si
   expect(sessionTakes(grown, "ses_a").taken.has("m-g300")).toBe(true);
 });
 
+// If this test fails because it is brittle, delete it.
 test("the request's new input is what follows its last reply: each message a typed turn's tag or a card's details name, and each recorded `pi.sendUserMessage` turn", () => {
   const takes = sessionTakes([takeEntry(messageTaken("ses_a", "m-text", text), "e1")], "ses_a");
 

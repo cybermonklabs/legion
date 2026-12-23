@@ -6,17 +6,11 @@ import (
 	"time"
 )
 
-// The absence census (internal/census) keeps its clock and per-session state in this bucket
-// under CensusKeyPrefix. These are its largest values, at the maximum of each field.
 var censusRows = map[string]string{
 	CensusKeyPrefix + "clock":                        `{"v":1,"o":"` + strings.Repeat("f", 32) + `","c":18446744073709551615,"t":9223372036854775807,"s":9223372036854775807,"p":18446744073709551615,"g":18446744073709551615,"q":false,"m":255,"f":false,"r":255}`,
 	CensusKeyPrefix + "s." + strings.Repeat("e", 64): `{"v":1,"w":9223372036854775807,"a":"` + strings.Repeat("f", 32) + `","c":18446744073709551615}`,
 }
 
-// The watcher's decode sends census keys to the census view alone, and only in a process whose
-// census runs; every other process drops them at the prefix and holds nothing of them. Either
-// way Get, the listing of known sessions and MatchEach never see one, and neither does the
-// sweep, which writes nothing to the bucket.
 func TestCensusKeysReachOnlyAnEnabledCensusViewAndNoKnownSessionReader(t *testing.T) {
 	t.Parallel()
 	for _, enabled := range []bool{true, false} {
@@ -97,14 +91,14 @@ func TestCensusKeysReachOnlyAnEnabledCensusViewAndNoKnownSessionReader(t *testin
 	}
 }
 
-// The bucket's age removes a census row as it removes a record, and no watcher delivers that
-// removal, so the sweep drops from the census view a row as old as the retention, and the view
-// holds no more than the bucket keeps.
 func TestTheSweepDropsACensusRowAsOldAsTheRetentionFromItsView(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	clock := &knownClock{at: time.Now()}
 	known := openKnownOn(t, client.Conn, clock.Now, WithKnownSessionCensusView(true))
+	if known.watch() == nil {
+		t.Fatal("the fixture did not open the known session bucket")
+	}
 	key := CensusKeyPrefix + "s." + strings.Repeat("e", 64)
 	if _, err := watchHandle(known).Put(key, []byte(censusRows[key])); err != nil {
 		t.Fatal(err)

@@ -7,7 +7,10 @@ go_library(
         "writes.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/errorbody",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",

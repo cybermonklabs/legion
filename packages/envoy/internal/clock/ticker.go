@@ -50,16 +50,10 @@ import "time"
 type Ticker struct {
 	clock    Clock
 	interval time.Duration
-	// due is the grid moment of the tick in flight: armed, sent, or handed late. Took moves it to
-	// the tick after the one taken.
-	due time.Time
-	// timer brings each tick armed for a moment ahead; nil until Next first arms one, for a ticker
-	// whose first tick came at its start.
-	timer Timer
-	// late holds a tick that fell due while the loop's work ran, and c is the channel the next
-	// tick comes on: timer's, or late.
-	late chan time.Time
-	c    <-chan time.Time
+	due      time.Time
+	timer    Timer
+	late     chan time.Time
+	c        <-chan time.Time
 }
 
 // NewTicker starts a Ticker on c whose grid begins at the moment it reads c and whose ticks are
