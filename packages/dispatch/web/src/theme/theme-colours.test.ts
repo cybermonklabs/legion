@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  COLOR_FAMILIES,
+  classStringsOf,
+  type ThemeTokenDeclaration,
+  themeTokenDeclarations,
+} from "@legion/design/checks";
 
 import { stripComments } from "../__tests__/strip-comments";
-import { type ThemeTokenDeclaration, themeTokenDeclarations } from "./built-css-tokens";
 import * as classes from "./classes";
-import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
-import { COLOR_FAMILIES } from "./raw-color-pattern";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import * as shellClasses from "./shell-classes";
 
 /**
@@ -103,8 +107,6 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["diff-added-ink", "emerald-950", "emerald-100"],
   ["status-connected", "emerald-100", "emerald-950"],
   ["dot-success", "emerald-500", "emerald-400"],
-  ["chart-empty", "slate-300", "slate-600"],
-  ["chart-target", "slate-500", "slate-300"],
   ["on-accent", "white"],
   ["primary", "sky-700"],
   ["primary-hover", "sky-800"],
@@ -547,14 +549,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › calloutSuccessTimestampText": ["text=emerald-700/emerald-400"],
   "classes.ts › cardHoverBorder": ["hover:border=sky-400/sky-300"],
   "classes.ts › changedSinceReadMark": ["bg=sky-50/sky-950"],
-  "classes.ts › chartBar.neutral": ["fill=sky-500/sky-400"],
-  "classes.ts › chartBar.met": ["fill=emerald-500/emerald-400"],
-  "classes.ts › chartBar.missed": ["fill=rose-500/rose-400"],
-  "classes.ts › chartBar.neutralFaint": ["fill=sky-200/sky-900"],
-  "classes.ts › chartBar.metFaint": ["fill=emerald-200/emerald-900"],
-  "classes.ts › chartBar.missedFaint": ["fill=rose-200/rose-900"],
-  "classes.ts › chartBar.empty": ["fill=slate-300/slate-600"],
-  "classes.ts › chartBar.targetLine": ["stroke=slate-500/slate-300"],
   "classes.ts › checkboxAccent": ["text=sky-600/sky-600"],
   "classes.ts › connectionDotConnected": ["bg=emerald-500/emerald-400"],
   "classes.ts › connectionDotConnecting": ["bg=amber-500/amber-400"],
@@ -1198,9 +1192,9 @@ function unpinnedFunctionExports(): string[] {
 
 describe("the colour tokens of the web app's classes", () => {
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 67 class-role tokens that switch with the scheme, 31 fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(67);
-    expect(THEME_TOKENS).toHaveLength(98);
+    // 65 class-role tokens that switch with the scheme, 31 fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(65);
+    expect(THEME_TOKENS).toHaveLength(96);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;

@@ -1,22 +1,4 @@
-// packages/envoy/internal/cipher/helper/signinkeep.go
 //go:build linux
-
-// The launcher credential of the person signed in on this box, kept live while an enrollment this
-// helper made or renews may stand under it.
-//
-// The broker renews a session enrolled under a sign-in only while that sign-in's credential is
-// live (enroll.Service.Renew, ErrSignInCredentialEnded), and the credential expires with the
-// person's last traded identity token, an hour after each trade. So the helper trades the sign-in
-// again (keepSignIns) while something may stand under it, and not otherwise: each trade moves the
-// sign-in's "last used" time on Dispatch's sign-ins page, which then says whether the box is in use.
-//
-// A box a launcher enrolled through this helper renews with its own key and tells the helper
-// nothing, so the helper keeps a record of each it enrolled under a sign-in (SignInBoxesPath).
-// Where there is no record and no helper ran on this machine before (Broker.FirstOnMachine), no
-// box stands under a sign-in here, so it holds nothing. Where it finds no record it can read
-// otherwise, as at its first start after a release that kept none, it cannot tell which boxes
-// stand under the sign-in on this box, so once it can tell which sign-in that is, it holds that
-// sign-in and trades it until it leaves the box (decideSignInHolds).
 
 package helper
 

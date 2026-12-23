@@ -1,117 +1,4 @@
-// The driver of check-states-publish.sh: it drives a real envoy-dispatch over HTTP as one session
-// (the run's agent token, each write naming the session as `actor`) and one person (the dev
-// sign-in cookie), records each result and writes each handoff with the real `dispatch` command
-// (packages/envoy-client/bin/dispatch.ts), publishes each pull-request event as the normalized
-// `pull_request` envelope on the run's own NATS, the one path Dispatch's delivery intake reads,
-// reads every envelope Dispatch's outbox publishes on `notifications.dispatch.issue.ACME-1.>`,
-// which holds the subject the Legion daemon's durable consumes (`notifications.dispatch.issue.>`),
-// and reads what the check states settler stored with psql on the run's own database.
-//
-//   CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN=<token> \
-//     CHECK_STATES_PUBLISH_E2E_DATABASE_URL=<dsn> \
-//     [CHECK_STATES_PUBLISH_E2E_CASES=<case>[,<case>...]] \
-//     bun scripts/e2e/check-states-publish.ts <dispatch-url> <nats-url> <fake-github-url>
-//
-// The settler (the header of packages/envoy/internal/dispatch/api/check_states.go) appends one
-// check.state_changed event on the issue for each change of the state of a check at a head, as
-// the system actor dispatch-check-states, in the transaction that stores the state in
-// check_states with the seq of that event (event_seq) and deletes the marks of check_states_owed
-// it settled; a write that changes no state appends none. A row of check_states or
-// check_state_sets that names no event (event_seq 0), as a release that withholds the event
-// stores it, is published by the settler's next pass with no mark: one event for each such row,
-// carrying the state the settle computes then. A `test` handoff waits for no check state and
-// stores no check_states_serial.
-//
-// The issue is ACME-1, whose Verification document holds the two `before_merge` checks k1 and k2,
-// and whose one pull request, acme/app#70 on the branch legion/ACME-1, is at the head H1 and moves
-// to the head H2. Every check.state_changed payload the run reads is parsed with
-// CheckStateChangedEventPayloadSchema of packages/contracts.
-//
-// A case reads the envelopes a write caused in a window that ends at the envelope of a later event
-// of ACME-1: a comment the driver posts once it has read the state stored (the sentinel). A state
-// event commits in the transaction that stores the state, so its id is below the sentinel's, and
-// the outbox sends an issue's events to the issue's topic family one at a time in id order
-// (planChains' chain of ownerTopicKey, and sendChains, in
-// packages/envoy/internal/dispatch/outbox/batch.go): the state envelope comes before the
-// sentinel's whatever the timing. The sentinel's envelope has 30 s to come, and a window it does
-// not end within them fails the case, since such a window shows nothing. "One envelope" of a check
-// at a head is exactly one check.state_changed envelope in the window, of that check at that head:
-// the schema reads its payload, which carries the state stored (its state, reason and roles, the
-// pull requests [70] and the repository acme/app) and the head's set of checks, k1 and k2; it
-// names the actor dispatch-check-states; and its event's seq in the issue's log, which the
-// envelope carries too, is the stored row's event_seq. "No envelope" is no check.state_changed
-// envelope in the window.
-//
-// The cases, in this order, each run alone or after the others: a case first brings the pull
-// request to the head it needs (opened at H1, then pushed from H1 to H2), once a run, and waits
-// for the states of k1 and k2 stored there, with one envelope of each and no other in the window
-// and the row of check_state_sets at that head naming the seq of one of the two: the head is new,
-// and a check's event carries the head's set. CHECK_STATES_PUBLISH_E2E_CASES chooses them (a
-// comma- or space-separated list; every case when it is unset or empty); a name that is no case
-// exits 2. "Stored" below is the row of check_states of the check at the head, with the pull
-// requests the row of check_state_sets at that head names, read once ACME-1 owes no mark of
-// check_states_owed, within 30 s of the write.
-//   - open-head: the `opened` envelope at H1, then a fail of k1 recorded with `dispatch result`:
-//     k1 at H1 stored no for fail, naming acme/app and [70], and one envelope of it. The case then
-//     retracts that fail: k1 at H1 stored no for no_result, and one envelope of it, so the pass of
-//     former-head counts alone there;
-//   - former-head: the `synchronize` envelope from H1 to H2, then a pass of k1 at H1, the head #70
-//     left: k1 at H1 stored yes from the tester, and one envelope of it;
-//   - no-change: a pass of k2 at H2: stored yes from the tester, and one envelope of it; then the
-//     same pass again: stored as it was, naming the first pass's event, once its mark is settled,
-//     and no envelope. The case then retracts the two passes: k2 at H2 stored no for no_result, and
-//     one envelope of it, so the fail of test-handoff counts alone there;
-//   - test-handoff: a fail of k2 at H2, then at once `dispatch handoff-write --phase test`: it exits
-//     0 within 20 s with one new test handoff, whose check_states_serial is unset: the stored
-//     column null, and GET /api/v1/handoffs/{id} without that member; then k2 at H2 stored no for
-//     fail, and one envelope of it;
-//   - test-handoff-unsettled: the settler's lease of ACME-1 held on a connection of the driver's
-//     own (duty.Exclusive's two-key lock, the namespace "LOOP" and hashtext('check-states:ACME-1')),
-//     a pass of k1 at H2, then `dispatch handoff-write --phase test`: it exits 0 within 20 s with
-//     one new test handoff whose check_states_serial is unset as in test-handoff, while k1 at H2 is
-//     still stored as it was before the pass and ACME-1 still owes the pass's mark: a test handoff
-//     waits for no check state. With the lease let go, k1 at H2 stored yes from the tester, and one
-//     envelope of it. A build whose test handoff waits for its issue's due marks fails it: there the
-//     handoff exits 1 naming CHECK_STATES_UNSETTLED once its 30 s wait ends;
-//   - withheld-row: the settler's lease of ACME-1 held as in test-handoff-unsettled, then one
-//     transaction on the lease's own connection writes what a settle that withholds the event
-//     writes there: it marks ACME-1 owed with check_states_owe, whose notification Postgres
-//     delivers at the commit and so wakes the settler, sets event_seq 0 on the rows of k1 and k2
-//     at H2 and on the row of check_state_sets at H2, and deletes ACME-1's due marks. While the
-//     lease is held, no envelope comes within 3 s, the three rows still name no event, and ACME-1
-//     owes no mark. With the lease let go, the settler's next pass finds ACME-1 by those rows
-//     alone: k1 and k2 at H2 stored as before, each row of the three naming an event, ACME-1
-//     owing no mark, one envelope of each of k1 and k2 at H2 and no other, set form included, the
-//     row of check_state_sets naming the seq of one of the two, and the two serials the two after
-//     ACME-1's serial before. A build that does not publish such a row fails it: k1 and k2 at H2
-//     still name no event 30 s after the lease is let go;
-//   - withheld-set: as withheld-row, but the transaction sets event_seq 0 on the row of
-//     check_state_sets at H1 alone, the head #70 left, whose states keep the events that carried
-//     them. While the lease is held, no envelope comes within 3 s, the set still names no event,
-//     each state still names the event it named, and ACME-1 owes no mark. With the lease let go:
-//     k1 and k2 at H1 stored as before, each naming the event it named, ACME-1 owing no mark, and
-//     exactly one envelope in the window, the set form at H1 (no check), carrying the checks k1
-//     and k2, [70] and acme/app and the serial after ACME-1's serial before, whose seq the set's
-//     row names. A build that does not publish such a row fails it: the set at H1 still names no
-//     event 30 s after the lease is let go.
-// An envelope, event_seq or serial assertion that fails does not stop its case: the case goes on
-// through the retractions that leave the issue as the next case needs it, and its FAIL line names
-// each such failure. So a build that withholds the event fails every case, on its first envelope
-// assertion or, for withheld-row and withheld-set after the others, on rows that never name an
-// event, and on no state an earlier case left.
-//
-// Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`. Then the
-// run checks every check.state_changed envelope of ACME-1 it read, the setup's heads included:
-// their serials, in the order of their event ids, run 1, 2, 3 and on with no gap, the schema reads
-// each payload, and each came in the window of a case: an envelope that came between two windows,
-// where no case read the bus, is one no write of the run caused. It prints `ok envelopes` or
-// `FAIL envelopes: <why>`, and a run that read no such envelope fails it, having nothing to count.
-// A summary follows, and the exit status is 1
-// when any case or that check failed. A step outside the cases that fails (the sign-in, the
-// project, the fake GitHub's seed, the delivery intake's bind, the issue's seed) exits 2 naming
-// it.
 import { connect, StringCodec } from "nats";
-// By path: the root package does not depend on @legion/contracts.
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 import {
   commandText,
@@ -139,7 +26,6 @@ if (
 }
 const origin = new URL(dispatchUrl).origin;
 
-/** Every case, in the order a run makes them. */
 const caseNames = [
   "open-head",
   "former-head",
@@ -163,22 +49,10 @@ if (unknown.length > 0) {
 }
 const chosen = new Set<string>(asked.length === 0 ? caseNames : asked);
 
-/** How long a case waits for the settler to store what a write changed and settle every mark
- *  ACME-1 owes: a settle runs on the write's own notification, else on the sweep a second later. */
 const settleWaitMs = 30_000;
-/** How long the envelope that ends a window may take to come: the outbox publishes an event
- *  within its tick of the event's commit. */
 const envelopeWaitMs = 30_000;
-/** How soon `dispatch handoff-write --phase test` exits after it starts: a test handoff waits for
- *  no check state, so it answers within the 20 s the command waits on a write that answers nothing
- *  before it asks again under the write's key (DISPATCH_WRITE_RETRY.silenceMs in
- *  packages/envoy-client/src/dispatch-http.ts). */
 const handoffAtOnceMs = 20_000;
-/** How long withholdUnderLease reads the bus while it holds the settler's lease over rows that
- *  name no event: a pass that finds the issue's lease held tries again a second later, so a hold
- *  that let a settle through would show its envelopes within this time. */
 const heldQuietMs = 3_000;
-/** How long the setup waits for the delivery intake to bind its durable after the server answers. */
 const intakeBindWaitMs = 60_000;
 const pollMs = 100;
 
@@ -190,15 +64,10 @@ const repo = "acme/app";
 const pullRequest = 70;
 const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
-/** The commit the default branch ends at, which heads no pull request. */
 const mainHead = "a0".repeat(20);
-/** The `before_merge` checks of ACME-1's Verification document, the set of each head, sorted. */
 const headChecks = ["k1", "k2"] as const;
-/** The actor of every check.state_changed event, kind/id: model.CheckStatesActor. */
 const stateActor = "system/dispatch-check-states";
 
-/** The run's own database, read and locked with psql, and this checkout's `dispatch` command run
- *  as the run's session (check-states-publish-processes.ts). */
 const { checkStatesSerial, eventSeq, holdSettlerLease, owedMarks, sql, storedState } = runDatabase({
   issue,
   note,
@@ -212,9 +81,6 @@ type Json = Record<string, unknown>;
 const codec = StringCodec();
 const nats = await connect({ name: "check-states-publish", servers: natsUrl });
 
-/** One event of ACME-1 as an envelope of the outbox carried it: where it came in the order the
- *  run read the bus, the event's id and seq in the issue's log, its type, actor and payload, and
- *  for a check.state_changed event why the contract's schema refused the payload, where it did. */
 interface Seen {
   readonly actor: Json;
   readonly arrival: number;
@@ -225,10 +91,8 @@ interface Seen {
   readonly type: string;
 }
 
-/** Every event of ACME-1 the bus carried, once each, in the order the run read them. */
 const seen: Seen[] = [];
 const seenIDs = new Set<number>();
-/** Copies of an event already read, which the outbox may send again. */
 let copies = 0;
 const subscription = nats.subscribe(`notifications.dispatch.issue.${issue}.>`);
 void (async () => {
@@ -281,7 +145,6 @@ async function call(
   return text === "" ? undefined : JSON.parse(text);
 }
 
-/** The session's request: the agent token, and on a write the session as its `actor`. */
 function asSession(method: string, path: string, body?: Json): Promise<unknown> {
   const payload =
     body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } };
@@ -308,7 +171,6 @@ async function signIn(login: string): Promise<string> {
 
 const personCookie = await signIn(person).catch((error: unknown) => setupFailed("sign-in", error));
 
-/** The person's request: the session cookie, and the dashboard origin every cookie write needs. */
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return call(method, path, { Cookie: personCookie, Origin: origin }, body);
 }
@@ -317,9 +179,6 @@ function issuePath(rest = ""): string {
   return `/api/v1/issues/${encodeURIComponent(issue)}${rest}`;
 }
 
-/** Records `verdict` of `check` at `commit` with `dispatch result`, as the tester: the run's
- *  session holds the tester role of ACME-1, and Dispatch stores the role its recording session
- *  holds on the issue. A pass states its negative control, which a `before_merge` pass needs. */
 async function recordResult(
   check: string,
   verdict: "pass" | "fail",
@@ -352,19 +211,15 @@ async function recordResult(
   note(`recorded ${verdict} of ${check} at ${commit.slice(0, 12)} with dispatch result`);
 }
 
-/** The handoff body each `dispatch handoff-write --phase test` sends: one JSON object. */
 const handoffBody = `${JSON.stringify({ summary: "The check states publish proof's test handoff." })}\n`;
 const handoffArgv = ["handoff-write", "--issue", issue, "--phase", "test", "--body-file", "-"];
 
-/** Writes the test handoff with `dispatch handoff-write`, its body on stdin, and answers the run
- *  and how long it took, in milliseconds. */
 async function writeTestHandoff(): Promise<{ run: DispatchRun; tookMs: number }> {
   const started = performance.now();
   const run = await runDispatch(handoffArgv, handoffBody);
   return { run, tookMs: performance.now() - started };
 }
 
-/** ACME-1's test handoffs, newest first, as GET /api/v1/issues/{key}/handoffs lists them. */
 async function testHandoffs(): Promise<{ id: string; version: number }[]> {
   const listed = (await asSession("GET", issuePath("/handoffs"))) as {
     id: string;
@@ -374,7 +229,6 @@ async function testHandoffs(): Promise<{ id: string; version: number }[]> {
   return listed.filter((handoff) => handoff.phase === "test");
 }
 
-/** The one test handoff of ACME-1 that `before` does not hold; fails unless exactly one is new. */
 async function newTestHandoff(
   before: readonly { id: string }[]
 ): Promise<{ id: string; version: number }> {
@@ -389,9 +243,6 @@ async function newTestHandoff(
   return handoff;
 }
 
-/** Fails the case, going on (failLater), unless the handoff `id` leaves its check states serial
- *  unset: its stored check_states_serial null, and GET /api/v1/handoffs/{id}, read with the agent
- *  token, without the check_states_serial member, which a read leaves out for a null serial. */
 async function checkNoSerial(id: string): Promise<void> {
   const stored = await sql(
     `select coalesce(check_states_serial::text, 'null') from handoffs where id = '${id}'`
@@ -413,9 +264,6 @@ async function checkNoSerial(id: string): Promise<void> {
   }
 }
 
-/** Publishes one normalized `pull_request` envelope of #70, the shape Envoy relays and the shape
- *  Dispatch's intake reads: the envelope's `payload` is the flat string map, and its subject is
- *  `notifications.github.<owner>.<repo>.pr.<number>`. */
 async function publishPullRequest(fields: Record<string, string>): Promise<string> {
   const [owner, name] = repo.split("/");
   const subject = `notifications.github.${owner}.${name}.pr.${pullRequest}`;
@@ -454,7 +302,6 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   return subject;
 }
 
-/** Waits, bounded, for `found` to answer an event from what the bus carried, and answers it. */
 async function awaitSeen(
   found: () => Seen | undefined,
   withinMs = envelopeWaitMs
@@ -467,7 +314,6 @@ async function awaitSeen(
   }
 }
 
-/** A state event in the words a case prints. */
 function stateText(event: Seen): string {
   const p = event.payload;
   const roles = Array.isArray(p.roles) && p.roles.length > 0 ? ` from ${p.roles.join(", ")}` : "";
@@ -479,9 +325,6 @@ function stateText(event: Seen): string {
   return `${state}, serial ${p.serial} (event ${event.id}, seq ${event.seq}, arrival ${event.arrival + 1})`;
 }
 
-/** Posts a comment on ACME-1 as the session, the sentinel, and answers its comment.created
- *  envelope, which ends the window of a write (storedWithEnvelope). A comment is in no table a
- *  check state is computed from, so it marks nothing owed. */
 async function sentinel(what: string): Promise<Seen> {
   const posted = (await asSession("POST", issuePath("/comments"), {
     body: `The check states proof's sentinel after ${what}.`,
@@ -498,14 +341,8 @@ async function sentinel(what: string): Promise<Seen> {
   return end;
 }
 
-/** The ids of the check.state_changed envelopes some case's window held (statesBefore). The
- *  summary fails every other one: an envelope that came between two windows, where no case read
- *  the bus, is one no write of the run caused. */
 const windowed = new Set<number>();
 
-/** The check.state_changed envelopes of ACME-1 that came after the first `after` and before `end`,
- *  the envelope of a later event: the window of a write (the header says why). Each one is counted
- *  as read in a window (windowed). */
 function statesBefore(after: number, end: Seen): Seen[] {
   const states = seen
     .slice(after, end.arrival)
@@ -514,13 +351,10 @@ function statesBefore(after: number, end: Seen): Seen[] {
   return states;
 }
 
-/** The end of a window, as a line the driver prints names it. */
 function windowText(end: Seen): string {
   return `the ${end.type} envelope (event ${end.id}, arrival ${end.arrival + 1}) that ends the window`;
 }
 
-/** Fails the case, going on (failLater), where a check.state_changed envelope of ACME-1 came in the
- *  window from the first `after` to `end`. */
 function checkNoStateEnvelope(after: number, end: Seen, what: string): void {
   const states = statesBefore(after, end);
   for (const event of states) note(`envelope: ${stateText(event)}`);
@@ -533,11 +367,6 @@ function checkNoStateEnvelope(after: number, end: Seen, what: string): void {
   note(`no check.state_changed envelope of ${issue} came after ${what}, up to ${windowText(end)}`);
 }
 
-/** Fails the case, going on (failLater), unless `event`, the envelope of `check` at `head`, is the
- *  event that stored `stored`: the schema reads its payload, which carries the state stored and
- *  the head's set of checks; it names the settler's actor; and its seq in ACME-1's log, which the
- *  envelope carries too, is the row's event_seq. Answers that seq, or undefined where the log
- *  holds no event of its id. */
 async function checkStateEvent(
   event: Seen,
   check: string,
@@ -577,10 +406,6 @@ async function checkStateEvent(
   return seq;
 }
 
-/** Fails the case, going on (failLater), unless the window from the first `after` to `end` holds
- *  exactly one check.state_changed envelope of ACME-1 for each check of `checks` at `head`, each the
- *  one that stored its state of `stored` (checkStateEvent), and no other. Answers the envelopes the
- *  window holds and, for each check, its event's seq where its envelope came. */
 async function checkEnvelopes(
   after: number,
   end: Seen,
@@ -619,10 +444,6 @@ async function checkEnvelopes(
   return { states, seqs };
 }
 
-/** checkEnvelopes for k1 and k2 at `head`, and the row of check_state_sets at `head` names the seq
- *  of one of their events: an event of a check carries the head's set, so a set that is new, or
- *  names no event, at a head where a check's event comes gets no set-form event of its own.
- *  Answers the envelopes the window holds. */
 async function checkHeadEnvelopes(
   after: number,
   end: Seen,
@@ -643,29 +464,21 @@ async function checkHeadEnvelopes(
   return states;
 }
 
-/** A stored state in the words a case prints. */
 function storedText(check: string, head: string, stored: Stored | undefined): string {
   if (stored === undefined) return `${check} at ${head.slice(0, 12)}: nothing stored`;
   const roles = stored.roles.length > 0 ? ` from ${stored.roles.join(", ")}` : "";
   return `${check} at ${head.slice(0, 12)} of ${stored.repo} ${JSON.stringify(stored.pull_requests)}: ${stored.state}${stored.reason === "" ? "" : ` for ${stored.reason}`}${roles}, event_seq ${stored.event_seq} (the set's ${stored.set_event_seq})`;
 }
 
-/** What a case compares of a stored state: state/reason/roles/pull requests/repository. */
 function storedKey(stored: Stored | undefined): string {
   if (stored === undefined) return "nothing";
   return `${stored.state}/${stored.reason}/${JSON.stringify(stored.roles)}/${JSON.stringify(stored.pull_requests)}/${stored.repo}`;
 }
 
-/** The state a case wants stored, in storedKey's words. */
 function wanted(state: string, reason: string, roles: readonly string[]): string {
   return `${state}/${reason}/${JSON.stringify(roles)}/[${pullRequest}]/${repo}`;
 }
 
-/** Waits, bounded, until ACME-1 owes no mark and each check of `checks` at `head` is stored as
- *  `accepts` takes it, given the check's index in `checks`, and answers what is stored, in the
- *  order of `checks`. The marks are read first: the settle that deletes the last one stores its
- *  states in the same transaction, so a state read after it is the one that settle left. `want`
- *  says what `accepts` takes, in the error a wait that runs out throws. */
 async function awaitStates(
   head: string,
   checks: readonly string[],
@@ -694,8 +507,6 @@ async function awaitStates(
   }
 }
 
-/** Waits, bounded, until ACME-1 owes no mark and `check` at `head` is stored as `want`, and
- *  answers what is stored (awaitStates). */
 async function awaitStored(
   check: string,
   head: string,
@@ -707,9 +518,6 @@ async function awaitStored(
   return (await awaitStates(head, [check], accepts, want, what))[0] as Stored;
 }
 
-/** `what`, a write, changed `check` at `head` to `want`: it is stored and ACME-1 owes no mark, and
- *  one envelope of it, and no other, came in the window the sentinel ends (checkEnvelopes).
- *  Answers the seq of its event where that envelope came. */
 async function storedWithEnvelope(
   after: number,
   check: string,
@@ -722,19 +530,12 @@ async function storedWithEnvelope(
   return (await checkEnvelopes(after, end, head, [check], [stored], what)).seqs[0];
 }
 
-/** `what` brought the pull request to `head`, a head new to it: once ACME-1 owes no mark, k1 and
- *  k2 are stored there, with one envelope of each and the set's row naming one of them
- *  (checkHeadEnvelopes). */
 async function headStoredWithEnvelopes(after: number, head: string, what: string): Promise<void> {
   const accepts = (stored: Stored | undefined): stored is Stored => stored !== undefined;
   const stored = await awaitStates(head, headChecks, accepts, "both stored", what);
   await checkHeadEnvelopes(after, await sentinel(what), head, stored, what);
 }
 
-/** The checks of a test handoff the session wrote after a result, whose settle it does not wait
- *  for: the run exited 0 within handoffAtOnceMs, ACME-1 holds exactly one new test handoff, and
- *  that handoff's check states serial is unset. A build whose test handoff waits for its issue's
- *  due marks exits 1 naming CHECK_STATES_UNSETTLED where they do not settle within its wait. */
 async function checkTestHandoff(
   written: { run: DispatchRun; tookMs: number },
   before: readonly { id: string }[]
@@ -758,8 +559,6 @@ async function checkTestHandoff(
 let opened = false;
 let pushed = false;
 
-/** Opens #70 at H1 with the `opened` envelope, once a run, and waits for the states of k1 and k2
- *  stored there, with their envelopes (headStoredWithEnvelopes). */
 async function ensureOpened(): Promise<void> {
   if (opened) return;
   opened = true;
@@ -773,9 +572,6 @@ async function ensureOpened(): Promise<void> {
   await headStoredWithEnvelopes(after, H1, "the opened envelope");
 }
 
-/** Pushes #70 from H1 to H2 with the `synchronize` envelope, once a run, after opening it, and
- *  waits for the states of k1 and k2 stored at H2, with their envelopes (headStoredWithEnvelopes):
- *  H1, the head it left, changes no state. */
 async function ensurePushed(): Promise<void> {
   await ensureOpened();
   if (pushed) return;
@@ -793,8 +589,6 @@ async function ensurePushed(): Promise<void> {
   await headStoredWithEnvelopes(after, H2, "the synchronize envelope");
 }
 
-/** The ids of ACME-1's unretracted results of `check` at `commit` with `verdict`; fails where
- *  there is none. */
 async function resultIDs(check: string, commit: string, verdict: string): Promise<string[]> {
   const body = (await asSession("GET", issuePath("/results"))) as {
     checks: {
@@ -814,7 +608,6 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
   return found;
 }
 
-/** Retracts each result of `ids` as the session, for `reason`. */
 async function retract(ids: readonly string[], what: string, reason: string): Promise<void> {
   for (const id of ids) {
     await asSession("POST", `/api/v1/results/${encodeURIComponent(id)}/retract`, { reason });
@@ -828,10 +621,6 @@ function note(line: string): void {
 
 const results: { name: string; ok: boolean }[] = [];
 
-/** The failures of the running case that let it go on: a check.state_changed envelope, a stored
- *  event_seq or a handoff's serial. The case's later steps leave the issue as the next case needs
- *  it whatever these found, so a build that withholds the event fails each case on them, not on
- *  what an earlier case left. */
 let failures: string[] = [];
 
 function failLater(why: string): void {
@@ -856,13 +645,6 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
   );
 }
 
-// --- setup ---------------------------------------------------------------------------------------
-
-// The fake GitHub answers for acme/app, the repository ACME's issues resolve to: the record route
-// asks GitHub whether that repository holds a result's commit and refuses one it does not, so the
-// repository holds H1 and H2. `commit_pulls` is empty: the record route's read-through asks GitHub
-// which pull requests name a result's commit, and with no answer there the only thing that teaches
-// Dispatch a head is the envelope a case publishes.
 {
   const seeded = await fetch(new URL("/__fixture/repos", githubUrl), {
     body: JSON.stringify({
@@ -886,13 +668,10 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
 await asPerson("POST", "/api/v1/projects", { key: project, name: "Check states" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
-await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
+await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
   (error: unknown) => setupFailed(`default repository ${repo} of ${project}`, error)
 );
 
-// The delivery intake binds its durable at boot, with no delivery settings saved, and its first
-// bind starts at the stream's next message, so an envelope published before that bind is never
-// delivered: the setup waits for the durable to be push-bound before any case publishes one.
 {
   const manager = await nats.jetstreamManager();
   const deadline = Date.now() + intakeBindWaitMs;
@@ -915,8 +694,6 @@ await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo 
   }
 }
 
-// ACME-1: a spec that marks one requirement, a Verification document holding k1 and k2, and the
-// run's session as its tester. The project's daemon publishes that role-holder set.
 {
   const created = (await asPerson("POST", "/api/v1/issues", {
     force: true,
@@ -946,15 +723,11 @@ console.log(
   `setup: person ${person}; session ${session}, the tester of ${issue} (checks k1 and k2, before_merge); ${repo}#${pullRequest} on legion/${issue}, H1 ${H1.slice(0, 12)}, H2 ${H2.slice(0, 12)}; cases ${[...chosen].join(", ")}`
 );
 
-// --- cases ---------------------------------------------------------------------------------------
-
 await runCase("open-head", async () => {
   await ensureOpened();
   const after = seen.length;
   await recordResult("k1", "fail", H1);
   await storedWithEnvelope(after, "k1", H1, wanted("no", "fail", []), "the fail of k1 at H1");
-  // The pass former-head records at H1 must count there alone, so this fail is retracted, and
-  // k1 at H1 is stored no for no_result again.
   const retractAfter = seen.length;
   await retract(
     await resultIDs("k1", H1, "fail"),
@@ -983,8 +756,6 @@ await runCase("no-change", async () => {
   const after = seen.length;
   await recordResult("k2", "pass", H2);
   const first = await storedWithEnvelope(after, "k2", H2, yes, "the first pass of k2 at H2");
-  // The same pass again changes no state: once its mark is settled the state stays as stored, and
-  // the row still names the first pass's event.
   const again = seen.length;
   await recordResult("k2", "pass", H2);
   const what = "the same pass of k2 at H2 again";
@@ -995,8 +766,6 @@ await runCase("no-change", async () => {
       `k2 at H2 is stored with event_seq ${stored.event_seq} after ${what}, want ${first}, the seq of the first pass's event`
     );
   }
-  // The fail test-handoff records at H2 must count there alone, so the two passes are retracted,
-  // and k2 at H2 is stored no for no_result again.
   const retractAfter = seen.length;
   await retract(
     await resultIDs("k2", H2, "pass"),
@@ -1062,16 +831,6 @@ await runCase("test-handoff-unsettled", async () => {
   );
 });
 
-/** Writes, under the settler's lease of ACME-1, what a settle that withholds the event writes, as
- *  one transaction on the lease's own session: the mark of the write it settles
- *  (check_states_owe), whose notification Postgres delivers at the commit and so wakes the
- *  settler, `rows`, the rows at `head` it stores naming no event, and the deletion of the marks it
- *  read. First reads under the lease, so no settle moves them before the transaction, k1 and k2 at
- *  `head` and ACME-1's serial. For heldQuietMs after the transaction, the lease still held, no
- *  state envelope may come (failLater), and the rows at `head` must read as `withheld` takes them,
- *  against the rows read before, with no mark owed: else nothing after shows such rows published
- *  by their own pass, and the case ends there. Lets the lease go and answers the rows read before,
- *  the serial, and where the window of the pass after it begins. */
 async function withholdUnderLease(
   head: string,
   label: string,
@@ -1169,8 +928,6 @@ await runCase("withheld-row", async () => {
 
 await runCase("withheld-set", async () => {
   await ensurePushed();
-  // Where only a head's set moved: H1, the head #70 left, keeps its states and the events that
-  // carried them, and its set names no event.
   const what = "the settler's lease let go over the set at H1 that names no event";
   const { prior, serial, after } = await withholdUnderLease(
     H1,
@@ -1231,8 +988,6 @@ await runCase("withheld-set", async () => {
     );
   }
 });
-
-// --- summary -------------------------------------------------------------------------------------
 
 const states = seen
   .filter((event) => event.type === "check.state_changed")
