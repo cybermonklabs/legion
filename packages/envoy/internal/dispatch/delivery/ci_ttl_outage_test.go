@@ -143,3 +143,89 @@ func TestCIReceiptBeyondReceiptRetentionDoesNotInventAnObject(t *testing.T) {
 		t.Fatalf("out-of-window object became known or was fetched: %+v, %v", head, rig.paths())
 	}
 }
+
+func TestCIReceiptWindowLossBehindRetainedNonCIAlertsOnFirstWatch(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, stepFExpiredTTL, true)
+	ctx := t.Context()
+	intake := newCIIntake(r.tuning, r.publisher.Bus, r.pool, nil, r.registry, nil)
+	watch := func() {
+		t.Helper()
+		if err := intake.watch(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Age the persisted clocks rather than waiting a day. Only JetStream, using short TTLs
+	// on the two test messages, removes the copy and receipt.
+	agePosition := func(appliedAt, behindSince time.Time) {
+		t.Helper()
+		tag, err := r.pool.Exec(ctx, `update ci_event_positions
+			set last_applied_published_at = $1, behind_since = $2
+			where durable = $3 and worker = 0 and stream_epoch = $4 and last_applied_seq = $5`,
+			appliedAt, behindSince, bus.DispatchCIDurable, r.epoch, int64(r.floor))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("age the persisted intake position: %v, %v", tag, err)
+		}
+	}
+	state := r.stream()
+	older, err := r.js.GetMsg(bus.Stream, state.FirstSeq)
+	if err != nil || state.FirstSeq >= r.floor || state.MaxAge != 72*time.Hour ||
+		older.Subject != stepFPush("unused").Topic {
+		t.Fatalf("need the older non-CI push in the 72-hour stream: position=%d, stream=%+v, push=%+v, err=%v",
+			r.floor, state, older, err)
+	}
+
+	oldApply := state.Now.Add(-25 * time.Hour)
+	agePosition(oldApply, state.Now.Add(-time.Minute))
+	watch()
+	if got := r.coverageAlarms(); got != 0 {
+		t.Fatalf("recent quiet coverage with only unrelated traffic and an old apply: got %d alerts, want none", got)
+	}
+
+	copyReceipt := r.missedRun(72009, "step-f-outside-receipt-window")
+	raw := r.lost[0]
+	receipt := publishTTLItem(t, r.repairRig, copyReceipt, copyReceipt.DedupeKey, "6s")
+	tail := r.publish(stepFPush("step-f-non-ci-after-missed-copy"))
+	agePosition(oldApply, r.stream().Now.Add(-23*time.Hour-55*time.Minute))
+	if pending := r.consumer().NumPending; pending == 0 {
+		t.Fatal("healthy lag control needs an actual pending CI message")
+	}
+	watch()
+	if got := r.coverageAlarms(); got != 0 {
+		t.Fatalf("CI lag within the 24-hour receipt window: got %d alerts, want none", got)
+	}
+
+	r.expire(false)
+	testwait.Until(t, "stock NATS to expire the receipt", func() (error, bool) {
+		_, err := r.js.GetMsg(bus.Stream, receipt)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
+	state = r.stream()
+	if state.Epoch != r.epoch || state.FirstSeq != older.Sequence || state.LastSeq != tail ||
+		raw <= r.floor || receipt <= raw || tail <= receipt {
+		t.Fatalf("need expired CI sequences strictly inside the same stream behind retained non-CI: stream=%+v, position=%d, raw=%d, receipt=%d, tail=%d",
+			state, r.floor, raw, receipt, tail)
+	}
+	if held, _ := r.debts(); held != 0 {
+		t.Fatalf("restart must have no surviving receipt in Postgres: got %d", held)
+	}
+	agePosition(oldApply, state.Now.Add(-24*time.Hour-5*time.Minute))
+	watch()
+	firstAlerts := r.coverageAlarms()
+	if firstAlerts != 1 {
+		t.Errorf("first watch just outside the 24-hour receipt window, with both CI messages expired behind a retained non-CI prefix: got %d receipt_window_incomplete alerts, want 1", firstAlerts)
+	}
+	r.step.Run(ctx, time.Now().Add(time.Minute))
+	if got := r.gh.Requests(); len(got) != 0 {
+		t.Errorf("unknown coverage cannot authorize any GitHub repair request: got %v", got)
+	}
+	for _, seq := range []uint64{older.Sequence, tail} {
+		if _, err := r.js.GetMsg(bus.Stream, seq); err != nil {
+			t.Errorf("unknown coverage cannot authorize deleting retained message %d: %v", seq, err)
+		}
+	}
+	watch()
+	if got := r.coverageAlarms(); got != firstAlerts {
+		t.Errorf("repair and a repeat watch must not alert again for the same coverage gap: got %d alerts, had %d after the first watch", got, firstAlerts)
+	}
+}
