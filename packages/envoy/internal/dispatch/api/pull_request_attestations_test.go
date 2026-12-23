@@ -439,7 +439,6 @@ func installAttestationWakeProbe(t *testing.T, db *store.Store) {
 
 func removeAttestationRuns(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
-	// Keep the attestation and its tuples as a pre-upgrade build would have written them.
 	_, err := pool.Exec(context.Background(), `
 		with removed as (
 			delete from workflow_nodes where kind = 'attestation_run' and attributes->>'issue' = $1 returning id

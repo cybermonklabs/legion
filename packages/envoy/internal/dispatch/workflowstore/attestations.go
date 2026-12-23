@@ -196,7 +196,6 @@ func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([
 	return readAttestations(ctx, q, issueKey, nil, nil)
 }
 
-// A write reads back one record without a plan filter but needs every source of that key.
 func readAttestations(ctx context.Context, q store.Queryer, issue string, only, key *string) ([]Attestation, error) {
 	rows, err := q.Query(ctx, `
 		with latest_plans as (
@@ -258,8 +257,6 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 		if kind != KindAttestationRun && (only == nil || id == *only) {
 			attestations = append(attestations, attestation)
 		}
-		// An older writer can leave a current fact with no run node, or correct that same run.
-		// Compare tuple order only between facts of the same run and source, never between runs.
 		run := attestationRunKey{attestation.key(), attestation.source(), attestation.Attempt, attestation.Entry}
 		if runs[run].seq < seq {
 			runs[run] = attestationRun{attestation, seq}
@@ -326,7 +323,6 @@ func compareAttestationRevocation(left, right Attestation) int {
 		compareAttestationSource(left.source(), right.source()))
 }
 
-// The two highest revocations from distinct sources are enough: at most one is the record's own.
 func attestationRevocations(runs map[attestationRunKey]attestationRun) map[attestationKey][2]Attestation {
 	byKey := make(map[attestationKey][2]Attestation)
 	for run, stored := range runs {

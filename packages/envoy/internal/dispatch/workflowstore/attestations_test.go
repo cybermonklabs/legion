@@ -117,7 +117,6 @@ func TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt(t *testing.
 		t.Fatalf("replacing the verdict appended %d tuples, want one per node", tuples)
 	}
 
-	// A lower entry changes only its run; a higher one replaces the current fact.
 	held := wholeLog(t, pool)
 	lowerEntry := same
 	lowerEntry.Entry, lowerEntry.Verdict = 0, VerdictFail
