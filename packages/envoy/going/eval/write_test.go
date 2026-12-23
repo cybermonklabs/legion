@@ -35,6 +35,7 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 // and the project counters a server's next write takes. Each closed issue reopens as the reopen
 // route reopens it. A second write leaves the store as it is, and a database holding another
 // project is refused.
+// If this test fails because it is brittle, delete it.
 func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	ctx := context.Background()
 	seed, err := LoadSeed(Files)

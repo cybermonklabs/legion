@@ -24,6 +24,6 @@ var routePostV1IssuesKeyMessages = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	Delegation: delegationIssueMessage,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: shapedMessage{}, Request: createMessageInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: createMessageInput{}, Advice: writeAdvice{},
 	},
 })

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from classify import classify_all, jev_key, questions_for, replay_probabilities, solve_file
 from episodes import build_episodes
 from kinds import OUTSIDE_CODEBOOK, Codebook, Kind, closed_read, episode_state, freeze_codebook
-from labels import read_labels, review_effects
+from labels import read_labels, read_review_cases, review_effects
 from models import Gateway, JEV, OPUS, SOL, gateway_opus_classifier, typesafe_jev
 from pull import Word, pull_words
 from sources import SourceError, artifact_writer, instant, read_rows, utc, write_json, write_rows
@@ -49,8 +49,6 @@ def _named_predictions(result):
 
 
 def _counted_kinds(result, reviews):
-    # A kind whose proposal the counted reviewer dismissed leaves the counts. A named prediction
-    # with no cited proposal has no case to review, so it stays.
     dismissed = {label['kind'] for label in result['labels'] if reviews is not None and reviews.dismisses(label)}
     return _named_predictions(result) - dismissed
 
@@ -322,6 +320,8 @@ def configure(parser):
                         help='Probability vectors from the other staged classifier; the reader decides disagreements')
     parser.add_argument('--page-labels', default=os.environ.get('ANALYSIS_PAGE_LABELS'))
     parser.add_argument('--counted-identity', default=os.environ.get('ANALYSIS_LABEL_IDENTITY'))
+    parser.add_argument('--review-batches', default=os.environ.get('ANALYSIS_REVIEW_BATCHES'),
+                        help='Review-batch receipts (a directory or gs:// prefix) that export wrote')
     parser.add_argument('--passages', type=Path, help='Optional supporting passage evidence by kind')
     parser.add_argument('--link-base', default=os.environ.get('ANALYSIS_LINK_BASE', ''),
                         help='Authenticated HTTPS URL of the published result directory')
@@ -502,12 +502,14 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
         write_rows(audit_path, pool.map(audit, (e for e in records if e['id'] in held_out)),
                    replace=audit_path.exists())
     checks = list(read_rows(audit_path))
-    reviews = review_effects(results, read_labels(args.page_labels), args.counted_identity)
+    reviews = review_effects(results, read_labels(args.page_labels), args.counted_identity,
+                             review_cases=read_review_cases(args.review_batches) if args.page_labels else {})
     exclusions = {**inputs['exclusions'],
                   **{key: data.get(key, 0) for key in ('discovery_unknown', 'discovery_bad_citations', 'freeze_read_unknown')},
                   'page_labels_other_or_unsigned': reviews.other_or_unsigned,
                   'page_labels_owner_stale_or_missing': reviews.stale,
                   'page_labels_owner': len(reviews.accepted),
+                  'page_labels_synthetic_or_non_review': reviews.non_review,
                   'classification_unknown': sum(r['status'] == 'classification_unknown' for r in results),
                   'classifier_yes_disputed_by_reader': sum(len(r.get('disputed', ())) for r in results),
                   **_classifier_unread_counts(results),
@@ -559,6 +561,8 @@ def _run(args):
         args.link_base = args.link_base.rstrip('/') + '/'
     if args.page_labels and not args.counted_identity:
         raise ValueError('--counted-identity is required when reading page labels')
+    if args.page_labels and not args.review_batches:
+        raise ValueError('--review-batches is required when reading page labels')
     output = args.output
     if args.resume_prepare and args.phase != 'prepare':
         raise ValueError('--resume-prepare requires --phase prepare')

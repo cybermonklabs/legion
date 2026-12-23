@@ -114,7 +114,7 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 }
 
 // memoryPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does; a
+// holds for the address ends the address's sessions in sessions, as peoplestore.PgPeopleStore does; a
 // store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
 // each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
 // clock provided, confirmations stay at one fixed moment.

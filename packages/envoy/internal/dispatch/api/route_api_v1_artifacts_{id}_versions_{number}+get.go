@@ -42,7 +42,10 @@ var _ = declareRoute(routeDecl{
 		"The response member blocks holds the list. " +
 		"Dispatch renders the version with this build, then returns its matching sha256 and size. An element " +
 		"this build cannot read gives 409 DOC_NEWER_CONTENT. Untyped blocks are not listed. Version blocks " +
-		"have zero references and no embedding because those values belong to the live document.",
+		"have zero references and no embedding because those values belong to the live document. Add " +
+		"task-identities=true to include block_id on plan_task blocks only: the graph address " +
+		"(artifact ref_key, #, and the block's id), followed by @ and the first version in which that " +
+		"block was present as a plan_task without interruption up to the requested version.",
 	Handler:   (*server).getArtifactVersion,
 	Successor: successorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
 	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

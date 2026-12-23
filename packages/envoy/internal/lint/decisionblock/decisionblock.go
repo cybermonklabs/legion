@@ -48,7 +48,6 @@ type Census struct {
 	Sees []string
 }
 
-// newAnalyzer is the rule over census.
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "decisionblock",
@@ -71,18 +70,13 @@ var Sees = []string{
 	"POST /api/v2/broadcasts",
 }
 
-// apiPackage is the package whose route table names the keyed routes and whose functions the walk
-// reads; itemblocksPackage declares the shared check.
 const (
 	apiPackage        = routes.APIPackage
 	itemblocksPackage = "github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 )
 
-// unionKinds are the body kinds whose request is each of the union's arms (apiRoute.Body.Arms).
 var unionKinds = []string{"bodyStateUnion", "bodyKindUnion"}
 
-// unreadFields are the fields of a route declaration the rule reads a route's key, its handler and
-// its request from.
 var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey, routes.FieldBody, routes.FieldShape, routes.FieldDecisionBlockExempt}
 
 func run(pass *analysis.Pass, census Census) error {
@@ -170,8 +164,6 @@ func run(pass *analysis.Pass, census Census) error {
 	return nil
 }
 
-// carriesBody reports whether a type the declaration's request may be carries a body string: each
-// arm of a state or kind union, and the request of any other body.
 func carriesBody(declaration *routes.Declaration, bodies []string) bool {
 	requests := []string{declaration.Request}
 	if slices.Contains(unionKinds, declaration.BodyKind) {
@@ -186,9 +178,6 @@ func carriesBody(declaration *routes.Declaration, bodies []string) bool {
 	})
 }
 
-// reachingTheCheck is each function of api that runs the check: one whose own body calls
-// blockBoundError over a call of itemblocks.Check, or that calls or hands a call a function of api
-// that does, through interfaces and variables as package program resolves a call.
 func reachingTheCheck(p *program.Program) map[*program.Func]bool {
 	reaches := map[*program.Func]bool{}
 	callers := map[*program.Func][]*program.Func{}
