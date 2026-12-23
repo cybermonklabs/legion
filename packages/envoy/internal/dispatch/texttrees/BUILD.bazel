@@ -4,6 +4,7 @@ go_library(
     name = "texttrees",
     srcs = [
         "ask_texts.go",
+        "testhooks.go",
         "texttrees.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/texttrees",
@@ -14,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/poolguard",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
     ],
@@ -36,5 +38,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

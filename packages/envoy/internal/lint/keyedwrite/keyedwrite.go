@@ -120,7 +120,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.BeginHolding"}, Reason: "opens a transaction of the shared pool that takes ctx's commit step, after lock waits that write no row"},
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.RunHolding"}, Reason: "runs its caller's attempt in a transaction of the shared pool that takes ctx's commit step, after lock and row waits that write no row but a missing comment watermark at the value it reads as"},
-	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.readSlice"}, Reason: "reads stored display trees in a batch of set_config and a select, which writes no row"},
+	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.readSlice"}, Reason: "reads stored display trees in a batch of set_config and a select, or a read-only transaction, which write no row"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},

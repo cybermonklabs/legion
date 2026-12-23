@@ -260,13 +260,14 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	// The read sends its statement in a batch behind its statement_timeout (texttrees.Table.ReadKeys),
-	// so the statements of the batches count beside the round trips.
+	// The read sends its statement by name (texttrees.ReadStatementForTest), in a batch behind its
+	// statement_timeout or, on a connection that has not prepared it, alone in the transaction that
+	// prepares it, so the statements of the batches count beside the round trips.
 	counted, batched := counter.takeBatched()
 	var reads, writes int
 	for _, statement := range append(append([]string(nil), counted...), batched...) {
 		switch {
-		case strings.Contains(statement, "from text_trees"):
+		case statement == texttrees.ReadStatementForTest || strings.Contains(statement, "from text_trees"):
 			reads++
 		case strings.Contains(statement, "insert into text_trees"):
 			writes++
