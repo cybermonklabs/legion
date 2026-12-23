@@ -1,5 +1,6 @@
 import Engine.Proofs.Outbox.WorkReceipts
 import Engine.Proofs.R9.NativeRowProvenance
+import Engine.Proofs.R9.NativeStampFrame
 
 namespace Engine.V7.Contracts.Proofs.Outbox
 

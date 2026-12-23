@@ -35,7 +35,7 @@ theorem exitHasInstalledEpoch {s : RuleRunner.State} {event : RuleRunner.Event} 
   · exact ⟨epoch, Or.inr (Or.inr ⟨attached, Or.inl ⟨epoch, target, label, rfl⟩⟩)⟩
   · exact ⟨epoch+1, Or.inr (Or.inr ⟨attached, Or.inr ⟨epoch, label, rfl⟩⟩)⟩
 
-private theorem conclusionOpensGrantWindow (r : Runner Original) (boot : Boots r) (limits : Limits)
+theorem conclusionOpensGrantWindow (r : Runner Original) (boot : Boots r) (limits : Limits)
     (config : (r.state 0).native.limits = some limits) (m issue id generation : Nat)
     (selected : Ownership.Concludes (r.state m) (r.event m) issue generation)
     (held : NativeDrain.HeldPendingGrant (timed (r.state m)) issue id) :
@@ -70,7 +70,7 @@ theorem grantWindowFromHeldHistory (r : Runner Original) (boot : Boots r) (limit
       first res label found fresh allocated rfl
     obtain ⟨row, current, window⟩ := grantWindowThroughActive r boot limits config (source+1) n res.key.issue
       id first.modeEpoch (NativeDrain.issueMode first) (Nat.succ_le_of_lt earlier) opened stored initial held noExit active
-    refine ⟨row, _, current, ?_⟩
+    refine ⟨row, ⟨id, .admissionGrant first.modeEpoch, NativeDrain.issueMode first, first.modeEpoch⟩, current, ?_⟩
     rw [window.rowEpoch]
     exact window
   · obtain ⟨j, later, before, conclusion, noExit⟩ := recent
@@ -80,7 +80,7 @@ theorem grantWindowFromHeldHistory (r : Runner Original) (boot : Boots r) (limit
     obtain ⟨row, current, window⟩ := grantWindowThroughActive r boot limits config (j+1) n res.key.issue id
       generation mode (Nat.succ_le_of_lt before) opened stored initial (fun k lo hi => held k (by omega) hi)
       (fun k lo hi => noExit k (by omega) hi) active
-    refine ⟨row, _, current, ?_⟩
+    refine ⟨row, ⟨id, .admissionGrant generation, mode, generation⟩, current, ?_⟩
     rw [window.rowEpoch]
     exact window
 
@@ -116,6 +116,7 @@ theorem successfulGrantEnabledAtActiveCut (r : Runner Original) (boot : Boots r)
   have policy : r.policy m = Original := by simp [Runner.policy]
   exact ⟨event, next, selected, policy.symm ▸ step, policy.symm ▸ urgency⟩
 
+#print axioms conclusionOpensGrantWindow
 #print axioms exitHasInstalledEpoch
 #print axioms grantWindowFromHeldHistory
 #print axioms successfulGrantWindowAtActiveCut
