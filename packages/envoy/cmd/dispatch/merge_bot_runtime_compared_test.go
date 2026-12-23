@@ -9,8 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -47,6 +50,29 @@ func (h *mergeBotRuntime) holdDuties(names []string) func() {
 		}
 	}
 	return release
+}
+
+// runtimeIdleHolds are the duty_holds rows a compared run places before Dispatch starts, each the
+// hold of a loop that takes it before it does anything and retries while another holder holds it
+// live: the CI intake's, which it takes before it binds its durable (duty.TryHold,
+// delivery/ci_event_intake.go:179-192 and held_durable.go:63 at 298a7f84). Held so, the intake
+// never binds, so it writes no ci_event_positions or ci_event_projections row, and each tree's
+// dump compares those tables empty.
+var runtimeIdleHolds = []string{"delivery-intake-" + bus.DispatchCIDurable}
+
+// runtimeIdleHolder holds runtimeIdleHolds: a holder no process draws, the same in every run, so the
+// rows compare equal across trees.
+var runtimeIdleHolder = uuid.MustParse("6d657267-6542-4f74-8000-0000000000c1")
+
+// placeIdleHolds inserts each of runtimeIdleHolds, held by runtimeIdleHolder with no expiry, so no
+// take finds it lapsed.
+func placeIdleHolds(ctx context.Context, db duty.Holds) error {
+	for _, name := range runtimeIdleHolds {
+		if _, err := db.Exec(ctx, `insert into duty_holds(name,holder,expires_at) values($1,$2,'infinity')`, name, runtimeIdleHolder); err != nil {
+			return fmt.Errorf("place the idle hold %s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // holdStagingClaim moves the bot's staging claim a day ahead from inside the stand-in's answer to

@@ -543,6 +543,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_outcome_claims(repo,claimed_at) values($1,now()+interval '1 day')`, runtimeRepo); err != nil {
 			t.Fatal(err)
 		}
+		if err := placeIdleHolds(t.Context(), h.database.Pool); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.startServer()
 	if declaredServer && *mergeBotRuntimeControl == "" {

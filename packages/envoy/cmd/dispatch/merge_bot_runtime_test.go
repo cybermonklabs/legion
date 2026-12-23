@@ -18,7 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -400,6 +403,40 @@ func runtimeLandRefusal(t *testing.T, name string) {
 	}
 	h.process.WaitExit(t, "SIGTERM")
 	h.captureRefusal(name, s)
+}
+
+// TestMergeBotRuntimeIdleHoldsKeepTheCIIntakeIdle takes the CI intake's hold as the intake takes it
+// (duty.TryHold with intakeHoldTTL, intakeHoldRenew and intakeHoldMargin, delivery/held_durable.go:58-60
+// and ci_event_intake.go:183-185 at 298a7f84) on a database no Dispatch process serves: with no idle
+// hold placed the take gets the hold, and once a compared run's idle holds are placed
+// (placeIdleHolds) it gets nothing, so the intake binds no durable and writes no position.
+func TestMergeBotRuntimeIdleHoldsKeepTheCIIntakeIdle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	take := func() *duty.Hold {
+		t.Helper()
+		hold, err := duty.TryHold(ctx, database.Pool, "delivery-intake-"+bus.DispatchCIDurable, uuid.New(),
+			duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second})
+		if err != nil {
+			t.Fatalf("take the CI intake's hold: %v", err)
+		}
+		return hold
+	}
+	hold := take()
+	if hold == nil {
+		t.Fatal("with no idle hold placed, the CI intake's take must get its hold")
+	}
+	if err := hold.Release(ctx); err != nil {
+		t.Fatalf("release the CI intake's hold: %v", err)
+	}
+	if err := placeIdleHolds(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if hold := take(); hold != nil {
+		_ = hold.Release(ctx)
+		t.Errorf("the CI intake took delivery-intake-%s over a compared run's idle holds %v: the intake would bind and write ci_event_positions", bus.DispatchCIDurable, runtimeIdleHolds)
+	}
 }
 
 // TestMergeBotRuntimeHorizonWaitNamesTheEventsItLacks holds the end of a compared run's wait for
