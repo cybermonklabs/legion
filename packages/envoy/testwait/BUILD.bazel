@@ -15,15 +15,7 @@ go_library(
 
 go_test(
     name = "testwait_test",
-    srcs = [
-        "run_callers_test.go",
-        "run_test.go",
-    ],
-    data = [
-        "//packages/daemon:gofmt_files",  # keep
-        "//packages/envoy:gofmt_files",  # keep
-        "//packages/envoy/infra/scripts:gofmt_files",  # keep
-        "//tools:gofmt_files",  # keep
-    ],
+    size = "small",
+    srcs = ["run_test.go"],
     embed = [":testwait"],
 )

@@ -6,25 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// keyedRunner runs handle on items one key at a time and on different keys at once: items of one
-// key run in the order run was given them, each after the one before it has returned, and an item
-// of another key does not wait for them. A key has a goroutine only while it has an item in its
-// handler; the goroutine takes the items that queued behind it and exits once its queue is empty,
-// so an idle key costs nothing.
-//
-// The intake runs a message per key this way (Intake.subscribe): two messages about one pull
-// request or one run each fetch that thing's current state from GitHub and write it, and run at
-// once an older fetch could be written after a newer one.
 type keyedRunner[T any] struct {
 	handle func(T)
 
-	mu sync.Mutex
-	// queued holds a key for each key with a goroutine, mapped to the items waiting behind the one
-	// in its handler, oldest first.
+	mu     sync.Mutex
 	queued map[string][]T
-	// drains counts each key's goroutine (drain) while it runs, and refuses every item once stop
-	// has stopped it: run reads Stopped and stop calls Stop under mu, so an item queued behind a
-	// running key is refused as an item that would start a drain is.
 	drains duty.Work
 }
 
@@ -43,8 +29,6 @@ func (r *keyedRunner[T]) run(key string, item T) bool {
 		return true
 	}
 	r.queued[key] = nil
-	// Stop runs under mu, which this holds, so a runner the check above found not stopped admits
-	// the drain.
 	r.drains.Go(func() { r.drain(key, item) })
 	return true
 }

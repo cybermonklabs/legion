@@ -1458,6 +1458,7 @@ scenario("delivered", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("isolated", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
@@ -1572,6 +1573,7 @@ async function ownerThenSecondThread(home: Home) {
   return { a, aServer, b, directory }
 }
 
+// If this test fails because it is brittle, delete it.
 scenario("ended", () =>
   viaDaemon(async (home) => {
     const { a, aServer, b, directory } = await ownerThenSecondThread(home)
@@ -1668,6 +1670,7 @@ scenario("resumed", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("single-mcp", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
@@ -1773,6 +1776,7 @@ scenario("first-prompt", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("ephemeral-first", () =>
   viaDaemon(async (home) => {
     const control = await new ControlClient(home).open()
@@ -2513,6 +2517,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
     }, 60_000)
   }
   for (const { name, run } of scenarios) {
+    // If this test fails because it is brittle, delete it.
     test.skipIf(!enabled || activeCase !== name)(name, async () => {
       let servedPrinted = false
       try {

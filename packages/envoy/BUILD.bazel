@@ -2,9 +2,10 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel:tree_names.bzl", "tree_names")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
@@ -256,176 +257,64 @@ step_test(
     ],
 )
 
+_CIPHER_VET_INPUTS = [
+    "//packages/envoy/cmd/cipher:vet_inputs",
+    "//packages/envoy/cmd/cipher-helper:vet_inputs",
+    "//packages/envoy/cmd/cipherd:vet_inputs",
+    "//packages/envoy/internal/cipherclient:vet_inputs_tree",
+] + vet_subpackages("internal/cipher")
+
+_VET_TAG_SETS = [
+    "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,gcplive,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+]
+
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_moto_cipher",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "moto",
-        "./cmd/cipher/",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = ["//packages/envoy/cmd/cipher:vet_inputs"],
+    variants = {"host": ["moto"]},
 )
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_kubernetes",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_kubernetes",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3200",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_kubernetes"]},
 )
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_google",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_google",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3000",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_google"]},
 )
 
 # keep
-with_tools_test(
+go_vet(
     name = "go_vet_cipher_no_github",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_github",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:3500",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_github"]},
 )
 
 # keep
-go_vet_darwin(
+go_vet(
     name = "go_vet_darwin",
-    deadline = 1800,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    variants = {"darwin_arm64": _VET_TAG_SETS},
 )
 
 # keep
-sh_binary(
-    name = "go_vet_command",
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
-        ":tree",
-        "//:bazel_pins",
-        "//:go_work",
-    ],
-)
-
-# keep
-with_tools_test(
+go_vet(
     name = "go_vet_linux",
-    timeout = "long",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "./...",
-    ],
-    env = {"GOOS": "linux"},
-    tags = [
-        "cpu:2",
-        "resources:memory:7100",
-    ],
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    variants = {"host": [""]},
 )
 
 # keep
-go_code_rules_vet(
+go_vet(
     name = "code_rules_vet",
-    command = ":go_vet_command",
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
-)
-
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":tree"],
-    name_suffixes = [".go"],
-    visibility = ["//packages/envoy/testwait:__pkg__"],
+    derived_host = True,
+    variants = {"host": _VET_TAG_SETS},
 )
 
 # keep
