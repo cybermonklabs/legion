@@ -222,14 +222,21 @@ private theorem rejectionEnabled (s : RuleRunner.State) (limits : Limits) (id tr
   let f := s.fleet.afterBase (.work (.rejectDecision id transport)) ((fleet s).applyWork next)
   have step : TimedFleet.Step s.fleet .dispatch (rejection id transport) f :=
     .base _ _ _ _ (.work _ _ _ _ (.rejectDecision _ id transport d valid fresh pending) trivial) trivial trivial
-  have kept : s.keepsMode f := coherent
+  have issues : (NativeDrain.world f).dispatch.issues = (NativeDrain.world s.fleet).dispatch.issues := by
+    change (s.fleet.afterBase _ _).fleet.engine.world.dispatch.issues = _
+    rw [afterBaseFleet]
+    rfl
+  have kept : s.keepsMode f := by
+    intro issue attached
+    obtain ⟨row, found, epoch, mode⟩ := coherent issue attached
+    exact ⟨row, (congrFun issues issue).trans found, epoch, mode⟩
   have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
   have native : Original.permitsNativeFleet s (rejection id transport) f := by
-    simp only [RuleRunner.Rules.permitsNativeFleet, configured, rejection]
+    simp only [RuleRunner.Rules.permitsNativeFleet, configured]
     exact ⟨normal, d, valid.2.1, owns, live, unsettled⟩
   have drain : Original.permitsDrainFleet s (rejection id transport) f := by
     simp only [RuleRunner.Rules.permitsDrainFleet, configured]
-    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    refine ⟨fun issue row found => ⟨row, (congrFun issues issue).trans found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
       cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible
