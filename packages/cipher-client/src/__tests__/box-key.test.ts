@@ -5,7 +5,7 @@
 // when it proves that key, so the box's client proves the key in its AGENT_SECRETS_KEY_DIR.
 
 import { describe, expect, jest, test } from "bun:test";
-import { mkdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -40,6 +40,21 @@ const makeDirectory = temporaryDirectories("box-key");
 const PENDING_MARKER = "enrollment.pending";
 /** The file the launcher writes once the broker made the box's enrollment (Go's `enrollmentFile`). */
 const ENROLLMENT_FILE = "enrollment";
+/** What the launcher writes when the broker refused the box's enrollment, after it removed the
+ *  key.pem and the marker (agentbox's `enroll_failed`, Go's `enrollmentErrorFile`). */
+const ENROLLMENT_ERROR_FILE = "enrollment.error";
+
+/** The enrollment's id, as the launcher writes it once the broker made the enrollment. The client
+ *  reads only that it holds one; its id is random, as every fixture value is. */
+async function writeEnrollment(keyDir: string, id = `${fixtureSecret("enroll")}\n`): Promise<void> {
+  await writeFile(join(keyDir, ENROLLMENT_FILE), id, { mode: 0o600 });
+}
+
+/** The refusal of a box whose key dir shows a launcher's enrollment that did not finish, where
+ *  `holds` says what the directory lacks ("no key.pem and no enrollment", "an empty enrollment"). */
+function notEnrolled(holds: string): string {
+  return `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names is not enrolled: the directory holds ${holds} and no fresh ${PENDING_MARKER}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`;
+}
 
 /** A box's environment: the machine's metadata identity, its key directory, and nobody signed in. */
 function box(brokerUrl: string, keyDir: string): Record<string, string> {
@@ -65,6 +80,7 @@ describe("an agent box's machine trade", () => {
   test("proves the key its person's launcher enrolled, the key.pem in AGENT_SECRETS_KEY_DIR", async () => {
     const keyDir = makeDirectory();
     const enrolled = await writeRoleKey(keyDir);
+    await writeEnrollment(keyDir);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
       // Two clients, as two processes of the box make: each proves the one enrolled key.
@@ -83,8 +99,8 @@ describe("an agent box's machine trade", () => {
     }
   });
 
-  test("with no key.pem in AGENT_SECRETS_KEY_DIR proves a key of each client's own", async () => {
-    // A box its launcher enrolled no key for: nothing to prove, and no refusal of the trade.
+  test("with no file of a launcher's in AGENT_SECRETS_KEY_DIR proves a key of each client's own", async () => {
+    // A box its launcher never began to enroll: nothing to prove, and no refusal of the trade.
     const keyDir = makeDirectory();
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
@@ -137,10 +153,7 @@ describe("an agent box's machine trade", () => {
       jest.advanceTimersToNextTimer();
       await looked("the factory to look again with key.pem there");
       expect(outcome).toBe("waiting");
-      // The client reads only that the file is there; its id is random, as every fixture value is.
-      await writeFile(join(keyDir, ENROLLMENT_FILE), `${fixtureSecret("enroll")}\n`, {
-        mode: 0o600,
-      });
+      await writeEnrollment(keyDir);
       jest.advanceTimersToNextTimer();
       await turnsUntil(
         "the factory to make its client once both files are there",
@@ -158,26 +171,129 @@ describe("an agent box's machine trade", () => {
     }
   });
 
-  test("with no fresh enrollment.pending, proves a key of its own at once", async () => {
+  test("with no fresh enrollment.pending, does not wait", async () => {
     // Control: no marker, and a marker older than its 160 s life, both mean no launcher is
-    // setting the box up; neither waits, even with a wait that would outlast the test.
+    // setting the box up; neither waits, even with a wait that would outlast the test. With no
+    // file of a launcher's, the client proves a key of its own; a stale marker is a launcher that
+    // stopped before it enrolled the box, and the client refuses.
     const stale = makeDirectory();
     await writeFile(join(stale, PENDING_MARKER), "", { mode: 0o600 });
     const old = new Date(Date.now() - 161_000);
     await utimes(join(stale, PENDING_MARKER), old, old);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
-      for (const keyDir of [makeDirectory(), stale]) {
-        const started = performance.now();
-        const made = await brokerTokenClient(
-          { ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "1h" },
-          "box-session"
-        );
-        if (made === undefined) throw new Error("the factory made no client for a box");
-        expect(performance.now() - started).toBeLessThan(5_000);
-        made.client.close();
-      }
+      const started = performance.now();
+      const made = await brokerTokenClient(
+        { ...box(broker.url, makeDirectory()), [ENROLL_WAIT_VAR]: "1h" },
+        "box-session"
+      );
+      if (made === undefined) throw new Error("the factory made no client for a box");
+      made.client.close();
+      const refusal = await refusalOf(async () =>
+        brokerTokenClient({ ...box(broker.url, stale), [ENROLL_WAIT_VAR]: "1h" }, "box-session")
+      );
+      expect(refusal?.message).toBe(notEnrolled("no key.pem and no enrollment"));
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(broker.trades).toHaveLength(0);
     } finally {
+      broker.stop();
+    }
+  });
+
+  test("a launcher's enrollment that did not finish refuses the trade, proving no key of its own", async () => {
+    // The key dir shows that a launcher began to enroll this box and the enrollment is not there:
+    // the broker refused it (agentbox's enroll_failed removes key.pem and the marker and writes
+    // enrollment.error), the launcher stopped (a stale marker), or one of the two files is missing
+    // or empty. The session's name may be unheld, so a trade with a key of the process's own would
+    // act as the machine under it; the client trades nothing instead.
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    const cases: [string, (keyDir: string) => Promise<unknown>, string][] = [
+      [
+        "the broker refused the enrollment",
+        (keyDir) => writeFile(join(keyDir, ENROLLMENT_ERROR_FILE), "broker 503\n", { mode: 0o600 }),
+        "no key.pem and no enrollment",
+      ],
+      [
+        "a stale enrollment.pending alone",
+        async (keyDir) => {
+          await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+          const old = new Date(Date.now() - 161_000);
+          await utimes(join(keyDir, PENDING_MARKER), old, old);
+        },
+        "no key.pem and no enrollment",
+      ],
+      ["key.pem with no enrollment", (keyDir) => writeRoleKey(keyDir), "no enrollment"],
+      ["an enrollment with no key.pem", (keyDir) => writeEnrollment(keyDir), "no key.pem"],
+      [
+        "key.pem beside an empty enrollment",
+        async (keyDir) => {
+          await writeRoleKey(keyDir);
+          await writeEnrollment(keyDir, "\n");
+        },
+        "an empty enrollment",
+      ],
+    ];
+    try {
+      for (const [name, fill, holds] of cases) {
+        const keyDir = makeDirectory();
+        await fill(keyDir);
+        const refusal = await refusalOf(async () =>
+          brokerTokenClient(box(broker.url, keyDir), "box-session")
+        );
+        expect({ name, refusal: refusal?.message }).toEqual({ name, refusal: notEnrolled(holds) });
+        expect(refusal?.message).not.toContain(keyDir);
+      }
+      expect(broker.trades).toHaveLength(0);
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test("an enrollment that fails while the client waits on a fresh enrollment.pending refuses the trade", async () => {
+    // The order a box's wrappers see: the launcher's marker is fresh when the client starts, so it
+    // waits; the launcher copies the key in, the broker refuses the enrollment, and the launcher
+    // removes key.pem and the marker and writes enrollment.error (agentbox's enroll_failed). The
+    // client's next look finds no marker and no key, and it refuses rather than prove a key of
+    // its own as the machine.
+    const keyDir = makeDirectory();
+    await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    jest.useFakeTimers();
+    try {
+      let outcome = "waiting";
+      const making = brokerTokenClient(box(broker.url, keyDir), "box-session");
+      making.then(
+        () => {
+          outcome = "made";
+        },
+        () => {
+          outcome = "refused";
+        }
+      );
+      const looked = (what: string) =>
+        turnsUntil(what, () => outcome !== "waiting" || jest.getTimerCount() > 0, {
+          state: () => outcome,
+        });
+      await looked("the factory to look at the directory and wait for its next look");
+      expect(outcome).toBe("waiting");
+      await writeRoleKey(keyDir);
+      jest.advanceTimersToNextTimer();
+      await looked("the factory to look again with key.pem there");
+      expect(outcome).toBe("waiting");
+      await rm(join(keyDir, ROLE_KEY_FILE));
+      await rm(join(keyDir, PENDING_MARKER));
+      await writeFile(join(keyDir, ENROLLMENT_ERROR_FILE), "broker 503\n", { mode: 0o600 });
+      jest.advanceTimersToNextTimer();
+      await turnsUntil(
+        "the factory to settle once the marker is gone",
+        () => outcome !== "waiting"
+      );
+      jest.useRealTimers();
+      const refusal = await refusalOf(async () => making);
+      expect(refusal?.message).toBe(notEnrolled("no key.pem and no enrollment"));
+      expect(broker.trades).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
       broker.stop();
     }
   });
