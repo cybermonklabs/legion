@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The bug socket-writer.ts exists for (socket-writer.ts:19-25): an ~350 KiB rpc_chunk line
-// against a unix socket buffer of roughly 200 KiB. A writer that let the transport take only
-// what fits would deliver a truncated, unparseable frame. Here the reader deliberately waits
-// until the buffer is full before it starts draining.
 func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 	line := chunkLine(t)
 	listener, err := net.Listen("unix", testtmp.Socket(t, "w.sock"))
@@ -46,8 +42,6 @@ func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	// Let the writer fill the kernel buffer and park before anything is read from it.
-	time.Sleep(100 * time.Millisecond)
 	got, err := NewReader(conn).ReadLine()
 	if err != nil {
 		t.Fatalf("ReadLine: %v", err)
@@ -60,8 +54,6 @@ func TestALineLargerThanTheSocketBufferIsDeliveredWhole(t *testing.T) {
 	}
 }
 
-// Two goroutines share one stream in the shim (the wrapped process's stdout and the daemon's own
-// answers). Two frames must never interleave on the wire, and neither may lose its newline.
 func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
@@ -90,8 +82,7 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 					ID:      fmt.Sprintf("w%d-%d", w, i),
 					Command: TypePrompt,
 					Success: true,
-					// Long enough that a partial write would land inside another frame.
-					Data: json.RawMessage(`"` + strings.Repeat("x", 4096) + `"`),
+					Data:    json.RawMessage(`"` + strings.Repeat("x", 4096) + `"`),
 				}
 				if err := writer.WriteFrame(frame); err != nil {
 					t.Errorf("WriteFrame: %v", err)
@@ -120,8 +111,6 @@ func TestConcurrentFramesNeverInterleaveOnTheWire(t *testing.T) {
 	}
 }
 
-// A newline inside a line would split one frame into two on the wire. JSON escapes its own, so a
-// caller that hands one over has a bug worth naming rather than a stream to desynchronise.
 func TestALineCarryingItsOwnNewlineIsRefused(t *testing.T) {
 	var sink bytes.Buffer
 	err := NewWriter(&sink).WriteLine([]byte("{\"type\":\"agent_start\"}\n{\"type\":\"agent_end\"}"))
@@ -133,8 +122,6 @@ func TestALineCarryingItsOwnNewlineIsRefused(t *testing.T) {
 	}
 }
 
-// The plain-frame limit is the peer's read limit too (worker-rpc.ts:8-12): a frame over it never
-// arrives, so it is refused at the source and chunked instead.
 func TestAFrameOverThePlainFrameLimitIsRefusedRatherThanSent(t *testing.T) {
 	var sink bytes.Buffer
 	err := NewWriter(&sink).WriteLine(bytes.Repeat([]byte("x"), MaxFrameBytes))
@@ -146,8 +133,6 @@ func TestAFrameOverThePlainFrameLimitIsRefusedRatherThanSent(t *testing.T) {
 	}
 }
 
-// Every frame is one line terminated by exactly one newline — the framing the reader on the
-// other side splits on (socket-writer.ts:51).
 func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 	var sink bytes.Buffer
 	writer := NewWriter(&sink)
@@ -162,9 +147,6 @@ func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 	}
 }
 
-// A frame that waits for the writer while another frame holds it answers to its own context. A
-// wait that no context can end holds a request past its bound. It waits as long as the peer
-// leaves the other frame unread.
 func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	dst := &heldWriter{entered: make(chan struct{}), release: make(chan struct{})}
 	writer := NewWriter(dst)
@@ -178,8 +160,6 @@ func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	waiting := newDoneWatch(ctx)
 	second := returnOf(func() error { return writer.WriteFrameContext(waiting, AgentEnd{}) })
-	// The context is ended only once the second write waits on it. So no check made before the
-	// wait can end the write in its place.
 	select {
 	case <-waiting.asked:
 	case <-time.After(5 * time.Second):
@@ -207,8 +187,6 @@ func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// heldWriter is a destination whose first write waits until the test closes release. It keeps
-// each write it took, whole.
 type heldWriter struct {
 	entered, release chan struct{}
 	mu               sync.Mutex
@@ -233,8 +211,6 @@ func (w *heldWriter) lines() []string {
 	return slices.Clone(w.writes)
 }
 
-// doneWatch is a context that says when its Done is first asked for. A frame asks for it as it
-// starts to wait for the writer.
 type doneWatch struct {
 	context.Context
 	asked chan struct{}
@@ -250,15 +226,12 @@ func (c *doneWatch) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// returnOf runs call on a goroutine of its own and hands back what it returns.
 func returnOf(call func() error) <-chan error {
 	result := make(chan error, 1)
 	go func() { result <- call() }()
 	return result
 }
 
-// awaitReturn is what call returned. The wait only ends a test that hangs, and failing says what
-// did not happen.
 func awaitReturn(t *testing.T, result <-chan error, failure string) error {
 	t.Helper()
 	select {

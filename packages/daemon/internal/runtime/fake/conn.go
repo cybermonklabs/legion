@@ -17,33 +17,25 @@ var (
 	_ runtime.Conns = (*Conns)(nil)
 )
 
-// WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make, with the
-// merged heads its frame carried (shimwire.WorkspaceWork.MergedHeads).
 type WorkspaceWorkRead struct {
 	Issue       string
 	Timeout     time.Duration
 	MergedHeads []string
 }
 
-// Compaction is one compaction the daemon asked Oh My Pi for.
 type Compaction struct {
 	CustomInstructions string
 	Bound              time.Duration
 }
 
-// Conn is one agent's connection as a double: it records what was asked of the agent and answers
-// what the test told it to. The zero value is not usable; call NewConn.
 type Conn struct {
-	seq         uint64
-	mu          sync.Mutex
-	compactions []Compaction
-	compactGate chan struct{}
-	// compactsHeld is how many Compact calls wait at compactGate now (CompactsHeld).
-	compactsHeld int
-	workReads    []WorkspaceWorkRead
-	work         *runtime.WorkspaceWork
-	// unpushedReads is each read for unpushed work asked (UnpushedReads), and unpushed the reading
-	// SetUnpushedWork gave, nil while none was given.
+	seq           uint64
+	mu            sync.Mutex
+	compactions   []Compaction
+	compactGate   chan struct{}
+	compactsHeld  int
+	workReads     []WorkspaceWorkRead
+	work          *runtime.WorkspaceWork
 	unpushedReads []runtime.UnpushedRead
 	unpushed      *runtime.UnpushedWork
 	enrollments   []string
@@ -54,19 +46,16 @@ type Conn struct {
 	failures      map[string]error
 }
 
-// NewConn is a connection that accepts everything and reports no turn in flight.
 func NewConn() *Conn {
 	return &Conn{failures: map[string]error{}}
 }
 
-// Sequence is the order the connection was registered in (Conns.Register), zero before it is.
 func (c *Conn) Sequence() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.seq
 }
 
-// registered stamps the connection with its registration order.
 func (c *Conn) registered(seq uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -84,10 +73,6 @@ func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
 
 func (c *Conn) Shutdown(_ context.Context) error { return nil }
 
-// Compact answers the daemon asking Oh My Pi to shorten the session, recording what it asked
-// for. A gate HoldCompact opened makes the answer wait for the test to open it, or for the
-// caller's context: that is a compaction that takes its time, which the caller must still get
-// the real answer of.
 func (c *Conn) Compact(ctx context.Context, customInstructions string, bound time.Duration) error {
 	c.mu.Lock()
 	c.compactions = append(c.compactions, Compaction{CustomInstructions: customInstructions, Bound: bound})
@@ -111,26 +96,18 @@ func (c *Conn) Compact(ctx context.Context, customInstructions string, bound tim
 	return err
 }
 
-// CompactsHeld is how many Compact calls wait at the gate HoldCompact opened now: a compaction
-// the daemon has asked Oh My Pi for and not been answered on. A claim the machine reports being
-// compacted may not have reached this call yet (supervise's Machine.Compact takes the claim, then
-// asks), so a test that moves the claim under its compaction waits for this rather than for the
-// machine's report alone.
 func (c *Conn) CompactsHeld() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.compactsHeld
 }
 
-// Compactions is every compaction asked over this connection, in order.
 func (c *Conn) Compactions() []Compaction {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.compactions)
 }
 
-// HoldCompact makes every later Compact wait before it answers, and returns the call that lets
-// each of them through.
 func (c *Conn) HoldCompact() func() {
 	gate := make(chan struct{})
 	c.mu.Lock()
@@ -139,9 +116,6 @@ func (c *Conn) HoldCompact() func() {
 	return sync.OnceFunc(func() { close(gate) })
 }
 
-// RefuseCompact makes every later Compact Oh My Pi refusing the handoff with reason — one asked
-// for in a turn, a session with nothing to hand off — as the stream's connection answers
-// `success: false`; RefuseCompact("") clears it.
 func (c *Conn) RefuseCompact(reason string) {
 	if reason == "" {
 		c.fail("Compact", nil)
@@ -150,21 +124,13 @@ func (c *Conn) RefuseCompact(reason string) {
 	c.fail("Compact", compactRefusal{reason: reason})
 }
 
-// compactRefusal is the fake agent's `success: false` answer to a compaction, as
-// stream.RefusedError is the real one's.
 type compactRefusal struct{ reason string }
 
 func (r compactRefusal) Error() string         { return "compact: " + r.reason }
 func (r compactRefusal) RefusalReason() string { return r.reason }
 
-// FailCompact makes every later Compact return err: the transport failing under the frame, or
-// the wait for Oh My Pi's answer running out.
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
 
-// ReadUnpushed answers the daemon's read of the agent's workspace for unpushed work: the reading
-// SetUnpushedWork gave it, recorded with the read asked. With none given it refuses (the release's
-// own reads run on the idle rig's role processes), so a release that asked sees the request
-// refused rather than a workspace with nothing unpushed.
 func (c *Conn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -187,13 +153,6 @@ func (c *Conn) UnpushedReads() []runtime.UnpushedRead {
 	return slices.Clone(c.unpushedReads)
 }
 
-// WorkspaceWork answers the daemon asking the agent's side whether its workspace holds work origin
-// does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about and the
-// merged heads the read was sent. A frame the wire refuses — more heads than
-// shimwire.MaxWorkspaceWorkMergedHeads, or one that is not a commit id — is refused with
-// shimwire.ErrMalformedFrame before anything is recorded, as the stream refuses it before it sends.
-// With no reading given it fails, so a test that never expected the read sees the request go
-// unanswered rather than a workspace with no work.
 func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	frame := shimwire.WorkspaceWork{ID: "fake", Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
 	if err := frame.Validate(); err != nil {
@@ -213,24 +172,20 @@ func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Durat
 	return work, nil
 }
 
-// SetWorkspaceWork is what the agent's side reads in its workspace from now on.
 func (c *Conn) SetWorkspaceWork(w runtime.WorkspaceWork) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.work = &w
 }
 
-// WorkspaceWorkReads is every workspace read asked over this connection, in order.
 func (c *Conn) WorkspaceWorkReads() []WorkspaceWorkRead {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.workReads)
 }
 
-// FailWorkspaceWork makes every later WorkspaceWork return err; nil clears it.
 func (c *Conn) FailWorkspaceWork(err error) { c.fail("WorkspaceWork", err) }
 
-// AgentSecretsEnrollment records the enrollment id the daemon asked the agent's shim to keep.
 func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -238,9 +193,6 @@ func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) er
 	return c.failures["AgentSecretsEnrollment"]
 }
 
-// AgentSecretsToken answers the daemon asking the agent's shim to read its projected token again:
-// the token SetAgentSecretsToken gave it. With none given it fails, so a test that never expected
-// the daemon to ask sees the request go unanswered rather than an empty token.
 func (c *Conn) AgentSecretsToken(_ context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -254,44 +206,36 @@ func (c *Conn) AgentSecretsToken(_ context.Context) (string, error) {
 	return c.podToken, nil
 }
 
-// SetAgentSecretsToken is the projected token the shim reads from its mount from now on.
 func (c *Conn) SetAgentSecretsToken(token string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.podToken = token
 }
 
-// TokenReads is how many times the daemon asked the shim to read its projected token again.
 func (c *Conn) TokenReads() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.tokenReads
 }
 
-// ModelTotals answers the daemon reading what the agent's shim counted. The double counts nothing,
-// so every read fails, and a test sees the read go unanswered rather than a launch with no calls.
 func (c *Conn) ModelTotals(_ context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
 }
 
-// Enrollments is every enrollment id asked over this connection, in order.
 func (c *Conn) Enrollments() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.enrollments...)
 }
 
-// SetStreaming is the agent's turn starting or ending, as `GetState` would report it.
 func (c *Conn) SetStreaming(streaming bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.IsStreaming = streaming
 }
 
-// FailGetState makes every later GetState return err.
 func (c *Conn) FailGetState(err error) { c.fail("GetState", err) }
 
-// FailAgentSecretsToken makes every later AgentSecretsToken return err; nil clears it.
 func (c *Conn) FailAgentSecretsToken(err error) { c.fail("AgentSecretsToken", err) }
 
 func (c *Conn) fail(method string, err error) {
@@ -300,16 +244,12 @@ func (c *Conn) fail(method string, err error) {
 	c.failures[method] = err
 }
 
-// Conns is the connection directory as a double. The zero value is not usable; call NewConns.
 type Conns struct {
-	mu    sync.Mutex
-	conns map[claim.Token]runtime.Conn
-	// registrations numbers the connections in the order they are registered, as the listener
-	// does, so a connection registered later is newer (runtime.Conn.Sequence).
+	mu            sync.Mutex
+	conns         map[claim.Token]runtime.Conn
 	registrations uint64
 }
 
-// NewConns is an empty directory: no claim has connected yet.
 func NewConns() *Conns {
 	return &Conns{conns: map[claim.Token]runtime.Conn{}}
 }
@@ -321,8 +261,6 @@ func (c *Conns) Conn(token claim.Token) (runtime.Conn, bool) {
 	return conn, ok
 }
 
-// Register is conn connecting for the claim. A fake connection, or one that embeds it, is
-// numbered newer than every connection registered before it.
 func (c *Conns) Register(token claim.Token, conn runtime.Conn) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -333,7 +271,6 @@ func (c *Conns) Register(token claim.Token, conn runtime.Conn) {
 	c.conns[token] = conn
 }
 
-// Remove is that connection going away.
 func (c *Conns) Remove(token claim.Token) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

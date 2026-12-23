@@ -13,15 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// endedWorkLine is the one line a let-go that records what it ended writes (recordEnd).
 const endedWorkLine = "supervise: the relaunch ended work the agent had running"
 
-// The statements of the sentence a relaunched process is told of its let-go (relaunchSentence):
-// whether it cut a turn off — no turn; a turn the agent was in; and the turn of the task it holds
-// — and what of its background work ended: the kind the record names; that the daemon has no
-// report of the turn, and so that its subagents and jobs are gone; that every other one is gone
-// too, where the record names none; and that the turn's subagents and jobs are gone, where the
-// record holds a report of it.
 const (
 	saysNoTurn             = "You were not in a turn then."
 	saysTurnCut            = "The turn you were in was interrupted."
@@ -33,9 +26,6 @@ const (
 	saysTurnGone           = "The subagents and background jobs of that turn are gone."
 )
 
-// reportActivity is the claim's process reporting what it is doing, through the store's own write
-// onto the launch it runs now (memStore.reportActivity, store's PutClaimActivity): background work
-// of the kinds named, or none running when it names none.
 func (h *harness) reportActivity(kinds ...string) {
 	h.t.Helper()
 	report := ActivityReport{At: h.clock.Now(), Background: len(kinds) > 0, Kinds: kinds}
@@ -44,8 +34,6 @@ func (h *harness) reportActivity(kinds ...string) {
 	}
 }
 
-// wantEnded is the record of what the claim's last let-go ended, as the machine holds it and as
-// the store holds it: the let-go's own write carries it, so a restart reads what the machine did.
 func (h *harness) wantEnded(want EndedWork) {
 	h.t.Helper()
 	for where, got := range map[string]EndedWork{"the machine": h.claim().EndedWork, "the store": h.store.load(h.token).EndedWork} {
@@ -55,7 +43,6 @@ func (h *harness) wantEnded(want EndedWork) {
 	}
 }
 
-// wantNoEnded is a claim no let-go of which recorded anything, and no line saying one did.
 func (h *harness) wantNoEnded() {
 	h.t.Helper()
 	h.wantEnded(EndedWork{})
@@ -64,7 +51,6 @@ func (h *harness) wantNoEnded() {
 	}
 }
 
-// wantEndedLine is the one Warn line the let-go wrote, naming its cause.
 func (h *harness) wantEndedLine(cause string) {
 	h.t.Helper()
 	lines := h.records.of(endedWorkLine)
@@ -113,10 +99,6 @@ func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 	}
 }
 
-// The stale-plugin relaunch and the stale registration: both let a process that ran an older
-// plugin go and start it again on the current one, and both record what it ended under that
-// cause. The lane's own pass relaunches an idle claim; the registration path relaunches the
-// process whose registration it refuses.
 func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -153,9 +135,6 @@ func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 	}
 }
 
-// A death: the process the claim records is found gone in the middle of its task's turn, with a
-// subagent its report named. The death records the turn, the task, the subagent and the runtime's
-// own account of the death, before it takes the task back.
 func TestARelaunchRecordsADeath(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -175,8 +154,6 @@ func TestARelaunchRecordsADeath(t *testing.T) {
 	h.wantEndedLine(cause)
 }
 
-// A displacement: the daemon replaced the pod the process ran in, mid-turn. It records what the
-// process ended as one whose pod was replaced, before the replacement takes the task back.
 func TestARelaunchRecordsADisplacement(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -194,9 +171,6 @@ func TestARelaunchRecordsADisplacement(t *testing.T) {
 	h.wantEndedLine(endDisplaced)
 }
 
-// A repoint: the process is alive at an address a process launched now is not handed, and it is
-// replaced mid-turn. The replacement takes the task back before the launch lets the process go,
-// and the record still names the task's turn it cut off (Machine.cutTurnOf).
 func TestARelaunchRecordsARepoint(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -216,8 +190,6 @@ func TestARelaunchRecordsARepoint(t *testing.T) {
 	h.wantEndedLine(endRepointed)
 }
 
-// The stall backstop: a turn whose agent stopped stepping past its role's bound is ended and the
-// process replaced. The record names the bound the turn passed.
 func TestARelaunchRecordsTheStallBackstop(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -235,9 +207,6 @@ func TestARelaunchRecordsTheStallBackstop(t *testing.T) {
 	h.wantEndedLine(cause)
 }
 
-// A parked wake's turn: a relaunch the wake pacing holds over a process that still runs lets that
-// process go at its turn, and records what it ended then, as the process stands at the turn — the
-// park itself writes nothing, and what the process did in the wait is what the turn ends.
 func TestARelaunchRecordsAtAParkedWakesTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("the stale-plugin lane's refresh", func(t *testing.T) {
@@ -279,10 +248,6 @@ func TestARelaunchRecordsAtAParkedWakesTurn(t *testing.T) {
 	})
 }
 
-// The registration deadline: a process that registered and never said it was ready is retired
-// and relaunched. It ran no turn, so the only work it can end is what its own report named. Its
-// cause names what the agent never did and then the retirement, so the sentence the next process
-// reads has the one "because" (endNeverReady, relaunchSentence).
 func TestARelaunchRecordsTheRegistrationDeadline(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -306,9 +271,6 @@ func TestARelaunchRecordsTheRegistrationDeadline(t *testing.T) {
 	}
 }
 
-// A suspension records what its stop ended under the source that asked for it: the operator's
-// suspension that stops a turn at its deadline — the turn and the task taken back from it — and
-// the release of an idle pod, whose process's own report named a job still running.
 func TestARelaunchRecordsASuspension(t *testing.T) {
 	t.Parallel()
 	t.Run("the held suspension's deadline stops the turn", func(t *testing.T) {
@@ -345,14 +307,6 @@ func TestARelaunchRecordsASuspension(t *testing.T) {
 	})
 }
 
-// A suspension that lands over a process the daemon found gone (suspendOverADeadProcess, the
-// recovery a fresh session makes): either no death was judged for it, because the recovery's own
-// read is the first to find it gone, or the death that was judged could not write the take-back of
-// its task. Either way the suspension lets a dead process go, so the end is recorded as the death it
-// is, under the runtime's account of it (endDied, deathCause), and not as the suspension: the
-// record names the dead turn and its task, and the subagent the launch's report named. Where the
-// death was judged, its own record stands and the suspension adds none, so one line is written
-// either way.
 func TestARelaunchRecordsADeathASuspensionLandsOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -395,8 +349,6 @@ func TestARelaunchRecordsADeathASuspensionLandsOver(t *testing.T) {
 	}
 }
 
-// A failure: a provider error that cannot clear fails the claim, which stops its process. The
-// record names the failure's own sentence, and the job the process's report named.
 func TestARelaunchRecordsAFailure(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -412,11 +364,6 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 	h.wantEndedLine(cause)
 }
 
-// A relaunch does not wait for the background work it ends: the launch that replaces the process
-// runs in the very decision that decided it, a subagent reported running or not — the runtime's
-// Resume is called before that decision returns — and what it ended is a record and a line
-// beside it. A store that cannot answer the read costs the record its report — the process is
-// recorded as one the daemon has no report of — and never the relaunch.
 func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -433,11 +380,6 @@ func TestARelaunchRecordsAndDoesNotWait(t *testing.T) {
 		Turn: true, TaskTurn: true})
 }
 
-// A report of an earlier launch is no report of this one. The process of the first launch dies
-// idle, reporting nothing running, so its death records nothing; a report of that dead process
-// that reaches the store after the relaunch — naming a subagent — is refused, since a report is
-// written onto its own launch alone. When the relaunched process then dies in its task's turn
-// having reported nothing, its record says the daemon has no report of it, and names no subagent.
 func TestARelaunchRecordsNoReportOfAnEarlierLaunch(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -465,11 +407,6 @@ func TestARelaunchRecordsNoReportOfAnEarlierLaunch(t *testing.T) {
 	h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true, Generation: second, Turn: true, TaskTurn: true})
 }
 
-// Unknown is not silence: a process that ran a turn and left no report of its launch — a Claude
-// Code worker reports only at its Stop hook, a stale plugin's report is refused — is recorded as
-// one the daemon has no report of (EndedWork.Reported false), whose sentence says that any
-// background work it started is gone (relaunchSentence), though no turn was running and no task
-// was in one when it was let go.
 func TestARelaunchRecordsAProcessWithNoReportAsUnknown(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -483,29 +420,13 @@ func TestARelaunchRecordsAProcessWithNoReportAsUnknown(t *testing.T) {
 	h.wantEndedLine(cause)
 }
 
-// A report read before the cut turn began is no report of that turn, as the idle rule holds
-// (claim.ReadSessionWork): a Claude Code worker reports only at its Stop hook, and Oh My Pi at a
-// turn's end and otherwise only when what runs has changed (pi-legion's legion.ts), so when a turn
-// of its task is cut off, its newest report can be the turn before's, which says nothing of what
-// the cut turn started. The process ran a turn and reported — nothing running, or a subagent — and
-// a later turn of the task began after that report; the process then died in it. The record names
-// the turn and the task and says the daemon has no report of that turn (EndedWork.Reported false),
-// and it keeps the old report's background work, which ran in that process (recordEnd). So the
-// task taken back is sent naming the subagent the old report named, saying that the daemon has no
-// report of the turn and that its subagents and background jobs are gone, and — where the old
-// report named nothing — that every other one is gone too (relaunchSentence). The controls are
-// reports read after the turn began: each is the turn's own, counted as a report, and the task goes
-// back saying that the turn's subagents and background jobs are gone, with no word that the daemon
-// has no report, and naming the subagent one of them names.
 func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before is whether the report is read before the task's turn begins.
-		before   bool
-		kinds    []string
-		reported bool
-		// says and saysNot are what the task taken back is sent saying, and not saying.
+		name          string
+		before        bool
+		kinds         []string
+		reported      bool
 		says, saysNot []string
 	}{
 		{name: "a report before the turn began said nothing runs", before: true,
@@ -551,17 +472,6 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 	}
 }
 
-// A process that dies idle, after a turn no report covers, keeps what its older report saw: the
-// process reported — a subagent, or nothing running — then ran a turn of a task to its end, and
-// its turn-end report never landed; it then died in no turn. The record says no turn was cut off
-// and that the daemon has no report of the process's last turn (EndedWork.Reported false), and
-// keeps whatever the older report named (recordEnd). So the sentence its next process is told
-// names the subagent where the report named one, rather than dropping it for an unknown, and
-// either way says that the daemon has no report of the background work of the last turn and that
-// every subagent and background job the agent started in that process is gone (relaunchSentence);
-// where the report named nothing, it names no kind. The control is the same subagent reported
-// after the turn began: the record holds a report of the last turn, and the sentence names the
-// subagent and says nothing of a missing report.
 func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testing.T) {
 	t.Parallel()
 	const (
@@ -569,12 +479,10 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 		saysEveryOneGone     = "So every subagent and background job that you started in that process is gone."
 	)
 	for _, row := range []struct {
-		name string
-		// before is whether the report is read before the last turn begins.
-		before   bool
-		kinds    []string
-		reported bool
-		// says and saysNot are what the relaunch's sentence says, and does not say.
+		name          string
+		before        bool
+		kinds         []string
+		reported      bool
 		says, saysNot []string
 	}{
 		{name: "a report before the last turn began named a subagent", before: true, kinds: []string{"subagent"},
@@ -621,27 +529,18 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 // A turn a take opens on an idle claim starts, for the claim, at that take (takeTask): the agent
 // folded the task's card into its session between runs, ahead of the run that reads it, and the
 // daemon read no agent_start before it, so the take is its first word that the turn exists
-// (Claim.LastTurnStart), and a report read before it says nothing of that turn, as a report read
-// before a start the daemon did read says nothing of its turn
-// (TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport). The process ran a turn and reported —
 // nothing running, or a subagent — and was then published a task, whose card it took with no run
 // started. The process dies in that turn. The record names the turn and the task, says the daemon
 // has no report of it (EndedWork.Reported false) and keeps the old report's background work, so
 // the task taken back is sent naming the subagent the old report named, saying that the daemon has
-// no report of the turn and that its subagents and background jobs are gone, and — where the old
-// report named nothing — that every other one is gone too. The control is a report read after the
 // take, saying nothing runs: it is the turn's own, counted as a report, and the task goes back
-// saying that the turn's subagents and background jobs are gone, with no word that the daemon has
-// no report.
 func TestARelaunchRecordsAReportOlderThanATakesTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before is whether the report is read before the take.
-		before   bool
-		kinds    []string
-		reported bool
-		// says and saysNot are what the task taken back is sent saying, and not saying.
+		name          string
+		before        bool
+		kinds         []string
+		reported      bool
 		says, saysNot []string
 	}{
 		{name: "a report before the take said nothing runs", before: true,
@@ -690,10 +589,6 @@ func TestARelaunchRecordsAReportOlderThanATakesTurnAsNoReport(t *testing.T) {
 	}
 }
 
-// Only a process in no turn, with no task in one and no background work reported running, is
-// recorded as having ended nothing, and then only where it left a report or never ran a turn
-// (recordEnd): one that ran a turn and reported nothing running, released idle; and one that never
-// ran a turn and reported nothing at all, found dead before its first.
 func TestARelaunchRecordsNothingWhenNothingRan(t *testing.T) {
 	t.Parallel()
 	t.Run("a turn ran and its report says nothing runs", func(t *testing.T) {
@@ -718,11 +613,6 @@ func TestARelaunchRecordsNothingWhenNothingRan(t *testing.T) {
 	})
 }
 
-// A newer record replaces one nobody has been told yet as the union of the two: the death that
-// cut a subagent and a task's turn off is still untold when the relaunched process — sent the
-// task, its turn not yet begun, and running a job of its own — is relaunched onto the current
-// plugin, so the newer record takes the newer cause and keeps the turn, the task and both kinds,
-// though the process it now lets go was in no turn and confirmed no task.
 func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -746,8 +636,6 @@ func TestARelaunchRecordsTheUnionWithAnUntoldRecord(t *testing.T) {
 		Background: true, Kinds: []string{"subagent", "async-job"}, Reported: true})
 }
 
-// compactingIdle is an idle claim whose process's own report named a subagent running, taken for
-// a compaction its connection holds (compactHeld).
 func compactingIdle(t *testing.T) (h *harness, release func(), compacted chan error) {
 	t.Helper()
 	h = newHarness(t)
@@ -757,9 +645,6 @@ func compactingIdle(t *testing.T) (h *harness, release func(), compacted chan er
 	return h, release, compacted
 }
 
-// compactHeld takes the claim for a compaction of its session that its connection holds: the
-// claim is stored working, and no turn runs (compactStart). compacted carries what
-// Machine.Compact answers once release lets Oh My Pi answer.
 func (h *harness) compactHeld() (release func(), compacted chan error) {
 	h.t.Helper()
 	release = h.conn.HoldCompact()
@@ -769,9 +654,6 @@ func (h *harness) compactHeld() (release func(), compacted chan error) {
 	return release, compacted
 }
 
-// wantRelaunchTold is the relaunched claim, which holds no task, sent the daemon's own delivery of
-// its record at its ready (queueRelaunch), whose sentence says says. It answers the message that
-// delivery carried.
 func (h *harness) wantRelaunchTold(says string) string {
 	h.t.Helper()
 	sent := len(h.prompts())
@@ -784,13 +666,6 @@ func (h *harness) wantRelaunchTold(says string) string {
 	return told.Message
 }
 
-// A death or a displacement while the claim's session is being compacted, with no turn started
-// under the compaction, cuts off no turn: compactStart put the claim in working in no turn, and the
-// gone verdict drops the compaction before the death or the displacement records the end (judge,
-// compactionLostProcess). The record reads the claim in the state the compaction took it from
-// (endState, Machine.lostCompaction), so it names the subagent the process's report saw and no
-// turn, and the relaunched process is told it was in none. Read as the working the compaction
-// left, the record would tell it that the turn it was in was interrupted.
 func TestARelaunchRecordsNoTurnForAProcessLostDuringACompaction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -824,8 +699,6 @@ func TestARelaunchRecordsNoTurnForAProcessLostDuringACompaction(t *testing.T) {
 	}
 }
 
-// The control: a turn Oh My Pi started under the compaction (compacting.inTurn) is a turn as any
-// other, and the death cuts it off, so the record and the relaunched process's sentence say so.
 func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
 	t.Parallel()
 	h, release, compacted := compactingIdle(t)
@@ -847,11 +720,6 @@ func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
 	h.wantRelaunchTold(saysTurnCut)
 }
 
-// An operator's suspension that arrives under a compaction with no turn under it is held, and
-// its stop cuts off no turn wherever it lands: at its deadline, while the compaction still runs,
-// the let-go reads the compaction in flight (suspendAtTimeout, letGo, endState); at the
-// compaction's end, which has dropped the compaction by then, it reads the state the end gives
-// the claim back in (compactEnded, suspendHeldAtEnd). Either way the record names no turn.
 func TestARelaunchRecordsNoTurnForASuspensionDuringACompaction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -891,13 +759,6 @@ func TestARelaunchRecordsNoTurnForASuspensionDuringACompaction(t *testing.T) {
 	}
 }
 
-// The stall backstop over a claim working for a compaction with no turn started under it: the
-// daemon's sweep posts over any claim stored working whose last step is past its bound (the
-// daemon's backstopStalledTurns), and compactStart put this idle claim in working in no turn, its
-// last step the start of the turn before. The stop reads the claim as the idle the compaction took
-// it from (endState), so the record names no turn, and its cause says that the claim showed no
-// progress, not a turn (endStalled): the relaunched process is told it was in no turn, and never
-// that a turn of its showed no progress.
 func TestARelaunchRecordsTheStallBackstopDuringACompaction(t *testing.T) {
 	t.Parallel()
 	h, release, compacted := compactingIdle(t)
@@ -927,13 +788,6 @@ func TestARelaunchRecordsTheStallBackstopDuringACompaction(t *testing.T) {
 	}
 }
 
-// A death whose relaunch the wake pacing parks, over a ready claim whose session was being
-// compacted, records nothing: the process never ran a turn, reported nothing and was in none. The
-// death finds nothing to record, so the let-go at the wake's turn decides the record again, with
-// the claim still in the working the park left it in and the compaction long dropped
-// (compactionLostProcess). What it reads that working as is the dropped compaction, kept for that
-// let-go (Machine.lostCompaction): read as a turn, the wake's turn would record one the process was
-// never in.
 func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -956,45 +810,10 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 	h.wantNoEnded()
 }
 
-// A real death of a process that a false death during a compaction had been taken for records
-// whether a turn ran when it died, and the relaunched process is told so: a death in a turn that
-// started after the false death is recorded as a death that cut that turn off, and the relaunch
-// says the turn was interrupted; a death before any turn is recorded as one that cut none, and the
-// relaunch says it was in none. The claim is idle, its process's own report names a subagent, and
-// its session is being compacted when the process is reported gone: the gone verdict drops the
-// compaction with the process and keeps it on the machine (judge, compactionLostProcess,
-// Machine.lostCompaction), so the false death records no turn. The pacing parks its relaunch,
-// whose turn the lifecycle recheck refuses, so the claim stands working over the process, and a
-// read then finds the process running, which ends the death and, where no turn has cleared the
-// dropped compaction, puts it back in flight, since it is still held (ReadProcess,
-// returnDroppedCompaction). In every row the compaction is held running until after the real death
-// has relaunched the claim, so no end of it moves the claim first; its end then finds no
-// compaction of the claim's and answers ErrCompactProcessGone (ownsCompaction).
-//
-// What the real death records of the working the claim stands in is endState's to read, and a
-// compaction with no turn started under it, in flight or dropped, reads that working as the idle
-// the compaction took the claim from. A turn that starts over the claim clears the dropped one
-// (turnStartedWhileBusy, as turnStarted and turnEnded clear it at a turn's start over a ready or
-// idle claim and at a turn's end), and a turn that starts under the one in flight is marked on it
-// (turnStartedWhileBusy, compacting.inTurn), so the death in that turn is recorded as one that
-// cut it off (endState). The first row's turn starts between the false death and the read, while
-// the dropped compaction stands, so only that start's clear keeps the turn from being read as the
-// idle, and the read finds no compaction to put back. The second row's starts after the read put
-// the compaction back in flight, so the turn is marked on it, and the real death drops it again
-// with that mark. With no turn started, the read puts the compaction back and the real death
-// drops it again with no turn under it, so the third row's death is recorded as no turn.
-//
-// The negative controls: without the three clears and without the give-back, the first and second
-// rows fail, the death recorded as one that cut no turn; with the clears of Machine.lostCompaction
-// taken out of turnStarted, turnStartedWhileBusy and turnEnded, the first row fails; and with a
-// plain clear of Machine.lostCompaction in reportedProcess's running branch in place of those
-// three clears, the third row fails, the death recorded as one that cut a turn though no turn ran.
 func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// turn starts a turn over the claim before the real death, and before starts it before
-		// the running read rather than after it.
+		name         string
 		turn, before bool
 		says         string
 	}{
@@ -1054,12 +873,6 @@ func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *te
 	}
 }
 
-// A suspension held for a turn runs at that turn's end (turnEnded), and its stop cuts off no turn:
-// the turn is over, so the record reads the claim as the idle that end gives it
-// (suspendHeldAtEnd, endState), and the task that turn confirmed is no task cut off in its turn.
-// The resumed process is told it was in no turn. The control is the same hold landing at its
-// deadline while the turn still runs, which cuts that turn and its task off (suspendAtTimeout),
-// and the resumed process is told so in front of the task taken back from it.
 func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1125,7 +938,6 @@ func takenUnderACompaction(t *testing.T, kinds ...string) (h *harness, task stri
 	return h, p.Task, release, compacted
 }
 
-// A let-go whose own decision takes back the task the claim holds confirmed records that the
 // task's turn was cut off, whatever the claim's state. The claim is working for a compaction of
 // its session with its task confirmed by a card taken under it and no turn running, and its report
 // names a subagent or says nothing runs (takenUnderACompaction). A death and a displacement each
@@ -1140,10 +952,8 @@ func takenUnderACompaction(t *testing.T, kinds ...string) (h *harness, task stri
 func TestARelaunchRecordsTheTaskTakenBackFromACardTakenUnderACompaction(t *testing.T) {
 	t.Parallel()
 	for _, report := range []struct {
-		name  string
-		kinds []string
-		// says and saysNot are what the relaunched process's prompt says of that background work,
-		// and does not say.
+		name          string
+		kinds         []string
 		says, saysNot []string
 	}{
 		{name: "its report names a subagent", kinds: []string{"subagent"}, says: []string{saysSubagentStopped}},

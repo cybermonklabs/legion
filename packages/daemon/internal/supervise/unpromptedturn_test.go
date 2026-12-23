@@ -9,13 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The cases of this file are dispatch://INFRA-4508's R4: a turn that ran no prompt of the
 // daemon's — the phase reminder's, which the plugin starts itself with pi.sendMessage, and the
 // turn that takes a task's Envoy card alike — is judged from its producer's report, which is
 // marked unprompted and carries the status the provider refused it with where the provider
 // library gave one (turnOutcome, unpromptedTurnEnded).
-
-// pluginTurn is one such turn as its producer reports it, at the claim's current generation:
 // refused with status, 0 where the library gave none, or clean. It is the report alone: no turn
 // of the claim's task ends with it.
 func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
@@ -32,10 +29,6 @@ func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
 	h.must(r)
 }
 
-// idleClaim is an implementer that has finished its task's turn and owes nothing, which is where a
-// phase worker is when its plugin's reminder fires. set changes the dependencies before the
-// machine is built, as workingClaim's does, which is how a case hears the notice at
-// providerErrorRunTold (Deps.ProviderErrorRunReached).
 func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -52,14 +45,10 @@ func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	return h
 }
 
-// countNotices is a dependency change that counts the calls of Deps.ProviderErrorRunReached,
-// each the notice of a run of provider-error turns, into told.
 func countNotices(told *int) func(*Deps) {
 	return func(d *Deps) { d.ProviderErrorRunReached = func(Claim, string) { *told++ } }
 }
 
-// wantNotices fails the case unless the run has been handed on want times after turn: told counts
-// the calls of Deps.ProviderErrorRunReached (countNotices).
 func wantNotices(t *testing.T, turn, told, want int) {
 	t.Helper()
 	if told != want {
@@ -67,10 +56,8 @@ func wantNotices(t *testing.T, turn, told, want int) {
 	}
 }
 
-// A plugin turn the provider refused with a 400, a client error that is none of 401, 403, 408
 // and 429, cannot clear: it fails the claim at once with cause provider_error, as a refused task
 // turn's 400 does, which holds the issue for its architect and ends the plugin's reminders.
-// Without R4 the report only records the turn, and the claim stays idle.
 func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
@@ -98,11 +85,6 @@ func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 	}
 }
 
-// Plugin turns refused with a status that can clear — a 529, the provider overloaded, or a 429, a
-// rate limit — fail nothing, however many: twenty-five in a row leave the claim idle in the
-// session it had, and the run is handed on once (Deps.ProviderErrorRunReached), at the sixth,
-// because each counts in the claim's run of provider-error turns (ProviderErrorRun). Without R4
-// the run is never handed on.
 func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{529, 429} {
@@ -133,10 +115,6 @@ func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce
 	}
 }
 
-// A plugin turn whose report carries no status — a content filter's refusal, or a provider
-// library that named none — is one whose status cannot be read: it fails nothing, and it counts in
-// the run, which is handed on once (Deps.ProviderErrorRunReached) at the sixth such turn. Without
-// R4 it is never handed on.
 func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing.T) {
 	t.Parallel()
 	told := 0
@@ -198,10 +176,6 @@ func TestARunOfRefusedTaskTurnsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing
 // that turn, so five refusals, that clean turn and one more refusal make a run of one, and nothing
 // is handed on; counted across the clean turn, the run would reach six and be handed to
 // Deps.ProviderErrorRunReached.
-//
-// A clean report ends the run only when no later turn has reported before it: a clean report that
-// reaches the daemon after a later turn's refused report is of a turn before that refusal, so the
-// run the refusal began stays, whether the late report is marked prompted or not.
 func TestACleanReportEndsTheRunWhetherItIsMarkedPromptedOrNot(t *testing.T) {
 	t.Parallel()
 	told := 0
@@ -224,13 +198,11 @@ func TestACleanReportEndsTheRunWhetherItIsMarkedPromptedOrNot(t *testing.T) {
 		t.Fatalf("the run was handed on %d times, want never: the run never reached %d", told, providerErrorRunTold)
 	}
 
-	// The refused report of turn 9 arrives before the clean report of turn 8, prompted.
 	h.pluginTurn(providerErrorRunTold+3, true, 529)
 	h.report(providerErrorRunTold+2, false, "")
 	if got := h.claim().ProviderErrorRun; got != 2 {
 		t.Fatalf("the run of provider errors is %d after an earlier turn's clean prompted report arrived late, want the 2 it was", got)
 	}
-	// And the same with the late clean report unprompted: turn 11's refusal, then turn 10 clean.
 	h.pluginTurn(providerErrorRunTold+5, true, 529)
 	h.pluginTurn(providerErrorRunTold+4, false, 0)
 	if got := h.claim().ProviderErrorRun; got != 3 {
@@ -238,14 +210,6 @@ func TestACleanReportEndsTheRunWhetherItIsMarkedPromptedOrNot(t *testing.T) {
 	}
 }
 
-// A refused plugin turn whose report reaches the daemon after the clean report of a later turn ran
-// before that clean turn, which ended the run the refusal was part of: pi-legion numbers a turn
-// before it classes a refusal, so the next turn's clean report can overtake the refusal's. The
-// late refusal counts in no run (cleanTurnAfter), so the clean report's zero stands, five
-// refusals after the clean turn make a run of five, the sixth is told once and the seventh tells
-// nothing more, whether the clean report was marked prompted or not. Counted, the late refusal
-// would start the run again at one, and the run would be told after five refusals that followed
-// the clean turn.
 func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -275,7 +239,6 @@ func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T)
 			}
 			h.wantRefusedRun(0)
 			wantNotices(t, 1, told, 0)
-			// Turns 3 to 9: runs of 1 to 7, told once, at turn 8's run of six.
 			for turn := 3; turn <= providerErrorRunTold+3; turn++ {
 				h.pluginTurn(uint64(turn), true, 529)
 				run := turn - 2
@@ -291,10 +254,6 @@ func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T)
 	}
 }
 
-// Only a refusal that ran before a clean turn whose report has arrived is out of the run, never
-// every refusal that arrives out of order: after turn 2's clean report, turn 4's refusal and then
-// turn 3's both ran after the clean turn, so both count. This case passes without cleanTurnAfter
-// too: it guards against a reading that drops every refusal older than the newest report.
 func TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
@@ -315,11 +274,6 @@ func TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn(t *test
 	h.wantRefusedRun(2)
 }
 
-// A late refusal is out of the run and judged all the same: turn 1's 400 that arrives behind turn
-// 2's clean report still fails the claim at once with cause provider_error, and the turn-outcome
-// answer says this report failed it (Machine.turnOutcomeFailed), while the run of provider errors
-// stays at zero. A reading that skipped the late refusal's whole judgment would leave the claim
-// live.
 func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
@@ -348,12 +302,9 @@ func TestALateUnpromptedRefusalThatCannotClearStillFailsTheClaim(t *testing.T) {
 	}
 }
 
-// A run told at providerErrorRunTold is not told again by a late refusal behind a clean report.
 // Five refused turns of the task, turns 1 to 5, make a run of five, and turn 8's refused plugin
 // turn makes it six and tells it once. Turn 7's clean report arrives after that and ends nothing,
 // since a later turn has reported (newestTurnOutcome); turn 6's refusal arrives last, behind that
-// clean report, and leaves the run at six and tells nothing. Counted, it would make the run seven;
-// left at six but still asked whether to tell, it would tell the run a second time.
 func TestALateUnpromptedRefusalBehindACleanReportDoesNotTellARunOfSixAgain(t *testing.T) {
 	t.Parallel()
 	told := 0
@@ -426,8 +377,6 @@ func TestATaskTurnsReportCountsOnceWhicheverSideOfItsEndItArrives(t *testing.T) 
 	}
 }
 
-// A report the plugin sends again — it does, when the daemon restarted under its first attempt —
-// is the same turn, and counts once.
 func TestAPluginTurnReportSentTwiceCountsOnce(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
@@ -440,9 +389,6 @@ func TestAPluginTurnReportSentTwiceCountsOnce(t *testing.T) {
 	}
 }
 
-// A plugin turn's report that names a generation the claim has left is a turn of a process that
-// is gone: it is recorded in its place in the run of refused turns, and it fails nothing and
-// counts in no run of provider errors, even with a status that cannot clear.
 func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
@@ -505,8 +451,6 @@ func TestTheNoticeOfARunSaysOnlyATaskTheLastTurnTookGoesAgain(t *testing.T) {
 	}
 }
 
-// The turn-outcome answer says whether this report failed the claim, read under the report's own
-// decision (HandleTurnOutcome): true for the report of a plugin turn refused with a 400, and false
 // for a clean report, a refused report its producer did not mark unprompted, and one that can
 // clear. The answer is this report's even when another event's decision fails the claim the
 // moment this report's decision lets its lock go (Machine.turnOutcomeDecided): the next turn's
@@ -561,12 +505,6 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 	}
 }
 
-// A report the table ignores runs no judgment, so it failed nothing, and its answer says so. The
-// report of a plugin turn refused with a 400 fails the claim and answers that it did; the claim
-// is failed then (and a failed claim takes no suspension, table.go's onSuspend), so the next
-// report reaches a state whose row ignores it (onTurnOutcome, failedClaim): it is refused and
-// turnOutcome does not run for it. That report's answer must not be the earlier report's, since
-// HandleTurnOutcome's caller reads Failed as "this report failed the claim".
 func TestAnIgnoredTurnOutcomeAnswersNotFailed(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)

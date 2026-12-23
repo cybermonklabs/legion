@@ -16,20 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases here are where a newer entry's start reaches a tree's root architect that holds a task
-// carrying news of the approved design that no turn has taken (dispatch://INFRA-175 meeting
-// dispatch://INFRA-2614), run through the daemon's own parts on PostgreSQL (newsPathRig). The root
-// stands at admitted with its spec gate open at version 5, and its architect's row of the design
-// took version 4, so the architect is owed the summary of version 5. The held task is one of two:
-//
-//   - a task of news alone (the reconcile's news-only start), which carries no entry. It is not
-//     a task of the kind the architect's rule leaves in place, a wake's, since everything it says
-//     the start of an entry carries too, so the entry's task takes its place (supervise's
-//     Machine.supersedes), and the architect is sent its entry's work and the news in one turn,
-//     never the news first with its owed entry waiting a turn and a backoff behind it;
-//   - the task of the entry before, carrying the news, which a newer entry's task supersedes by
-//     the architect's rule (Delivery.SupersededBy).
-//
 // The old publication never stood or stopped standing when the process went. Its retirement ends
 // no credit: no take confirmed it, or the take-back ended the credit the confirmation made
 // (design_news_told_in). So the
@@ -41,18 +27,14 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 	t.Parallel()
 	token := mustClaimToken(t, pathRoot, claim.RoleArchitect)
 	for _, held := range []struct {
-		name string
-		// newsOnly is whether the untaken task the architect holds is one of news alone, rather
-		// than the task of the entry before carrying the news.
+		name     string
 		newsOnly bool
 	}{
 		{"a task of news alone", true},
 		{"the task of the entry before, carrying the news", false},
 	} {
 		for _, became := range []struct {
-			name string
-			// gone is whether the task was published and its process then went, and confirmed
-			// whether a take confirmed it before that.
+			name            string
 			gone, confirmed bool
 		}{
 			{name: "never published"},
@@ -65,7 +47,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				tasks := tasksOf(r.sup)
 				var machine *supervise.Machine
 				if held.newsOnly {
-					// The architect takes its entry-1 task before what changed is recorded, so
 					// that task carries no news, and is then published the news alone.
 					r.architectRow(1, "Take the tree up.")
 					r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up.", Entry: 1})
@@ -159,15 +140,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 	}
 }
 
-// A root's architect holds a phases row of the entries it is handed, as a phase worker does
-// (dispatch://INFRA-2614), and its claim records the entry it was given. So the reconcile queues
-// the news-only start of its summary, and that start reaches its claim, on the one rule every role's
-// news is held to (record.NewsClaimTakes): the claim was given the entry its row names. An architect level
-// with its row is told its summary by the news-only start now. An architect behind its row is owed
-// that entry's start, which carries the summary itself (the start executor's newsForStart), so no
-// news-only start is queued in front of it. Read as an architect that works no entry, as it was
-// before its row held one, every architect given an entry would read as behind and be told no
-// summary by any news-only start.
 func TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -217,8 +189,6 @@ func TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames(t *testing.T) {
 	}
 }
 
-// architectRow writes the root architect's phases row at entry, with task as that entry's work,
-// as the architect's start that raised it writes it (workflow.Engine.EnterArchitect).
 func (r *newsPathRig) architectRow(entry int64, task string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -227,9 +197,6 @@ func (r *newsPathRig) architectRow(entry int64, task string) {
 	})
 }
 
-// queueArchitectStart queues a start of the root architect of the root's run carrying what request
-// carries (its task and entry, or the mark of a start for news alone), as the workflow and the
-// reconcile queue one.
 func (r *newsPathRig) queueArchitectStart(request record.SuperviseRequest) {
 	r.t.Helper()
 	request.Op, request.Tree, request.Role, request.Generation = "start", r.root, claim.RoleArchitect, 1
@@ -242,8 +209,6 @@ func (r *newsPathRig) queueArchitectStart(request record.SuperviseRequest) {
 	})
 }
 
-// recordArchitectChanges records what changed in the root's spec from version 4 to version 5, as
-// the reconcile records what Dispatch read, so a start can carry the architect's summary of it.
 func (r *newsPathRig) recordArchitectChanges() {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {

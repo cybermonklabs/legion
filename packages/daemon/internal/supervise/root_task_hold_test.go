@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// restoredRootTask is the tree root architect's claim as a restart reads it: ready, its agent
-// registered, holding the task of a run that nobody has sent — a start row gave it, and the root
-// had no architect to hear it then (Deps.RootHears). The task names no phase and a run, and the
-// claim is its tree's root, so it is the one delivery supervise holds to that answer.
 func restoredRootTask() Claim {
 	c := rootClaim()
 	c.State = StateReady
@@ -30,7 +26,6 @@ func restoredRootTask() Claim {
 // A root architect's held task is not published while its root has nobody to hear it, and the
 // agent's own turn does not confirm it: nothing published this task, so no card of it can be
 // taken, and the decisions it names are told by its confirmation, so a confirmation would tell
-// them to a turn that never read them. The task stays pending and unconfirmed through that turn
 // and is published once the root has an architect to hear it again.
 func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	t.Parallel()
@@ -81,7 +76,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	}
 }
 
-// A turn the agent starts on its own — an Envoy notice's, a person's message in its session —
 // confirms no root architect's held task, however the machine came by it: a restored claim's task
 // that nothing published has no card the agent could take, and only the take of the task's own
 // card confirms it.

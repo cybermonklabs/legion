@@ -6,12 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The project release's suspension ranks above the idle release's and below the daemon's
-// (suspensionRank). So the release takes over a claim an idle release is stopping, and the next
-// boot starts it rather than leaving it for a wake; a linger, park or close that lands during the
-// release takes over a claim it stopped, and an operator's suspend takes it over too, which is how
-// the release holds the claims of a pod it leaves. It takes over nothing stronger: not the
-// daemon's, the operator's, a root's exit or one recorded before migration 0038.
 func TestTheProjectReleasesSuspensionRanksBetweenTheIdleReleaseAndTheDaemon(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

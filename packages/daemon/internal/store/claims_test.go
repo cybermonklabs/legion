@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// at is a time Postgres stores exactly: timestamptz keeps microseconds.
 func at(minute int) time.Time {
 	return time.Date(2026, 9, 22, 18, minute, 7, 123456000, time.UTC)
 }
@@ -47,38 +46,26 @@ func tmuxClaim(token claim.Token) supervise.Claim {
 			Incarnation: "31001:900001",
 			Tmux:        &runtime.TmuxLocator{Window: "@3", Pane: "%41"},
 		},
-		State:           supervise.StateIdle,
-		Budgets:         supervise.Budgets{LaunchFailures: 1, Deaths: 2, PromptFailures: 2, PromptRetires: 1},
-		BootTokenHash:   supervise.HashBootToken("boot-" + string(token)),
-		CapabilityHash:  []byte{0xca, 0xfe, 0x01},
-		UncertainStreak: 3,
-		// The columns a restart reads to fence a stop, to attribute a completion and to refuse a
-		// retried start's task: a daemon that rebuilt this claim without them would suspend a run
-		// that had already replaced the one its stop names, refuse the completion of the worker it
-		// is waiting on, and queue a task the claim was already given.
+		State:             supervise.StateIdle,
+		Budgets:           supervise.Budgets{LaunchFailures: 1, Deaths: 2, PromptFailures: 2, PromptRetires: 1},
+		BootTokenHash:     supervise.HashBootToken("boot-" + string(token)),
+		CapabilityHash:    []byte{0xca, 0xfe, 0x01},
+		UncertainStreak:   3,
 		LastStartRow:      7,
 		ServingGeneration: 4,
-		// The look of the production check this claim's worker last took, which says its next
-		// turn's completion is a report on that look rather than a phase completion.
-		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: at(3)},
-		DeliveredRows:    []int64{5, 6},
+		ServingCheckLook:  supervise.CheckLook{Look: 2, OpenedAt: at(3)},
+		DeliveredRows:     []int64{5, 6},
 	}
 }
 
-// sameClaim compares two claims field by field, with the delivery's times compared as instants:
-// Postgres hands a timestamptz back in the session's zone, not the one it was written in.
 func sameClaim(t *testing.T, got, want supervise.Claim) {
 	t.Helper()
 	gotPending, wantPending := got.Pending, want.Pending
 	got.Pending, want.Pending = nil, nil
-	// The served look's check instance is a timestamptz, handed back in the session's zone, so it
-	// is compared as an instant and left out of the whole-struct comparison, as the moment the
-	// claim failed and the delivery's times are below.
 	gotOpened, wantOpened := got.ServingCheckLook.OpenedAt, want.ServingCheckLook.OpenedAt
 	got.ServingCheckLook.OpenedAt, want.ServingCheckLook.OpenedAt = time.Time{}, time.Time{}
 	gotFailed, wantFailed := got.FailedAt, want.FailedAt
 	got.FailedAt, want.FailedAt = time.Time{}, time.Time{}
-	// The handshake's two moments are timestamptz columns too, compared the same way.
 	gotHandshake, wantHandshake := got.Handshake, want.Handshake
 	got.Handshake.QueuedAt, got.Handshake.ConfirmedAt = time.Time{}, time.Time{}
 	want.Handshake.QueuedAt, want.Handshake.ConfirmedAt = time.Time{}, time.Time{}
@@ -101,8 +88,6 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	if gotPending == nil {
 		return
 	}
-	// Every field but the times is compared whole, so a field added to the delivery is read back
-	// or this fails; the times are compared below as instants.
 	untimed := func(d supervise.Delivery) supervise.Delivery {
 		d.QueuedAt, d.DeliveredAt, d.ConfirmedAt, d.CheckLook.OpenedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		return d
@@ -125,10 +110,6 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	}
 }
 
-// everyStoredClaim reads every claim the store holds, of every project, with its pending delivery,
-// in token order, as the boot reads each claim (claimSelect, scanClaim): what a test reads back
-// after it writes. The daemon itself never reads every row of claims, nor every claim of a project
-// (projectClaimsForTest), so this read lives in the tests alone.
 func everyStoredClaim(ctx context.Context, s *Store) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read every stored claim", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, claimSelect+" order by c.token")
@@ -163,11 +144,8 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 		QueuedAt:    at(1),
 		DeliveredAt: at(2),
 		Interrupted: true,
-		// The event id of the message the task's publish stored, by which a restart matches the
-		// card the shim's backlog replays, and the task this one takes the place of, which its
-		// text names.
-		EventID:  "0123456789abcdef0123456789abcdef",
-		Replaces: "delivery-0",
+		EventID:     "0123456789abcdef0123456789abcdef",
+		Replaces:    "delivery-0",
 	}
 
 	if err := store.PutClaim(ctx, want); err != nil {
@@ -180,13 +158,6 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The retro run a claim serves (claims.serving_retro_run) and the retro run its pending task is
-// of (pending_task_deliveries.retro_run) round-trip beside the production check look the claim
-// serves and its task is of, as a restart reads them: a claim rebuilt without them would route
-// the report of its retro after a close as a phase completion (INFRA-5602). The claim also serves
-// a look and the task is of a run and an entry, so a column written under another's name is read
-// back as the wrong field and fails by its field. The claim and the delivery are compared whole
-// (sameClaim), the look's times as instants.
 func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -213,12 +184,6 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// A claim's step-suspension mark (claims.step_suspended) and the agent its pending task carries
-// (pending_task_deliveries.agent) round-trip as a restart reads them: a claim rebuilt without the
-// mark would have a start that names no agent resume it where it must wait for its step's own agent
-// (the daemon's outbox), and a delivery rebuilt without the agent would record none at the
-// acknowledgement of its task (supervise's acked). The claim and the delivery are compared whole (sameClaim), so a column
-// written under another's name is read back as the wrong field and fails by its field.
 func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -246,11 +211,6 @@ func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The plan task a pending task's start named (pending_task_deliveries.plan_task) round-trips with
-// the delivery, as a restart reads it: the send of a held task reads the text of its own task by it
-// (workflow.SentTask), so a delivery rebuilt without it would be sent its plan's one task's text,
-// or none, and one rebuilt with another task's id that task's text. The write of the claim's next
-// task, which names none, leaves none of it on the row.
 func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -277,12 +237,6 @@ func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
 	}
 }
 
-// The record of this task's sends that never reached a turn round-trips with the delivery: how
-// many failed, when the last of them failed and the error it failed with. A restart rebuilds
-// every claim from this table, so a record lost here is a claim that has waited days on a send
-// which never lands and says nothing of it after the next restart (INFRA-1480). The last
-// failure's time is compared as an instant: Postgres hands a timestamptz back in the session's
-// zone, not the one it was written in.
 func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -312,8 +266,6 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 	}
 
 	// The take of the published task clears all three (supervise's confirmCarrying), through the
-	// same upsert: a delivery read back still counting failures an earlier turn got past would name
-	// a stall that is over.
 	confirmed := failing
 	confirmed.DeliveredAt, confirmed.EventID, confirmed.ConfirmedAt = at(6), "0123456789abcdef0123456789abcdef", at(7)
 	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""
@@ -327,15 +279,6 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 	}
 }
 
-// The text of a failed send is the far side's own: the wedged command's stderr, relayed by the
-// shim, or Oh My Pi's `error` decoded from JSON, where a `\u0000` becomes a NUL byte. This column
-// holds only what its server encoding can read, and the store's text rule is what makes such a
-// text fit: the NUL is stored as U+FFFD, and every other character as it was written.
-//
-// Pinned here against the real server. A write of this text once failed, and that failure
-// returned before the refused adoption was charged, so the send was re-sent with no bound
-// (INFRA-1480). The raw text is taken now and reads back whole, with U+FFFD where the NUL was, so
-// the diagnosis an operator reads survives a restart.
 func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -362,11 +305,6 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	}
 }
 
-// A task is queued uninterrupted, and a death marks it interrupted — and, when its pod ran out of
-// memory, marks that too — by writing the same delivery again: both marks only ever reach the
-// store through the upsert's update. They have to survive that write, or a restart re-sends the
-// task without the sentence saying its turn was interrupted and without the note saying the pod
-// ran out of memory.
 func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -390,12 +328,6 @@ func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {
 	}
 }
 
-// The fact that a reviewer's task ends with the daemon's two sentences of its review round
-// (supervise.Delivery.RoundNamed) reaches the store with the delivery and comes back from it, in
-// both directions, through a re-put that replaces the delivery: a restarted daemon sends what it
-// reads back, and a fact lost on the way would send a task of this release with the daemon's
-// sentences naming nothing after its own, or keep one the release before queued from them. A
-// delivery the release before wrote, which names no such column, reads back without the fact.
 func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -413,8 +345,6 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 			t.Fatalf("the delivery read back = %+v, want %s with the fact %v", got, put.ID, put.RoundNamed)
 		}
 	}
-	// The release before writes a delivery naming no round_named, so a delivery it writes on a
-	// claim that holds none takes the column's default.
 	if _, err := store.pool.Exec(ctx, `delete from pending_task_deliveries where claim_token = $1`, string(c.Token)); err != nil {
 		t.Fatalf("retire the delivery: %v", err)
 	}
@@ -427,12 +357,6 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where the role of a task of a next change on the issue's own branch starts its working copy
-// (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from it, so a
-// restart between the queue and the send reads the start back and the send names it. A row an
-// earlier release wrote, which also holds what its start answered and whether a refusal was told,
-// reads back with the start alone. A task that starts nothing reads back with none, also over a
-// delivery that had one.
 func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -469,12 +393,6 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	}
 }
 
-// The look id a look's task gives (supervise.Delivery.LookID) reaches the store with the delivery
-// and comes back from it, through a re-put that replaces the delivery with a task of no look and
-// through one that brings the look's task back: a restarted daemon fences the task it reads back on
-// that id, and an id lost on the way would drop the look's task, while one kept past a task of no
-// look would fence that task on a look it is not. A delivery the release before wrote, which names
-// no such column, reads back with no id.
 func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -493,8 +411,6 @@ func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 			t.Fatalf("the delivery read back = %+v, want %s with the look id %q", got, put.ID, put.LookID)
 		}
 	}
-	// The release before writes a delivery naming no look_id, so a delivery it writes on a claim
-	// that holds none leaves the column null.
 	if _, err := store.pool.Exec(ctx, `delete from pending_task_deliveries where claim_token = $1`, string(c.Token)); err != nil {
 		t.Fatalf("retire the delivery: %v", err)
 	}
@@ -507,11 +423,6 @@ func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 	}
 }
 
-// The phase a task was queued for is what says the task is still the work to do, and it has to
-// survive the path that rewrites the delivery: a prompt refused or unanswered is re-put under its
-// id, unconfirmed, and a restart then reads the delivery back from this table. A phase lost on
-// either side of that round trip brings back the drop this column exists to make: the daemon would
-// send a finished phase's task to a worker that had moved on, silently, after every restart.
 func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -525,7 +436,6 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 		t.Fatalf("put delivery: %v", err)
 	}
 
-	// What promptFailed does: the same task re-put under its id, unconfirmed and unread.
 	retaken := queued
 	retaken.Prompted = true
 	if err := store.PutDelivery(ctx, c.Token, retaken); err != nil {
@@ -611,11 +521,6 @@ func TestADeliveryKeepsTheEventIDOfItsPublicationAndTheTaskItReplaces(t *testing
 	})
 }
 
-// The ladder a provider error puts a task on outlives the daemon that armed it: the count says
-// which step the next send waits, and the sentence is what that send puts in front of the task
-// (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
-// what the provider-errors notice is counted from, and neither a restart nor a re-put of the
-// delivery may lose either.
 func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -640,7 +545,6 @@ func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 		t.Fatalf("delivery read back = %+v, want three sends counted and the sentence %q", p, note)
 	}
 
-	// A task no provider error has taken back carries neither.
 	fresh := supervise.Delivery{ID: "delivery-2", Task: "test the change", Phase: phase.Testing, QueuedAt: at(2)}
 	if err := store.PutDelivery(ctx, c.Token, fresh); err != nil {
 		t.Fatalf("put the newer delivery: %v", err)
@@ -692,10 +596,6 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), second)
 }
 
-// A claim's wake place round-trips through this release's writes, whatever state they move the
-// claim through, and a store opened again after a restart reads it back. A write of the release
-// before the column moves the claim's state or generation and leaves wake_place as it stands:
-// the read then drops the position that write made stale, though the column still holds it.
 func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -730,7 +630,6 @@ func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testin
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
 	}
-	// Each statement is what a write of the release before the column does to these columns.
 	want.State, want.WakePlace = supervise.StateRetired, nil
 	stale("the old release's state write", "update claims set state = 'retired' where token = $1")
 	want.State, want.WakePlace = supervise.StateQueued, &place
@@ -765,10 +664,6 @@ func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
 	sameClaim(t, onlyClaim(t, st), c)
 }
 
-// A retired claim's answered model (supervise.Claim.AnsweredModel) round-trips through this
-// release's writes, and a store opened again after a restart reads it back. A write of the release
-// before the column moves the claim's session, state or generation and leaves answered_model as it
-// stands: the read then drops the model that write made stale, though the column still holds it.
 func TestARetiredClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -802,7 +697,6 @@ func TestARetiredClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsI
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
 	}
-	// Each statement is what a write of the release before the column does to these columns.
 	want.Session, want.AnsweredModel = "old-release-session", ""
 	stale("the old release's session write", "update claims set session = 'old-release-session' where token = $1")
 	want.State, want.AnsweredModel = supervise.StateSuspended, ""
@@ -833,9 +727,6 @@ func TestAnsweredModelMigrationRollsBackAndForwards(t *testing.T) {
 	sameClaim(t, onlyClaim(t, st), c)
 }
 
-// A claim's plugin contract and the daemon contract its last stale relaunch was made for are
-// their own columns, round-tripping independently of the locator and budgets LEGION-164 adds no
-// relation to.
 func TestAClaimsPluginContractRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -856,12 +747,6 @@ func TestAClaimsPluginContractRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The mark of a launch that had Oh My Pi resume the claim's session by its id itself
-// (AgentResumeGeneration) is a column of its own: a daemon restarted between that launch and its
-// agent's registration reads the mark back, and with it whether the launch's end is charged and
-// whether the claim's next try forgets the session (dispatch://INFRA-4108 R3). The claim marked
-// is one launched at generation 7 that records its session and no file; once its agent registered
-// with the file, the mark is 0, no such launch outstanding, and reads back as 0.
 func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -880,10 +765,6 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The agent whose session a claim holds (SessionAgent) is a column of its own: a daemon restarted
-// between a step's start and the next reads it back, and with it whether the next step's agent
-// takes that session or starts in one of its own. A claim records none until a start for a step's
-// agent reaches it, and a later start for another agent replaces it.
 func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -903,14 +784,6 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 	}
 }
 
-// The moments of a claim's failed launches within the hour (LaunchFailureTimes) are a column of
-// their own, and so are the re-admissions whose resets the claim took (Readmissions): a daemon
-// restarted while a claim waits out the hour of its failed launches reads them back, and with them
-// when the claim may launch again and whether a replayed start of a re-admission starts that hour
-// over. Two moments read back as the same instants in their order, the
-// re-admissions as the newest sequence taken of each issue, the child's and its root's, and a claim
-// that counts none and took none, which holds no slice and no map, is written as the empty array
-// and the empty object and reads back holding neither again.
 func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -947,10 +820,6 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	sameClaim(t, got, want)
 }
 
-// The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
-// (ReviewLaunchGeneration) survive a daemon restart. An unchanged recorded head can continue in
-// the process the daemon found. A claim written
-// with no reviewer's launch reads back with neither, "" at generation 0.
 func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -970,12 +839,6 @@ func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The work of the workflow start a claim's launch is for (supervise.Claim.Start) is two columns of
-// the claim's own, written with its launching write: a daemon restarted while the launch waited,
-// and a machine rebuilt over its row after a refused write, read it back and judge the launch by
-// it before it starts a process. The claim launching for the start of testing on run 3 reads it
-// back as written; once its process started, the start is cleared, and reads back as no start at
-// all.
 func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -998,10 +861,6 @@ func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The two columns are nullable and have no default (the migration adds only nullable columns), so
-// every row the claims table held before the migration holds null in both. Such a row reads back as
-// no recorded launch, "" at generation 0, which names no process: that reviewer's next task waits for
-// a launch at the record's head (supervise's reviewHeadHolds), as for a row an earlier release wrote.
 func TestAClaimRowFromBeforeTheReviewLaunchColumnsReadsAsNoRecordedLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1025,10 +884,6 @@ func TestAClaimRowFromBeforeTheReviewLaunchColumnsReadsAsNoRecordedLaunch(t *tes
 	}
 }
 
-// The turn a claim last started and the one it last ended are nullable columns of their own: a
-// claim that has taken no turn reads back with neither time rather than with a zero one, and a
-// claim that has worked reads both back to the microsecond, which is what a restarted daemon
-// hands every reader of the claim.
 func TestAClaimsTurnTimesRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1051,13 +906,6 @@ func TestAClaimsTurnTimesRoundTrip(t *testing.T) {
 	}
 }
 
-// A claim's two causes and the time the daemon recorded each are columns of their own, so a
-// restarted daemon reads each cause back beside its time, to the microsecond
-// (#5349). A claim that holds no cause reads back with no time; a cause recorded
-// again with the same text reads back with its new time; and a cause the daemon dropped, as it
-// drops a start failure at its agent's ready, reads back with no time. So does a time the row
-// holds beside an empty cause, which a daemon of the release before the columns leaves when it
-// drops the start failure and not the column it never names.
 func TestClaimCauseTimesSurviveAReload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1099,14 +947,6 @@ func TestClaimCauseTimesSurviveAReload(t *testing.T) {
 	want(onlyClaim(t, store), "holding a time beside no start failure", at(21), time.Time{})
 }
 
-// After a rollback and a roll-forward, a row can hold a start failure beside an older failure's
-// time: the release before 20261124073512 names neither last_start_failure_at nor its digest, so a
-// start failure it drops at its agent's ready leaves that failure's time and digest standing, and
-// a failure of the same text it records later is written beside them, where the digest matches.
-// This release drops the start failure, with its time, at every ready (supervise's ready), so a
-// start failure's time before last_ready is never the time of the failure the row holds: the claim
-// reads that start failure back with no time, and its death's time, which no ready clears, as it
-// stands (#5349).
 func TestAStartFailureTimeBeforeTheReadyIsReadAsNone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1135,12 +975,6 @@ func TestAStartFailureTimeBeforeTheReadyIsReadAsNone(t *testing.T) {
 	}
 }
 
-// A daemon of the release before 20261124073512 rewrites a claim's two causes and names none of
-// the columns that date them (that release's upsertClaim), so after a rollback and a roll-forward
-// a row can hold a cause beside the time this release gave the cause before it. A cause that
-// release wrote with text other than the cause the time dates reads back with no time. One it
-// wrote with the same text, a death or a start failure with no ready between, reads back with the
-// older time, which no read can tell from its own (#5349).
 func TestACauseAnEarlierReleaseWroteIsReadWithNoTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1153,8 +987,6 @@ func TestACauseAnEarlierReleaseWroteIsReadWithNoTime(t *testing.T) {
 		t.Fatalf("the claim read back its death at %v and its start failure at %v, want %v and %v",
 			got.LastDeathAt, got.LastStartFailureAt, at(3), at(5))
 	}
-	// earlierWrite is that release's write of the two causes: their text, and neither column
-	// this release dates them with.
 	earlierWrite := func(death, startFailure string) supervise.Claim {
 		t.Helper()
 		if _, err := store.Pool().Exec(ctx, `update claims set last_death_cause = $1, last_start_failure = $2 where token = $3`,
@@ -1186,7 +1018,6 @@ func TestACauseAnEarlierReleaseWroteIsReadWithNoTime(t *testing.T) {
 	}
 }
 
-// putAndRead writes c and reads it back as the only claim.
 func putAndRead(t *testing.T, store *Store, c supervise.Claim) supervise.Claim {
 	t.Helper()
 	if err := store.PutClaim(context.Background(), c); err != nil {
@@ -1195,13 +1026,6 @@ func putAndRead(t *testing.T, store *Store, c supervise.Claim) supervise.Claim {
 	return onlyClaim(t, store)
 }
 
-// The digest the store writes beside a cause's time is the 64-bit FNV-1a of the cause's UTF-8
-// bytes, in 8 big-endian bytes, and none where there is no time (causeDigest). The read serves a
-// time only while those 8 bytes match the cause the row holds, so a digest that changed between
-// releases would drop every stored time at the next read. The answers are written out, not
-// computed by causeDigest: the first three are the FNV reference's published 64-bit FNV-1a
-// values, and the last, a cause of two lines with text outside ASCII, was computed by a separate
-// implementation of the algorithm.
 func TestTheCauseDigestIsTheFNV1a64OfTheCausesBytes(t *testing.T) {
 	t.Parallel()
 	const twoLines = "gone: pod legion-legion-209 (uid 8fdd52cc) ended: OOMKilled\n" +
@@ -1227,11 +1051,6 @@ func TestTheCauseDigestIsTheFNV1a64OfTheCausesBytes(t *testing.T) {
 	}
 }
 
-// What the daemon charged for the death of the process a claim records round-trips: a restart
-// builds every claim from this table and has charged nothing of its own, so a claim restored
-// without this is charged a second death for the one dead process it stands over, which costs
-// that claim what supervise.Claim.DeathCharged states (INFRA-956). It round-trips with the
-// deaths it charged, which the same write carries.
 func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1244,8 +1063,6 @@ func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
-	// The launch that replaces that process clears it with the process it lets go (supervise's
-	// letGo), and the claim it writes records a process charged nothing.
 	want.DeathCharged = false
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim again: %v", err)
@@ -1253,10 +1070,6 @@ func TestWhatAClaimsDeathWasChargedRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The round a claim left is a column of its own, and it is read back exactly as it was written:
-// the daemon decides from it what the pod of a round took with it when it went, and a restart
-// has nothing else to read that from (INFRA-484). It round-trips independently of the round the
-// claim records, which a claim that leaves keeps.
 func TestTheRoundAClaimLeftRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1269,7 +1082,6 @@ func TestTheRoundAClaimLeftRoundTrips(t *testing.T) {
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
-	// The round ends, which is the one thing that clears it.
 	want.UpdateRound = ""
 	want.UpdateLeftRound = ""
 	if err := store.PutClaim(ctx, want); err != nil {
@@ -1278,10 +1090,6 @@ func TestTheRoundAClaimLeftRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// The repository a round's pod was built from is read back as the repository it was written as
-// (supervise.Claim.UpdateRepository): a restart has nothing else to name the issue branch of a
-// gone pod's message from, nor the workspace on a kept volume. The round's end clears it, and a
-// claim with no repository reads back with none.
 func TestTheRepositoryARoundsPodWasBuiltFromRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1301,11 +1109,6 @@ func TestTheRepositoryARoundsPodWasBuiltFromRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// A daemon of an earlier release names neither repository column in its claim write, so it ends
-// a round this release opened and opens the claim's next round with the name still standing.
-// That name is read for the round it was written with alone: the next round reads as one that
-// recorded no repository, since read as this one's it would name a repository that the next pod
-// was not built from.
 func TestClaimsReadARoundsRepositoryForTheRoundItWasWrittenWithAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1329,10 +1132,6 @@ func TestClaimsReadARoundsRepositoryForTheRoundItWasWrittenWithAlone(t *testing.
 	}
 }
 
-// A repository column written with the claim's own round that is no repository refuses the read
-// by the claim's name, as a locator that does not validate does: the daemon writes only a name it
-// parsed, and read as no repository the row would send the roles of a gone pod to the issue
-// branch at origin, which is not where their work is.
 func TestClaimsRefusesAStoredRoundRepositoryThatIsNoRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1359,10 +1158,6 @@ func TestClaimsRefusesAStoredRoundRepositoryThatIsNoRepository(t *testing.T) {
 	}
 }
 
-// The repository a claim's process works is read back as the repository it was written as
-// (supervise.Claim.WorkingRepository), and so is the zero Repository of a launch that named none,
-// which is not none recorded: after a restart it is what every task sent to that process names
-// in its working copy line. A claim that records no process reads back with none.
 func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1383,12 +1178,6 @@ func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// A daemon of an earlier release names neither working repository column in its claim write, so
-// its relaunch of a claim this release launched writes the new process's locator beside the name
-// this release recorded for the process before it. That name is read for the incarnation it was
-// recorded for alone: the new process reads as one no launch of this release recorded a
-// repository for, since read as its own it would name a workspace that process may not work in.
-// The same holds once that release's suspension writes no locator at all.
 func TestClaimsReadTheRepositoryAProcessWorksForTheIncarnationItWasRecordedForAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1425,10 +1214,6 @@ func TestClaimsReadTheRepositoryAProcessWorksForTheIncarnationItWasRecordedForAl
 	}
 }
 
-// A working repository column written for the claim's own process that is no repository refuses
-// the read by the claim's name, as a round's repository that is none does: the daemon writes only
-// a name it parsed, and read as none the row would send that process the line its task was
-// composed with, which names the workspace of the record's repository.
 func TestClaimsRefusesAStoredWorkingRepositoryThatIsNoRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1455,8 +1240,6 @@ func TestClaimsRefusesAStoredWorkingRepositoryThatIsNoRepository(t *testing.T) {
 	}
 }
 
-// A locator is checked where it is read back: a row nothing could act on is refused by name rather
-// than loaded as a process the daemon believes in.
 func TestClaimsRefusesAStoredLocatorThatDoesNotValidate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1513,9 +1296,6 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 	}
 }
 
-// The read of one claim after a refused claim write (ReadClaim) answers the row as a daemon start
-// reads it (LiveClaims, claimSelect): the claim with its pending delivery where it holds one, the
-// claim alone where it holds none, and no row, with no error, for a token no claim carries.
 func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1587,8 +1367,6 @@ func TestADeliveryIsPutConfirmedAndRetired(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), c)
 }
 
-// Retiring is fenced on the delivery id: a caller retiring a delivery the claim no longer holds
-// is told so, and the delivery the claim does hold stays.
 func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1602,8 +1380,6 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 		t.Fatalf("put delivery: %v", err)
 	}
 
-	// The claim the refused retire carries is rolled back with it: the delivery and the run the
-	// claim serves move together or not at all.
 	stale := c
 	stale.ServingGeneration = 99
 	err := store.RetireDelivery(ctx, stale, "delivery-old")
@@ -1617,15 +1393,6 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), c)
 }
 
-// A delete that removes no row says one of two things, because pending_task_deliveries is keyed
-// on the claim rather than on the delivery, and the daemon answers them in opposite ways. The
-// row holds no delivery at all: the retirement this caller already committed, whose answer a
-// broken connection lost, which supervise reads as its own write made good. Or the row holds a
-// delivery under another id: a write of another delivery committed after its answer was cut
-// off, which is no retirement of anything and fails the decision. Only the row can tell them
-// apart, so the store does, in the transaction the delete found nothing in, and the second
-// refusal names both ids — the one asked for and the one the row holds — since an operator
-// reading it has no other way to learn which delivery is stranded.
 func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1643,8 +1410,6 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		t.Fatalf("the refusal of a row holding nothing also reads as one holding another delivery: %v", err)
 	}
 
-	// The write of another delivery committed after its answer was cut off: the row holds that
-	// delivery while the caller is retiring the one it holds.
 	other := supervise.Delivery{ID: "delivery-other", Task: "review it again", QueuedAt: at(8)}
 	if err := store.PutDelivery(ctx, c.Token, other); err != nil {
 		t.Fatalf("put the other delivery: %v", err)
@@ -1663,8 +1428,6 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		}
 	}
 
-	// Neither refusal wrote anything: the claim it carried went back with the delete, and the
-	// delivery the row holds is where it was.
 	c.Pending = &other
 	sameClaim(t, onlyClaim(t, store), c)
 }
@@ -1679,9 +1442,6 @@ func TestPutDeliveryRefusesAClaimTheStoreDoesNotHold(t *testing.T) {
 	}
 }
 
-// A confirmation writes the claim and its delivery together. The delivery write failing must take
-// the claim's with it: a stored claim recorded as working whose delivery never landed is a task
-// the shim has already answered and nothing sends again.
 func TestPutClaimAndDeliveryWritesBothOrNeither(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1694,8 +1454,6 @@ func TestPutClaimAndDeliveryWritesBothOrNeither(t *testing.T) {
 
 	working := c
 	working.State = supervise.StateWorking
-	// A generation no bigint holds: the delivery's write is refused, inside the transaction that
-	// carries the claim's.
 	confirmed := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1),
 		DeliveredAt: at(2), ConfirmedAt: at(3), Generation: math.MaxUint64}
 	if err := store.PutClaimAndDelivery(ctx, working, confirmed); err == nil {
@@ -1740,8 +1498,6 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	}
 }
 
-// The registration marker is not an enrollment: replacing it, clearing an enrollment, and an
-// older daemon leaving a marker of another incarnation must each round-trip without inference.
 func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1779,9 +1535,6 @@ func TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema(t *testing.T) {
 	}
 }
 
-// Who suspended a claim round-trips with it, and the schema refuses a source it does not know:
-// the daemon's resume by rule reads the column after a restart, and a value it cannot read would
-// be a claim nobody can say whether to resume.
 func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	s := migratedStore(t)
@@ -1808,9 +1561,6 @@ func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *test
 	}
 }
 
-// The project controller's claim, which the daemon launches under `controller: daemon`, is a row
-// like any claim's: on the role `controller`, with no issue and no tree, so its boot token resolves
-// a shim's hello and a registration as any launch's does.
 func TestTheControllersClaimRoundTripsWithNoIssueAndNoTree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1833,9 +1583,6 @@ func TestTheControllersClaimRoundTripsWithNoIssueAndNoTree(t *testing.T) {
 	}
 }
 
-// The schema holds the controller's shape both ways: the controller role on no issue and no tree,
-// and no other role there, so neither a controller claim on an issue nor a worker claim with no
-// issue is ever stored.
 func TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone(t *testing.T) {
 	t.Parallel()
 	s := migratedStore(t)
@@ -1849,11 +1596,6 @@ func TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone(t *tes
 	}
 }
 
-// IssueRunsElsewhere names a claim of the issue in another tree that may hold a process: one in a
-// state supervise's RunsNothing does not hold, or one that still records a locator. Every claim
-// state is walked against RunsNothing, so the query and the machine read one set; a launch whose
-// outcome is uncertain and a suspended claim that still records a locator are named. A claim of the
-// asking tree or of another issue is not.
 func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1913,9 +1655,6 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	}
 }
 
-// ClaimUnretired is true for a stored claim in every state but retired, the set the orphan sweep
-// is told of (the daemon's knownClaims), and false for a retired claim and for a token no claim
-// holds.
 func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1944,8 +1683,6 @@ func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
 	}
 }
 
-// storedActivity is the four activity columns of token's claim row, which no claim read carries:
-// the report lives on the row alone, and only the idle view reads it back.
 func storedActivity(t *testing.T, store *Store, token claim.Token) (at time.Time, background bool, kinds string, reminder time.Time) {
 	t.Helper()
 	var read, due *time.Time
@@ -1957,10 +1694,6 @@ func storedActivity(t *testing.T, store *Store, token claim.Token) (at time.Time
 	return orZero(read), background, kinds, orZero(due)
 }
 
-// A session fires its reports without an in-flight guard — pi-legion's five-second timer and its
-// session_stop report race — so an earlier reading can reach the daemon after a later one. The
-// earlier one must not win: a reading taken mid-turn before a background job started would then
-// stand as the newest, and the idle rule would release a pod whose job is still running.
 func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1970,7 +1703,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 		t.Fatalf("put claim: %v", err)
 	}
 
-	// The end-of-turn report: a background job of the session's own is running.
 	due := at(20)
 	newest := claim.SessionActivity{
 		At:             at(10),
@@ -1981,8 +1713,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 		t.Fatalf("PutClaimActivity of the newest report = %t, %v", known, err)
 	}
 
-	// The reading taken before the job started, which the five-second timer sent first and which
-	// arrives second.
 	stale := claim.SessionActivity{At: at(9)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, stale); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the stale report = %t, %v", known, err)
@@ -1993,8 +1723,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 			gotAt, background, kinds, reminder)
 	}
 
-	// A report of the same instant is the same reading sent twice, and is written: a retry must
-	// not be refused.
 	same := claim.SessionActivity{At: at(10)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, same); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the repeated report = %t, %v", known, err)
@@ -2004,7 +1732,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 			background, kinds, reminder)
 	}
 
-	// A newer one is written whole, the armed reminder cleared with the rest.
 	newer := claim.SessionActivity{At: at(11)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, newer); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the newer report = %t, %v", known, err)
@@ -2014,11 +1741,6 @@ func TestAnActivityReportNeverOverwritesANewerOne(t *testing.T) {
 	}
 }
 
-// A session chooses the time it reports. One dated ahead of the daemon's clock — a host whose
-// clock stepped forward and was corrected back afterwards — would, under the ordering guard
-// above, drop every honest report after it while the reading it left stood as current,
-// background work and all. It is bounded to the daemon's receipt time, as the listener's report
-// is (intake.decodeListenerWake).
 func TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2036,17 +1758,11 @@ func TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt(t *testing.T
 	}
 	after := time.Now().UTC()
 	stored, _, _, _ := storedActivity(t, store, c.Token)
-	// The receipt the row kept is a timestamptz, which holds microseconds, so the stored
-	// instant is the Go instant of the receipt with its nanoseconds dropped: it can sit up to
-	// a microsecond below the window's own lower bound, which is what the window is truncated
-	// for. The report's time, two hours ahead, is outside the window either way, so this still
-	// fails on a report that was stored unbounded.
 	if stored.Before(before.Truncate(time.Microsecond)) || stored.After(after) {
 		t.Fatalf("a report dated %s was stored as %s, want the daemon's receipt time between %s and %s",
 			ahead.At, stored, before, after)
 	}
 
-	// The session's next honest report is written, which is what the unbounded time cost.
 	honest := claim.SessionActivity{At: time.Now().UTC()}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, honest); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the honest report = %t, %v", known, err)
@@ -2057,8 +1773,6 @@ func TestAnActivityReportDatedAheadOfTheDaemonIsBoundedToItsReceipt(t *testing.T
 	}
 }
 
-// A report for a claim the daemon has forgotten is nothing to record, and says so: the route
-// answers it as it answers a wrong secret. A report the ordering guard drops is not that.
 func TestAnActivityReportOfAnUnknownClaimIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2072,9 +1786,6 @@ func TestAnActivityReportOfAnUnknownClaimIsNotRecorded(t *testing.T) {
 	}
 }
 
-// activityReport is one reader's answer about the four activity columns of a claim. The
-// role-claim read carries no kinds — a rule over a run asks whether such work is running and
-// never what it is (record.RoleClaim) — so a reader that does not carry them leaves them nil.
 type activityReport struct {
 	at         time.Time
 	background bool
@@ -2082,16 +1793,6 @@ type activityReport struct {
 	reminder   time.Time
 }
 
-// A session's activity report counts for the process that made it and for no other. The five
-// columns survive every write but a launch's: a launch moves the claim's generation on
-// (supervise's launchNow), and putClaim clears the report in that same write, leaving the zero
-// values that already say this session has reported nothing. All three readers of those columns
-// are held to that here, in one test, because none of them checks anything of its own: the
-// daemon's sweep reads the claim (claimSelect), the rules over a run read the record (record's
-// readRoleClaims), and the idle release reads its own view (readIdleView). A write that keeps
-// the generation leaves the report whole, and the replacement's first report is written and read
-// whole even when the dead process's was dated later, since the clear also lifts the ordering
-// guard that report would otherwise hold over it.
 func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2104,8 +1805,6 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	if err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker's claim: %v", err)
 	}
-	// The report the dying process made at the end of its turn: a background task of its own is
-	// running, with the phase reminder armed in that same session.
 	dead := activityReport{at: time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond), background: true,
 		kinds: []string{"claude-background-task"}}
 	dead.reminder = dead.at.Add(10 * time.Minute)
@@ -2195,16 +1894,12 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 
 	whole(t, dead, "while the process that made it is the one running")
 
-	// Another state write of the same process keeps the generation, and the report with it.
 	worker.State = supervise.StateIdle
 	if err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker gone idle: %v", err)
 	}
 	whole(t, dead, "after a write that kept the generation")
 
-	// The pod is replaced: the launch of the worker in the pod that replaced it moves the
-	// claim's generation on and persists it (supervise's launchNow), and the new process has
-	// reported nothing yet.
 	worker.Generation++
 	worker.State = supervise.StateLaunching
 	if err := st.PutClaim(ctx, worker); err != nil {
@@ -2212,9 +1907,6 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	}
 	none(t, "after the launch that replaced the process that made it")
 
-	// The replacement's first report is dated before the dead process's — a host clock behind
-	// the old pod's — and is written whole: the dead report is gone, and with it the ordering
-	// guard it would have held over every report dated before it.
 	first := activityReport{at: dead.at.Add(-time.Minute), background: true, kinds: []string{"async-job", "subagent"}}
 	first.reminder = first.at.Add(5 * time.Minute)
 	if known, err := st.PutClaimActivity(ctx, token, worker.Generation, claim.SessionActivity{At: first.at,
@@ -2226,13 +1918,6 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	whole(t, first, "after the replacement's first report")
 }
 
-// A report belongs to the launch whose secret it was sent with, and a dead process's report can
-// reach the store after the relaunch that replaced it: the route authenticated it just before the
-// launch and wrote it just after the launch's clear. It is refused, so the new process's empty
-// report stands — a Claude Code worker reports only at its Stop hook, and a dead process's
-// background report written over that emptiness would hold its silence repair off for good —
-// and answered as a claim the store does not hold at that launch, which the route answers with
-// claim.InvalidSecret.
 func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2262,7 +1947,6 @@ func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 			at, background, kinds, reminder)
 	}
 
-	// The new launch's own report is written.
 	current := claim.SessionActivity{At: time.Now().UTC().Add(-time.Second)}
 	if known, err := store.PutClaimActivity(ctx, c.Token, c.Generation, current); err != nil || !known {
 		t.Fatalf("PutClaimActivity of the current launch's report = %t, %v", known, err)
@@ -2272,10 +1956,6 @@ func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 	}
 }
 
-// The kinds a session names reach the architect's worker-background-stalled notice and the
-// daemon's log, and the session chooses every word it sends, so the write keeps only the three
-// known kinds, in the session's order, and drops every other string. Whether work is running is
-// the session's own flag, and a report whose kinds were all unknown keeps it.
 func TestAnActivityReportKeepsOnlyTheKnownKinds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2305,8 +1985,6 @@ func TestAnActivityReportKeepsOnlyTheKnownKinds(t *testing.T) {
 	}
 }
 
-// storedStep is the eight step columns of token's claim row, read from the row itself: a claim
-// read carries the same record back, and the tests below compare the two.
 func storedStep(t *testing.T, store *Store, token claim.Token) supervise.StepRecord {
 	t.Helper()
 	var step supervise.StepRecord
@@ -2322,8 +2000,6 @@ func storedStep(t *testing.T, store *Store, token claim.Token) supervise.StepRec
 	return step
 }
 
-// sameStep compares two records, the times as instants: Postgres hands a timestamptz back in the
-// session's zone, not the one it was written in.
 func sameStep(t *testing.T, got, want supervise.StepRecord, what string) {
 	t.Helper()
 	if got.Tool != want.Tool || got.CallID != want.CallID ||
@@ -2347,8 +2023,6 @@ func sameStep(t *testing.T, got, want supervise.StepRecord, what string) {
 	}
 }
 
-// A bash call of a worker, as the stream's two frames leave it on the claim: the turn's start
-// first, then the call, with the length and the hash of its arguments and no text of them.
 func aBashStep() supervise.StepRecord {
 	return supervise.StepRecord{
 		At:        at(3),
@@ -2361,9 +2035,6 @@ func aBashStep() supervise.StepRecord {
 	}
 }
 
-// The backstop that ends a hung turn reads this record and nothing else, and it runs in whatever
-// daemon is up at the time: a daemon that restarted mid-turn has only what the row holds, so the
-// whole record has to survive the restart. A reopened store is that restart (reopenStore).
 func TestAStepRecordRoundTripsThroughAReopenedStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2396,10 +2067,6 @@ func TestAStepRecordRoundTripsThroughAReopenedStore(t *testing.T) {
 	sameStep(t, claims[0].Step, want, "the step record a reopened store reads back")
 }
 
-// The record arrives between the machine's writes and the machine's in-memory claim does not
-// carry it, so a machine that persists its next state must leave it standing: a claim written
-// whole would erase every step the stream reported since that machine read its claim, and the
-// backstop would read a worker mid-call as one that has never stepped.
 func TestPutClaimLeavesTheStepRecordAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2414,7 +2081,6 @@ func TestPutClaimLeavesTheStepRecordAlone(t *testing.T) {
 		t.Fatalf("PutClaimStep = %t, %v", known, err)
 	}
 
-	// The machine, which never read the record, persists its next state.
 	c.State = supervise.StateWorking
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the claim again: %v", err)
@@ -2424,10 +2090,6 @@ func TestPutClaimLeavesTheStepRecordAlone(t *testing.T) {
 	sameStep(t, onlyClaim(t, store).Step, step, "the step record a claim read carries")
 }
 
-// A connection that dies with frames unflushed hands them to the next one, so an earlier step can
-// reach the daemon after a later one. The earlier one must not win: the backstop would read a
-// worker that has been silent for an hour as one that stepped a moment ago, which is the stall
-// this record exists to find.
 func TestAStepOlderThanTheRecordedStepDoesNotMoveItBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2449,8 +2111,6 @@ func TestAStepOlderThanTheRecordedStepDoesNotMoveItBack(t *testing.T) {
 	}
 	sameStep(t, storedStep(t, store, c.Token), newest, "the step record after the older step")
 
-	// A step of the same instant is the same frame sent twice, and is written: a retry must not
-	// be refused.
 	same := supervise.StepRecord{At: at(10), Tool: "read", CallID: "toolu_turn1_1",
 		ArgsBytes: 64, ArgsHash: "aabbccddeeff0011", StartedAt: at(10)}
 	if known, err := store.PutClaimStep(ctx, c.Token, same); err != nil || !known {
@@ -2458,7 +2118,6 @@ func TestAStepOlderThanTheRecordedStepDoesNotMoveItBack(t *testing.T) {
 	}
 	sameStep(t, storedStep(t, store, c.Token), same, "the step record after the repeated step")
 
-	// A newer one is written whole, the call it names replacing the one before it.
 	newer := supervise.StepRecord{At: at(11), Tool: "write", CallID: "toolu_turn1_2",
 		ArgsBytes: 900, ArgsHash: "2233445566778899", StartedAt: at(11)}
 	if known, err := store.PutClaimStep(ctx, c.Token, newer); err != nil || !known {
@@ -2467,12 +2126,6 @@ func TestAStepOlderThanTheRecordedStepDoesNotMoveItBack(t *testing.T) {
 	sameStep(t, storedStep(t, store, c.Token), newer, "the step record after the newer step")
 }
 
-// The fence a frame of a replaced process needs. Such a frame — one that arrived on a connection
-// the claim no longer has, or on one older than the connection it has now (supervise's
-// staleStep) — is stamped by the daemon on receipt like any other, so a burst of them would give
-// a hung worker a fresh clock. Such a step carries no time of its own: it records the call it
-// names, which is evidence of what the agent was doing, and leaves the claim's last-step time
-// and its turn's start where they are.
 func TestAStepWithNoTimeOfItsOwnRecordsItsCallAndLeavesTheLastStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2498,11 +2151,6 @@ func TestAStepWithNoTimeOfItsOwnRecordsItsCallAndLeavesTheLastStep(t *testing.T)
 	sameStep(t, storedStep(t, store, c.Token), want, "the step record after the stale frame")
 }
 
-// A turn's start is written through the same narrow call and carries no call of its own. It
-// moves no last-step time, and it leaves the call the record names standing: the recovery this
-// record exists for ends the hung process, relaunches the claim on the same session and starts a
-// turn on the replacement, and a turn's start that cleared the call would erase the one fact
-// anybody is looking for — which call was open when the agent stopped.
 func TestATurnsStartMovesTheTurnAndKeepsTheCallTheRecordNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2517,7 +2165,6 @@ func TestATurnsStartMovesTheTurnAndKeepsTheCallTheRecordNames(t *testing.T) {
 		t.Fatalf("PutClaimStep of the call that hung = %t, %v", known, err)
 	}
 
-	// The daemon ended the process and relaunched the claim; the replacement starts a turn.
 	if known, err := store.PutClaimStep(ctx, c.Token, supervise.StepRecord{TurnStartedAt: at(20)}); err != nil || !known {
 		t.Fatalf("PutClaimStep of the recovered turn's start = %t, %v", known, err)
 	}
@@ -2528,8 +2175,6 @@ func TestATurnsStartMovesTheTurnAndKeepsTheCallTheRecordNames(t *testing.T) {
 	sameStep(t, onlyClaim(t, store).Step, want, "the step record a claim read carries after the recovery")
 }
 
-// The next call replaces the last one whole, every field of it: no field of one call is ever
-// read beside a field of another, which is what a record built field by field would allow.
 func TestALaterCallOverwritesEveryFieldOfTheStepRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2544,7 +2189,6 @@ func TestALaterCallOverwritesEveryFieldOfTheStepRecord(t *testing.T) {
 		t.Fatalf("PutClaimStep of the first call = %t, %v", known, err)
 	}
 
-	// Every field differs from the first call's, the still-open end among them.
 	next := supervise.StepRecord{At: at(12), Tool: "eval", CallID: "toolu_turn2_5",
 		ArgsBytes: 7, ArgsHash: "1314151617181920", StartedAt: at(12)}
 	if known, err := store.PutClaimStep(ctx, c.Token, next); err != nil || !known {
@@ -2556,8 +2200,6 @@ func TestALaterCallOverwritesEveryFieldOfTheStepRecord(t *testing.T) {
 	sameStep(t, storedStep(t, store, c.Token), want, "the step record after the next call")
 }
 
-// A step of a claim the daemon has forgotten is nothing to record, and says so, as a session's
-// activity report of one does. A step the ordering guard drops is not that: the claim is there.
 func TestAStepOfAnUnknownClaimIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2571,10 +2213,6 @@ func TestAStepOfAnUnknownClaimIsNotRecorded(t *testing.T) {
 	}
 }
 
-// A launch is the generation a claim's locator is first written under (supervise's launchNow): the
-// claim write that records the process records the launch in the same statement. A write with no
-// process records none, and nor does a write at generation 0, which no launch has. A later write
-// of the same launch records it no second time, and the next launch is a row of its own.
 func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2606,11 +2244,6 @@ func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
 		"(legion-LEGION-209-implementer,3)", "(legion-LEGION-209-implementer,4)")
 }
 
-// A claim's message mark is written apart from the claim (MarkClaimMessage), so a machine's write
-// of the claim it holds in memory undoes no mark. Of the marks the role has taken no turn since,
-// the earliest is the one kept and the one every mark answers; a turn at or after the mark ends
-// it, and the next mark is a new one. A retired claim takes no mark, and a claim loses the one it
-// holds as it retires.
 func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2666,26 +2299,10 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	read(time.Time{}, false)
 }
 
-// The claim store keeps when a claim's start began (claims.starting_since), and the slots
-// reading's own read reads it (record.Store.HolderClaims, record.HolderClaim.StartingSince). The
-// write that moves the claim into a state of a start that has not reached its agent's ready
-// (queued, launch_uncertain, launching, shim_connected or registered) from a state that is none of
-// them stamps its own time; a move between two of them keeps the first, so a launch tried again
-// before ready is the one start it was; and a write in any other state clears it, so a claim
-// ready, in a turn, stopped or failed reads none. Each step writes the claim as a machine writes
-// it, in a transaction of its own, and reads it back through that read, which reads the claims of
-// slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
-// updated_at, which the same statement stamps with Postgres's now(). The read gives the start
-// apart from the claim's task (QueuedAt), and the reading takes the oldest of the claim's start,
-// any pending task it holds, and any start row or wake of its role on its way
-// (record.HolderClaimFacts): an earlier entry's handshake never dates anything, a start row queued
-// after the claim's start leaves the claim's own start as the oldest, and a start row queued
-// before it dates the holder at that older start row.
 func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	recordSlotsReadingHolder(t, st, time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC))
-	// start is the time of the write that last moved the claim into its start.
 	var start time.Time
 	for i, step := range []struct {
 		state supervise.ClaimState
@@ -2719,8 +2336,6 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		}
 	}
 
-	// since is the time the slots reading dates the holder of read alone by
-	// (record.HolderClaimFacts, record.HolderStateOf).
 	since := func(read record.HolderClaim) *time.Time {
 		facts := record.HolderFacts{Issue: record.Issue{Key: "ACME-1"}}
 		record.HolderClaimFacts(&facts, []record.HolderClaim{read}, nil)

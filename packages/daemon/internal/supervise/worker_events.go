@@ -9,17 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// recordsWorkerEvents is whether this machine records worker events for its claim: worker events
-// are on (Deps.WorkerEvent) and the claim has an issue, which the project controller's has not.
 func (m *Machine) recordsWorkerEvents() bool {
 	return m.deps.WorkerEvent != nil && m.claim.Issue != ""
 }
 
-// promptReason is why the daemon sends this task to role. A start a wake queued names its wake
-// (the daemon's wakeReason), and the operator's task names itself; a start queued when a worker's
-// declared wait came due names that wait (workflow's waitDue, Delivery.WaitID); every other task
-// names what the delivery holds, and a start that holds none of it is the role's start, the tree's
-// start of its architect among them.
 func (d Delivery) promptReason(role claim.Role) string {
 	reason := string(role) + " start"
 	switch {
@@ -82,16 +75,11 @@ func (m *Machine) recordTaskTaken(ctx context.Context, p *Delivery, eventID stri
 	_ = m.writeWorkerEvent(ctx, event)
 }
 
-// workerEventWriteLine is the message a worker event whose write failed is logged under
-// (writeWorkerEvent).
 const workerEventWriteLine = "supervise: recording a worker event"
 
 // writeWorkerEvent queues event under the bound of one store call of a decision. A
 // stalled store must not hold the machine or the publish attempt for the outage.
 // A failed fact write is logged whether or not its caller can act on the error.
-//
-// The line is at Error, but at Info for a write the daemon's own stop cut short (cutByStop,
-// logStoreFailure).
 func (m *Machine) writeWorkerEvent(ctx context.Context, event workerevent.Event) error {
 	return m.writeWorkerLane(ctx, event, func(ctx context.Context) error { return m.deps.WorkerEvent(ctx, event) })
 }

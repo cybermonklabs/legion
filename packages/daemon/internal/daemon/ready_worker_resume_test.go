@@ -1,8 +1,5 @@
 package daemon
 
-// These tests drive a worker's return through its supervisor, the ready fact, and the outbox.
-// They distinguish an already completed task from work that still needs delivery.
-
 import (
 	"context"
 	"fmt"
@@ -35,13 +32,6 @@ import (
 // The task owed to a worker is published within the ready-to-task bound of INFRA-714 A9.
 const taskWithinOfReady = 2 * time.Minute
 
-// readyWorkerRig is a tester at work in its issue's testing phase, as the daemon leaves one: the
-// start row that moved the issue into testing created and launched its claim, its agent said it
-// was ready, and that row's task was delivered to it. Its supervisor fires the ready fact the
-// daemon fires (workflowRuntime.terminal) and keeps its claims where the workflow reads them, in
-// Postgres, so readyWorkerTask sees the claim and its pending task as the daemon's does. It reads
-// the session's activity report from that store as the daemon does (supervise.Deps.ClaimActivity),
-// which is what a relaunch records the work it ended from.
 type readyWorkerRig struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -53,11 +43,8 @@ type readyWorkerRig struct {
 	conn    *fake.Conn
 	token   claim.Token
 	issue   record.Issue
-	// engine is the workflow engine the ready's fact is applied through, which composes the task
-	// the phase holder is given again (resumeTaskOf).
-	engine *workflow.Engine
-	// logs is the engine's log, where a ready that queues no task names the rule that decided so.
-	logs *syncBuffer
+	engine  *workflow.Engine
+	logs    *syncBuffer
 }
 
 // newReadyWorkerRig starts the tester of a testing issue and publishes it the start's task.
@@ -109,8 +96,6 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine, logs: logs,
 		runner: &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 			trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
-			// The outbox reads the clock to lease rows; a minute on runs every row the ready
-			// queued in the same pass. The two times the bound is read from are the supervisor's.
 			now: func() time.Time { return time.Now().Add(time.Minute) },
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
@@ -121,8 +106,6 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	rig.token = token
 	rig.conn = fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
-	// The start that moved the issue into testing: it creates the claim, launches it and hands it
-	// the phase's task, which waits for the agent to be ready.
 	if err := rig.runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 		Role: claim.RoleTester, Claim: run.Claim, Generation: issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it.",
 		PlanTask: run.Ref.Task().String(), Agent: agent}, time.Now())); err != nil {
@@ -140,7 +123,6 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	return rig
 }
 
-// boot drives the launch through hello, registration and ready on the kept session.
 func (r *readyWorkerRig) boot() { r.bootSession("ses-tester") }
 
 func (r *readyWorkerRig) bootSession(session string) {
@@ -222,16 +204,11 @@ func (r *readyWorkerRig) takeTheTask() {
 // every launch and restart of it (rigTasks.heldThrough).
 func (r *readyWorkerRig) published() []rigTask { return tasksOf(r.sup).to(r.token) }
 
-// report is the tester's session reporting what of its own runs (putActivity): the kinds named,
-// or nothing running when it names none.
 func (r *readyWorkerRig) report(kinds ...string) {
 	r.t.Helper()
 	putActivity(r.t, r.st, r.token, r.claim().Generation, kinds...)
 }
 
-// putActivity is token's session reporting what of its own runs, through the store's own write
-// onto launch, the launch it runs now (the activity route's PutClaimActivity): background work of
-// the kinds named, or nothing running when it names none.
 func putActivity(t *testing.T, st *store.Store, token claim.Token, launch uint64, kinds ...string) {
 	t.Helper()
 	known, err := st.PutClaimActivity(context.Background(), token, launch, claim.SessionActivity{
@@ -241,7 +218,6 @@ func putActivity(t *testing.T, st *store.Store, token claim.Token, launch uint64
 	}
 }
 
-// run runs the outbox once and waits for every machine it drove.
 func (r *readyWorkerRig) run() {
 	r.t.Helper()
 	if err := r.runner.RunOnce(context.Background()); err != nil {
@@ -251,8 +227,6 @@ func (r *readyWorkerRig) run() {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-// follow takes the claim's machine the supervisor holds now: a stop retires the claim and the
-// supervisor evicts its machine, and a retry builds another (Supervisor.MachineOf).
 func (r *readyWorkerRig) follow() {
 	if machine, found := r.sup.Machine(r.token); found {
 		r.machine = machine
@@ -264,7 +238,6 @@ func (r *readyWorkerRig) claim() supervise.Claim {
 	return r.machine.Claim()
 }
 
-// noCompletedPhase reads the durable record, rather than just the pending task.
 func (r *readyWorkerRig) noCompletedPhase() {
 	r.t.Helper()
 	stored, found, err := r.st.ReadClaim(context.Background(), r.token)
@@ -277,8 +250,6 @@ func (r *readyWorkerRig) noCompletedPhase() {
 	}
 }
 
-// gaveNoTask fails unless the ready of the claim's current launch logged that it queued the worker
-// no task for reason (workflow.ReadyNoTaskLine).
 func (r *readyWorkerRig) gaveNoTask(reason string) {
 	r.t.Helper()
 	launch := r.claim().Generation
@@ -292,12 +263,8 @@ func (r *readyWorkerRig) gaveNoTask(reason string) {
 		launch, workflow.ReadyNoTaskLine, reason, lines)
 }
 
-// relaunched is how many times the runtime was asked to resume the claim's session, which every
-// come-back here does once: the process the come-back ended is replaced by one on the session the
-// claim keeps.
 func (r *readyWorkerRig) relaunched() int { return len(resumesOf(r.rt, r.token)) }
 
-// observe hands the machine what the runtime now says about the claim's process.
 func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {
 	r.t.Helper()
 	if err := r.machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{
@@ -307,8 +274,6 @@ func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-// comeBacks are the ways a phase holder's claim comes back to ready, each ending in the relaunched
-// process booting its agent.
 var comeBacks = map[string]func(*readyWorkerRig){
 	"an operator's suspend and resume": func(r *readyWorkerRig) {
 		r.t.Helper()
@@ -332,8 +297,6 @@ var comeBacks = map[string]func(*readyWorkerRig){
 	},
 }
 
-// A worker that completed its task keeps working on the same session after a come-back without
-// receiving the already completed phase task again.
 func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
@@ -357,8 +320,6 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 			if got := len(rig.published()); got != published {
 				t.Fatalf("the same session was published %d tasks, want %d without a repeated task", got, published)
 			}
-			// The worker waits for its plugin's resume reminder, and its ready says why it was
-			// given nothing.
 			rig.gaveNoTask(workflow.ReadyNoTaskCompleted)
 		})
 	}
@@ -386,7 +347,6 @@ func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 	}
 }
 
-// A phase holder that comes back still holding its task is given no second copy: the task it holds
 // is the work under way, and a second task for it would be a second turn of the same work. The
 // one it holds is published again on the same delivery, which is the relaunch's own resend, not a
 // task of its own.
@@ -612,8 +572,6 @@ func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	}
 }
 
-// A completion from a release that recorded no work revision is not evidence that the current
-// assignment survived later invalidation. Boot restores the same session and gives it the task.
 func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	t.Parallel()
 	rig, before := bootAfterCompletedTask(t, false, true)

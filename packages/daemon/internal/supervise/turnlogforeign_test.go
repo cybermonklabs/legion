@@ -2,10 +2,6 @@ package supervise
 
 import "testing"
 
-// R6 of dispatch://INFRA-1132 binds both turn lines alike: each carries the claim, its generation
-// and, where the turn is a task's, the delivery. A turn that is no task's names no delivery when
-// it starts, and so it names none when it ends either, whatever the claim holds pending then.
-//
 // The path below is one a worker meets. A task is published to the agent and waits for the agent
 // to take its card. The agent then starts a turn of its own — an Envoy notice, a person's steer —
 // and takes no card of the task in it, so the start line names no delivery. An end line that

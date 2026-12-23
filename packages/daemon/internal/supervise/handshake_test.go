@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// wantHandshake holds the handshake the machine keeps and the one the store holds to want, so a
-// handshake memory holds and the claims row does not reads as the failure it is: a restart would
-// lose it.
 func (h *harness) wantHandshake(when string, want EntryHandshake) {
 	h.t.Helper()
 	if got := h.claim().Handshake; !sameHandshake(got, want) {
@@ -22,14 +19,11 @@ func (h *harness) wantHandshake(when string, want EntryHandshake) {
 	}
 }
 
-// sameHandshake compares two handshakes by their moments rather than by the time values' own
-// fields, which a monotonic reading or a location can tell apart for one instant.
 func sameHandshake(a, b EntryHandshake) bool {
 	return a.Entry == b.Entry && a.Generation == b.Generation &&
 		a.QueuedAt.Equal(b.QueuedAt) && a.ConfirmedAt.Equal(b.ConfirmedAt)
 }
 
-// The claim keeps a handshake of the last entry it was queued a task of (Claim.Handshake): the
 // entry, its run, when its task was first queued and when the agent first took it. A turn's start
 // takes nothing: the take is the agent's card of the task's message (cardTaken). The task itself
 // is retired when the turn that took it ends, and the handshake outlasts it: through that end,
@@ -77,7 +71,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantHandshake("after a task of no entry was taken,", taken)
 
-	// Entry 2's task replaces it, at its own queued moment and with no confirmation.
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:42", Row: 42,
 		Phase: phase.Testing, Generation: 7, Entry: 2})
@@ -94,7 +87,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	}
 	h.wantHandshake("after entry 2's task was retired unconfirmed,", later)
 
-	// The sweep's second task of entry 2 keeps the moment the first was queued.
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:43", Row: 43,
 		Phase: phase.Testing, Generation: 7, Entry: 2})
@@ -104,8 +96,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	h.wantHandshake("after the sweep sent entry 2's task again,", later)
 }
 
-// The outbox records an entry as given where the claim already holds that entry's task and no
-// delivery of it recorded the number (EntryGiven). The handshake is written with the number, from
 // the task the claim holds: its queued moment and the moment the agent took it.
 func TestEntryGivenWritesTheHandshakeOfTheTaskTheClaimHolds(t *testing.T) {
 	t.Parallel()
@@ -186,7 +176,6 @@ func TestATakenBackConfirmationIsTakenFromTheHandshake(t *testing.T) {
 	})
 }
 
-// A death takes back the task whose turn it cut off, for the relaunch to send again
 // (interrupted), and the handshake keeps the confirmation of the agent's take: the take is the
 // agent's own card of the task's message, which no other input writes, so the worker did take
 // that entry. A turn that begins while the task's publish is in flight takes nothing, so the
@@ -214,7 +203,6 @@ func TestADeathKeepsTheHandshakesConfirmationOfATake(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		gate := h.tasks.holdPublishes()
-		// Handle, not must: must waits for the send, which the gate is holding.
 		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:40", Row: 40,
 			Phase: phase.Implementing, Generation: 7, Entry: 1}); err != nil {
 			t.Fatal(err)

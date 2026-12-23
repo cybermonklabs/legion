@@ -18,33 +18,14 @@ import pkg from "../package.json";
 import { requiredEnvironment, requiredSecret } from "./classify";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
 
-/** The daemon API contract this build speaks, which its registration states as `pluginContract`
- * (`daemonContract`, read once as the module loads). */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
 export interface ClaimSession {
-  /** Boots the claim behind a root architect's or a phase worker's pane (`legion.ts` calls it for
-   * every Legion session but the controller). A second call while the first runs waits on it; a
-   * call once the claim is registered, from its session or another, boots nothing. */
   readonly bootstrap: (context: SessionContext) => Promise<void>;
-  /** The claim `sessionID` registered, or undefined: before its registration, and for any other
-   * session. */
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
-  /** The session's stop has begun (`session_shutdown`): the boot's signal aborts, so no more
-   * role claim is made or retried, a failed `claims/ready` is neither said nor sent again, and
-   * a claim that fails after the stop is not logged and does not exit the pane. A claim Envoy
-   * refuses because the session's stop has begun
-   * (`claimRefusedForStop`) is that same stop: in RPC mode a SIGTERM stops Envoy's session with
-   * no `session_shutdown`. */
   readonly stop: () => void;
 }
 
-/**
- * What this pane's jj attribution overlay is written from
- * (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`): the Oh My Pi session id read
- * off the transcript (undefined for a subagent's, which owns no claim), the state directory the
- * daemon names, and what `paneAttributionOptions` gives.
- */
 export function attributionInputs(
   sessionFile: string,
   env: NodeJS.ProcessEnv
@@ -59,25 +40,6 @@ export function attributionInputs(
   };
 }
 
-/**
- * Owns a root architect's or a phase worker's claim: the boot, through the claim boot every
- * harness shares (`bootLegionClaim`, `@legion/pi-shared/legion-claim-core`), and the capability it
- * registered. A Legion pane boots as its own Oh My Pi process and holds exactly one claim for its
- * whole lifetime, so the capability is plain closure state, set before `claims/ready`: the
- * daemon's task can arrive the moment ready answers, and the phase-stall hook reads the capability
- * when it does. The ready carries no capability report: the session's capability rows are
- * measured later, on its own interval.
- *
- * The transcript is recorded as the bootstrapped session before the registration; the jj
- * attribution (`exportJjSessionAttribution`) runs once it answered, before the capability is set.
- * A 4xx registration refusal, and any failure after a registration, exit the process, except
- * once the session's stop has begun ({@link ClaimSession.stop}): the stop ends the process
- * itself, and an exit in its middle would cut its role release and its DELETE short. The host's
- * stop can begin before this session hears of its own: in RPC mode a SIGTERM runs pi-envoy's stop
- * and emits no `session_shutdown`. A refusal or a failure that comes then, such as a ready the
- * daemon refuses once its registration deadline retired this process, exits once the host's stop
- * has ended, and at most at its bound (`exitAfterHostStop`), with the same status.
- */
 export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
@@ -88,7 +50,6 @@ export function createClaimSession(
 ): ClaimSession {
   let capability: ClaimCapability | undefined;
   let booting: Promise<void> | undefined;
-  // Aborts as the session's stop begins: the boot's signal (`LegionClaimHost.signal`).
   const stopped = new AbortController();
 
   const boot = async (
@@ -116,10 +77,6 @@ export function createClaimSession(
       setCapability: (registered) => {
         capability = registered;
       },
-      // The claim's role topic is where the daemon sends every notice for an architect (the
-      // notice executor, packages/daemon/internal/daemon/outbox.go): no issue topic carries one,
-      // so no claim subscribes to one. `replaces`, the session the registration says this one
-      // replaces, is the claim's `previous_session_id`, so its unread messages come here.
       claimRole: async (role, replaces) => {
         try {
           await claimEnvoyRole(sessionID, role, context, replaces, retryState);
@@ -135,8 +92,6 @@ export function createClaimSession(
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",
-      // A boot the session's stop overtook exits nothing: the stop ends the process itself. A boot
-      // that fails while the host's stop runs exits once that stop has ended.
       stop: () => {
         if (!stopped.signal.aborted) void exitAfterHostStop(deps, 1);
       },

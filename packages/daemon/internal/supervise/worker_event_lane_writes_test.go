@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// A worker event whose write the daemon's own stop cut short (cutByStop) is logged at Info: the
-// stop cancelled the machine's context, and the database refused nothing. A write that ran out its
-// bound while the daemon stops waited on the database, and a cancellation the stop did not make is
 // no stop's, so both stay at Error, as every other failed write does (writeWorkerEvent).
 // The stop comes while the lane records the task's send intent, before publication.
 func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {

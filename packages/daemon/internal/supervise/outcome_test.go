@@ -13,12 +13,8 @@ func failPublishes(h *harness, err error) {
 	h.tasks.answerWith(func(taskPublish) (string, error) { return "", err })
 }
 
-// unknownOutcome is a value of the type the set does not hold.
 const unknownOutcome runtime.Outcome = "a word no release of the daemon has minted"
 
-// The rows of the charge policy: whether each member of the set charges the budget its site counts.
-// Every member listed by Outcomes must have a row here, so a member added without a decision
-// fails this test by name.
 func TestChargesDecidesEveryOutcome(t *testing.T) {
 	t.Parallel()
 	want := map[runtime.Outcome]bool{
@@ -49,9 +45,6 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 	}
 }
 
-// An outcome the policy does not recognise is charged: a policy that waived what it cannot name
-// would make a crash-looping process immortal. The zero value is one, and so is a word no member
-// holds.
 func TestAnOutcomeThePolicyDoesNotKnowIsCharged(t *testing.T) {
 	t.Parallel()
 	if slices.Contains(runtime.Outcomes(), unknownOutcome) {
@@ -85,9 +78,6 @@ func TestThePromptBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 	}
 }
 
-// The death budget asks the policy: a death with work outstanding counts one death exactly where
-// Charges says the outcome charges. The state guard is the function's own and is held open here —
-// a ready claim holding a task — so what varies is the outcome alone.
 func TestTheDeathBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -112,9 +102,6 @@ func TestTheDeathBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 	}
 }
 
-// The launch budget asks the policy: a launch failure counts exactly where Charges says the
-// outcome charges, for both sites that count it (relaunchAfterFailure and launchTries, through
-// chargeLaunch).
 func TestTheLaunchBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

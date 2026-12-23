@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases here hold a task carrying news of the approved design on its claim while the record
-// moves under it — the gate closes and opens again, the member leaves the phase the claim holds,
-// or the turn the task waits behind ends in a provider error — and read, as the newsPathRig cases
-// do, the whole way from the fact to the confirmation.
-
-// pendingNewsOf decodes the news machine's pending task carries.
 func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews {
 	t.Helper()
 	held := machine.Claim().Pending
@@ -41,12 +35,7 @@ func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews
 	return news
 }
 
-// The architect's condition of one delivery of the opening per holder (workflow's
-// openingDelivery), when the opening becomes owed after the task that carries the holder's news
 // was published.
-//
-// The reviewer took version 3 of the spec and is owed version 4, and owes no opening: an earlier
-// task told it the opening while the change list of 3 to 4 was not yet recorded, so that task
 // carried the opening alone. Its phase task's turn is over when the reconcile records the change
 // list and queues its news-only start, which publishes a task that carries the change list and no
 // opening. A person then requests changes to version 4, which closes the gate, and the reviewer is
@@ -72,8 +61,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasPublishedIsToldOnceByTheNextTask(t *te
 	}
 	token := mustClaimToken(t, pathRoot, claim.RoleReviewer)
 
-	// The reviewer's phase start runs before the reconcile has read the change list of 3 to 4, so
-	// its task carries none of it. The reviewer works that task, and its turn ends.
 	r.complete(pathRoot)
 	r.run(startOf(pathRoot, claim.RoleReviewer, false))
 	reviewer, _ := r.connect(pathRoot, claim.RoleReviewer)
@@ -98,7 +85,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasPublishedIsToldOnceByTheNextTask(t *te
 		t.Fatalf("the reviewer's publishes of its news task = %+v, want the news task, once", prompted)
 	}
 
-	// A changes request closes the gate, and the reviewer is told so.
 	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	closed := r.publishedTo(token)
@@ -147,7 +133,6 @@ func TestAnOpeningOwedAfterAHoldersTaskWasPublishedIsToldOnceByTheNextTask(t *te
 	r.wantTold("after the take of the task of the opening", pathRoot, record.AudienceHolder, 4, false)
 	endTurn(r.ctx, t, reviewer, token)
 
-	// A version that changes ask blocks alone, which Dispatch carries approved, sends nothing.
 	mark, before = r.lastRowID(), len(r.sent(reviewer))
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
@@ -342,7 +327,6 @@ func TestAnArchitectsLateTakeOfATaskPublishedWhileItHeldTheMemberCreditsWhatItCa
 	wantRows("after the architect's turn made the credit final")
 }
 
-// A news-only start that reaches a claim whose turn is working its phase task does not take that
 // task's place: the task is still the turn's, and a turn whose last answer stops on the provider's
 // failure keeps it and publishes it again. The start waits on its backoff, also while the task is
 // owed again on the provider error's ladder, and its news goes once the claim holds no task.
@@ -361,7 +345,6 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 	phaseTask := r.delivered(tester)
 	r.startTurn(tester)
 
-	// Version 5 is approved while the turn runs, and the tester's news-only start reaches it.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.run(ofKind(record.OutboxKindDesignChanges))
@@ -383,7 +366,6 @@ func TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain(t *t
 		t.Fatalf("the tester holds %+v after the provider error, want its phase task kept to be published again", owed)
 	}
 
-	// The news-only start runs again while the ladder waits, and still waits.
 	r.later(time.Minute)
 	r.run(startOf(pathRoot, claim.RoleTester, true))
 	if still, _ := r.still(newsStarts[0]); !still {

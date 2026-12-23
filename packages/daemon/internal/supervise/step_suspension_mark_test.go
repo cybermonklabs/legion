@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The step preparation's suspension marks the claim (Claim.StepSuspended), and the decision that
-// brings it back for the step's own agent clears it (revive): the one writer of the mark and the
-// one clear of a resumed claim. The fault: the setter wrote false, so no start was ever left by the
-// mark; or the clear was dropped, so a resumed claim carried a mark no suspension stood behind.
 func TestAStepPreparationMarksTheClaimAndReviveClearsIt(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -36,11 +32,6 @@ func TestAStepPreparationMarksTheClaimAndReviveClearsIt(t *testing.T) {
 	}
 }
 
-// Every suspension other than the step preparation's leaves the mark false: a retirement, a
-// restart's read of a claim left suspended (NormalizeClaim), a linger that meets a step-suspended
-// claim at its own rank, and an operator's take-over of one all clear it. The fault: the mark
-// outlived its suspension, so a start that names no agent finished without acting on a claim that
-// was no longer suspended for a step.
 func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 	t.Parallel()
 
@@ -62,7 +53,6 @@ func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 		if _, changed := NormalizeClaim(left); !changed || left.StepSuspended {
 			t.Fatalf("NormalizeClaim left %+v changed=%v, want the mark of a claim no longer suspended cleared", left, changed)
 		}
-		// Control: a claim the store shows still suspended keeps it.
 		held := &Claim{State: StateSuspended, StepSuspended: true, SuspendedBy: SuspendedByDaemon}
 		NormalizeClaim(held)
 		if !held.StepSuspended {
@@ -95,12 +85,6 @@ func TestEveryOtherSuspensionLeavesTheStepMarkFalse(t *testing.T) {
 	})
 }
 
-// A step preparation's suspension that reaches a claim in a turn behind a held idle release takes
-// that release over with its mark, so the turn ends suspended for the step's own agent; an
-// operator's take-over of a held step suspension clears the mark, so the operator's suspension lands
-// unmarked. The fault: the step suspension behind the release changed nothing, so the turn ended
-// unmarked and a no-agent resume ran the other agent's session; or the operator's take-over kept the
-// mark, so its suspension landed as a step's.
 func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 	t.Parallel()
 
@@ -260,11 +244,6 @@ func TestTheAgentIsRecordedOnlyOnceTheTaskReachedItsSession(t *testing.T) {
 	})
 }
 
-// A suspension weaker than a step-suspended claim's own leaves both the suspender and the step mark:
-// an idle release's stop or a project pause's stop reaches a claim the step preparation suspended as
-// the daemon, and neither takes it over, so the mark it exists for stands (Claim.StepSuspended). The
-// fault: the mark was cleared although the suspender stayed the daemon's, and a retro wake then
-// resumed the claim into the other agent's session.
 func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -287,9 +266,6 @@ func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
 			h.reach(StateIdle)
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
 			if tc.pause != 0 {
-				// Open the pause now the claim is up and suspended, so its stop reaches suspendedAgain
-				// rather than being refused as a pause the resume already ended (pauseStopEnded), and
-				// its launch was not held while it came up.
 				pause.set(tc.pause)
 			}
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "a weaker stop", Pause: tc.pause})
@@ -300,13 +276,6 @@ func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
 	}
 }
 
-// A held step suspension's source and mark are kept against a weaker stop that lands rather than
-// being held, on the paths a Released stop reaches a claim the step preparation suspended mid-turn
-// (suspendRequest): here the runtime refuses the held stop and it is retried while the claim is idle,
-// and a released stop lands over it. The claim stays suspended for its step's own agent
-// (Claim.StepSuspended) rather than reading the released source with no mark. The fault: the released
-// stop cleared the step mark and took the source, and a resume that names no agent then ran the
-// other agent's session.
 func TestAHeldStepSuspensionIsKeptAgainstAWeakerStopThatLands(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -328,14 +297,6 @@ func TestAHeldStepSuspensionIsKeptAgainstAWeakerStopThatLands(t *testing.T) {
 	}
 }
 
-// The stop over a process the daemon found gone keeps a held step suspension's source and mark
-// (holdSuspension's dead-process branch, suspendOverADeadProcess). The held step suspension is held
-// through Handle — a daemon step suspension held for the turn's end — and only the gone verdict is
-// set in memory: the harness cannot compose that through events, since a process-gone report on a
-// held suspension lands it through endHeld rather than leaving the claim working over the dead
-// process. A weaker released stop then reaches holdSuspension, which decides it over the dead
-// process; the claim stays daemon-suspended for its step's own agent with the mark. The fault: the
-// released stop cleared the mark and took the source.
 func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -354,14 +315,6 @@ func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
 	}
 }
 
-// A project pause's stop of a claim with a held step suspension is taken over by that hold rather
-// than landing: suspendRequest returns the held request unchanged in its one branch for a hold and a
-// step suspension, so the kept request carries no pause, holdSuspendUntilReady holds it, and no pause
-// stop is recorded. The step hold keeps no pause for the project's resume to drop, so the held step
-// suspension survives the resume (dropEndedPauseHold) and lands at the agent's ready, suspending the
-// claim for its step's own agent. It is driven through Handle so dropEndedPauseHold runs at the
-// resume and the hold lands at ready. The fault: the pause was copied onto the step hold, which
-// recorded a pause stop the resume could not close and dropped the step hold when the pause ended.
 func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -397,10 +350,6 @@ func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *tes
 	stops.wantStops(t)
 }
 
-// A step preparation's suspension names the daemon; the machine refuses one from any other source
-// (suspendRequest), since only the daemon's keeps the step's session for its own agent. The fault:
-// an operator's or the controller's suspension could set the mark, which the fence reads before
-// their hold is answered.
 func TestAStepSuspensionIsRefusedFromANonDaemonSource(t *testing.T) {
 	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByReleased} {

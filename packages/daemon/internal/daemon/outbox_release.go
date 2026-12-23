@@ -27,11 +27,6 @@ type releaseStoppedClaims struct {
 	tokens map[claim.Token]struct{}
 }
 
-// readReleaseStoppedClaims builds the set at the boot from claims, the boot's read of the store,
-// and the newest project release of project the store holds (store.Store.ReadProjectRelease),
-// which the boot has ended by then (store.EndProjectReleasesAtBoot). A release whose result
-// cannot be read is logged, and the claims stored suspended by a release are in the set
-// whatever that result says (newReleaseStoppedClaims).
 func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project string, claims []supervise.Claim, log *slog.Logger) (*releaseStoppedClaims, error) {
 	release, found, err := st.ReadProjectRelease(ctx, project)
 	if err != nil {
@@ -118,24 +113,6 @@ func (s *releaseStoppedClaims) settled(token claim.Token) {
 	delete(s.tokens, token)
 }
 
-// awaitsBootStart is the wait a delivery for held's claim makes for the start the daemon's boot
-// gives a claim the project release stopped (workflow's booted), which the wake pacing lets out
-// in its turn, and for that start's session to hold the claim's role; nil when the delivery waits
-// for neither. Nothing here wakes such a claim: that start is its one start. The delivery waits
-// for it on its own row's retry rather than publishing to a role nobody holds yet. That publish
-// would end a role message undelivered, and a kept role message (a phase-ended message, a hook
-// prompt or the review round cap's prompt) would be kept by a listener that keeps such a publish
-// for one hour, which can end before the claim's session holds the role, or, refused by a listener
-// that keeps nothing for it, would end at the row's own hour, which does not run while this wait
-// stands (publishKeptToRole, wakeComing).
-// Which claims wait is bootStartComing's decision.
-//
-// A role message reads only this call (roleMessage), so the park of a claim coming back is read
-// here as well. Every other delivery reads the same decision through its claim's one read
-// (claimWakeOf) and waits on the park first (deliveryWake). A claim whose session holds its role
-// again waits for nothing and is published to. A claim that failed or retired, or that anything
-// but the release suspended, does not wait either and is delivered as a claim no release stopped
-// is, so no row waits for a start that does not come.
 func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, detail string) error {
 	waits, err := r.bootStartComing(ctx, held)
 	if err != nil || !waits {
@@ -147,20 +124,12 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 	return bootStartWait(detail, held)
 }
 
-// bootStartComing is whether a delivery for held's claim waits for the start the daemon's boot
 // gives a claim the project release stopped (awaitsBootStart, claimWake.bootStart). Two claims
 // wait:
 //
-//   - one that still reads stopped by the release (supervise.Claim.ProjectReleased), where the
-//     boot starts it: its issue stands in the workflow under a tree that runs (inRunningTree) and
-//     the boot does not leave the claim to its stopped task's restart (leftToTaskRestart), or its
-//     issue has left the workflow and the boot starts that claim (bootStartsOutOfWorkflow). A
-//     claim of a tree that waits in the line or lingers is left to the promotion or the
-//     re-admission that starts it, and no delivery waits on that, nor on a stopped task's restart;
-//   - one a boot found stopped by the release, from its start until its session holds its role
-//     (releaseComingBack): while wake pacing parks the launch (launchParked), while it comes up,
-//     and while the listener names no matching live holder. After the park, the row retries on
-//     its own backoff.
+//	(releaseComingBack): while wake pacing parks the launch (launchParked), while it comes up,
+//	and while the listener names no matching live holder. After the park, the row retries on
+//	its own backoff.
 func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (bool, error) {
 	if waits, err := r.releaseComingBack(ctx, held); waits || err != nil {
 		return waits, err
@@ -183,11 +152,6 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	return err == nil && !left, err
 }
 
-// inRunningTree checks whether issue is in the workflow and its tree runs, as the boot requires
-// (workflow's startReleaseStopped). Both releaseStoppedInRun and bootStartComing use this read.
-// A queued or lingering tree does not run. Neither does a tree with no recorded root.
-// The root, lifecycle and design gate are read in one read-only transaction (record.TreeRunning).
-// An issue out of the workflow needs no read.
 func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, error) {
 	if !record.InWorkflow(issue) {
 		return false, nil
@@ -206,11 +170,6 @@ func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, e
 	return runs, nil
 }
 
-// leftToTaskRestart is whether the daemon's next boot leaves the claim of role on issue, an issue
-// in the workflow, to the restart of its stopped task: the workflow's one rule of that
-// (workflow.LeftToTaskRestart, which the boot's start and bootLeaves read too), read in a
-// transaction of its own, for the wait of a delivery for such a claim (bootStartComing). The rule
-// reads nothing of an issue no stop of its task holds, so no transaction is opened for one.
 func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role claim.Role) (bool, error) {
 	if !record.HeldFor(issue, record.HoldTaskStopped) {
 		return false, nil
@@ -226,11 +185,6 @@ func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role
 	return left, nil
 }
 
-// bootStartsOutOfWorkflow is whether the daemon's next boot starts token's claim of role on issue,
-// an issue the workflow has taken out, once the project release stopped it: the workflow's one rule
-// of that (workflow.OutOfWorkflowStartOf, which the boot's start and bootLeaves read too), read in
-// a transaction of its own at the outbox's clock, for the wait of a delivery for such a claim
-// (bootStartComing).
 func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue, token claim.Token, role claim.Role) (bool, error) {
 	var starts bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

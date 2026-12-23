@@ -13,28 +13,17 @@ import (
 // refused claim write (reread) and a daemon restart (NewMachine). A delivery the row holds
 // confirmed was taken by the agent's own card (takeTask), so the rebuilt machine needs nothing
 // more to trust it: the end of the turn that took it settles it, and nothing publishes it again.
-
 const (
-	// boundSlack is how far past a bound a test moves the clock: far enough to pass it, and short
-	// of the next take bound a publish made at the first one arms (TimerTurn, testRPC).
-	boundSlack = testRPC / 2
-	// pastARestartsBound is past the bound a restarted daemon arms for the take of a publication
-	// that stands, at the first decision that would have sent it (sendPending, TimerTurn).
-	pastARestartsBound = testRPC + boundSlack
-	// pastTheWindowsBound is past the write window a refused write's read opens (testProbe after
-	// that read), in which no claim write reaches the store.
+	boundSlack          = testRPC / 2
+	pastARestartsBound  = testRPC + boundSlack
 	pastTheWindowsBound = testProbe + boundSlack
 )
 
-// refuseDeliveryWrites picks the writes of a pending delivery, with the claim or alone, and the
 // mark of its turn's clean end (MarkDeliveryRan).
 func refuseDeliveryWrites(method string, _ Claim) bool {
 	return method == "PutDelivery" || method == "PutClaimAndDelivery" || method == "MarkDeliveryRan"
 }
 
-// refuseAReady refuses the claim write of a decision that has nothing to do with the task: the
-// agent saying ready again in its turn (reready), whose write of the claim the store refuses, so
-// the machine is built again over the stored row (settleRefusal, reread).
 func refuseAReady(h *harness, s *refusingStore) {
 	h.t.Helper()
 	ready := RequestReady{Claim: h.token, Generation: h.generation(), Session: session}
@@ -47,7 +36,6 @@ func refuseAReady(h *harness, s *refusingStore) {
 	wantReread(h)
 }
 
-// wantStoredConfirmed is the fixture's stored row before the event under test: the pending
 // delivery id, confirmed.
 func wantStoredConfirmed(h *harness, id string) Delivery {
 	h.t.Helper()
@@ -58,8 +46,6 @@ func wantStoredConfirmed(h *harness, id string) Delivery {
 	return *stored
 }
 
-// wantReread is the fixture's read after a refused claim write: it landed once, so the machine was
-// built again from the stored row.
 func wantReread(h *harness) {
 	h.t.Helper()
 	if lines := h.records.of(RereadLine); len(lines) != 1 {
@@ -67,17 +53,12 @@ func wantReread(h *harness) {
 	}
 }
 
-// restartWithNoShim is a daemon restart (harness.restart) whose new daemon has no shim connected
-// until the shim's hello.
 func restartWithNoShim(h *harness) {
 	h.t.Helper()
 	h.conns.Remove(h.token)
 	h.restart()
 }
 
-// restartInTheTurn is a daemon restart while the claim's turn runs (restartWithNoShim): the shim
-// says hello with the agent still streaming, so the claim works on in that turn, and the
-// connection then reports the agent streaming no more, for the turn's end the caller sends.
 func restartInTheTurn(h *harness) {
 	h.t.Helper()
 	restartWithNoShim(h)
@@ -103,8 +84,6 @@ func restartedInTheTurnOf(h *harness, deliver RequestDeliver) string {
 	return id
 }
 
-// wantWindowAnswer is what a decision made in the window after a refused write's read answers:
-// nothing, or that its claim write waits out the window (errWritesWait), which the rule owes.
 func wantWindowAnswer(t *testing.T, what string, err error) {
 	t.Helper()
 	if err != nil && !errors.Is(err, errWritesWait) {
@@ -112,7 +91,6 @@ func wantWindowAnswer(t *testing.T, what string, err error) {
 	}
 }
 
-// deliveryRetired is whether the store retired the delivery id (memStore.deliveryLog).
 func deliveryRetired(h *harness, id string) bool {
 	return slices.Contains(h.store.deliveryLog(), "retire "+id)
 }
@@ -164,7 +142,6 @@ func wantTaskSentToTheNextProcess(h *harness, id, task string, before int) {
 // machine from that row settles the task at the end of the turn that took it, once, and publishes
 // nothing of it again. There is one row for each build from the store, and for each way the turn's
 // end reaches the rebuilt machine.
-//
 //   - restart in the turn: the daemon restarts while the turn runs, and the turn's end is read.
 //   - a second restart in the turn: the same, restarted twice before the end.
 //   - restart after the turn: the turn ended while no daemon was connected; the hello's question

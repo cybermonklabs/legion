@@ -9,19 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The two turn messages as an operator and a production check read them: whole, and not as the
-// constants that carry them. A reword would move the constant and leave a test that read the
-// constant green, while every search that counts a turn's start against its end went quiet.
 const (
 	startedLine = "supervise: a turn started"
 	endedLine   = "supervise: a turn ended"
 )
 
-// wantTurnLine is the one record of line, read from the records the handler kept rather than from
-// the text the handler printed: what this holds is the attributes' own values, and one of them —
-// the claim — is an attribute of the machine's logger rather than of the call site. delivery is
-// the turn's task where it has one; empty means the line must carry no delivery key at all,
-// which is how a turn that is no task's is told from one whose task is unnamed.
 func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, delivery string) {
 	t.Helper()
 	kept := h.records.of(line)
@@ -49,7 +41,6 @@ func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, deli
 	}
 }
 
-// A turn's start and its end are the pair an operator counts against each other to read what the
 // daemon did between them, so each path that puts a claim in working writes the start, under the
 // one message, and the turn's end writes the close. The line goes before the write that records
 // the turn, never after it: the decision these lines exist for is a turn start whose claim write
@@ -77,7 +68,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	})
 
 	// A turn that takes no card of a task — an Envoy notice's, a person's steer — is no task's,
-	// and the line names none rather than naming an empty one.
 	t.Run("a turn that is no task's names no delivery", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -111,10 +101,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		wantTurnLine(t, h, endedLine, h.generation(), delivery)
 	})
 
-	// A turn start whose claim write the database did not take writes its line all the same, with
-	// the owed line beside it: the pair is what a reader of the log follows from the failure to
-	// the repair, and the start line is exactly what the measured incident was missing. When the
-	// write lands, the repair's line closes that story.
 	t.Run("a start whose claim write failed, and the lines that follow it", func(t *testing.T) {
 		h, _ := owedTurnStart(t)
 
@@ -148,11 +134,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		}
 	})
 
-	// A turn Oh My Pi starts under a compaction is no path into working — the claim is already
-	// working for the compaction — but it is a turn all the same, and it writes the pair an
-	// operator counts: the start where the compaction records the turn (turnStartedWhileBusy)
-	// and the end where that turn ends (turnEnded). An end with no start before it says the
-	// daemon never saw the turn begin, and the daemon saw this one.
 	t.Run("a turn that runs under a compaction", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -178,13 +159,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	})
 }
 
-// Oh My Pi can begin a new run with no agent_end on its RPC stream for the run before: it goes on
-// from a run whose end waits on a background job's result, or on a follow-up it queued. The claim
-// then reads a second agent_start while it still holds the first turn open. The claim stays in
-// its turn, and nothing of it moves, but the log closes the first turn, marked as an end the
-// daemon did not read (endRead false), and opens the second (inOpenTurn true), each with the claim
-// and its generation. Without the two lines two runs read in the log as one turn, with no line at
-// the second run's start. The second run's own end closes it as every end does.
 func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -232,11 +206,6 @@ func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) 
 	}
 }
 
-// A claim a restart restored in a turn has read no start of it (Machine.turnStartRead), so the
-// first agent_start it reads may be the start of the turn an earlier daemon recorded. It writes no
-// turn line for it: that start is no new run, and an end written for it would close a turn that
-// still runs. That start is then the one this daemon read, so a later start in the same open turn
-// is a new run and writes the pair.
 func TestARestoredTurnsFirstStartWritesNoTurnLine(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -257,14 +226,10 @@ func TestARestoredTurnsFirstStartWritesNoTurnLine(t *testing.T) {
 	}
 }
 
-// turnLines is how many turn start lines and turn end lines the log holds.
 func turnLines(h *harness) (int, int) {
 	return len(h.records.of(startedLine)), len(h.records.of(endedLine))
 }
 
-// Under a compaction, Oh My Pi begins a second run with no agent_end for the first. The log closes
-// the first run before it opens the second. The counts are taken from the moment the compaction is
-// taken, since reaching an idle claim ran a turn.
 func TestASecondRunUnderACompactionClosesTheFirstInTheLog(t *testing.T) {
 	t.Parallel()
 	h, release, compacted := compactingIdle(t)

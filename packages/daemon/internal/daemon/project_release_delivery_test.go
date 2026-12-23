@@ -1,12 +1,5 @@
 package daemon
 
-// A delivery the project release held reaches its claim after the claim's start, and a row the
-// release holds spends no attempt. A release ends with
-// its process, so the tests of a delivery stand in a later process: the claims they read are ones
-// that process's boot found stopped by the release (releaseStoppedClaims), read from the store as
-// openSupervision reads them, and the set, the outbox and the supervisor's durable-state callback
-// are wired as attach wires them.
-
 import (
 	"bytes"
 	"context"
@@ -36,10 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// releaseDeliveries is the three rows that publish to a role's own topic and that a role nobody
-// holds does not reach: each names its recipient and builds its row for that recipient's claim.
-// kept is a phase-ended message's and a hook prompt's row, which keeps its message for the role
-// (publishKeptToRole) where a role message's row ends (nobodyHolds says each rule).
 var releaseDeliveries = []struct {
 	name    string
 	role    claim.Role
@@ -98,12 +87,6 @@ func newReleaseDeliveryRig(t *testing.T, boot ...supervise.Claim) *releaseDelive
 	return rig
 }
 
-// boot wires the rig as a boot of the daemon wires it, over claims, the claims that boot read from
-// the store: a supervisor of its own on the rig's clock, the set openSupervision reads from those
-// claims and from the newest project release the database holds (readReleaseStoppedClaims), and
-// the outbox and the supervisor's durable-state callback, the daemon's own, as attach wires them.
-// A second call is a restart over the same database: the outbox runs on the new supervisor, and
-// the test supervises each claim again as the store held it.
 func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -114,7 +97,6 @@ func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 	}
 	sup.OnDurableState((&workflowRuntime{pool: r.pool, records: r.records, log: quietLogger(), releaseStopped: stopped}).claimDurableState)
 	r.sup = sup
-	// The tree store is the one a kept role message reads a role's open resume from (wakeComing).
 	r.runner = &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, supervisor: sup, project: "legion",
 		notices: r.publisher, log: quietLogger(), now: r.clock.Now, releaseStopped: stopped, trees: r.st}
 }
@@ -145,8 +127,6 @@ func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time,
 	}
 }
 
-// stoppedByRelease is role's claim on LEGION-208 as a project release leaves it in the store:
-// suspended with the source `project_release`, on the session it ran in.
 func stoppedByRelease(t *testing.T, role claim.Role) supervise.Claim {
 	t.Helper()
 	return supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
@@ -154,7 +134,6 @@ func stoppedByRelease(t *testing.T, role claim.Role) supervise.Claim {
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}
 }
 
-// supervise gives held its machine, as the boot's restore gives each stored claim one.
 func (r *releaseDeliveryRig) supervise(t *testing.T, held supervise.Claim) *supervise.Machine {
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, r.sup, context.Background(), held, "")
@@ -205,12 +184,6 @@ func (r *releaseDeliveryRig) endsUndelivered(t *testing.T, when string, attempts
 	}
 }
 
-// nobodyHolds runs the row and requires the outbox's rule for a role nobody holds, which is the
-// row's kind's: a role message is published once, refused, and finished undelivered
-// (endsUndelivered). A phase-ended message or a hook prompt (kept) is its own row's to keep
-// (publishKeptToRole): published once and refused, it waits for a session to hold the role within
-// its hour, but for a role whose claim failed or retired (ended), which no session holds again, so
-// its row ends before any publish (keptRoleMessageEnded).
 func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when string, attemptsBefore, deliveredBefore int) {
 	t.Helper()
 	if !kept {
@@ -239,13 +212,8 @@ func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when st
 	}
 }
 
-// A role message, a phase-ended message and a hook prompt for a claim the boot found stopped by
-// the project release each wait while that claim has not come back: before the boot's start of it
-// has run, and while the start's process is launching, connected and registered, when no session
 // holds the role's topic and a publish would be refused. The first retry after the listener sees
 // the ready claim's own session hold the role publishes to it, without a turn starting. It is then
-// out of the set, so when its process dies later and it is relaunching, a new row meets the rule
-// for a role nobody holds, as it does for any other claim (nobodyHolds).
 func TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
@@ -314,8 +282,6 @@ func TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart(t *test
 	}
 }
 
-// start starts held's claim as the boot's start does, a resume by rule, with a connection
-// registered for its process to come up on.
 func (r *releaseDeliveryRig) start(t *testing.T, machine *supervise.Machine, held supervise.Claim) {
 	t.Helper()
 	r.sup.deps.Conns.(*fake.Conns).Register(held.Token, fake.NewConn())
@@ -346,7 +312,6 @@ func (r *releaseDeliveryRig) register(t *testing.T, machine *supervise.Machine, 
 	}
 }
 
-// ready reports machine's claim ready, as its agent does before its session takes its role.
 func (r *releaseDeliveryRig) ready(t *testing.T, machine *supervise.Machine, held supervise.Claim) {
 	t.Helper()
 	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: held.Token, Generation: machine.Claim().Generation, Session: held.Session}); err != nil {
@@ -413,17 +378,8 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 	}
 }
 
-// A merge forward's message (record.MergeForwardMessage) is held for its role as a merge-queue
-// removal is (deliverHeld): while nobody holds the role the row waits rather than ending. For a
-// claim the boot found stopped by the project release it also publishes nothing until that claim
-// has come back, as the role message, the phase-ended message and the hook prompt above do
-// (bootStartComing): before the boot's start of it has run, and while the start's process is
 // launching and registered. Once the listener names the claim's own session as the live holder,
 // the ask is published to it once, under its row's key. The listener names that
-// session as the one it stored the ask for (holdBy), so the ask's end records the boot's start as
-// the launch told (workflow.MergeForwardAskEnded) and sends that launch no second ask: the outbox
-// is left empty. The negative control is deliverHeld without that wait: each of those attempts then
-// publishes to the topic nobody holds yet, and the row counts publishes the test wants none of.
 func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -446,7 +402,6 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, ask)
 	id := noticeRowID(t, rig.pool)
-	// Read while the row stands: its key names its created_at too (record.OutboxPublishKey).
 	key := publishKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")
@@ -470,26 +425,12 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	}
 }
 
-// The wake pacing can hold the boot's start of a claim the project release stopped for longer than
-// an hour over a wave, the claim launching with no process all that time. A role message, a
-// phase-ended message and a hook prompt held for it each wait for that start as a delivery waits
-// for any launch the pacing parked (launchParked): the row runs again at the start's turn or
-// parkedWakeBound on, whichever comes first, on a routine wait, rather than climbing its backoff
-// to 64 s and warning at every attempt from the seventh for as long as the park lasts. Each
-// delivery reads that park in its own place, so each has its own negative control. A role message
-// reads it in awaitsBootStart alone (launchParked), so awaitsBootStart without that read has its
-// row wait on its backoff with the start's own sentence. A phase-ended message and a hook prompt
-// read it in their claim's one read (claimWake.parked), which deliveryWake waits on before
-// claimWake.bootStart, so deliveryWake reading claimWake.bootStart first does the same to theirs.
 func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := stoppedByRelease(t, tc.role)
 			rig := newReleaseDeliveryRig(t, stored)
-			// A machine takes its deps where it is built, so the pacing goes in before the claim
-			// is supervised: it lets the first paced launch out parkedTurn after the rig's now
-			// (parkedFor), and the rig's clock fires that let-out's timer only when a test fires it.
 			rig.sup.deps.WakePace = parkedFor(rig.clock, parkedTurn)
 			machine := rig.supervise(t, stored)
 			rig.publisher.setAbsent(notify.RoleTopicPrefix + string(stored.Token))
@@ -512,12 +453,6 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testi
 	}
 }
 
-// Each boot builds the set again from the store (readReleaseStoppedClaims): the claims the newest
-// release's record names, read with what each claim's record says since that release ended. So a
-// claim the first boot after the release started, whose session did not hold its role yet when the
-// daemon restarted, is still waited for in the second boot: a delivery held for it through the
-// release and through the restart waits while the claim comes up again, and reaches it once its
-// session holds the role.
 func TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
@@ -537,8 +472,6 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart(t *te
 			}
 			rig.waits(t, "in the first boot, while the claim it started is launching")
 
-			// The daemon restarts before the claim's session holds its role, and the second boot
-			// reads the claim launching, as the store holds it.
 			launching := machine.Claim()
 			rig.boot(t, launching)
 			machine = rig.supervise(t, launching)
@@ -600,23 +533,13 @@ func TestADeliveryHeldThroughAProjectReleaseChecksTheHolderAfterARestart(t *test
 	}
 }
 
-// The boot's start of a phase owner the project release stopped names the owner's phase, and the
-// issue can leave that phase, or the role's phases row move to a later entry, before the start
-// runs: a red CI moves the issue back while the start waits its turn. That start is the claim's one
-// start, so the outbox starts the claim anyway, resumed by rule and with no task, as the boot starts
-// a role of an earlier phase, rather than finish the row and leave the claim suspended by the
-// release with every delivery for it waiting. The same start of a claim no release stopped still
-// finishes without acting, and so does a start queued for news alone of a claim the release
-// stopped, which is never that claim's start (workflow.StartsWork): the boot writes the claim's
-// own start beside it.
 func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		role  claim.Role
-		by    supervise.SuspendSource
-		start record.SuperviseRequest
-		// entry is the entry the role's run names, 0 for none raised.
+		name    string
+		role    claim.Role
+		by      supervise.SuspendSource
+		start   record.SuperviseRequest
 		entry   int64
 		started bool
 	}{
@@ -637,7 +560,6 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			machine := rig.supervise(t, stored)
 			rig.sup.deps.Conns.(*fake.Conns).Register(stored.Token, fake.NewConn())
 			if tc.entry > 0 {
-				// A phase worker's entry is its run's (record.RunEntry), never its phases row's.
 				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := recordtest.SeedEntry(ctx, tx, rig.records, "LEGION-208", tc.role,
 						record.RunEntry{Entry: tc.entry, Task: "the work of entry 2"}, rig.clock.Now())
@@ -648,7 +570,6 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			}
 			start := tc.start
 			start.Op, start.Tree, start.Role, start.Generation = "start", "LEGION-208", tc.role, 1
-			// A start queued for news alone is never resumed by rule (record.NewOutboxRow).
 			start.RuleResume = !start.News
 			rig.enqueue(t, start)
 
@@ -673,13 +594,6 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 	}
 }
 
-// The boot writes no start for a phase owner a queued start already covers, and that start can be
-// taken out before a lane runs it, by a later start of another role written in its place: a
-// tester's fail moves its issue back to implementing, and the implementer's start takes out the
-// tester's start the release held (workflow.StartOrOwe, record.Store.EnqueueStart).
-// That start was the stopped tester's one start, so the same write leaves the tester a start of
-// its own, and the claim launches, resumed by rule and with no task, as the outbox's phase fence
-// would have started it, while the implementer's start waits for the issue's slot.
 func TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -690,9 +604,6 @@ func TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseSt
 	if err := rig.st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("store the tester's claim as the release left it: %v", err)
 	}
-	// The record stands in implementing, where the tester's fail moved it. The tester's start was
-	// written when the issue entered testing and held through the release; the implementer's is
-	// the move back.
 	for _, start := range []record.SuperviseRequest{
 		{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 			Task: "Test the change at its head.", Entry: 1},
@@ -755,10 +666,6 @@ func TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole(t *testing
 	}
 }
 
-// A claim the boot found stopped by the project release that will not come back holds no row: one
-// that has failed, one that has retired, and one an operator or the daemon has suspended since
-// each leave the row to the rule for a role nobody holds (nobodyHolds), under which a kept
-// message to a failed or retired claim ends before any publish.
 func TestADeliveryStopsWaitingForAStoppedClaimThatWillNotComeBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
@@ -788,19 +695,11 @@ func TestADeliveryStopsWaitingForAStoppedClaimThatWillNotComeBack(t *testing.T) 
 	}
 }
 
-// The next boot starts a claim the project release stopped of an issue that has left the workflow
-// where that issue still runs the claim (workflow.OutOfWorkflowStartOf): the agent of its open
-// retro after its close, and the role of its production check's open look. A role message for such
-// a claim waits for that start as one for a claim of an issue in the workflow does
-// (bootStartComing). Once the retro has ended, or the look closed, no boot starts the claim, and
-// the row meets the rule for a role nobody holds: published once, refused, and finished
-// undelivered.
 func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		role claim.Role
-		// runs records what the closed issue still runs of token's claim, and answers its end.
 		runs func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, token claim.Token) (end func())
 	}{
 		{name: "the agent of an open retro after the close", role: claim.RoleImplementer,
@@ -863,13 +762,6 @@ func readHeldRow(t *testing.T, pool *store.Pool, issue string) (heldRow, bool) {
 	return row, true
 }
 
-// A row the project release holds is put back unrun as often as its lane reads it, and none of
-// those reads is an attempt: the row keeps the attempts it had, its lease is cleared, and it is
-// due again one fixed spacing later. A merge-queue read shows what that keeps: it bounds its reads
-// of GitHub by the row's attempts (mergeStateLadderReads), so after a release that held it more
-// often than that bound, the next process's first failed read is the first rung of the ladder and
-// the row reads again, where a counted hold would have ended the ladder and told the merger that
-// no read succeeded. The hold is logged once at info and at debug from then on.
 func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -896,7 +788,6 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 				reads++
 				return githubrest.Client{}, githubPullRequest{}, errors.New("GitHub answered 502")
 			},
-			// Every read fails, so the row applies no answer of GitHub's.
 			applyMergeability: func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error) {
 				return intake.PullRequestMergeability{}, errors.New("a failed read applies no mergeability")
 			},
@@ -946,10 +837,6 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	}
 }
 
-// The supervise start executor resolves the target claim through payload.ClaimOf: a boot start
-// naming a keyed claim resumes that claim (both directly and through releaseStoppedStart when its
-// phase has moved) without creating or touching the role's own claim, while a start naming no
-// claim acts on the role's own token.
 func TestSuperviseStartKeyedClaimStartsItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

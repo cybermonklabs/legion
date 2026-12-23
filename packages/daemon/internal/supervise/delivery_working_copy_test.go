@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// twoClaimsOfOneIssue is the implementer (queuedClaim) and the tester (testerClaim) of one issue,
-// LEGION-209, each a machine of its own with its own runtime and connection, both ready.
 func twoClaimsOfOneIssue(t *testing.T) (implementer, tester *harness) {
 	t.Helper()
 	implementer = newHarness(t)
@@ -19,12 +17,6 @@ func twoClaimsOfOneIssue(t *testing.T) (implementer, tester *harness) {
 	return implementer, tester
 }
 
-// A task send changes no working copy, so another claim of the same issue in a turn in the same
-// branch holds nothing of it: the tester's phase task goes the moment it is queued, while the
-// implementer is still in the turn of its own task in that branch, and the send asks the runtime
-// for nothing, neither for the tester nor for the implementer. The implementer's files and its
-// working-copy commit are its own turn's to change; the tester's role works in its copy in its own
-// turn, from what its task says.
 func TestATaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurnInItsBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

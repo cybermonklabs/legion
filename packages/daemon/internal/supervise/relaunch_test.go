@@ -1,12 +1,7 @@
 package supervise
 
-// The sentence a relaunched process is told of what the last let-go of its process ended
-// (dispatch://INFRA-3276 R3): in front of the task the claim holds, as the whole of a delivery of
-// the daemon's own when it holds none, never to a fresh session for the old session's process and
-// behind the abandoned session's sentence for the fresh session's own, in front of a provider
 // error's, told only when the agent takes the card of a message that carried it, and told again
 // when that take is taken back. The daemon package drives the same against the real workflow (its
-// TestARelaunchSentence… tests).
 
 import (
 	"context"
@@ -23,11 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// wantEndedTold is whether the claim's record of what its last let-go ended has been told, and by
-// the confirmation of which delivery (EndedWork.ToldBy), as the machine holds it and as the store
-// holds it: confirmCarrying writes the mark with the confirmation. by "" names no delivery: a
-// record still untold, or one the abandonment of its session told (forgetStored), which no
-// take-back of a confirmation untells.
 func (h *harness) wantEndedTold(told bool, by, when string) {
 	h.t.Helper()
 	for where, got := range map[string]EndedWork{"the machine": h.claim().EndedWork, "the store": h.store.load(h.token).EndedWork} {
@@ -40,7 +30,6 @@ func (h *harness) wantEndedTold(told bool, by, when string) {
 	}
 }
 
-// wantSays fails the test for each statement the prompt does not make.
 func wantSays(t *testing.T, prompt string, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -50,7 +39,6 @@ func wantSays(t *testing.T, prompt string, statements ...string) {
 	}
 }
 
-// wantSaysNot fails the test for each statement the prompt makes.
 func wantSaysNot(t *testing.T, prompt string, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -60,12 +48,6 @@ func wantSaysNot(t *testing.T, prompt string, statements ...string) {
 	}
 }
 
-// A task whose turn a death cut off is sent to the relaunched process behind the record's
-// sentence, and behind that sentence alone: it names the cause in the runtime's own words, quoted
-// so no word of them reads as the daemon's; that the task's turn was interrupted and its tool calls
-// never answered; the subagent the process's own report named, and then that the subagents and
-// background jobs of that turn are gone, which a report read in the turn does not rule out; that
-// no result will come and the transcript does not say so; and that the agent checks what was done
 // before it repeats it. The card's take tells the record, and the next task carries nothing.
 func TestARelaunchSentenceGoesInFrontOfAPendingTask(t *testing.T) {
 	t.Parallel()
@@ -120,13 +102,6 @@ func TestARelaunchSentenceGoesInFrontOfAPendingTask(t *testing.T) {
 	}
 }
 
-// The operator's stop of a worker in the turn of its task records that turn as the task's, under
-// the stop's own cause (recordEnd, endStopped), and settle retires the task the turn confirmed.
-// The operator's retry then hands the relaunched process a new task before its ready, as api's
-// retryStart starts the worker's phase again, and that task was in no turn of the stopped process.
-// So the sentence in front of it names the stop's cause, the turn the agent was in and the
-// subagent the report named, and never says the agent's previous turn on this task was
-// interrupted (EndedWork.inFrontOf).
 func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testing.T) {
 	t.Parallel()
 	const (
@@ -166,8 +141,6 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 	}
 }
 
-// A claim that holds nothing when its new process is ready is given a delivery of the daemon's own
-// that carries the sentence alone: no phase, no run, no entry, and an id it keeps for as long as it
 // waits, a publish again after the bound for its take included. Its publication tells nothing; the
 // card's take does, and its retirement leaves the run the claim was serving where it was.
 func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
@@ -232,10 +205,6 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 	}
 }
 
-// A fresh session is not told the old session's record of what the last let-go of its process
-// ended: the operator's forget of the session ends that record, told by no delivery
-// (forgetStored), and the abandoned session's sentence says that everything of the old session
-// is gone. So the claim gets no delivery of the daemon's own at its ready, and its first task
 // carries the abandoned session's sentence and not the record's. The card's take tells the
 // abandonment and leaves the record as the forget left it.
 func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
@@ -268,21 +237,9 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 	h.wantAbandonedToldBy(first.DeliveryID, "once the task's card was taken")
 }
 
-// A claim whose record of its last let-go still tells is given a fresh session, and that session
-// is never told the record (forgetStored). The relaunch that finds its session in no store
-// forgets it in the launch itself (startFresh), after the launch let the old process go and
-// recorded what it ended; the forget marks that record told by no delivery, in memory and in the
-// store.
-//
-// A claim that holds a task — the one its death took back from its turn — sends it to the fresh
-// agent behind the abandoned session's sentence alone: not the record's, nor the note of the old
 // session's interrupted turn. The publish tells nothing: the abandonment is still untold, and the
 // task published again when the bound for its take runs out names it again, and still carries no
 // record sentence, because the record ended at the forget rather than waiting on a take.
-//
-// A claim that holds the daemon's own delivery of the record when its session is forgotten holds
-// a delivery with nothing left to say: the fresh agent's ready retires it rather than send it,
-// and gives it no new one.
 func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 	t.Parallel()
 	lost := fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: no OMP session anywhere", testToken, runtime.ErrSessionFileMissing)}
@@ -381,8 +338,6 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 	})
 }
 
-// After a forget, a record that tells is one of the fresh session's own processes, and the fresh
-// agent is told it behind the abandoned session's sentence. Here the fresh agent is in a turn of
 // its own, which no task of the daemon's began, so nothing has told it the abandonment yet, and
 // its process dies in that turn: the death writes a record of the fresh process, the next message
 // carries the abandoned session's sentence and then that record's, and the card's take tells
@@ -449,11 +404,6 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 	}
 }
 
-// A relaunched claim whose record tells holds a task whose phase the issue has left. The ready
-// queues the daemon's own delivery only for a claim that holds nothing (queueRelaunch), and this
-// one holds the task; the ready's send then drops it rather than send it (sendPending). The drop
-// leaves the claim holding nothing, so it is given the daemon's own delivery of the record and
-// sent it there, rather than leave the sentence for whatever task comes next (relaunchAfterDrop).
 func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -500,8 +450,6 @@ func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	h.wantEndedTold(true, p.ID, "once the delivery's card was taken")
 }
 
-// A task a provider error took back carries its own sentence behind the record's: the agent reads
-// what ended its process, then what the provider did, then the task.
 func TestARelaunchSentenceComesBeforeAProviderErrorNote(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -594,9 +542,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		h.must(StreamTurnEnd{Claim: testToken})
 		h.must(RequestDeliver{Claim: testToken, Task: "review it", Generation: 5})
 		next := h.prompts()[len(h.prompts())-1]
-		// The death took back the task whose turn it cut off, and a turn of the relaunched process
-		// has worked that task since. This task was in no turn of the dead process, so the sentence
-		// in front of it tells the turn cut off as the one the agent was in (EndedWork.inFrontOf).
 		if want := relaunchSentence(h.claim().EndedWork.inFrontOf(h.pending()), true) + "\n\n" + "review it"; next.Message != want {
 			t.Fatalf("the next task was sent as %q, want %q: the sentence goes again until a message this daemon published is taken", next.Message, want)
 		}
@@ -605,9 +550,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 	})
 }
 
-// heldAtRelaunch is a relaunched claim whose record of its last let-go still tells — launch 1's,
-// which cut off a turn of the agent's own and a subagent with it — holding a task that no cut turn
-// took back, so it is not Interrupted, queued before the ready of launch 2 that sends it. It
 // returns the message that task goes as: the record's sentence in front of the task.
 func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 	t.Helper()
@@ -678,8 +620,7 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 	for _, tc := range []struct {
 		name  string
 		cause string
-		// end ends the task's turn and lets the process go.
-		end func(t *testing.T, h *harness)
+		end   func(t *testing.T, h *harness)
 	}{
 		{name: "the process dies in that turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			end: func(t *testing.T, h *harness) {
@@ -818,7 +759,6 @@ func TestARelaunchSentenceToldByASettledTaskIsNotJoinedIntoTheNextLetGo(t *testi
 	}
 }
 
-// A newer task takes the place of the daemon's own delivery of the relaunch's record while no
 // publication of it stands, and carries the sentence in front of itself. Once a publication of that
 // delivery stands, its card is on the holder's subject for the session to take, and the newer task
 // is refused as behind any untaken task, to go once the turn that takes it is over.

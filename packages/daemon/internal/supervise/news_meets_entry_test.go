@@ -18,30 +18,22 @@ import (
 // of a task of news alone and a task of an entry a worker is sent first, what a task of news alone
 // raises of the claim's entry and handshake, and what a resent task of an entry records of the
 // news its own publication carried.
-
-// newsAloneTask is the task a start queued for news of the approved design alone hands token's
-// claim (RequestDeliver.NewsOnly, the daemon's news-only start): of the run at generation, naming
-// phase p (none for an architect, whose starts name none), and carrying no entry.
 func newsAloneTask(token claim.Token, row int64, generation uint64, p phase.Phase) RequestDeliver {
 	return RequestDeliver{Claim: token, ID: fmt.Sprintf("outbox:%d", row), Row: row, Phase: p, Generation: generation,
 		Task: "The approved design of LEGION-208 changed.", News: []byte(newsOnlyNews), NewsOnly: true}
 }
 
-// newsRole is one claim a task of news alone can reach, and the phase its starts name.
 type newsRole struct {
 	name  string
 	claim Claim
 	phase phase.Phase
 }
 
-// newsRoles is the two kinds of claim a task of news alone reaches: a tree's root architect, which
-// is told the summary of its tree, and a phase worker, which is told its own issue's news.
 var newsRoles = []newsRole{
 	{"a tree's root architect", rootClaim(), ""},
 	{"a phase worker", queuedClaim(), phase.Implementing},
 }
 
-// newsHolding is one way a claim comes to hold a task of news alone that no turn has taken, with
 // no send of it in flight and no publication of it standing, and how its agent then comes to be
 // published the next task.
 type newsHolding struct {
@@ -51,7 +43,6 @@ type newsHolding struct {
 }
 
 var newsHoldings = []newsHolding{
-	// The start's task reached a claim whose launch has not come up, so nothing has sent it.
 	{"queued while the launch runs", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.launch()
@@ -73,15 +64,7 @@ var newsHoldings = []newsHolding{
 	}},
 }
 
-// A claim that holds a task of news alone that no turn has taken, with nothing of it in the
-// agent's hands, has it superseded by a task of an entry, whatever the role: the entry's task is
-// pending in its place, written with its entry and that entry's handshake, the task of news alone
 // is retired unsent, and the one task the agent is published once it comes up is the entry's task.
-// The start of an entry carries the news itself (the daemon's newsForStart reads what the record
-// owes when the start runs, and the untaken task raised none of it), so nothing of the news is
-// lost, and the work the role is owed does not wait a turn and a backoff behind the news. Refused
-// instead, as a task of no entry refuses a newer one under the root architect's rule (a wake's),
-// the entry's task would wait for a turn of the news first.
 func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
 	t.Parallel()
 	for _, role := range newsRoles {
@@ -126,11 +109,6 @@ func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
 	}
 }
 
-// A start of no entry carries no news (the daemon's startNewsOf), so a task of news alone is not
-// superseded by it: the claim refuses it behind the untaken news task, as behind any untaken task,
-// and sends the news task first. Once that task's turn is over the start's retry is queued and
-// sent. So the agent is sent the two in that order: the news, then the task of no entry — a root
-// architect's wake (workflow's wakeRow), or a phase worker's resume task.
 func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 	t.Parallel()
 	for _, role := range newsRoles {
@@ -164,13 +142,7 @@ func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 	}
 }
 
-// A task of news alone hands the claim no entry's work, so it is no part of what the claim was
-// given or of the handshake over its entry: queued to a claim given entry 2 whose handshake of
-// that entry no turn has confirmed, it leaves the given entry and the handshake as they stand, and
-// a turn that takes it confirms nothing of that entry, so the state does not read the entry as one
 // the worker took, and the sweep still reads the claim as owed the
-// entry's work while it holds nothing else. Its retirement after that turn leaves the served entry
-// too.
 func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 	t.Parallel()
 	queued := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
@@ -200,13 +172,8 @@ func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 	}
 }
 
-// The admission sweep sends a root architect the same entry and run again once the claim's task
 // of it was retired unconfirmed, which puts the given entry back (retirePending): here the agent
 // takes the entry's task, the turn ends in a provider error, which takes the task back
-// unconfirmed under the ladder's wait, and a wake's task of no entry takes that owed task's place
-// (replaceable). The sweep's start of the same entry is a row of its own, so its task is a new
-// delivery. That task carries news of the approved design, and the record moved since the first
-// start read it, so its send renders the news again under the id it keeps (currentNews), the first
 // publish of that id. The listener's store of it records the news that publication carried as the
 // copy its take credits (Delivery.Carried, taskPublished), never the first task's, and the agent's
 // take of it confirms that copy. No delivery is published twice under one key, so the listener

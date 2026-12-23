@@ -14,18 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// aliveObservation is the runtime's sweep finding the claim's process running, as the daemon
-// posts it.
 func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
 	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
 }
 
-// A claim in the turn its agent's take of a task opened holds its pod as any claim in a turn does:
-// the idle rule releases only a pod whose live claims are ready or idle (workflow.IdleRelease's
-// IdleHoldInTurn), and it reads the state the machine wrote to the store. The pod the rig leaves is
-// one the rule releases, which is the control; the same pod, once its implementer takes the task
-// the sweep published it, is held in_turn, and the daemon's own pass queues none of a release's
-// rows.
 func TestAClaimInTheTurnItsTakeOpenedIsNotReleasedAsIdle(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

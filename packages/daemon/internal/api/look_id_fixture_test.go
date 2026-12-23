@@ -27,16 +27,12 @@ import (
 )
 
 const (
-	hiddenLookID     = "LOOKIDSECRET77777777777777"
-	hiddenCheckRoot  = "LEGION-208"
-	hiddenCheckChild = "LEGION-209"
-	// hiddenLookTaskFmt is a look's task as workflow's checkTask writes it: the issue, the check's
-	// opening time twice and, on a line of its own, the look-id line (intake.LookIDLine).
+	hiddenLookID      = "LOOKIDSECRET77777777777777"
+	hiddenCheckRoot   = "LEGION-208"
+	hiddenCheckChild  = "LEGION-209"
 	hiddenLookTaskFmt = "Production check of %s: child.\nRepository acme/widgets, pull request acme/widgets#42, merge commit merge-42. Look 1, woken by the merge. The check opened at `%s`: your report names it with check_opened_at `%s`.\n%s\nDo what the deployment instructions say to reach production."
 )
 
-// lookIDFixture is a live API server backed by a real Postgres store whose production check on
-// LEGION-209 and tester claim's pending delivery both carry hiddenLookID.
 type lookIDFixture struct {
 	h        *harness
 	openedAt time.Time
@@ -46,12 +42,6 @@ type lookIDFixture struct {
 	task     string
 }
 
-// projectedLookState builds State directly from the store's real production check and claims, so
-// GET /legion/v1/state (both default and ?view=observed) and GET /legion/v1/issues/{key}/record
-// exercise ClaimViewOf and PendingTaskViewOf over the fixture's stored records. Its CheckView is
-// the test's own copy of the projection's check view (projection's checkView), since api cannot
-// import projection; internal/projection's TestTheProjectedCheckHoldsNoLookID holds the real one
-// to the same search.
 type projectedLookState struct {
 	st      *store.Store
 	records record.Store
@@ -111,7 +101,6 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 	}, claims, nil
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	return p.State(ctx, tx)
 }
@@ -120,15 +109,10 @@ func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State
 	return p.State(ctx, tx)
 }
 
-// Claim is the project's stored claim of token, read through tx from the store State reads the
-// project's claims from.
 func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	return p.st.ClaimOfProjectTx(ctx, tx, testProject, token)
 }
 
-// newLookIDFixture builds a fixture with an open production check carrying hiddenLookID and a
-// pending look task whose Delivery.LookID and Delivery.Task both hold hiddenLookID.
-// When sent is false, the claim is launching with the task queued and unsent (DeliveredAt zero).
 // When sent is true, the claim has registered, connected and readied so the task has been
 // published to its role (DeliveredAt non-zero, still pending until a turn that takes it ends).
 func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {

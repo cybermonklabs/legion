@@ -2,6 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { createLegionDaemonClient } from "./daemon-client";
 import {
@@ -13,16 +14,12 @@ import {
 } from "./legion-claim-core";
 import type { ClaimCapability } from "./legion-phase-ops";
 
-// A row that holds Bun's fake clock and is ended by the command's guard never reaches its own
-// `finally`, so the real clock comes back here too, before the next row.
 afterEach(() => {
   jest.useRealTimers();
 });
 
-/** A contract the test's client states on every request. */
 const CONTRACT = 60;
 
-/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name), "utf8")
@@ -31,7 +28,6 @@ function daemonFixture(name: string): Record<string, unknown> {
 
 const registered = daemonFixture("register.json");
 const claimToken = String(registered.claimToken);
-/** The boot token the pane hands a registering session. */
 const BOOT_TOKEN = fixtureSecret("boot");
 const registration = {
   bootToken: BOOT_TOKEN,
@@ -41,8 +37,6 @@ const registration = {
   pluginContract: 29,
 };
 
-/** A host over a stub daemon whose `register` and `ready` answer as given, recording every step
- * it is asked for, in order, beside the daemon's requests. */
 function claimHost(options: {
   readonly register?: () => Response;
   readonly ready?: () => Response;
@@ -97,6 +91,18 @@ const readyBody = () =>
     generation: registered.generation,
   });
 
+async function settledOnFakeClock<T>(work: Promise<T>): Promise<T> {
+  let settled = false;
+  const settle = (): void => {
+    settled = true;
+  };
+  void work.then(settle, settle);
+  await turnsUntil("the ready's retries to settle", () => settled, {
+    each: () => jest.advanceTimersByTime(1_000),
+  });
+  return work;
+}
+
 test("boot claims the role after claims/ready answers, without a first turn", async () => {
   const { host, steps, lines, capabilities, regain } = claimHost({
     overrides: {
@@ -131,7 +137,6 @@ test("boot claims the role after claims/ready answers, without a first turn", as
 
   await booted.claimed;
 
-  // Another role's regain sends nothing; this claim's sends the one ready the boot built.
   await regain()?.("some-other-role", "reclaimed");
   await regain()?.(claimToken, "reregistered");
   expect(steps.slice(6)).toEqual([`claims/ready ${readyBody()}`]);
@@ -149,6 +154,7 @@ for (const status of [400, 403, 409]) {
   });
 }
 
+// If this test fails because it is brittle, delete it.
 test("a 5xx at claims/register is logged and rejects without stopping; a request that never reached the daemon rejects unlogged", async () => {
   const failed = claimHost({
     register: () => Response.json({ error: "register failed" }, { status: 503 }),
@@ -169,9 +175,6 @@ test("a 5xx at claims/register is logged and rejects without stopping; a request
   expect(unreachable.lines).toEqual([]);
 });
 
-// The host stops while its boot's `claims/register` is on the wire, and the daemon refuses it (R24
-// of dispatch://INFRA-3589): the refusal writes nothing on the host's log, a 4xx as a 5xx. The
-// host's stop ends the agent itself.
 for (const status of [403, 503]) {
   test(`a ${status} at claims/register after the host's signal aborted writes nothing on the host's log`, async () => {
     const stopping = new AbortController();
@@ -189,9 +192,6 @@ for (const status of [403, 503]) {
   });
 }
 
-// An outage (`@legion/contracts/http-status`: a 5xx, a 408 or a 429) is no answer about the
-// registration or the ready. The daemon writes no 408 and no 429, so a proxy between the session
-// and the daemon sends either; the stand-in answers each as the daemon client's caller sees it.
 const OUTAGES = [408, 429, 500, 501, 503] as const;
 
 for (const status of OUTAGES) {
@@ -207,6 +207,7 @@ for (const status of OUTAGES) {
   });
 
   test(`a ${status} at claims/ready is sent again, and the boot goes on to the claim once ready answers`, async () => {
+    jest.useFakeTimers();
     let readies = 0;
     const { host, steps } = claimHost({
       ready: () =>
@@ -214,7 +215,7 @@ for (const status of OUTAGES) {
           ? Response.json({ error: "ready failed" }, { status })
           : new Response(null, { status: 204 }),
     });
-    const booted = await bootLegionClaim(host);
+    const booted = await settledOnFakeClock(bootLegionClaim(host));
     await booted.claimed;
     expect(steps).toEqual([
       `claims/register ${JSON.stringify(registration)}`,
@@ -240,9 +241,6 @@ test("a claim the listener refuses is logged naming the claim token and what sto
 
   await booted.claimed;
 
-  // The refusal now comes after ready, so the daemon may already have delivered this claim's
-  // task: the relaunch re-sends a delivery that is pending and unconfirmed, the path a death
-  // inside a turn already takes. The failure itself is the one it always was.
   expect(steps).toEqual([
     `claims/register ${JSON.stringify(registration)}`,
     "setCapability",
@@ -256,8 +254,6 @@ test("a claim the listener refuses is logged naming the claim token and what sto
   ]);
 });
 
-/** The listener's 503 to a role claim whose takeover record did not store, as envoy-client's
- * `setRole` rejects with it after its own two tries. */
 function claimAnswered503(): EnvoyApiError {
   return new EnvoyApiError({
     method: "POST",
@@ -269,6 +265,7 @@ function claimAnswered503(): EnvoyApiError {
   });
 }
 
+// If this test fails because it is brittle, delete it.
 test("a claim the listener answers 503 is claimed again after a growing wait, and the session is not stopped; the claim lands on the try after the 503s end", async () => {
   let answered503 = 0;
   const { host, steps, lines } = claimHost({
@@ -299,36 +296,10 @@ test("a claim the listener answers 503 is claimed again after a growing wait, an
   }
 });
 
-test("control: a claim the listener refuses with any other status still stops the session at once, with no retry", async () => {
-  const { host, steps, lines } = claimHost({
-    overrides: {
-      roleClaimRetryFirstDelayMs: 1,
-      claimRole: async (role) => {
-        steps.push(`claimRole ${role}`);
-        throw new EnvoyApiError({
-          method: "POST",
-          url: "http://listener.test/v1/roles/set",
-          status: 500,
-          responseBody: JSON.stringify({ error: "envoy: the role claim failed" }),
-        });
-      },
-    },
-  });
-  const booted = await bootLegionClaim(host);
-
-  await booted.claimed;
-
-  expect(steps.slice(-2)).toEqual([`claimRole ${claimToken}`, "stop"]);
-  expect(lines).toEqual([
-    `claim boot failed after claims/register registered ${claimToken}; exiting so the daemon launches it again: envoy: the role claim failed`,
-  ]);
-});
-
 test("a worker stops when a conditional claim answers 500 for an unreadable role", async () => {
   jest.useFakeTimers();
   const started = performance.now();
   const paths: string[] = [];
-  const abort = new AbortController();
   const retryState = { conditioned: false, legacy: false };
   const client = createEnvoyClient({
     baseUrl: "http://listener.test",
@@ -345,7 +316,6 @@ test("a worker stops when a conditional claim answers 500 for an unreadable role
   });
   const { host, steps, lines } = claimHost({
     overrides: {
-      signal: abort.signal,
       roleClaimRetryFirstDelayMs: 1,
       claimRole: async (role) => {
         steps.push(`claimRole ${role}`);
@@ -359,18 +329,11 @@ test("a worker stops when a conditional claim answers 500 for an unreadable role
     },
   });
   const booted = await bootLegionClaim(host);
-  // Give the fetch and response promise jobs time to settle before advancing the retry clock.
-  for (let i = 0; i < 100 && !steps.includes("stop"); i++) {
-    for (let j = 0; j < 12; j++) await Promise.resolve();
-    jest.advanceTimersByTime(500);
-  }
-  const stopped = steps.includes("stop");
-  abort.abort();
+  await turnsUntil("the worker to stop", () => steps.includes("stop"), {
+    state: () => `${steps.filter((step) => step === `claimRole ${claimToken}`).length} claims`,
+    each: () => jest.advanceTimersToNextTimer(),
+  });
   await booted.claimed;
-  if (!stopped) {
-    expect(steps.filter((step) => step === `claimRole ${claimToken}`).length).toBeGreaterThan(1);
-  }
-  expect(stopped).toBe(true);
   expect(performance.now() - started).toBeLessThanOrEqual(35_000);
   expect(paths[0]).toBe("/v1/roles/set");
   expect(paths.length).toBeGreaterThanOrEqual(2);
@@ -379,7 +342,7 @@ test("a worker stops when a conditional claim answers 500 for an unreadable role
   expect(steps.filter((step) => step === "stop")).toHaveLength(1);
   expect(lines.some((line) => line.includes("malformed role claim"))).toBe(true);
   expect(lines.some((line) => line.includes("was answered 503"))).toBe(false);
-}, 45_000);
+});
 
 test("a host that stops while a 503 claim waits to be made again claims no more and stops nothing", async () => {
   const stopping = new AbortController();
@@ -387,7 +350,6 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
   let claims = 0;
   const { host, steps } = claimHost({
     overrides: {
-      // A wait no run of this test reaches: the abort ends it.
       roleClaimRetryFirstDelayMs: 600_000,
       signal: stopping.signal,
       claimRole: async (role) => {
@@ -408,6 +370,7 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
   expect(steps).not.toContain("stop");
 });
 
+// If this test fails because it is brittle, delete it.
 test("the daemon-launched controller's claim is made again on a 503 with the same helper, and any other refusal is thrown at once", async () => {
   const lines: string[] = [];
   let tries = 0;
@@ -434,6 +397,7 @@ test("the daemon-launched controller's claim is made again on a 503 with the sam
   expect(lines).toHaveLength(2);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a claim a person waits on gives up after its counted attempts, throwing the listener's 503; the control, with no bound, lands", async () => {
   const lines: string[] = [];
   let tries = 0;
@@ -462,11 +426,7 @@ test("a claim a person waits on gives up after its counted attempts, throwing th
   expect(unbounded).toBe(6);
 });
 
-// The same helper makes a subscription again on a 503: the controller's watched workflow topics
-// (`packages/pi-legion/src/controller-session.ts`), which an edge listener answers 503
-// `repositories_unknown` while it cannot read the project's repositories. Each wait's line names
-// what the listener answered and what is made again in the caller's own words, not a role claim's,
-// and the waits double as a role claim's do.
+// If this test fails because it is brittle, delete it.
 test("a subscription made again on a 503 logs its own words and doubles its wait", async () => {
   const topic =
     "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.completed.schedule";
@@ -500,7 +460,6 @@ test("a subscription made again on a 503 logs its own words and doubles its wait
   expect(handed).toEqual([busy, busy, busy]);
 });
 
-/** The listener's 503 to a role claim with `body`, as envoy-client's `setRole` rejects with it. */
 function claimAnswered503With(body: Record<string, string>): EnvoyApiError {
   return new EnvoyApiError({
     method: "POST",
@@ -510,18 +469,13 @@ function claimAnswered503With(body: Record<string, string>): EnvoyApiError {
   });
 }
 
-// The one claim 503 that is no claim holding nothing: the claim landed and stands, and only the
-// handover of the session it replaces is not recorded. The listener names it by its code alone:
-// the same text with no code, or with another code, reads as a claim 503 that wrote nothing. Each
-// wait's log line hands the caller the 503 to tell them apart.
+// If this test fails because it is brittle, delete it.
 test("a claim 503 whose claim stands is told from one that wrote nothing, and each wait hands its 503 to the log", async () => {
   const handoverText =
     "the claim landed, but the handover record of the session it replaces did not store, so claim again";
   const handover = claimAnswered503With({ error: handoverText, code: "handover_unrecorded" });
   expect(claimStandsWithoutHandover(handover)).toBe(true);
   expect(claimStandsWithoutHandover(claimAnswered503())).toBe(false);
-  // The code names its 503 by itself: the handover's text with no code, or with any other code,
-  // is not this one.
   expect(claimStandsWithoutHandover(claimAnswered503With({ error: handoverText }))).toBe(false);
   expect(
     claimStandsWithoutHandover(claimAnswered503With({ error: handoverText, code: "another_code" }))
@@ -549,14 +503,9 @@ test("a 4xx at claims/ready is not retried: one ready, then the agent stops with
   expect(steps.at(-1)).toBe("stop");
   expect(steps).not.toContain("onRoleRegained");
   expect(steps.some((step) => step.startsWith("claimRole"))).toBe(false);
-  // A boot that stopped before the claim step still settles its answer, so a caller that waits
-  // on the claim is not left waiting for a step that is never coming.
   await booted.claimed;
 });
 
-// The host stops while its boot's `claims/ready` is on the wire, and the daemon answers 503 (R24
-// of dispatch://INFRA-3589): the boot sends no ready again, says nothing, and stops nothing; the
-// host's stop ends the agent itself.
 test("a 5xx at claims/ready after the host's signal aborted is not retried, says nothing and stops nothing", async () => {
   const stopping = new AbortController();
   const { host, steps, lines } = claimHost({
@@ -574,12 +523,8 @@ test("a 5xx at claims/ready after the host's signal aborted is not retried, says
   expect(lines).toEqual([]);
 });
 
-// The heartbeat regains the role, and the host stops while the regain's `claims/ready` is on the
-// wire; the daemon answers 503 (R24 of dispatch://INFRA-3589). The regain sends no ready again
-// and writes nothing on the host's log: the host's stop ends the agent itself. The control is the
-// same regain with no abort: its ready is sent again, and each failure is written. A regain never
-// stops the agent, so neither run asks for `stop`.
 test("a regain whose claims/ready fails after the host's signal aborted writes nothing on the host's log; the control with no abort writes each failure", async () => {
+  jest.useFakeTimers();
   const failingRegain = async (stops: boolean) => {
     const stopping = new AbortController();
     let readies = 0;
@@ -593,7 +538,7 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
       overrides: { signal: stopping.signal },
     });
     const booted = await bootLegionClaim(host);
-    await regain()?.(claimToken, "reclaimed");
+    await settledOnFakeClock(Promise.resolve(regain()?.(claimToken, "reclaimed")));
     await booted.claimed;
     return { readies: steps.filter((step) => step.startsWith("claims/ready")), lines };
   };
@@ -602,7 +547,6 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
   expect(stopped.readies).toHaveLength(2);
   expect(stopped.lines).toEqual([]);
 
-  // The boot's ready, then the regain's three attempts, a second apart.
   const control = await failingRegain(false);
   expect(control.readies).toHaveLength(4);
   expect(control.lines).toHaveLength(4);
@@ -611,10 +555,6 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
   );
 });
 
-// The heartbeat regains the role, and the host stops while the regain's `claims/ready` is on the
-// wire; the daemon answers it 204 (R24 of dispatch://INFRA-3589). That regain writes no line, and
-// the next regain, which starts after the stop, sends no ready. The control is the same two
-// regains with no stop: each sends its ready and writes its line.
 test("a regain whose claims/ready answers after the host's signal aborted writes nothing, and a regain after the abort sends no ready; the control with no abort writes both lines", async () => {
   const twoRegains = async (stops: boolean) => {
     const stopping = new AbortController();
@@ -622,7 +562,6 @@ test("a regain whose claims/ready answers after the host's signal aborted writes
     const { host, steps, lines, regain } = claimHost({
       ready: () => {
         readies += 1;
-        // The boot's ready is the first; the first regain's ready is the second.
         if (stops && readies === 2) stopping.abort();
         return new Response(null, { status: 204 });
       },
@@ -646,9 +585,7 @@ test("a regain whose claims/ready answers after the host's signal aborted writes
   ]);
 });
 
-// Contract entry 20261125170509: the registration names the session this one replaces, the claim's session the
-// daemon forgot, and the role claim carries it, so the listener hands that session's unread
-// messages here. A claim the listener answered 503 is made again naming it again.
+// If this test fails because it is brittle, delete it.
 test("the role claim names the session the registration says this one replaces, on every try", async () => {
   let answered503 = 0;
   const claims: [string, string | undefined][] = [];

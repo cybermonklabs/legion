@@ -1,18 +1,6 @@
 package daemon
 
-// An update round's replacement carries a phase worker's unfinished assignment to the worker's new
-// process. The worker holds its phase's task, answers the round from inside the turn that took it,
-// and that turn's end retires the task, though the phase is not complete: a confirmed delivery lives
-// as long as its turn (supervise's settle). The round's end sends only work still pending, so it
-// sends nothing. What gives the worker its work back is its relaunch's ready, which is a workflow
-// fact (claimDurableState, intake.ClaimReady): a phase worker that holds its phase and nothing
-// pending is given its phase's task again when its new process is ready (workflow's
-// readyWorkerTask), once, without waiting for the silence sweep, and the sweep then finds a worker
-// that holds its task and sends nothing more. A worker whose phase is over, as where the issue has
-// moved on to a phase its role does not work, is given nothing at that ready. An update that keeps
 // its pod relaunches nothing, and so gives nobody a task.
-//
-// The rig's ready is a workflow fact here as the boot makes it one (readiesAsTheBootBinds).
 
 import (
 	"context"
@@ -29,15 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// readiesAsTheBootBinds binds the daemon's one durable-state callback to every machine of the rig,
-// as the boot binds it (workflowRuntime.attach): a claim's ready and its failure are workflow
-// facts, applied by the rig's engine over the rig's records.
 func (r *podUpdateRig) readiesAsTheBootBinds() {
 	r.sup.OnDurableState(podUpdateWorkflow(r.pool, r.records, r.clock, r.log).claimDurableState)
 }
 
-// aWorkerWithItsPhasesTask is the implementer of aSilentPhaseWorker's fixture on a rig whose ready
-// is a workflow fact, sent its phase's resume task, as the start that put it back to work sends
 // it, which is published to its claim: the assignment it holds when the round opens. It answers
 // the task.
 func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
@@ -93,8 +76,6 @@ func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 	}
 }
 
-// replacedAndBack is the round replacing role's pod once role has answered, the round's end, and
-// the worker's new process in the pod that replaced it, registered and ready.
 func (r *podUpdateRig) replacedAndBack(role claim.Role) {
 	r.t.Helper()
 	r.awaitReplacement(1, "once the worker had answered")
@@ -103,8 +84,6 @@ func (r *podUpdateRig) replacedAndBack(role claim.Role) {
 	r.displacedInto(role, podUpdateReplacementPod)
 }
 
-// silenceNoticesOf is every notice of the silence repair the outbox holds (workflow's
-// workerSilentNotice).
 func (r *podUpdateRig) silenceNoticesOf() []record.Notice {
 	r.t.Helper()
 	var silent []record.Notice
@@ -133,7 +112,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 		t.Fatalf("the new process was published %+v, want the one publish of the task the worker held, %q", sent, task)
 	}
 
-	// The silence sweep a bound later finds a worker that holds its task, and sends nothing more.
 	rig.clock.advance(podUpdateSilence + time.Minute)
 	rig.sweepForSilence()
 	rig.drain()
@@ -239,8 +217,6 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 	})
 }
 
-// A completed assignment does not turn a worker waiting on another issue into a silent one,
-// and it does not stop the silence repair once that wait has ended.
 func TestCompletedAssignmentPreservesExternalWaitAndSilenceRepair(t *testing.T) {
 	t.Parallel()
 	rig, _ := aWorkerWithItsPhasesTask(t)
@@ -273,8 +249,6 @@ func TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing(t *testing.T) {
 	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
 	rig.answersInsideItsTask(worker, func() { rig.drifts(podUpdateDrift) })
-	// The worker's phase is over: the workflow moves the issue on to testing, which the tester
-	// works, while the round replaces the pod.
 	rig.movesTo(phase.Testing)
 	before := len(rig.published(worker))
 	rig.replacedAndBack(worker)
@@ -293,9 +267,6 @@ func TestAnUpdateThatKeepsItsPodSendsItsWorkerNothing(t *testing.T) {
 	t.Parallel()
 	rig, _ := aWorkerWithItsPhasesTask(t)
 	worker := claim.RoleImplementer
-	// The read before the replacement finds a commit that no branch or tag on origin holds, in the
-	// round the project's controller asks for, the one round that does not break the pod: the round
-	// keeps the pod (roundKeeps).
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.answersInsideItsTask(worker, func() {
 		newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)

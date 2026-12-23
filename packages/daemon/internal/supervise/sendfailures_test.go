@@ -18,8 +18,6 @@ import (
 // PostgreSQL rejects a NUL even in otherwise valid UTF-8.
 const agentRefusalWithNUL = "the model provider refused the request:\x00 the prompt is too long for the model's context"
 
-// agentRefusalWithRawByte is that answer carrying a byte that begins no UTF-8 sequence, as a
-// provider whose answer is not text at all gives it.
 const agentRefusalWithRawByte = "the model provider refused the request:\xff the prompt is too long for the model's context"
 
 const unknownPublishLine = "supervise: the task publish outcome is unknown; the delivery waits"
@@ -35,12 +33,8 @@ func readyHarness(t *testing.T) *harness {
 func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// fail arranges the one failure the send meets.
-		fail func(h *harness)
-		// logged is the message of the log line the failure writes, which carries the failure's
-		// own text beside it; the charge writes a line of its own, so the message is matched
-		// whole rather than by a fragment both lines hold.
+		name   string
+		fail   func(h *harness)
 		logged string
 		text   string
 	}{
@@ -75,13 +69,11 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 		h := readyHarness(t)
 		failPublishes(h, errors.New(agentRefusalWithNUL))
 
-		// The first send writes its record: this same call queues the task, and a store refusing
-		// every delivery write would refuse the queue's own write and leave no task to re-send.
 		h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
 		h.wantBudgets(Budgets{})
 
 		h.store.fail("PutDelivery", errBoom)
-		h.observe(runtime.Alive) // the sweep's re-send, whose record the store refuses
+		h.observe(runtime.Alive)
 
 		h.wantBudgets(Budgets{})
 		if p := h.pending(); p.SendFailures != 2 {
@@ -93,19 +85,6 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 			t.Fatalf("logged %v, want the unwritten record named once", lines)
 		}
 
-		// The other half of the same fix, and the half a guard written the obvious way does not
-		// reach: carrying the failed write past loses nothing, because settle writes the record
-		// again at the next decision. Reading the stored row after another sweep would prove
-		// none of it — that sweep's own send fails too, and its putPending writes the row — so
-		// the decision after the store recovers must be one that touches no delivery. An
-		// operator's suspension is that decision, and it retires nothing because an operator's
-		// suspension keeps the pending task whatever its phase (SuspendSource.RetiresPhaseTask,
-		// which settle's `suspended` branch reads), which is the one line this case depends on: a
-		// suspension by a source that retires the task leaves no delivery to read.
-		//
-		// The assertion is that the stored record equals the record memory holds, not that it
-		// holds some count, so it reads the same against whichever write settle makes
-		// (putClaimAndPending today) and fails if settle stops making one at all.
 		h.store.fail("PutDelivery", nil)
 		h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
 
@@ -118,35 +97,21 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 		}
 	})
 
-	// The far side's text reaches the delivery as the daemon keeps any far side's error text
 	// (storetext.FarSideError). The bounded warning carries what the store holds; the full text
 	// is logged separately when the limit cuts it.
-	// warning's (farSideErrorInFull, storetext.LogWhole), so nothing is lost and only moved.
 	t.Run("the text a failed send records is cleaned and bounded", func(t *testing.T) {
-		// About a megabyte of relayed error text, as a provider that answers with its whole
-		// request writes it, ending in a line the log must still carry and the record must not.
 		hugeRefusal := "the model provider refused the request: " +
 			strings.Repeat("the prompt is too long for the model's context; ", 24000) +
 			"and this is the last line of the megabyte"
 		for _, tc := range []struct {
-			name string
-			// reason is what the listener refused the publish with.
+			name   string
 			reason string
-			// want is the whole text the delivery must hold.
-			want string
-			// whole is the far side's whole text, which the log's parts after the warning carry
-			// when the record holds only its start, and "" when the record holds all of it.
-			whole string
+			want   string
+			whole  string
 		}{
 			{name: "a NUL byte, which PostgreSQL refuses in text",
 				reason: agentRefusalWithNUL,
 				want:   strings.ReplaceAll(agentRefusalWithNUL, "\x00", "\uFFFD")},
-			// Not the row above again, and not to be deleted as a duplicate of it: a NUL is valid
-			// UTF-8 and a lone 0xff begins no UTF-8 sequence at all, so the two are refused by
-			// different servers. An SQL_ASCII server takes the 0xff, a UTF8 server — production's
-			// encoding — refuses it ("invalid byte sequence for encoding "UTF8": 0xff"), and every
-			// encoding refuses the NUL. The record holds valid UTF-8 with no NUL, and this is the
-			// row that reads the first half of that.
 			{name: "a byte that begins no UTF-8 sequence",
 				reason: agentRefusalWithRawByte,
 				want:   strings.ReplaceAll(agentRefusalWithRawByte, "\xff", "\uFFFD")},
@@ -220,8 +185,6 @@ func TestDeliveryRecordsItsFailures(t *testing.T) {
 	if !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		t.Fatalf("pending %+v, want the task left queued by the failed send", p)
 	}
-	// The record rides out on the write the taken-back send already makes, so a restart
-	// reads it rather than starting the count again.
 	if stored, ok := h.store.delivery(testToken); !ok || stored.SendFailures != 1 || !stored.LastSendFailureAt.Equal(first) {
 		t.Fatalf("stored delivery = %+v (held %t), want the failure persisted with it", stored, ok)
 	}

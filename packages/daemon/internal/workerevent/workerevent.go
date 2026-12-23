@@ -1,8 +1,3 @@
-// Package workerevent is the worker lane's one event type: what the supervising machine and the
-// store hand the outbox, and what a worker lane row carries and publishes on
-// notifications.legion.<token>.worker (legionWorkerMessage in packages/contracts). It is a leaf,
-// as internal/stateevent is for the state lane, so the machine, the store and the outbox's record
-// share it without one owning the others' wire shape.
 package workerevent
 
 import (
@@ -11,7 +6,6 @@ import (
 	"encoding/json"
 )
 
-// The kinds of a worker event.
 const (
 	Launch          = "launch"
 	Prompt          = "prompt"
@@ -22,10 +16,7 @@ const (
 	End             = "end"
 	Notice          = "notice"
 	SendBack        = "send_back"
-	// Tick is the daemon's own beat on its worker lane, every tick period, which names no issue,
-	// role or session: StateSeq, the highest state-lane sequence the outbox has published for the
-	// project, so a reader tells a stopped daemon or a stuck state lane from a quiet project.
-	Tick = "tick"
+	Tick            = "tick"
 )
 
 // Timeout leaves an Envoy publication's delivery unknown until its card is taken.
@@ -35,8 +26,6 @@ const (
 	Closed  = "closed"
 )
 
-// The Start of a launch: a session the claim held none before, or one after the session the
-// claim held (Event.Resumes names it).
 const (
 	StartFresh  = "fresh"
 	StartResume = "resume"
@@ -67,16 +56,11 @@ type Event struct {
 	StateSeq   int64  `json:"state_seq"`
 }
 
-// TextDigest is a notice's or a send-back's text_sha256: the lowercase hex SHA-256 of the exact
-// text sent, which lets a reader tell texts apart and match a text it holds without the lane
-// carrying the text.
 func TextDigest(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// MarshalJSON writes each kind's fields and no other, a launch's model and a release's pod
-// even when empty, as the contract's per-kind shapes read them.
 func (e Event) MarshalJSON() ([]byte, error) {
 	type identity struct {
 		Kind    string `json:"kind"`

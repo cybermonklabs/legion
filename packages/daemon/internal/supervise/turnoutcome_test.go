@@ -26,9 +26,6 @@ func (h *harness) wantRefusedRun(want int) {
 	}
 }
 
-// The run is derived from the reports in (generation, sequence) order, never counted as they
-// arrive, so the order they arrive in cannot change it: in order, reversed (the first arriving
-// last) and with a turn reported twice, all leave the same run.
 func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
 	t.Parallel()
 	for name, arrivals := range map[string][]uint64{
@@ -62,10 +59,6 @@ func (h *harness) refusedTurn(sequence uint64, status int, message string) {
 	h.errorTurn(RequestTurnOutcome{Sequence: sequence, Message: message, HTTPStatus: status})
 }
 
-// refusedUntilA400 is a working claim whose provider refused launch_failure_limit turns in a row:
-// each but the last with a 529, which can clear, so the ladder sends the task again after it, and
-// the last with a 400, which cannot clear and fails the claim. It answers the claim's harness and
-// that limit.
 func refusedUntilA400(t *testing.T) (*harness, int) {
 	t.Helper()
 	h := workingClaim(t)
@@ -78,7 +71,6 @@ func refusedUntilA400(t *testing.T) (*harness, int) {
 	return h, limit
 }
 
-// A run of refused turns fails no claim, however long it is (dispatch://INFRA-4508). Each turn
 // here ends as an Oh My Pi worker's turn ends when its provider is overloaded: its last answer
 // stops on the error, and the producer reports it refused with a 529, an error that can clear.
 // Twenty-five such turns in a row, far past the launch failure limit at which the run used to
@@ -118,7 +110,6 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	}
 	h.wantCalls("Spawn", spawns)
 	h.wantCalls("Resume", resumes)
-	// The run is counted up to the launch failure limit, which is what each report is answered with.
 	h.wantRefusedRun(testLimits().LaunchFailures)
 	if got := h.claim().ProviderErrorRun; got != turns {
 		t.Errorf("the run of provider errors is %d, want %d: the notice bounds nothing", got, turns)
@@ -129,10 +120,7 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// One refused turn whose provider error cannot clear fails the claim at once. The turns before it
-// here are refused with a 529, which can clear, so the 400's turn is the launch_failure_limit-th
 // refusal in a row: the claim's failure names the status the turn's report gave, not a run of
-// refused turns, the claim keeps the task it owes for its architect, and nothing is sent again.
 func TestARefusedTurnWhoseErrorCannotClearFailsTheClaimAtOnce(t *testing.T) {
 	t.Parallel()
 	h, limit := refusedUntilA400(t)
@@ -152,16 +140,10 @@ func TestARefusedTurnWhoseErrorCannotClearFailsTheClaimAtOnce(t *testing.T) {
 		t.Errorf("the stored claim is %s with failure %q, want the failure persisted", stored.State, stored.Failure)
 	}
 	h.wantRefusedRun(limit)
-	// The task and the 529s' sends of it, one each; the 400 sends nothing again, however long the
-	// claim waits.
 	h.advance(promptRetryMax)
 	h.wantPrompts(limit)
 }
 
-// A report that arrives after the next turn has already reported lands in its own place: the run
-// counts the turns, not the calls, so a late refusal of turn 2 beside refusals of 1 and 3 makes a
-// run of three, exactly as the three in order would, and the newest refusal is turn 3's whichever
-// arrived last.
 func TestALateReportLandsInItsOwnPlaceInTheRun(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -179,8 +161,6 @@ func TestALateReportLandsInItsOwnPlaceInTheRun(t *testing.T) {
 	}
 }
 
-// The reports alone fail nothing either: a run of refused reports past the launch failure limit
-// is recorded and persisted, counted up to that limit, and leaves the claim where it was, with
 // its process and its session. These are reports their producer did not mark unprompted, which
 // turnOutcome records and does not judge.
 func TestARunOfRefusedReportsPastTheLimitLeavesTheClaimWhereItWas(t *testing.T) {
@@ -204,8 +184,6 @@ func TestARunOfRefusedReportsPastTheLimitLeavesTheClaimWhereItWas(t *testing.T) 
 	}
 }
 
-// A turn the provider took ends the run: the count is of refusals in a row, so an agent that is
-// refused, works, and is refused again starts its run again from that turn.
 func TestACleanTurnBetweenRefusalsStartsTheRunAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -224,10 +202,6 @@ func TestACleanTurnBetweenRefusalsStartsTheRunAgain(t *testing.T) {
 	h.wantRefusedRun(2)
 }
 
-// The run carries across generations, in generation order: a session the provider refused is
-// refused again when the daemon relaunches and resumes it, so the refusals of the relaunched
-// generation go on counting from the ones before it. The relaunch here registers the same session
-// the claim recorded, which is what a resume does.
 func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -250,20 +224,7 @@ func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testi
 	}
 }
 
-// A retry resumes the recorded session with fresh budgets, whoever makes it, unless it asks for a
-// new session (dispatch://INFRA-4508's R5, check c-retry-keeps-session): a run of refused turns,
-// however long, is the claim's own count of refusals, mostly ones that can clear — a team limit's
-// 429 refuses every session of the team alike — and no sign that its session is bad. Two runs here
-// are of twenty refused turns, each a plugin turn's report, one with a 429 and one with no status;
-// neither fails the claim, so it fails the way such a claim does, its process dying until its
 // launch budget runs out. A claim a refused turn's 400 failed resumes too, and so do claims that
-// failed on deaths, retried by the workflow or by an operator. Only the retry that asks for a new
-// session (`--fresh-session`, the controller's fresh_session) leaves the recorded session behind,
-// whatever failed the claim. Each row states which it wants. With freshSession as at 9e30e970,
-// which started a new session for a run that reached launch_failure_limit, the 429 and no-status
-// rows that ask for nothing start a new session and fail. The workflow's retry (RequestRetry)
-// leaves the hour of the claim's failed launches (Claim.LaunchFailureTimes), which the deaths
-// filled, so each row it retries comes after that hour; an operator's retry starts it over.
 func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	t.Parallel()
 	const run = 20
@@ -370,9 +331,6 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	}
 }
 
-// The window keeps only what the derivation can read: the newest launch_failure_limit reports. A
-// claim whose agent works for a long time carries that handful of rows and no more, and the run it
-// derives is unchanged by what fell out of it.
 func TestTheWindowKeepsOnlyTheNewestReportsTheRunCanBeDerivedFrom(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -393,8 +351,6 @@ func TestTheWindowKeepsOnlyTheNewestReportsTheRunCanBeDerivedFrom(t *testing.T) 
 	h.wantRefusedRun(0)
 }
 
-// A report older than everything a full window keeps is dropped: it cannot shorten a run derived
-// over the newest reports, so there is nothing for it to say and no room to say it in.
 func TestAReportOlderThanAFullWindowIsDropped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -419,9 +375,6 @@ func TestAReportOlderThanAFullWindowIsDropped(t *testing.T) {
 	}
 }
 
-// The reports survive a daemon restart: the run is derived from what the store holds, so a daemon
-// that restarts between the second refusal and the third counts a run of three at the third, as
-// the daemon that saw all three would, which is what it answers the third report with.
 func TestTheReportsSurviveARestartAndTheRunGoesOnFromThem(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

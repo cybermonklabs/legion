@@ -1,6 +1,5 @@
 package supervise
 
-// A pending task's read mark (DeliveredAt) says a worker may be working it, and it is what lets a
 // completion from a turn that took no card of it be attributed to that task (Claim.ServingRun).
 // These tests pin when the mark is set and kept, and the run and the entry a claim serves because
 // of it and of the take.
@@ -71,25 +70,6 @@ func TestOnlyAStoredPublicationMarksTheTaskRead(t *testing.T) {
 	}
 }
 
-// The run, the phase entry and the production check look a claim's worker is on, which is what a
-// completion is attributed to and what says whether it is a phase completion or a report on the
-// check. The order matters in all three: a task whose turn is running answers over what the claim
-// was left serving, and a task the agent may have read answers only for a claim that has served
-// none — a worker holding an unread next task while still finishing the last one's work reports
-// the last one's, which is the sequence the fencing exists for. The three accessors read the same
-// three sources the same way, so one table holds them all; where they part is a task that carries
-// a run but no entry — a resume, a production check's look — which moves the run on and
-// leaves the entry the claim serves alone, so a resumed worker's in-flight completion is
-// never refused for an entry it was never given, and a task of a phase, which is no look's
-// and takes the look back: its worker is in the workflow again, where its completion is its
-// phase's.
-//
-// The look parts from the other two once more, in what "a claim that has served none" means for
-// it: the look of an unread task is taken only by a claim that has served nothing at all, since
-// a claim records no look until a look's task is given to it — a tester in the middle of its
-// testing run reads the zero look while its run and its entry answer the testing task, and
-// the fallback would otherwise hand that tester a look it has not begun to serve. The rows below
-// hold the run and the entry to what they answer today, which this must not move.
 func TestTheRunAClaimServes(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -123,10 +103,6 @@ func TestTheRunAClaimServes(t *testing.T) {
 			serving: 4, entry: 4,
 		},
 		{
-			// The reviewer's own claim state: a tester serving its testing run and entry,
-			// holding look 1's task that it has read and no turn of its own has confirmed. The
-			// look it has not begun to serve is not the claim's, or this tester's testing verdict
-			// would close its issue's production check with nobody having looked at production.
 			name: "an unread look task on a claim that already serves a run",
 			claim: Claim{ServingGeneration: 4, ServedEntry: 3, Pending: &Delivery{
 				Generation: 4, CheckLook: firstLook, DeliveredAt: at}},
@@ -139,8 +115,6 @@ func TestTheRunAClaimServes(t *testing.T) {
 			serving: 5, entry: 4, look: firstLook,
 		},
 		{
-			// A claim that has served nothing at all: the look's own task is the only work it can
-			// be doing, as the run and the entry are.
 			name:    "a first look task the agent may have read",
 			claim:   Claim{Pending: &Delivery{Generation: 5, CheckLook: look, DeliveredAt: at}},
 			serving: 5, look: look,
@@ -200,16 +174,6 @@ func TestTheRunAClaimServes(t *testing.T) {
 	}
 }
 
-// The retro run a claim's worker is on, which is what says a completion on a done issue is the
-// report of the retro Legion runs after its close (INFRA-5602), read from the same three sources
-// in the same order as the run, the entry and the look (serving): the task whose turn is running,
-// else what the claim was left serving, else, for a claim that has served nothing, the task it
-// may have read. It parts from the look in what takes it back. A phase task takes it back, and so
-// does the confirmed task of a look; the task of a retro takes no look back (ServingCheck), since
-// only a completion's checkOpenedAt makes it a report on a look. A look's task queued behind a
-// running retro turn leaves that turn's retro standing, because it is only the task whose own turn
-// runs that changes which report the claim's worker makes. An operator's task, which carries
-// neither, leaves both alone.
 func TestTheRetroRunAClaimServes(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
@@ -321,7 +285,6 @@ func servingEntryOne(t *testing.T, h *harness) {
 // the worker is told to wait for a task it is already working. A turn that takes the task's card
 // is the task's, so the claim is read on the task's own entry through it, and the turn's end
 // serves that entry.
-//
 // The control is a turn that takes no card, the agent's own: the task's publication is no take,
 // so the claim stays on the entry it served, and the task waits for its card past that turn.
 func TestATurnIsReadOnTheEntryOfTheTaskItTook(t *testing.T) {

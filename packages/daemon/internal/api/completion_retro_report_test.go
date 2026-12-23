@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// completionRetroPhaseRun records the retro phase work a retained-turn fixture says it worked.
-// The task identity is read from the stored plan and StartRun supplies the run reference.
 func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -44,9 +42,8 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 	}
 }
 
-// An after-close retro has no workflow phase or stored step run. Its descriptor routes the rated
-// call to RetroReport independently of the omitted completionPhase.
 func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionPhase(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroAfterCloseClaim(t, h)
 	handler := completionMetadataHandler(h, worker.issue)
@@ -86,6 +83,7 @@ func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionP
 }
 
 func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroAfterCloseClaim(t, h)
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
@@ -123,6 +121,7 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 }
 
 func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroAfterCloseClaim(t, h)
 	completion(t, h.complete(retroReportBy(worker.grant(t))))
@@ -146,13 +145,8 @@ func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *
 	}
 }
 
-// The workflow, not the route, decides what a rating on a completion means, inside the fact's
-// transaction: a rating on a completion that ends no retro is taken and dropped
-// (retroRatingOptionalContract). The harness's fact recorder runs beside the engine and logs that
-// attempt whatever the engine answers (intake.ApplyHandlers), so it is no evidence of an effect.
-// What the completion leaves is persisted: the implementer's row completed, the issue moved on to
-// testing, no rated step record, and the completion's one processed key (completionKeys).
 func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	const key = "LEGION-208"
 	seedIssueAt(t, h, key, phase.Implementing)
@@ -229,6 +223,7 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 }
 
 func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *testing.T) {
+	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "merging"
 		if held {
@@ -240,7 +235,6 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 			stands, completionPhase := phase.Merging, "implementing"
 			if held {
-				// Seed a stored failure hold so the retro report is read while merging is held.
 				heldByFailure(t, h, worker.issue, phase.Merging)
 				issue := readIssue(t, h, worker.issue)
 				if issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
@@ -313,8 +307,6 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			wantCompletionPhase(t, body, completionPhase)
 			wantCompletionRetroReport(t, body, "true")
 			unrated.GrantID = worker.grant(t)
-			// Unlike done, these phase routes require the implementer's commit. The retained
-			// retro marker must not turn an unrated call into another retro report.
 			refused(t, h.complete(unrated), http.StatusBadRequest, "MISSING_FIELD")
 			assertReported()
 		})
@@ -322,8 +314,8 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 }
 
 func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
-	// Unlike a newly opened no-phase retro, this retained phase worked a task before the close.
 	seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a"})
 	worker, run := newRetroAfterCloseClaim(t, h)
 	completionRetroPhaseRun(t, h, worker)
@@ -332,7 +324,6 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 		Generation: run, Entry: 1, Phase: phase.Retro,
 	})
 	finishesTurn(t, machine, worker.token)
-	// This is a retro phase already running at the close, rather than a task carrying RetroRun.
 	if _, err := h.store.Pool().Exec(context.Background(),
 		"update run_retros set entry = 1 where issue = $1 and generation = $2", worker.issue, int64(run)); err != nil {
 		t.Fatalf("record the retro's retained phase entry: %v", err)
@@ -377,6 +368,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 }
 
 func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
+	t.Parallel()
 	t.Run("an expired retro retains its marker", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		worker, run := newRetroAfterCloseClaim(t, h)
@@ -446,8 +438,6 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 			t.Fatalf("claim after its phase task holds %+v, stored retro marker %d and serves retro run %d, want none",
 				stored.Pending, stored.ServingRetroRun, stored.ServingRetro())
 		}
-		// The GET above served true. This POST must take the current done-issue route,
-		// not the retained-marker replay route.
 		refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "")
@@ -492,8 +482,6 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		})
 		rated := retroReportBy(worker.grant(t))
 		rated.Commit = headSHA
-		// The POST recomputes the served state. In the workflow, the retro route takes
-		// this report and ignores its commit; a stale GET need not lead to a refusal.
 		completion(t, h.complete(rated))
 		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "retro")

@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A repair that fails again costs the decision nothing. It keeps the mark, says so once, and the
-// decision goes on to its own row with the event behind it applied: the repair returns nothing,
-// precisely so that its failure cannot reach supervisor.decisionFailed in internal/daemon, which
-// logs an error and drops the event. An event dropped for a write the database did not take is
-// the fault this change exists to end, so a database still away must cost no more than the write
-// it is still refusing.
 func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	t.Parallel()
 	h, counted := owedTurnStart(t)
@@ -21,7 +15,6 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	written := len(h.records.of(owedWriteLine))
 	attempted := counted.mark()
 
-	// The store is still refusing claim writes. The task's own write is of the delivery, which
 	// the outage is not on. A pod hold keeps publication from adding another decision.
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 

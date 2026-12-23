@@ -1,18 +1,5 @@
 package daemon
 
-// An update round's ask counts once it reached a session (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4, verification's c-undelivered-ask-asked-again). The sweep enqueues the
-// ask and marks nothing; the outbox's row publishes it under the claim's own lock and marks the
-// claim asked only when the publish reached a session (updateAsk, supervise's
-// Machine.PublishUpdateAsk). So an ask that finds no live holder on the role's topic
-// (notify.ErrNoHolder) leaves the claim unasked, a later sweep asks it again, and the round ends
-// once it answers, long before its bound; an ask that reached a session is the only one its role
-// gets, whatever other row of the round runs before or after it.
-//
-// These cases drive the pod-update rig of podupdate_test.go, whose role-message lane runs each ask
-// row the sweep wrote through the outbox's own executor, against a listener that refuses a topic
-// no live session holds as the real one does (holderPublisher, notice_routing_test.go).
-
 import (
 	"context"
 	"errors"
@@ -29,14 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// updateAskCutover is the migration that clears the ask mark an earlier release wrote when it
-// queued an ask still queued at the deploy (store's 20261117200337).
 const updateAskCutover = 20261117200337
 
-// migrate runs the embedded migration of version over the rig's database again, as the deploy's
-// Migrate runs it once over a database the earlier release left. The rig's database was built
-// from every embedded migration before any claim was seeded, so this is the one run that finds
-// the state the migration is for.
 func (r *podUpdateRig) migrate(version int) {
 	r.t.Helper()
 	all, err := migrations.All()
@@ -54,15 +35,6 @@ func (r *podUpdateRig) migrate(version int) {
 	r.t.Fatalf("no embedded migration has version %d", version)
 }
 
-// A deploy stops the earlier release with an ask it queued, and marked asked at the enqueue, still
-// in the outbox. This release reads the mark as an ask that reached a session, so its row would
-// publish nothing. The cutover migration clears that mark, so after the deploy the row publishes
-// the ask, which reaches the session and marks the claim, and no sweep asks again: the role reads
-// the ask once.
-//
-// The negative control is the same deploy without the migration: the row finds the earlier
-// release's mark and publishes nothing, so the role is never asked and the round waits for its
-// bound. It is run by leaving the migrate call out.
 func TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCutover(t *testing.T) {
 	t.Parallel()
 	earlier := readyWorker(claim.RoleImplementer)
@@ -101,7 +73,6 @@ func TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCuto
 	}
 }
 
-// deliveredTo is how many asks the rig's listener delivered to role's topic.
 func (r *podUpdateRig) deliveredTo(role claim.Role) int {
 	r.listener.mu.Lock()
 	defer r.listener.mu.Unlock()
@@ -114,7 +85,6 @@ func (r *podUpdateRig) deliveredTo(role claim.Role) int {
 	return n
 }
 
-// askedOf is how many update-ask rows the sweep has written for role, finished or not.
 func (r *podUpdateRig) askedOf(role claim.Role) int {
 	r.t.Helper()
 	n := 0
@@ -126,20 +96,6 @@ func (r *podUpdateRig) askedOf(role claim.Role) int {
 	return n
 }
 
-// A round opens over two ready roles. The implementer's fresh session has not claimed its topic
-// yet, so its first ask finds no holder and ends undelivered; the tester's first ask is delivered.
-// The ask that reached no session leaves the implementer unasked, so a later sweep asks it again,
-// once its session holds the topic, and that ask is delivered. Each role then answers, and the
-// pod is replaced minutes after the round opened, long before its thirty-minute bound and with no
-// bound named on the replacement's line.
-//
-// The control is the tester: its first ask reached a session, so it is marked and asked once over
-// every sweep of the round. The implementer is asked twice, and no more once its second ask was
-// delivered.
-//
-// The negative control is the rule of main before this change, BET-1291's planner and BET-690's
-// reviewer on 2026-11-17: the sweep marked the claim asked when it enqueued the ask, the row that
-// found no holder finished, and no sweep asked again, so the round waited for its bound.
 func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -204,14 +160,6 @@ func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBo
 	}
 }
 
-// The row can run as soon as the enqueue commits, before the sweep takes its next step. Here the
-// lane runs it inside the enqueue itself, and the role's topic has no holder: the ask is lost,
-// and nothing the sweep does after the enqueue may count it as given. The next sweep asks the
-// claim again, and that ask, once the session holds the topic, is delivered and marks the claim.
-//
-// The negative control is a mark made after the enqueue, which is where the sweep made it: on
-// main the lost row finished and the sweep's mark stood, and with the take-back of 74ab1cd3 the
-// row found no mark to take back, the sweep's mark landed after it, and no sweep asked again.
 func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -260,23 +208,10 @@ func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain(t *testi
 	}
 }
 
-// Two rows of one round for one claim: an older row and a newer one, both queued before the
-// sweep asks — what a daemon before this change could leave, a row whose mark the store refused
-// beside the row the next sweep wrote for the same claim. Whichever order they meet a holder in,
-// the role is delivered one ask: the row that reaches the session marks the claim under its lock,
-// the other finds the mark and publishes nothing, and an older row that found no holder takes
-// nothing from the newer one. The sweep asks no claim while an ask of it waits in the outbox, and
-// none once an ask reached it.
-//
-// The negative control is 74ab1cd3's take-back: the older row that found no holder cleared the
-// mark the sweep had made for the newer row, the newer row's delivery left the claim unmarked,
-// and the next sweep asked the session again. On main, with no take-back, every queued row
-// publishes, and a session the first row reached is asked by the second as well.
 func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// unheld is whether the older row runs while the role's topic has no holder.
+		name   string
 		unheld bool
 	}{
 		{name: "the older row finds no holder, and the newer row the session", unheld: true},
@@ -327,34 +262,15 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 	}
 }
 
-// Two claims of one issue can hold one role: the agent implementer's claim on the tester's step,
-// beside the tester's own claim of an earlier version of the plan. An ask of the round still
-// queued for the one is no ask of the other, so the sweep asks the tester's own claim while the
-// keyed claim's ask, which names that claim (record.UpdateAsk.Claim), waits in the outbox (store's
-// QueuedUpdateAsks, read by the claim each row is for). A row that names no claim, as the sweep
-// writes the tester's own claim's and as the release before wrote every row, is that claim's own
-// ask, so the sweep asks the tester's own claim nothing more while it waits.
-//
-// A row is read by the role it was queued for, never by the role its claim holds now. The
-// implementer's own claim took the tester's role after its ask was queued, so that row names no
-// claim and the implementer's role, and the outbox delivers it to that claim (record.ClaimOrOwn
-// with the row's role): the sweep asks the claim nothing more while it waits. Read by the claim's
-// role now, the row would be the tester's own claim's, and each sweep would queue this claim
-// another ask.
 func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.T) {
 	t.Parallel()
 	keyed := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
 	for _, tc := range []struct {
-		name string
-		// agent is the role whose own token the asked claim holds, the tester's where it is "". The
-		// claim holds the tester's role in every case.
-		agent claim.Role
-		// role is the role the row already queued is for, and queued the claim it names, "" for
-		// that role's own claim.
+		name   string
+		agent  claim.Role
 		role   claim.Role
 		queued claim.Token
-		// asked is how many asks the sweep writes the asked claim.
-		asked int
+		asked  int
 	}{
 		{name: "a row naming the keyed claim", role: claim.RoleTester, queued: keyed, asked: 1},
 		{name: "a row naming no claim", role: claim.RoleTester, asked: 0},
@@ -394,19 +310,6 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 	}
 }
 
-// The ask is published and marked under the claim's own lock, and that lock is taken without
-// waiting (supervise's Machine.PublishUpdateAsk). An issue's role-message lane runs one row at a
-// time (record.LaneKey), and a Sandbox relaunch holds a claim's lock for minutes while the runtime
-// waits out its pod, so a row that waited for that lock would hold every hook prompt, merge
-// forward's message and ask of that issue behind one relaunch. Here the claim's machine is held
-// inside a Resume: the row returns a wait at once, having published nothing and marked nothing,
-// and the row's next attempt once the relaunch is over publishes the ask, which is delivered once
-// in all.
-//
-// The negative control is a row that takes the lock with waiting: the run below does not return
-// while the relaunch is held inside its Resume, and the wait for its answer, testwait.Receive,
-// gives up by name. On 74ab1cd3, which published with no lock held, the row publishes while the
-// relaunch holds the claim.
 func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -415,8 +318,6 @@ func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.
 	row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 	rig.settleAll()
 
-	// The implementer's machine is held inside a Resume: it holds its own lock for the whole
-	// call, as a relaunch into a pod being built does.
 	inside, held := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	defer release()
@@ -464,9 +365,6 @@ func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.
 	}
 }
 
-// stoppingPublisher delivers through the listener and then cancels the context its row runs
-// under, as a daemon stop does while a row is in its publish. Its role read is the wrapped
-// listener's, and cancels nothing.
 type stoppingPublisher struct {
 	outboxNotices
 	cancel context.CancelFunc
@@ -484,13 +382,6 @@ func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message strin
 	return kept, holder, err
 }
 
-// A daemon stop that cancels the lane while its row is in a delivered publish still leaves the
-// mark written: the mark's write runs under context.WithoutCancel, bounded by the claim-write
-// deadline (supervise's Machine.PublishUpdateAsk), as the outbox's own settle takes a fresh
-// context. Otherwise every ordinary stop after a delivered publish would leave the stored claim
-// unmarked, and the next boot would ask the role again. The negative control is dc009ea4, which
-// wrote the mark under the lane's context: the store refused the write as cancelled, the row
-// answered an error and the stored claim held no mark.
 func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -503,8 +394,6 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
 	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
-	// A machine whose lock is held answers a wait having published nothing (supervise's
-	// ErrMachineBusy), and the lane runs that row again, as runAsk does.
 	testwait.Eventually(t, "the ask delivered as the daemon stopped to finish", func() bool {
 		err := rig.lane.execute(stopping, row)
 		if errors.Is(err, supervise.ErrMachineBusy) {
@@ -528,11 +417,6 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	}
 }
 
-// An ask of a round reaches a role's agent only while its claim holds no answer of that round,
-// read under the claim's own lock where the ask is published (supervise's
-// Machine.PublishUpdateAsk). The sweep reads the claims before the ask is published, so a role
-// that answers in between is told nothing, and the row ends on its own line (askAnsweredLine). A
-// role asked first and answering after is told once, and that line is not written.
 func TestPodUpdateAskReachesNoRoleThatAnsweredBeforeItsPublish(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

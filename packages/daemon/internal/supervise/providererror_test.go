@@ -16,23 +16,15 @@ import (
 )
 
 // providerErrorTaskText is the work the cases below give the claim, so a task's own sentence is
-// told from the task behind it.
 const providerErrorTaskText = "implement the plan"
 
 // workingClaim is a ready implementer in the turn that took its implementing task: where a turn
 // that ends in a provider error ends. set, when it is given, changes the dependencies before the
-// machine is built, which is the only way a case gives the machine the notice path
-// (Deps.ProviderErrorRunReached).
 func workingClaim(t *testing.T, set ...func(*Deps)) *harness {
 	t.Helper()
 	return workingClaimOf(t, queuedClaim(), set...)
 }
 
-// workingClaimOf is workingClaim over the claim c, for a case the claim's role decides: what an
-// operator's retry restarts, and so what the claim is sent when it comes back.
-//
-// The task is the claim's own kind. A phase worker's names the phase and the run it was queued
-// for; an architect's names neither, as the workflow queues it (Delivery.Phase).
 func workingClaimOf(t *testing.T, c Claim, set ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -107,7 +99,6 @@ func (h *harness) errorTurn(r RequestTurnOutcome) {
 	h.reportTurn(r)
 }
 
-// climbs walks the ladder's next step: nothing goes before the wait is over, the task goes when
 // it is, and the agent takes its card in a turn. It returns the message that step published.
 func (h *harness) climbs(sentSoFar int, wait time.Duration) string {
 	h.t.Helper()
@@ -120,7 +111,6 @@ func (h *harness) climbs(sentSoFar int, wait time.Duration) string {
 	return sent[sentSoFar].Message
 }
 
-// The ladder is exact and has no top step that ends it: 30 s, 60 s, 120 s, doubling to 10 minutes
 // and never further apart than that, for as many turns as the provider keeps failing. Each step
 // publishes the task under the key its take-back gave it, named by the message the failed turn
 // took: that message is written into the session already, so a repeat of its key would reach
@@ -241,7 +231,6 @@ func TestARefusedTurnBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
 				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
 			}
-			// The error counts only when it reaches the daemon before the clean report.
 			wantRun := map[bool]int64{false: 0, true: 1}[refusedFirst]
 			if run, ok := lines[0].attr("providerErrorRun"); !ok || run.Int64() != wantRun {
 				t.Fatalf("the error was recorded at provider-error run %v (%v), want %d", run, ok, wantRun)
@@ -268,10 +257,6 @@ func TestARefusedTurnBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 	})
 }
 
-// promptRetryDelay is read by nothing else, and the step it is asked for comes from a persisted
-// count: an attempt a restart reads back past the ladder's top is still the top step. Attempts 29
-// to 31 are the ladder past the point where a shift of promptRetryFirst leaves int64: a wait the
-// claim would have taken as "send it again now".
 func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -287,19 +272,12 @@ func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 	}
 }
 
-// A credential error, a rate limit and a timeout all send the task again, as an overload does
-// (TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder), and none costs the claim a
-// prompt failure: chargePrompt retires and then fails a claim past Limits.PromptFailures, which
-// would fail every claim of a project at once in a provider outage — and a credential is the
-// fleet's, so a 401 or a 403 reaches every claim of the project at once (classifyProviderError).
 func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{401, 403, 408, 429} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
 			sent := 1
-			// More turns than the claim's prompt-failure limit, which is what used to retire and
-			// then fail it.
 			for turn := range h.deps.Limits.PromptFailures + 2 {
 				h.errorTurn(RequestTurnOutcome{Message: "the provider answered an error", HTTPStatus: status})
 				h.climbs(sent, promptRetryDelay(turn+1))
@@ -316,7 +294,6 @@ func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.
 	}
 }
 
-// A content filter's refusal carries no HTTP status at all, and it is sent to the same session
 // again: the plugin has already moved the session down its model chain, so the next send goes to
 // another model. Nothing is waited for first — the turn's end is the whole of what the task's
 // decision reads — so the ladder's first step is armed in the same step the turn ends.
@@ -340,9 +317,6 @@ func TestAStatuslessRefusalIsSentAgainOnTheLadder(t *testing.T) {
 	}
 }
 
-// The one error that holds the issue for its architect: a client error the provider answered
-// that is none of a credential (401, 403), a timeout (408) and a rate limit (429). A malformed
-// request is the case this exists for.
 func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -363,13 +337,6 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 	h.wantPrompts(1)
 }
 
-// The rule, status by status, beside the tests of the malformed request, the four exceptions and
-// the statusless refusal above. A 400 to 499 other than 401, 403, 408 and 429 holds the
-// issue; every other error — 5xx, the four exceptions, and the statusless turn every
-// content-filter refusal ends in — keeps the task and sends it again. 401 and 403 are a
-// credential, which is the fleet's and not this claim's work: failing every claim whose turn
-// hits one is worse than sending the task again, and the notice at providerErrorRunTold comes
-// at six such turns in a row (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
 func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -397,9 +364,6 @@ func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(
 	}
 }
 
-// A session past Oh My Pi's cost cap is the other class the daemon reads: it can clear when a
-// person raises the cap, and a refused send costs nothing, so the task climbs the ladder as a
-// statusless error does, and the cause is named rather than "a provider error", so the
 // controller's notice says what to raise. The class is the one the turn's report carries
 // (RequestTurnOutcome.Code).
 func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
@@ -432,7 +396,6 @@ const (
 	noRouteReport = "Oh My Pi ended this run with no reply and sent no provider request for it"
 )
 
-// A turn that no model the session may use can serve is named by its class, as the cost cap is,
 // so the controller's notice says that no model may serve the session. It fails nothing: a usage
 // limit or reserve that held the models back clears with time, so the task climbs the ladder, sent
 // again behind the sentence of a task a provider error took back and none of the report's words.
@@ -495,20 +458,6 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 	}
 }
 
-// R2: a newer daemon task for the claim replaces the task a provider error took back, and goes at
-// once. Nothing works the owed task, the ladder's next step can be ten minutes away and a run of
-// errors has no end of its own, so a task that waited behind it would wait that long. What the
-// ladder counted is the owed delivery's own and goes with it, so the task that replaces it starts
-// its own ladder at the first step; the claim's run of provider-error turns is the claim's and
-// stays.
-//
-// The owed row is retired before the newer task's row is written, and nothing is written under
-// its id afterwards. A root architect's task names what a person decided while nobody in its
-// tree could hear it, and the store holds those rows under the delivery that names them: the
-// delete is what leaves them KEPT for whichever tree is owed them (the claim store's
-// RetireDelivery and releaseKeptDecisions). A row overwritten in place would leave them held
-// by a delivery id that is gone, or move them to the task that replaced it, whose text never
-// named them, to be told at that task's confirmation.
 func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -547,21 +496,10 @@ func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) 
 	}
 }
 
-// olderDaemonsLadderStep is the first step of the ladder an older daemon took over its own ask of
-// an update round, before the deploy replaced it: a turn of the ask ended in a provider error,
-// that daemon took the ask back unconfirmed, and its wait for the next send was that daemon's
-// timer, which went with it.
 func olderDaemonsLadderStep(d *Delivery) {
 	d.ProviderErrorRetries, d.ProviderErrorNote = 1, providerErrorTask(classifyProviderError(529, "").cause)
 }
 
-// A question an older daemon queued as a task and kept on the provider-error ladder is dropped
-// rather than sent again, for the round the claim is still in as for any other. This daemon
-// restores the claim holding the ask, owed and unconfirmed, with no wait armed for it, and the
-// claim's next send is where it reads the ask (sendPending). Sending it would put the older
-// daemon's words in front of the worker again, words that can tell it that the end of its turn
-// answers the round; the drop frees the slot, and the round's ask is the sweep's, on the role's
-// topic.
 func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -578,7 +516,6 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 		t.Fatal("the restored claim has a ladder wait armed; the wait was the older daemon's timer")
 	}
 
-	// The daemon's next observation of the live process is the claim's next send.
 	h.observe(runtime.Alive)
 
 	if p := h.claim().Pending; p != nil {
@@ -599,13 +536,6 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 	}
 }
 
-// R3: the operator stops a claim whose provider keeps refusing its session and retries it with
-// a fresh one, and the task the ladder kept is the task that fresh session is sent. The stop
-// takes the claim's timers with it (letGo), so no wait names that task any more — and the task
-// is still the claim's work, not one the claim owes with nothing left to send it, so the phase
-// restart's own task waits behind it (ErrDeliveryPending) until the turn on the owed task
-// retires it. Only the task R2 names is replaced (replaceable);
-// scripts/e2e/provider-error-retry.sh step 5 is this case live.
 func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -631,8 +561,6 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	}
 }
 
-// A wait left armed names the task it was armed for. The guard reads that id rather than the
-// kind alone, so a task that replaced the one the wait is for is held by nothing.
 func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -706,11 +634,6 @@ func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 	}
 }
 
-// A new session starts the run of provider errors again: the run counts the turns one session
-// had refused in a row, and the session the claim is about to start has had none. Without the
-// reset a claim whose run was handed on once (Deps.ProviderErrorRunReached) could never be handed
-// on again until a turn of it ended with no error at all — and the fresh session the controller
-// starts for it (api's freshSession) is what makes the second notice worth having.
 func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -736,9 +659,6 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	}
 }
 
-// At providerErrorRunTold the run of provider errors is handed to Deps.ProviderErrorRunReached
-// once, and the run goes on past it: a seventh refused turn counts 7. There is no hold and no
-// attempt limit behind the notice.
 func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	t.Parallel()
 	type told struct {
@@ -768,7 +688,6 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 		t.Errorf("the notice names %s of %s, want the implementer of LEGION-209", notice.claim.Role, notice.claim.Issue)
 	}
 	// The cause is what the report's own fields give, and a content filter's refusal carries no
-	// status at all, so the notice names neither a status nor the filter's own words.
 	for _, want := range []string{"6 turns in a row", "ended in a provider error"} {
 		if !strings.Contains(notice.reason, want) {
 			t.Errorf("the reason is %q, want it to name %q", notice.reason, want)
@@ -782,10 +701,6 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	}
 }
 
-// A claim whose retry restarts no phase keeps the task the ladder kept: that retry relaunches
-// this same claim and sends what the claim kept (table.go's retry), and nothing else ever gives
-// the task again, because the outbox row that gave it is recorded on the claim
-// (Claim.DeliveredRows). An architect is such a claim.
 func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.T) {
 	t.Parallel()
 	h := workingClaimOf(t, subArchitectClaim())
@@ -816,16 +731,6 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	}
 }
 
-// What the claim keeps is its own work, not the round's question. A round's ask an older daemon
-// queued as a task, whose turn ended in a provider error, is a question the claim owes, waiting
-// on the ladder, and this daemon restores the claim holding it; the stop retires the claim and
-// the round goes with it (clearUpdate), so nothing of this claim will ever answer that question,
-// and no send of this daemon would carry it (sendPending drops it). It is retired with the round
-// (dropsUpdateTask).
-//
-// The stop is one write of the retired claim, carrying the delete of that question: the round
-// goes before the write rather than after it, so no store ever holds a retired claim that
-// still records a round, which is the state a crash between two writes would leave behind.
 func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -864,10 +769,6 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 	}
 }
 
-// The same task at the other end of a claim's life. A failure keeps the pending delivery for
-// whoever decides what happens next, and the task the ladder kept is that delivery. The failure
-// here is the one every provider error can end in: the turn the ladder's own send started ended
-// in a malformed request, which holds the issue (classifyProviderError).
 func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)

@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// nextChangeAt is where the role of a next change's task starts its working copy of the
-// implementer's issue: the issue's branch, which the merge moved to the head of main, and the final
-// head of that merge's pull request.
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
-// startLine is the line every phase task of the next change at nextChangeAt opens with
-// (workingCopyLine), blank line included: the command, and the plain jj a role whose `legion` has
-// no such command runs instead (startFallback).
 const startLine = "Start your working copy at this change's branch before you change a file: " +
 	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
 	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-209 --branch main && ` +
@@ -34,24 +28,15 @@ const startLine = "Start your working copy at this change's branch before you ch
 	`if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)` +
 	"`.\n\n"
 
-// fallbackLabel is what the start line writes before the plain jj it gives a role whose `legion`
-// has no working-copy command, up to the backtick that opens it.
 const fallbackLabel = "With a `legion` that has no working-copy command: `"
 
-// nextChangeTask is a phase task of a next change of the implementer's issue, generation 6, carrying
-// the start at the issue's branch.
 func nextChangeTask() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		StartAt: nextChangeAt}
 }
 
-// opensWith says whether sent opens with line.
 func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
 
-// Every phase task of a next change's generation opens with the line that starts its role's working
-// copy at the issue's branch, at every send and on every claim of the issue: the daemon moves no
-// working copy, and it cannot tell which of the generation's tasks a role's copy has seen, so each
-// carries the command, and a copy already at the branch is not moved again
 // The implementer's first publish and retry both carry the command, as does the tester's task
 // of the same generation. A task with no start or no phase gets no command.
 func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
@@ -96,8 +81,6 @@ func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
 	}
 }
 
-// The start line is the only thing a next change's task asks of its working copy, and the role
-// runs it: the send itself asks the runtime for nothing.
 func TestANextChangesTaskAsksTheRuntimeForNothing(t *testing.T) {
 	h := newHarness(t)
 	h.restart()
@@ -158,9 +141,6 @@ func TestARestartTakesTheNextChangesTaskOnlyByItsCard(t *testing.T) {
 	}
 }
 
-// startFallbackOf is the plain jj the start line of a next change's task at at gives a role whose
-// `legion` has no working-copy command, cut from the line as workingCopyLine composes it: what
-// stands between fallbackLabel and the backtick that ends the line's last sentence.
 func startFallbackOf(t *testing.T, at StartAt) string {
 	t.Helper()
 	line := workingCopyLine(Delivery{Phase: phase.Implementing, StartAt: at})
@@ -172,21 +152,6 @@ func startFallbackOf(t *testing.T, at StartAt) string {
 	return fallback
 }
 
-// A role whose image's `legion` has no working-copy command, in a pod the release before made,
-// runs the plain jj its start line gives (startFallback) in the issue's working copy of a real jj
-// layout as provisioning leaves it (fixturegit.IssueLayout), with the jj on the test's PATH. After a
-// squash merge moved the issue's branch to main's new head, a copy that holds no work origin lacks
-// starts there: its parent is the branch's commit. Run again, on the branch with an edit not
-// committed, the line changes nothing and the edit stays. Once the branch moves on again while the
-// copy holds a commit not pushed and an edit not committed, the line moves nothing, fails naming
-// the commit, and the commit and the edit are where they were.
-//
-// The faults it catches are a line that leaves work behind or refuses a clean start, each seen
-// failing a check below with the scratch run of the same commands: a left-behind revset that
-// subtracts the copy's own ancestry (`::@ ~ ::(@ | …)`) moves the copy in the last case, whose files
-// then lack the edit; one that leaves out the merged head refuses the first start, naming the merged
-// pull request's own commit; and one with no read of the copy's parent refuses the second run,
-// naming the edit's working-copy commit.
 func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-209"
@@ -244,11 +209,6 @@ func TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork(t *testing.T) 
 	}
 }
 
-// Every value of the start line's commands is one shell word (shellprefix.Word): a base is a
-// GitHub branch, and `release$channel` is one git takes (`git check-ref-format --branch`), which an
-// unquoted word would expand. sh reads the command the line gives as the very words the daemon put
-// in it, and the plain jj names the base as one quoted word too. The fault it catches is a line
-// that writes a value into the command bare: sh reads `release` there.
 func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	t.Parallel()
 	at := nextChangeAt
@@ -270,25 +230,6 @@ func TestTheStartLineGivesEachValueAsOneShellWord(t *testing.T) {
 	}
 }
 
-// The start line's plain jj holds to workspace.StartAtBranch's rule in four more places, each in
-// a real jj layout of its own as provisioning leaves the issue's pod (fixturegit.IssueLayout):
-//   - A copy whose parents are the branch's commit and a second pushed commit is no copy at the
-//     branch. Holding no work origin lacks, it starts on the branch: its one parent is the
-//     branch's commit, and the second parent's file leaves the working copy.
-//   - A local bookmark that does not stand where origin's does, here one the clone no longer
-//     tracks while origin's branch moved on, moves nothing, and the line fails saying so.
-//   - In a clone whose configuration abandons the commits a fetch leaves unreachable, jj's default,
-//     a start refused over an edit not committed leaves the copy on the merged head, with that
-//     head's files and the edit: the fetch keeps the head the squash merge left on no branch.
-//   - A bookmark another role moves after the line read it starts the copy on the commit the line
-//     read, not where the bookmark went: a jj ahead of the real one on the line's PATH moves the
-//     local bookmark elsewhere right before the line's `jj new`, and the check reads that it did.
-//
-// The faults it catches, each seen in a scratch run of the same commands: a line that reads the
-// parents as `@- & <branch>` exits 0 over the two parents and leaves both; one that reads no origin
-// row starts the copy at the local bookmark; one whose fetch keeps nothing rebases the copy off
-// the merged head, whose files leave the disk, and then says the copy did not move; and one whose
-// `jj new` names the bookmark starts the copy where the other role moved it.
 func TestTheStartLinesPlainJJHoldsToTheStartsRule(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-209"

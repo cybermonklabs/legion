@@ -34,16 +34,12 @@ const bridgeConsumerChild = "LEGION_BRIDGE_CONSUMER_CHILD"
 const bridgeConsumerHoldInit = "hold-initialize"
 
 type bridgeConsumerRig struct {
-	h        *harness
-	listener *stream.Listener
-	reports  chan claim.TurnOutcomeRequest
-	native   net.Conn
-	inputs   *json.Decoder
-	// inbox is the bridge's inbox socket, which claude-envoy writes each Envoy message the role's
-	// session is handed to (claudebridge.InboxVariable).
-	inbox string
-	// holdClean, while it names a channel, keeps each unprompted clean report from the machine
-	// until that channel closes, so a case can choose the order its reports reach the daemon in.
+	h         *harness
+	listener  *stream.Listener
+	reports   chan claim.TurnOutcomeRequest
+	native    net.Conn
+	inputs    *json.Decoder
+	inbox     string
 	holdClean *atomic.Pointer[chan struct{}]
 }
 
@@ -58,7 +54,6 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 	ctx, cancel := context.WithCancel(h.ctx)
 	t.Cleanup(cancel)
 	dir := testtmp.Dir(t, claudebridge.InboxLongestPath)
-	t.Setenv("TMPDIR", dir)
 	boot := filepath.Join(dir, "boot")
 	if err := os.WriteFile(boot, []byte("consumer-test-boot"), 0o600); err != nil {
 		t.Fatal(err)
@@ -134,7 +129,7 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 			Argv:      []string{exe, "-test.run=^TestClaudeBridgeConsumerNative$"},
 			Env:       env,
 			SessionID: "11111111-2222-4333-8444-555555555555", DaemonURL: api.URL, BootTokenFile: boot,
-			Generation: generation, Stdin: peer, Stdout: peer, Log: h.logs,
+			Generation: generation, Stdin: peer, Stdout: peer, Log: h.logs, TempDir: dir,
 		})
 		done <- err
 	}()
@@ -231,7 +226,6 @@ func writeInboxJSON(t *testing.T, conn net.Conn, v any) {
 	}
 }
 
-// watchedTurn opens a turn watch on the bridge's inbox and returns the running turn's id.
 func watchedTurn(t *testing.T, inbox string) string {
 	t.Helper()
 	conn, reader := dialBridgeInbox(t, inbox)
@@ -263,17 +257,11 @@ func readInboxAnswer(t *testing.T, reader *bufio.Reader) claudebridge.InboxAnswe
 	return answer
 }
 
-// The child stands in only for native Claude Code. Bridge frames go through the real stream
-// connection before reaching Machine.Handle, and the task reaches the bridge as claude-envoy
-// writes it to the inbox. Another turn's provider failure in the task's turn is judged once, from
-// its report. A step that ended without running its delivery writes no card of it, so the task is
-// still owed, unconfirmed under its own id and charged no attempt, and its publication stands;
-// the delivery of that message again is taken, and the end of the turn that took it retires it.
-//
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
+	t.Parallel()
 	for _, own := range []string{"completed", "cancelled", "discarded", "refused", "runs"} {
 		t.Run(own, func(t *testing.T) {
+			t.Parallel()
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_OWN="+own)
 			h := r.h
 			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Generation: 7})
@@ -361,16 +349,8 @@ func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
 	}
 }
 
-// Through the real bridge, stream and Machine: whether an Envoy Send was queued before the
-// background 529 or arrived during the wait before the task's own final row, the task's step ends
-// without running it, its delivery is answered not taken and no card of it is written, and the
-// queued Send continues the turn. Live and stored ProviderErrorRun stay 1 (with 0 task retries)
-// before the Send's clean turn runs; the Send's card names no publication of the task, so the
-// Send completes without retiring it; and the task's message delivered again is taken and retired
-// only on its own run.
-//
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mode string
 	}{
@@ -378,6 +358,7 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
 		{"send_arrives_after_failure_before_own_final", "send-after-failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+tc.mode, "LEGION_BRIDGE_CONSUMER_OWN=cancelled")
 			h := r.h
 			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Generation: 7})
@@ -418,7 +399,6 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
 			if !strings.Contains(string(queued.Message), "queued envoy work") || queued.UUID == "" || queued.UUID == input.UUID {
 				t.Fatalf("queued Send native input: %+v", queued)
 			}
-			// Barrier before the queued Send's clean turn finishes and resets ProviderErrorRun to 0.
 			mid := consumeBridgeConsumerUntil(t, h, r.listener, "consumer-boundary-queued")
 			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 1 || stored != 1 {
 				t.Fatalf("after the task's step and before queued Send completes: provider-error run live=%d stored=%d, want 1", live, stored)
@@ -484,8 +464,8 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteAnUntakenTask(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
+	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
 	h.silentTurns = true
@@ -521,8 +501,8 @@ func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
 	h.wantPrompts(1)
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeEmptyInitializeHoldChargesTheNextIdleTakeCheck(t *testing.T) {
+	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
 	// The listener stores the card, but never relays it to the bridge's inbox.
@@ -551,8 +531,8 @@ func TestClaudeBridgeEmptyInitializeHoldChargesTheNextIdleTakeCheck(t *testing.T
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
+	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
 	// The earlier daemon recorded a turn; this bridge is still starting.
@@ -575,10 +555,11 @@ func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"stop", "provider-error"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=own-end-at-init", "LEGION_BRIDGE_CONSUMER_OWN="+outcome)
 			h := r.h
 			h.silentTurns = true // Only answers from the bridge count here.
@@ -637,9 +618,8 @@ func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
 // background abort never becomes a provider error or a take: the task's step writes no card, its
 // delivery is answered not taken, the task stays owed, its message delivered again is taken and
 // retired cleanly, and Stop withdraws the captured queued person Send.
-//
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeCapturedInterruptionLeavesTheTaskUntaken(t *testing.T) {
+	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=stop-interrupted-own-final", "LEGION_BRIDGE_CONSUMER_OWN=cancelled")
 	h := r.h
 	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Generation: 7})
@@ -712,19 +692,8 @@ func TestClaudeBridgeCapturedInterruptionLeavesTheTaskUntaken(t *testing.T) {
 	t.Log("consumer: interrupted deferred finish withdrew dispatch-next, left the task untaken, and the task completed cleanly on its own run")
 }
 
-// Through the real bridge, stream and Machine: the task's delivery runs its own step, which writes
-// its card, a queued person's Send continues the same turn, and another turn's result (clean, a
-// provider's 529, or interrupted under a person's Stop) comes before the Send's own final row. The
-// task's own result ended before the other turn's, so the bridge numbers the turn's report first,
-// and the newer evidence decides the provider-error run: the other turn's 529 keeps the run at 1
-// after the task's clean turn, and the other turn's clean result keeps the task's own older 529
-// out of the run. The turn's last answer is what settles the task: a clean task is retired once
-// with its phase completion, and another turn's failure counts nothing against it; the task's own
-// 529 keeps it, to be published again; and under the Stop the turn ends aborted, which retires the
-// task with no completion. The other turn's result is judged once, unprompted.
-//
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeATaskThatRanIsSettledByItsTurnDespiteAQueuedSendsForeignEnd(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, own, foreign            string
 		foreignOutcome, turnOutcome   string
@@ -741,6 +710,7 @@ func TestClaudeBridgeATaskThatRanIsSettledByItsTurnDespiteAQueuedSendsForeignEnd
 		{"own_529_foreign_clean", "529", "clean", claim.TurnClean, claim.TurnRefused, 0, 529, 0, 0, "error", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-"+tc.foreign, "LEGION_BRIDGE_CONSUMER_OWN="+tc.own)
 			h := r.h
 			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
@@ -803,7 +773,6 @@ func TestClaudeBridgeATaskThatRanIsSettledByItsTurnDespiteAQueuedSendsForeignEnd
 				if personAnswer.ID != "next" || personAnswer.OK || personAnswer.Code != "withdrawn" {
 					t.Fatalf("person delivery answer: %+v, want withdrawn", personAnswer)
 				}
-				// Machine retires an aborted turn without certifying the phase assignment as completed.
 				if c.Pending != nil || c.ServingGeneration != 7 {
 					t.Fatalf("the aborted turn's task: pending=%+v serving=%d, want retired", c.Pending, c.ServingGeneration)
 				}
@@ -836,16 +805,8 @@ func TestClaudeBridgeATaskThatRanIsSettledByItsTurnDespiteAQueuedSendsForeignEnd
 	}
 }
 
-// Through the real bridge, stream and Machine, in a turn no task of the daemon's started: a
-// person's Send runs its own clean step, and another turn's provider failure comes either after
-// that step ended (while a queued Send waits for its own final row) or before it. The bridge
-// numbers the Send's turn report by when its own result ended, so the newer evidence decides the
-// run: a clean step that ended before the failure leaves the run at 1, and one that ended after it
-// ends the run. The failure is judged once, the Send that ran writes its card, and the Send that
-// did not run writes none.
-//
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mode        string
 		ownFirst          bool
@@ -855,6 +816,7 @@ func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
 		{"own_clean_after_the_foreign_529", "", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			env := []string{"LEGION_BRIDGE_CONSUMER_MODE=" + tc.mode}
 			if !tc.ownFirst {
 				env = append(env, "LEGION_BRIDGE_CONSUMER_OWN=runs")
@@ -918,15 +880,8 @@ func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
 	}
 }
 
-// Through the real bridge, stream and Machine: the task's delivery runs clean, another turn's 529
-// reaches the queued Send's step, which reserves a report number for the task's turn, and the
-// Send's own clean result then ends after that 529, so the reservation goes unused. The turn
-// reports under the next number after the 529's and ends the run, the task retires once at the
-// end of the turn that took it, which the other turn's 529 does not fail, and the next turn's
-// report, after the unused number, is judged in order.
-//
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
+	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-529-runs")
 	h := r.h
 	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
@@ -986,18 +941,11 @@ func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// Through the real bridge, stream and Machine, the other arrival order of own_529_foreign_clean:
-// the task's own 529 ended before another turn's clean result, and the task's turn report reaches
-// the daemon before that clean report, which the rig holds. The 529 counts (run 1) until the newer
-// clean report arrives and ends the run, and the task, whose own turn ended on the provider's
-// failure, is kept with one attempt counted.
-//
-//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeAnOlderTaskTurnErrorCountsUntilTheNewerCleanReportArrives(t *testing.T) {
+	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-clean", "LEGION_BRIDGE_CONSUMER_OWN=529")
 	gate := make(chan struct{})
 	releaseClean := sync.OnceFunc(func() { close(gate) })
-	// The server's close waits for the held handler, so a case that fails first still lets it go.
 	t.Cleanup(releaseClean)
 	r.holdClean.Store(&gate)
 	h := r.h
@@ -1043,7 +991,6 @@ func TestClaudeBridgeAnOlderTaskTurnErrorCountsUntilTheNewerCleanReportArrives(t
 	h.wantBudgets(Budgets{})
 }
 
-// wantRun fails the case unless the claim's provider-error run is want, live and stored.
 func wantRun(t *testing.T, h *harness, when string, want int) {
 	t.Helper()
 	if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != want || stored != want {
@@ -1051,8 +998,6 @@ func wantRun(t *testing.T, h *harness, when string, want int) {
 	}
 }
 
-// quietReports waits one second after the last report a case expects and fails it if another
-// report comes or the run moves in that time.
 func quietReports(t *testing.T, r *bridgeConsumerRig, run int) {
 	t.Helper()
 	select {
@@ -1065,12 +1010,8 @@ func quietReports(t *testing.T, r *bridgeConsumerRig, run int) {
 
 // consumerSeen is what the frames up to a boundary told the machine.
 type consumerSeen struct {
-	// cards is the event id of each Envoy card the session took, in order.
-	cards []string
-	// stops is the stop reason of each answer the machine was given, in order.
-	stops []string
-	// afterTurnEnd is the claim's pending delivery as the Machine left it once it handled the
-	// newest turn end, nil where it left none.
+	cards        []string
+	stops        []string
 	afterTurnEnd *Delivery
 }
 
@@ -1155,8 +1096,6 @@ func runBridgeConsumerNative() error {
 	mode := os.Getenv("LEGION_BRIDGE_CONSUMER_MODE")
 	own := os.Getenv("LEGION_BRIDGE_CONSUMER_OWN")
 	boundary := func(name string) error {
-		// A stream event after the native end is a FIFO barrier, unlike a marker on the gate:
-		// writing the gate says nothing about whether the bridge has read its stdout yet.
 		return out.Encode(map[string]any{"type": "assistant", "message": map[string]any{"content": []map[string]string{{
 			"type": "tool_use", "name": name}}}})
 	}
@@ -1164,8 +1103,6 @@ func runBridgeConsumerNative() error {
 		_, err := io.ReadFull(gate, make([]byte, 1))
 		return err == nil
 	}
-	// A turn a person's Send starts has no native input before it to carry the inbox, so the
-	// child names it first.
 	if os.Getenv("LEGION_BRIDGE_CONSUMER_BOOT_INBOX") == "1" {
 		if err := trace.Encode(bridgeConsumerInput{Inbox: os.Getenv(claudebridge.InboxVariable)}); err != nil {
 			return err

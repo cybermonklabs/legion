@@ -59,11 +59,6 @@ func TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// The phase entry a confirmed task's retire leaves on the claim, durably, beside the run: the
-// worker goes on working that entry in whatever turn comes next — one an Envoy notice starts,
-// with no delivery behind it — and the completion it reports there is still that entry's. A
-// later task that carries no entry, a resume or a production check's look, moves the run on
-// and leaves the entry alone, so a resumed worker's in-flight completion is never refused.
 func TestARetiredTasksEntryStaysOnTheClaimAndAResumeLeavesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -102,8 +97,6 @@ func TestARetiredTasksEntryStaysOnTheClaimAndAResumeLeavesIt(t *testing.T) {
 	}
 }
 
-// A confirmed look stays on the claim across phase work. Only another look replaces it: the
-// completion request itself, not the pending task's phase, says whether it reports a look.
 func TestARetiredLooksTaskLeavesItsLookOnTheClaimUntilAnotherLooksTask(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
@@ -153,11 +146,6 @@ func TestARetiredLooksTaskLeavesItsLookOnTheClaimUntilAnotherLooksTask(t *testin
 	}
 }
 
-// The retro run a confirmed task's retire leaves on the claim, durably, as it leaves a look: the
-// agent of the retro Legion runs after an issue's close goes on working that retro in whatever
-// turn comes next, and the completion it reports there is still that retro's report
-// (api/handoff.go), where it would otherwise be refused as a completion on a done issue. A task
-// of a phase takes it back, since a worker in the workflow again reports its phase.
 func TestARetiredRetrosTaskLeavesItsRunOnTheClaimAndAPhaseTaskTakesItBack(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -194,11 +182,6 @@ func TestARetiredRetrosTaskLeavesItsRunOnTheClaimAndAPhaseTaskTakesItBack(t *tes
 	}
 }
 
-// The retro run a claim serves outlasts what the daemon does to the claim's process: a restart
-// builds the machine again from what the store holds, and the rule's resume of the claim's kept
-// session (the retro's agent suspended by an idle release, then woken for the retro or a finding,
-// as the daemon's wake and its retro start resume it) relaunches it. The claim's next turn there
-// is still the retro's, as the run and the entry are, so its report is taken and not refused.
 func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -292,7 +275,6 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	})
 }
 
-// The task of the retro Legion runs after an issue's close names no phase, so no phase drops it,
 // and a todo that takes the issue into a new run ends that retro and stops no claim. So the send
 // asks whether the retro the task names is still open (Deps.RetroAfterCloseHolds), of that task
 // alone, and drops a task whose retro is not: nothing is published, and the delivery is retired,
@@ -304,10 +286,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 	t.Parallel()
 	const retroTask, retroID = "Continue Closed. Issue: LEGION-209. Phase: retro.", "outbox:31"
 	for _, window := range []struct {
-		name string
-		// before brings the claim to where the retro's task is delivered, and answers how many
-		// tasks were published on the way; after ends the wait the task is held in, nil where the
-		// send decides it at once. The claim is left in state free when nothing is published.
+		name   string
 		before func(h *harness) int
 		after  func(h *harness)
 		free   ClaimState
@@ -416,7 +395,6 @@ func TestATaskGivenBeforeReadyWaitsForReady(t *testing.T) {
 	}
 }
 
-// A second delivery is refused for an untaken delivery the claim already holds, whatever its
 // state: no agent has taken that task, so accepting over it would lose a task. The refusal is
 // ErrDeliveryPending, and it says so rather than naming the state. A task a turn has taken holds
 // nothing back (TestANewerTaskTakesThePlaceOfOneATurnHasTaken).
@@ -440,8 +418,6 @@ func TestASecondDeliveryWhileOneIsPendingIsRefused(t *testing.T) {
 	}
 }
 
-// A delivery whose task a turn has taken holds nothing back: the worker read it, and what the
-// delivery records is the turn in flight. A newer task takes its place — the phase's own next
 // start, which the daemon queues while that turn runs — and it is published at once, into the
 // running turn, since the agent reads its cards at its next step. So the newer task names the task
 // it replaces (Delivery.Replaces), in its text and in its message's payload, and the agent drops
@@ -613,7 +589,7 @@ func TestTurnsOfTheAgentsOwnChargeNothingAndLeaveTheTaskUntaken(t *testing.T) {
 		t.Fatalf("published %+v, want the task once: its publication stands through the notices' turns", published)
 	}
 
-	h.must(StreamTurnStart{Claim: testToken}) // the task's own turn
+	h.must(StreamTurnStart{Claim: testToken})
 	h.take()
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("during the task's turn the claim serves run %d, want the task's 7", run)
@@ -627,7 +603,6 @@ func TestTurnsOfTheAgentsOwnChargeNothingAndLeaveTheTaskUntaken(t *testing.T) {
 	h.wantState(StateIdle)
 }
 
-// A claim registered while the agent's own turn was already running never sees that turn start:
 // the daemon's only stream event of it is its end, and a turn end on a ready claim is decided by a
 // row of its own (blindTurnEnded). A task the claim holds that no publish has reached the agent
 // with — one lost on the way — is published at that end, which is the first word that the agent
@@ -647,7 +622,6 @@ func TestATurnEndTheDaemonNeverSawBeginSendsTheTaskItHolds(t *testing.T) {
 	h.wantPrompts(base + 1)
 	h.wantState(StateReady)
 
-	// The blind turn ends. This is the only stream event of it the daemon ever gets.
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	if published := h.wantPrompts(base + 2)[base+1]; published.DeliveryID != h.pending().ID {
@@ -661,8 +635,6 @@ func TestATurnEndTheDaemonNeverSawBeginSendsTheTaskItHolds(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// The sweep that finds a ready or idle claim's process alive is what retries a delivery waiting
-// for its connection when nothing else will: no hello, no turn end, no request.
 func TestAnAliveSweepSendsAWaitingDelivery(t *testing.T) {
 	t.Parallel()
 	for _, state := range prompted {
@@ -1099,8 +1071,6 @@ func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
-// A rebuild can forget a send and start another of the same task before the old outcome arrives.
-// That outcome must not clear or decide the newer send.
 func TestAForgottenSendOutcomeDoesNotEndANewerSendOfTheSameTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1193,8 +1163,6 @@ func TestSendOutcomesAndTimersForAStaleDeliveryAreDropped(t *testing.T) {
 	}
 }
 
-// The turn ended and the claim was written idle, but the delivery's retirement never landed. The
-// confirmed delivery a restart reads back is finished, and does not stand in the way of the next.
 func TestAConfirmedDeliveryLeftBehindByACrashIsRetiredBeforeTheNextTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1245,7 +1213,6 @@ func TestAHelloDuringAFailingSendTriggersTheResend(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// The daemon saw a turn start and went down before it saw the turn end. After the restart the
 // claim reads as working; the shim's reconnect is when the machine asks, and a turn that is over is
 // ended — the claim does not wait in working for an agent_end it already missed. The task the agent
 // took in that turn is settled at that end, as at the turn's own end: its card was its take, and
@@ -1304,9 +1271,6 @@ func TestRepeatOutboxDeliveryDoesNotQueueTheTaskTwice(t *testing.T) {
 	}
 }
 
-// A restored working claim asks its agent whether the turn an earlier daemon saw start is still
-// running. An ask that fails (a get_state the agent did not answer in time) says nothing about the
-// turn: the claim stays working and its task stays the turn's, and the next sweep asks again. Taken
 // as "not streaming", it would end a turn still running and set the claim idle. Once the agent
 // answers that the turn is over, it ends, and the task the agent took in it is settled at that end,
 // as at the turn's own end.
@@ -1328,12 +1292,9 @@ func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	}
 	h.observe(runtime.Alive)
 	h.wantState(StateWorking)
-	// The hello's ask and this sweep's went unanswered: still under the limit, so no warning yet.
 	if warned := h.logs.lines("level=WARN", "unanswered"); len(warned) != 0 {
 		t.Fatalf("warned after two unanswered asks: %q", warned)
 	}
-	// The third unanswered ask warns, naming the claim, so an operator sees a turn the daemon
-	// cannot read.
 	h.observe(runtime.Alive)
 	h.wantState(StateWorking)
 	if warned := h.logs.lines("level=WARN", "unanswered", string(testToken)); len(warned) != 1 {
@@ -1356,8 +1317,6 @@ func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	h.wantPrompts(0)
 }
 
-// A sweep can reach a restored working claim before its shim dials back. With no connection it
-// asks nothing and leaves the question for the hello, which then ends a turn that is over.
 func TestASweepBeforeTheHelloLeavesTheRestartsQuestionForIt(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateWorking)
@@ -1376,14 +1335,10 @@ func TestASweepBeforeTheHelloLeavesTheRestartsQuestionForIt(t *testing.T) {
 	h.wantState(StateIdle)
 }
 
-// A suspension ends the claim's phase, so the workflow task it leaves is the finished phase's and
-// goes with it. An operator's task belongs to no phase: the operator asked for it, was answered
-// 200, and a phase change they had no part in must not take it. It waits out the suspension and
-// is delivered when the claim resumes.
 func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.reach(StateRegistered) // registered, not ready: the task is queued rather than sent
+	h.reach(StateRegistered)
 	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
 	h.wantPrompts(0)
 
@@ -1430,12 +1385,7 @@ func TestAConfirmationDoesNotSurviveHalfWritten(t *testing.T) {
 	}
 }
 
-// A root architect's task of a run is held, never dropped, while its root has nobody to hear it
-// (Deps.RootHears): such a task names no phase, so nothing else would keep it from being prompted
-// to an architect whose tree is parked, lingering or waiting for its slot, and the decisions it
 // names are told when the agent takes it. It stays pending, uncharged, and the next deliver
-// request — the start of the root's next run, which the pending task refuses — is what sends it.
-// A task of no run is nobody's to hold: an operator's own is prompted whatever the root is doing.
 func TestARootArchitectsTaskIsHeldUntilItsRootHasAnArchitectToHearIt(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -1466,8 +1416,6 @@ func TestARootArchitectsTaskIsHeldUntilItsRootHasAnArchitectToHearIt(t *testing.
 		t.Fatal("the held task was never put to RootHears")
 	}
 
-	// The root runs again: its start row is refused by the held task, and that refusal is what
-	// sends the held task on.
 	hears = true
 	err := h.handle(RequestDeliver{Claim: rootToken, Task: "the next run's task", Generation: 3, Row: 11})
 	if !errors.Is(err, ErrDeliveryPending) {
@@ -1479,8 +1427,6 @@ func TestARootArchitectsTaskIsHeldUntilItsRootHasAnArchitectToHearIt(t *testing.
 	}
 }
 
-// An operator's own task names no run, so the hold never applies to it: it is prompted while the
-// root has no architect to hear a task of a run.
 func TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)

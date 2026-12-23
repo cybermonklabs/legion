@@ -12,25 +12,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The models of these tests, as the shim names them: the provider, a slash and the model.
 const (
 	modelA = "acme/model-a"
 	modelB = "acme/model-b"
 )
 
-// setModelA is a launch whose ready answer names model A before any call.
 var setModelA = []string{"ready", "await-get-state", "answer-held " + modelA}
 
-// callsOfA2B1 are the responses of a launch. Two are by A, and one is by B as bEnd writes it. One
-// more by A ended in an error, which counts for no model.
 func callsOfA2B1(bEnd string) []string {
 	return []string{"end acme model-a", "end acme model-a", bEnd, "end acme model-a error"}
 }
 
 var countsA2B1 = []shimwire.ModelCount{{Model: modelA, Calls: 2}, {Model: modelB, Calls: 1}}
 
-// expectFrames reads the next whole frames, which must be of these types in order: an unmodelled
-// frame by its own type member. It returns them.
 func (p *peer) expectFrames(t *testing.T, types ...string) []shimwire.Frame {
 	t.Helper()
 	frames := make([]shimwire.Frame, len(types))
@@ -50,16 +44,12 @@ func typeOf(frame shimwire.Frame) string {
 	return frame.FrameType()
 }
 
-// readTotals is the daemon's read of the shim's totals: it sends model_totals with id and reads
-// whole frames up to its answer. It returns the answer, which must be valid, and the frames
-// before it.
 func (p *peer) readTotals(t *testing.T, id string) (shimwire.ModelTotalsResult, []shimwire.Frame) {
 	t.Helper()
 	p.send(t, shimwire.ModelTotals{ID: id})
 	return p.awaitResult(t, id)
 }
 
-// awaitResult reads whole frames up to the answer to the read id.
 func (p *peer) awaitResult(t *testing.T, id string) (shimwire.ModelTotalsResult, []shimwire.Frame) {
 	t.Helper()
 	var before []shimwire.Frame
@@ -77,7 +67,6 @@ func (p *peer) awaitResult(t *testing.T, id string) (shimwire.ModelTotalsResult,
 	}
 }
 
-// expectTotals checks a read's answer: its totals, given whole.
 func expectTotals(t *testing.T, result shimwire.ModelTotalsResult, want shimwire.Totals) {
 	t.Helper()
 	if !result.OK || result.Totals == nil {
@@ -88,7 +77,6 @@ func expectTotals(t *testing.T, result shimwire.ModelTotalsResult, want shimwire
 	}
 }
 
-// messageModel is the model a whole message_end names, and its size.
 func messageModel(t *testing.T, frame shimwire.Frame) (string, int) {
 	t.Helper()
 	raw, ok := frame.(shimwire.Raw)
@@ -104,20 +92,8 @@ func messageModel(t *testing.T, frame shimwire.Frame) (string, int) {
 	return end.Message.Provider + "/" + end.Message.Model, len(raw.JSON)
 }
 
-// The shim counts each call of its launch by the model that answered it, and answers the
-// daemon's reads of those totals. A response that ended in an error counts for no model. So do a
-// response no model wrote and a message that is not the assistant's. A name outside the form
-// of a step's agent text is counted apart. A call that arrives as an rpc_chunk sequence counts once
-// the sequence is whole. A read that arrives while half of one is in the pipe is answered after all
-// of it. The set model is the one the harness's ready answer names, unless a call came before that
-// answer. The Claude Code bridge names it in a frame that goes no further than the shim. When the
-// harness exits, the shim sends its final totals. A launch that more models answered than the
-// totals hold (shimwire.MaxTotalsModels) says that its totals overflowed.
-//
-// The shim writes each frame of its own only between whole frames of the harness. A frame that
-// lands inside an rpc_chunk sequence makes the daemon's reader drop the sequence
-// (internal/stream's read). The stub reads as that reader does (peer.nextWhole).
 func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
+	t.Parallel()
 	const twoMiB = "2097152"
 	for _, row := range []struct {
 		name   string
@@ -216,9 +192,6 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 			},
 		},
 		{
-			// The half of the sequence is 16 chunks, about 5.6 MB of lines. That is more than a
-			// pipe holds. So the shim has read its first chunk once the fake has written the half.
-			// The pump writes the sequence only once it is whole, so the refusal goes before it.
 			name: "7_a_refusal_while_half_a_sequence_is_held_goes_before_the_whole_sequence",
 			script: slices.Concat(
 				[]string{"end-chunked-half acme model-b 8388608"},
@@ -232,8 +205,6 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 					p.send(t, shimwire.ModelTotals{ID: fmt.Sprintf("read-%02d", n)})
 				}
 				p.send(t, shimwire.ModelTotals{ID: "read-17"})
-				// The fake writes the rest of its sequence only once the shim has handled the 17th
-				// read: the shim forwards this line after it.
 				p.sendLine(t, `{"type":"fake_go"}`)
 				frame := p.nextWhole(t)
 				if refused, ok := frame.(shimwire.ModelTotalsResult); !ok || refused.ID != "read-17" || refused.OK || refused.Error != "16 reads already wait for the harness" {
@@ -252,8 +223,6 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 			},
 		},
 		{
-			// The wire's validation takes a missing list as no calls, so the shim always sends
-			// the list, empty where it counted nothing.
 			name:   "8_a_read_before_any_call_sends_an_empty_list",
 			script: setModelA,
 			drive: func(t *testing.T, _ *running, p *peer, child *omp) {
@@ -267,7 +236,6 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 			},
 		},
 		{
-			// A name of 134 characters is longer than the 128 of the form. No list names it.
 			name:   "9_a_call_by_a_name_outside_the_form_counts_apart",
 			script: slices.Concat(setModelA, []string{"end acme model-a", "end acme " + strings.Repeat("x", 129)}),
 			drive: func(t *testing.T, _ *running, p *peer, _ *omp) {
@@ -288,7 +256,6 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 			},
 		},
 		{
-			// The daemon's reader sees the message_end alone: the bridge's frame stops at the shim.
 			name:   "11_the_bridges_frame_names_the_set_model_and_goes_no_further",
 			script: []string{"set-model acme model-b", "end acme model-a"},
 			drive: func(t *testing.T, _ *running, p *peer, _ *omp) {
@@ -299,6 +266,7 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := scripted(t, modelA, row.script...)
@@ -314,11 +282,10 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 // The get_state the shim sends the harness itself is the shim's: the harness's answer to it does
 // not reach the daemon. Each read of the totals and the ready frame send one.
 func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, slices.Concat(setModelA, []string{"end acme model-a"})...)
-	// Oh My Pi's state answer holds its system prompt and tool schemas, so it can be chunked. Each
-	// read's answer here is: the shim must keep every chunk of it from the daemon.
 	child.env = append(child.env, "FAKE_OMP_STATE_BYTES=2097152")
 	run(t, config(t, path, child), newClock())
 	p := daemon.accept(t)
@@ -351,9 +318,8 @@ func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
 	}
 }
 
-// A shim that counts its launch's calls says so in its hello. So the daemon reads its totals, and
-// does not wait for an answer from a shim that gives none.
 func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	run(t, config(t, path, newOMP(t)), newClock())
@@ -365,13 +331,8 @@ func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
 	}
 }
 
-// A line of the harness that is not a frame goes on to the daemon at once, even while the pump
-// holds the lines of an rpc_chunk sequence. The daemon's reader skips such a line and goes on with
-// the sequence it joins (internal/stream's read), so the line changes nothing the daemon decodes.
-// Held among the sequence's lines, it was counted by no bound: the sequence's frame limit counts
-// the data of its chunks, and the backlog counts the lines the pump sends. A harness that left a
-// sequence open and printed such lines grew the shim without end.
 func TestALineThatIsNotAFrameGoesOnWhileASequenceIsHeld(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, slices.Concat(setModelA, []string{
@@ -383,8 +344,6 @@ func TestALineThatIsNotAFrameGoesOnWhileASequenceIsHeld(t *testing.T) {
 	p.readAhead(t)
 
 	p.expectFrames(t, "ready")
-	// The fake writes the rest of its sequence only once the daemon sends fake_go, so the
-	// sequence is open while these lines arrive.
 	for n := 1; n <= 3; n++ {
 		if line, ok := p.readLine(t); !ok || string(line) != noiseLine(n) {
 			t.Fatalf("the daemon's reader got %q while the sequence is open, want the harness's line %q", line, noiseLine(n))

@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	const title = "First-message phase proof"
@@ -164,8 +162,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	assertOneFirstMessageProcess(t, r, tester)
 }
 
-// pointFirstMessageModel has the profile name base as its model's base URL in place of the rig's
-// own stand-in, before the boot launches any pane.
 func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 	t.Helper()
 	models := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent", "models.yml")
@@ -179,7 +175,6 @@ func pointFirstMessageModel(t *testing.T, r *rig, base string) {
 	writeProofFile(t, models, strings.Replace(string(body), r.standin.url, base, 1))
 }
 
-// holdFirstPhaseCompletion delays the real tool's request before it reaches the daemon.
 func holdFirstPhaseCompletion(t *testing.T, r *rig) (<-chan struct{}, func()) {
 	t.Helper()
 	target, err := url.Parse(r.cfg.DaemonURL)

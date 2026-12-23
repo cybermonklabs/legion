@@ -1,11 +1,8 @@
 //go:build e2e
 
-// These proofs land an implementer's outstanding forward merge after the reviewer's approval,
 // in accepting and in retro. They drive the whole daemon through its HTTP routes, worker stream,
 // GitHub envelopes and the tasks it publishes over Envoy, which each role takes from its card on
 // the worker stream, using conflictLive's PostgreSQL, broker and external-service stand-ins.
-// Restoring a review request in mergeForwardLanded fails both proofs. No workflow transition is
-// called directly.
 package daemon
 
 import (

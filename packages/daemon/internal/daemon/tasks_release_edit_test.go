@@ -1,6 +1,3 @@
-// The whole-daemon test of a session the release before left running with an edit it had not
-// committed (R20 of the working-copy change), on the rig of an issue the release before left
-// (leftIssueRig, tasks_release_rig_test.go).
 package daemon
 
 import (
@@ -16,26 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// leftInImplementing is an issue the release before left with its implementer at work: one task,
-// a, `implementer reviewer`, standing at its implementer, its owner's plan at version 1, its branch
-// on GitHub at main.
 var leftInImplementing = leftIssue{source: record.PlanSourceOwner, task: "a", steps: []string{"implementer", "reviewer"}, place: 1}
 
-// editInProgress is the file the implementer of leftInImplementing had written in the issue's
-// workspace and not committed when the release before stopped, and what it holds.
 const (
 	editInProgress     = "work-in-progress.txt"
 	editInProgressText = "the implementer's edit, not committed at the move\n"
 )
 
-// R20. The store holds the issue as the release before left it, at a migration before every one of
-// this release's (seedLeftIssueRig), and the pod that release made for it outlives the move, on that
-// release's worker image, whose `legion` has no working-copy command (tasksPod.olderImage), its
-// workspace checked out whole on the issue's branch, with an edit the implementer had not committed:
-// a new file, and a line added to a file the branch tracks (podWithAnEditInProgress). The store is
-// migrated to this release's schema, this release's daemon boots on it and resumes the implementer
-// in the session the release before recorded, and sends it its task.
-//
 // The task names the issue's own working copy without a command the older image lacks.
 // Compare its commit, status and edited files before delivery and after the implementer
 // starts the task, so an early workspace change fails without relying on a fake runtime.
@@ -74,18 +58,10 @@ func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterThe
 	}
 }
 
-// workspaceState is what a check of the issue's workspace on its pod's disk compares: its commit,
-// its status, the bytes of the edit in progress and those of the tracked file the edit changed.
 type workspaceState struct {
 	head, status, edit, tracked string
 }
 
-// podWithAnEditInProgress makes the issue's pod before the boot, as the release before left it
-// running, on that release's worker image (tasksPod.olderImage): the pod's clone and its workspace
-// on the issue's branch, checked out whole, as the tasks rig's pod makes them (tasksPod.provision),
-// registered as the issue's Sandbox's pod so the boot's launches go into it; then the implementer's
-// edit, not committed: a new file (editInProgress) and a line added to the first file the branch
-// tracks. It answers the workspace's state then.
 func (r *leftIssueRig) podWithAnEditInProgress() workspaceState {
 	r.t.Helper()
 	if r.pod == nil {
@@ -121,7 +97,6 @@ func (r *leftIssueRig) podWithAnEditInProgress() workspaceState {
 		r.t.Fatalf("change the tracked file %s in %s: %v", tracked, dir, err)
 	}
 	state := r.workspaceState()
-	// gitLocked trims the output, so the first line's leading space of ` M <file>` may be gone.
 	if !strings.Contains(state.status, "?? "+editInProgress) || !strings.Contains(state.status, "M "+tracked) {
 		r.t.Fatalf("the workspace's status before the move is %q, want the new file %s and the change to %s not committed: the case's own premise",
 			state.status, editInProgress, tracked)
@@ -129,7 +104,6 @@ func (r *leftIssueRig) podWithAnEditInProgress() workspaceState {
 	return state
 }
 
-// trackedFile is the first file the issue's workspace tracks.
 func (r *leftIssueRig) trackedFile() string {
 	r.t.Helper()
 	r.pod.mu.Lock()
@@ -142,7 +116,6 @@ func (r *leftIssueRig) trackedFile() string {
 	return first
 }
 
-// workspaceState reads the issue's workspace on its pod's disk (workspaceState's fields).
 func (r *leftIssueRig) workspaceState() workspaceState {
 	r.t.Helper()
 	dir := r.local(r.key, r.issueDir())

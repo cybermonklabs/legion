@@ -25,19 +25,10 @@ import (
 var _ runtime.Conn = (*Conn)(nil)
 
 var (
-	// ErrClosed is the transport failing under a request: the connection closed before the
-	// answer came, or a write to it failed. It is never an acknowledgement and never a refusal.
-	ErrClosed = errors.New("worker stream closed")
-	// ErrNoModelTotals is a read of a launch's model totals on a connection whose hello did not say
-	// that its shim counts them. An older shim would forward the frame to its harness. A stand-in
-	// shim would not answer it. So the read fails at once and writes nothing.
+	ErrClosed        = errors.New("worker stream closed")
 	ErrNoModelTotals = errors.New("the shim's hello did not offer its launch's model totals")
 )
 
-// RefusedError is the far side answering a request with a refusal — OMP's `{success:false}`, or
-// a shim's failed enrollment, token read or workspace read. The connection is fine; the agent said
-// no.
-//
 // A refusal of a token request is runtime.ErrTokenRefused. A workspace-read refusal from
 // Oh My Pi is wrapped as runtime.ErrShimCannotReadWorkspace only at WorkspaceWork, since the
 // shim's own refusal of a read uses the same command.
@@ -59,7 +50,6 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("worker-stream: %s refused %s: %s", e.Claim, e.Command, e.Reason)
 }
 
-// RefusalReason is the words the far side refused with (runtime.RefusalReason).
 func (e *RefusedError) RefusalReason() string { return e.Reason }
 
 func (e *RefusedError) Is(target error) bool {
@@ -70,25 +60,11 @@ func (e *RefusedError) Is(target error) bool {
 	return false
 }
 
-// The RPC protocol version the daemon speaks: v2 is the one with rpc_chunk, without which OMP
-// writes a whole transcript's agent_end as one line no reader here accepts (worker-rpc.ts:430).
 const protocolVersion = 2
 
-// Conn is one claim's live connection: requests out, answers and turn facts back. It satisfies
-// runtime.Conn, which is how everything above the stream holds it.
-//
-// Every request OMP answers is preceded, once per connection, by the protocol negotiation, so a
-// holder of a runtime.Conn never has to know the protocol has versions. Each request has one
-// context: the caller's, narrowed by the request's bound where it has one. That context bounds the
-// whole request: its wait for the writer, its write and its wait for the answer.
 type Conn struct {
-	// seq is the order the listener registered the connection in (Sequence).
-	seq uint64
-	// generation is the launch the connection's hello was registered for (Hello.Generation),
-	// which each Answered it reads carries.
-	generation uint64
-	// modelTotals is the hello saying that the shim counts its launch's calls by model, and
-	// answers a read of them (ModelTotals).
+	seq         uint64
+	generation  uint64
 	modelTotals bool
 	claim       claim.Token
 	nc          net.Conn
@@ -97,25 +73,14 @@ type Conn struct {
 	log         *slog.Logger
 	events      *eventQueue
 
-	mu      sync.Mutex
-	pending map[string]chan shimwire.Frame
-	closed  bool
-	done    chan struct{}
-	// workspaceUnread is the error of OMP's refusal of a workspace read on this connection: the
-	// shim was built before the read (runtime.ErrShimCannotReadWorkspace). It is nil until that
-	// answer comes, and then set once. Each later read returns it and writes nothing
-	// (WorkspaceWork).
-	workspaceUnread error
-	// workspaceAsking is a one-slot semaphore that the one workspace read in flight holds while
-	// this connection does not know whether its shim answers the read: a later read waits for that
-	// read's answer, so a shim built before the read is sent one workspace-work frame
-	// (takeWorkspaceRead). workspaceAnswered is set once the shim answered a read in its own result
-	// frame; a later read then takes no slot.
+	mu                sync.Mutex
+	pending           map[string]chan shimwire.Frame
+	closed            bool
+	done              chan struct{}
+	workspaceUnread   error
 	workspaceAsking   chan struct{}
 	workspaceAnswered bool
 
-	// negotiation is a one-slot semaphore rather than a mutex so a request queued behind another
-	// goroutine's negotiation still answers to its own context.
 	negotiation chan struct{}
 	negotiated  bool
 }
@@ -135,8 +100,6 @@ func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog
 	}
 }
 
-// Negotiate opens protocol v2 on this connection. It is sent once: a connection already
-// negotiated answers at once, and one whose negotiation failed tries again on the next call.
 func (c *Conn) Negotiate(ctx context.Context) error {
 	select {
 	case c.negotiation <- struct{}{}:
@@ -155,7 +118,6 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 	return nil
 }
 
-// Sequence is the order the listener registered this connection in (Listener.register).
 func (c *Conn) Sequence() uint64 { return c.seq }
 
 // GetState reads the agent's turn and startup state. An answer that does not say whether a turn
@@ -182,16 +144,6 @@ func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return runtime.ConnState{IsStreaming: *data.IsStreaming, StartupHold: data.StartupHold}, nil
 }
 
-// Compact shortens Oh My Pi's session context with a handoff (shimwire.Handoff), and never with
-// Oh My Pi's `compact`, whose summary request Anthropic's classifier refuses for a long Claude
-// session. The shim answers nothing of it and forwards it to Oh My Pi
-// unchanged, so the answer is Oh My Pi's own `response` to the command, read by handoffResult.
-// `success: false` is a handoff Oh My Pi refused — one asked for while a turn runs, a session with
-// nothing to hand off, a model call that failed — which is a *RefusedError carrying Oh My Pi's
-// reason (runtime.RefusalReason reads the words).
-//
-// The wait is the request's own bound rather than the RPC timeout: Oh My Pi answers only once
-// the session's model has written the document over the whole transcript.
 func (c *Conn) Compact(ctx context.Context, customInstructions string, bound time.Duration) error {
 	if err := c.Negotiate(ctx); err != nil {
 		return err
@@ -208,25 +160,6 @@ func (c *Conn) Compact(ctx context.Context, customInstructions string, bound tim
 	return c.handoffResult(response.Data)
 }
 
-// handoffResult reads the data of Oh My Pi's successful answer to a handoff, which its RPC writes
-// as the handoff's result object or null (`case "handoff"` in
-// packages/coding-agent/src/modes/rpc/rpc-mode.ts of cybermonklabs/oh-my-pi at the pinned tag):
-//
-//   - any object is a session shortened, and nil here: `{}` for a handoff the daemon asks for,
-//     since the pinned Oh My Pi saves the document to a file only for a handoff it starts itself,
-//     and `{savedPath}` where it saved one. No member of the object is read, since the daemon uses
-//     none;
-//   - null, or no data, is a handoff that made no document and committed nothing, so the session
-//     did not change: a *RefusedError of the handoff carrying the daemon's sentence for it, since
-//     Oh My Pi gave none (noHandoffReason);
-//   - anything that is not an object — a boolean, a number, a string, an array — is an answer the
-//     daemon cannot read, so it claims no change of the session either: a *RefusedError of the
-//     handoff saying so (unreadHandoffReason).
-//
-// The two refusals are the existing refusal (RefusedError), so the caller reads their words as it
-// reads Oh My Pi's own (runtime.RefusalReason), and a compaction that did not shorten the session
-// resets nothing (internal/supervise's compactEnded): a null or unread answer read as a success
-// would report a session shortened that may not be, and reset the claim's run of provider errors.
 func (c *Conn) handoffResult(data json.RawMessage) error {
 	var result *struct{}
 	if len(bytes.TrimSpace(data)) > 0 {
@@ -242,17 +175,11 @@ func (c *Conn) handoffResult(data json.RawMessage) error {
 	return nil
 }
 
-// noHandoffReason and unreadHandoffReason are the daemon's words for the two successful answers to
-// a handoff that do not shorten the session (handoffResult). A model reads them in the
-// controller's tool result, so they follow ASD-STE100.
 const (
 	noHandoffReason     = "Oh My Pi made no handoff document. The session did not change."
 	unreadHandoffReason = "Oh My Pi gave a handoff result that is not an object. The daemon cannot say if the session changed."
 )
 
-// Shutdown asks the shim to end OMP: SIGTERM, then SIGKILL once the shim's grace runs out. The
-// shim acts on the frame itself and answers nothing (internal/shim); whether the process ended is
-// the runtime's to observe.
 func (c *Conn) Shutdown(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -266,23 +193,6 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
-// WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag on
-// origin holds, leaving out mergedHeads, the final heads of the issue's merged pull requests, and
-// their ancestors (shimwire.WorkspaceWork.MergedHeads). The shim runs its jj reads within timeout;
-// the answer is awaited for that plus the RPC timeout, the round trip. A frame the wire refuses,
-// more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a commit id among
-// them, is the read's error and is not sent. A shim built before the heads ignores them.
-//
-// A shim that knows the read and cannot make it answers `ok: false` in its own result frame: a
-// *RefusedError with the shim's words, a read that could not be made, which the next call asks
-// again. A shim built before the read sends the frame on to OMP, which refuses a command it does
-// not know in a `response` frame. That frame type, and never the words in it, says that this
-// connection's shim cannot read the workspace: the error is runtime.ErrShimCannotReadWorkspace,
-// and wraps a *RefusedError with OMP's words (runtime.RefusalReason). The connection keeps that
-// answer, so each later call returns the same error at once and writes no frame. A new connection
-// of the claim is a new Conn, which asks again once. Until an answer says which of the two shims
-// this is, one read is in flight on the connection: a later read waits for its answer, and then
-// returns the refusal the connection kept or sends its own frame (takeWorkspaceRead).
 func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	release, err := c.takeWorkspaceRead(ctx)
 	if err != nil {
@@ -300,8 +210,6 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 	}
 	switch answer := answer.(type) {
 	case shimwire.WorkspaceWorkResult:
-		// The shim answers the read itself, so OMP never refuses it on this connection, and later
-		// reads need not wait for each other.
 		c.mu.Lock()
 		c.workspaceAnswered = true
 		c.mu.Unlock()
@@ -314,8 +222,6 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		}
 		return work, nil
 	case shimwire.Response:
-		// A shim that does not answer the frame itself forwards it, and OMP refuses a command
-		// it does not know.
 		if !answer.Success {
 			refused := c.refusal(shimwire.TypeWorkspaceWork, answer.Error)
 			c.mu.Lock()
@@ -330,13 +236,6 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 	return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeWorkspaceWork, answer.FrameType())
 }
 
-// takeWorkspaceRead waits until a workspace read may send its frame (WorkspaceWork), and answers
-// what gives its turn back once its answer is read. A read on a connection whose shim answered a
-// read in its own result frame goes at once. Until then the read in flight holds the connection's
-// one slot (workspaceAsking), and a later read waits for it to end, or for ctx to end, which is
-// that read's error. A read that gets the slot after OMP refused the read returns the refusal the
-// connection kept, and writes nothing. A read in flight that ended with no answer (its bound, its
-// caller's cancel, a closed connection) kept nothing, so the next read sends its own frame.
 func (c *Conn) takeWorkspaceRead(ctx context.Context) (release func(), err error) {
 	c.mu.Lock()
 	unread, answered := c.workspaceUnread, c.workspaceAnswered
@@ -362,9 +261,6 @@ func (c *Conn) takeWorkspaceRead(ctx context.Context) (release func(), err error
 	return func() { <-c.workspaceAsking }, nil
 }
 
-// AgentSecretsEnrollment hands the shim the broker's enrollment id for its pod; the shim writes it
-// beside the key and starts the lease renewer, and answers. Bounded by the RPC timeout: a file
-// write, not a command.
 func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error {
 	id := rand.Text()
 	frame := shimwire.AgentSecretsEnrollment{ID: id, EnrollmentID: enrollmentID}
@@ -389,9 +285,6 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsEnrollment, answer.FrameType())
 }
 
-// AgentSecretsToken asks the shim to read its projected token again and returns what it read.
-// Bounded by the RPC timeout: a file read, not a command. A shim built before the request forwards
-// it to OMP, whose unknown-command answer is a refusal like the shim's own.
 func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	id := rand.Text()
 	answer, err := c.request(ctx, shimwire.AgentSecretsToken{ID: id}, id, c.rpcTimeout)
@@ -412,12 +305,6 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
 }
 
-// ModelTotals reads what the shim counted of its launch's calls, by model, since its harness
-// started. The shim answers the frame itself, so no negotiation goes first. The caller's ctx is
-// the read's one bound, and no RPC timeout bounds its wait for the answer. Its write also ends at
-// the RPC timeout, as every write does. A shim whose hello did not offer its totals fails the read
-// at once, with nothing written (ErrNoModelTotals). A peer that forwards the frame anyway gets
-// OMP's unknown-command refusal.
 func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 	if !c.modelTotals {
 		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
@@ -444,12 +331,6 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
 }
 
-// cutTotals is totals with each model name in them cut as every text of a frame that an event
-// carries on is (dispatch): a pane's shim names the models, the store keeps a launch's totals and
-// the workflow logs each read a step used with its names. It runs after Validate, which reads the
-// names whole. A name longer than paneuser.LineKept is far outside the form a step record keeps a
-// model in (steprecord.AgentTextHolds), so the record leaves it out cut or whole. The names are
-// cut in place: the frame they were decoded into is this reader's own.
 func cutTotals(totals shimwire.Totals) shimwire.Totals {
 	totals.SetModel = paneuser.CutText(totals.SetModel)
 	for i := range totals.Counts {
@@ -458,16 +339,10 @@ func cutTotals(totals shimwire.Totals) shimwire.Totals {
 	return totals
 }
 
-// call is a request OMP answers with a response to the same command, successful, within the RPC
-// timeout.
 func (c *Conn) call(ctx context.Context, frame shimwire.Frame, id string) (shimwire.Response, error) {
 	return c.callWithin(ctx, frame, id, c.rpcTimeout)
 }
 
-// callWithin is call bounded by the request's own wait rather than the RPC timeout: the bound a
-// command whose work is not a frame the far side answers at once carries (Compact). The command a
-// response names is the far side's to write, so the error of a response to another command
-// quotes it cut (paneuser.CutText).
 func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id string, bound time.Duration) (shimwire.Response, error) {
 	answer, err := c.request(ctx, frame, id, bound)
 	if err != nil {
@@ -487,10 +362,6 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id string, 
 	return response, nil
 }
 
-// request writes frame and waits for the frame that answers id. One context bounds the whole
-// request: its wait for the writer, its write and its wait for the answer. That context is the
-// caller's, narrowed by bound where bound is above 0. A bound of 0 leaves the caller's context
-// alone.
 func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bound time.Duration) (shimwire.Frame, error) {
 	if bound > 0 {
 		var cancel context.CancelFunc
@@ -540,13 +411,10 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bou
 	}
 }
 
-// write writes a frame outside a request. No context bounds it, so the RPC timeout of
-// connWriter.WriteContext bounds its write.
 func (c *Conn) write(frame shimwire.Frame) error {
 	return c.writeWithin(context.Background(), frame)
 }
 
-// writeWithin writes frame within ctx: its wait for the writer and its write.
 func (c *Conn) writeWithin(ctx context.Context, frame shimwire.Frame) error {
 	if err := c.writer.WriteFrameContext(ctx, frame); err != nil {
 		return fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), err)
@@ -554,8 +422,6 @@ func (c *Conn) writeWithin(ctx context.Context, frame shimwire.Frame) error {
 	return nil
 }
 
-// read is the connection's reader: every line from the shim, rpc_chunk sequences reassembled,
-// dispatched in wire order until the stream ends.
 func (c *Conn) read(src io.Reader) {
 	reader := shimwire.NewReader(src)
 	var chunks shimwire.Reassembler
@@ -592,9 +458,6 @@ func (c *Conn) read(src io.Reader) {
 	}
 }
 
-// logNotAFrame names a line the reader could not use without quoting it: a line that is not
-// JSON at all could be anything the wrapped process printed. A malformed frame's error can quote
-// what the frame held, which the pane's shim wrote, so it is cut (paneuser.CutText).
 func (c *Conn) logNotAFrame(line []byte, err error) {
 	if errors.Is(err, shimwire.ErrNotAFrame) {
 		c.log.Warn("worker-stream: ignoring a line that is not a JSON object", "claim", c.claim, "bytes", len(line))
@@ -603,29 +466,6 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 	c.log.Warn("worker-stream: ignoring a malformed frame", "claim", c.claim, "error", paneuser.CutText(err.Error()))
 }
 
-// dispatch acts on one whole frame. A tool call starting or ending is pushed as the length and
-// the fingerprint of its arguments (ToolStep), which is everything the supervisor records of
-// them and the only thing computed here: their text stops at this reader, so no queue of the
-// daemon's holds a credential a shell command carried. An assistant message's end is pushed as
-// the model that answered and why it stopped, and nothing of its text (answeredBy); an Envoy
-// card's end as the event id it names (CardTaken), which is how the daemon learns the agent took
-// a task it published. OMP's other events — message updates, errors, a prompt_result — are not
-// facts the daemon supervises on, and are dropped, except an extension's failure, which leaves
-// the agent running without what the extension gives it (the Legion plugin's tool, when its
-// session_start fails) and is on no other record the daemon reads, so it is logged.
-//
-// Under a pane user every frame is the pane's own shim's to write, so each text of a frame that an
-// event carries on, which the supervisor logs and the store keeps — a tool's name and its call id,
-// a card's event id, the model that answered and why it stopped, the models a launch's totals
-// name — is cut as a refusal's words are (paneuser.CutText), naming the bytes it cut, before any
-// reader of the event reads it. A cut leaves every text within paneuser.LineKept as it is but for
-// a URL's credentials and query, which it takes out (redact.URLCredentials) and which no id, name
-// or code the daemon or a real agent writes holds, so none of those changes, and no comparison of
-// one does. A text that only a line of this reader's own logs is cut on that line
-// (paneuser.CutAttrs).
-//
-// A launch's last model totals are pushed as FinalTotals. A model_totals_final frame that is not
-// valid is dropped, with one line naming the claim.
 func (c *Conn) dispatch(frame shimwire.Frame) {
 	switch frame := frame.(type) {
 	case shimwire.AgentStart:
@@ -649,8 +489,6 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 				Error         string `json:"error"`
 			}
 			_ = json.Unmarshal(frame.JSON, &event)
-			// Each value is what the worker's Oh My Pi wrote, which a pane can write as long as it
-			// likes, so each is cut and the line names the bytes cut (paneuser.CutAttrs).
 			c.log.Warn("worker-stream: an extension of the worker's Oh My Pi failed", append([]any{"claim", c.claim},
 				paneuser.CutAttrs("extension", event.ExtensionPath, "event", event.Event, "error", event.Error)...)...)
 		case "message_end":
@@ -677,11 +515,6 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 	}
 }
 
-// stepArgsHash is the fingerprint of a call's arguments: the first eight bytes of their SHA-256,
-// hex. It is what tells two calls of one tool with different arguments apart in the record,
-// where their text can never be — a shell command routinely holds a credential
-// (supervise.StepRecord) — and eight bytes are a fingerprint for a human reading two rows, not a
-// proof of anything. Arguments nobody sent hash to nothing at all.
 func stepArgsHash(args []byte) string {
 	if len(args) == 0 {
 		return ""
@@ -729,16 +562,6 @@ func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
 // connection's claim and the generation its hello was registered for: an assistant message whose
 // message.model is set and is not shimwire.SyntheticModel. A user's message, a tool's result and a
 // message no model wrote answer nothing.
-//
-// A message whose provider or model holds U+0000 did answer, with a model no store can keep
-// (PostgreSQL's text and jsonb refuse that character), and the model an answer names is written
-// into the record of the step it served, in the transaction that ends the step, which would fail
-// with it. This is the one place a frame becomes an Answered, so every reader after it holds a
-// storable model: such a message is an Answered that names neither its provider nor its model,
-// with one line naming the claim and the field, never its text. So the model that answered before
-// it is not the last one, and the step's record names no model, as for an agent that named none.
-// Every other provider and model is cut as every text of a frame that an event carries on is
-// (dispatch), and so is the stop reason.
 func (c *Conn) answeredBy(role, provider, model, stopReason string) (Event, bool) {
 	if role != "assistant" || model == "" || model == shimwire.SyntheticModel {
 		return nil, false
@@ -774,8 +597,6 @@ func (c *Conn) answer(id string, frame shimwire.Frame) {
 	}
 }
 
-// finish marks the connection ended once its reader has returned: every request still waiting
-// is released with ErrClosed, and every later one fails at once.
 func (c *Conn) finish() {
 	c.mu.Lock()
 	c.closed = true
@@ -783,12 +604,6 @@ func (c *Conn) finish() {
 	close(c.done)
 }
 
-// connWriter is the connection as the frame writer sees it. Every write ends at the RPC timeout
-// at the latest, since a shim that stops reading must not hold the writer. A request's write also
-// ends with the request's context, whichever comes first. A write that fails closes the
-// connection: a line written in part leaves the peer mid-frame, and nothing after it could be
-// read as the frame it is. The frame writer makes exactly one write per frame, while the frame
-// holds the writer's slot, so the deadline set here is that frame's alone.
 type connWriter struct {
 	nc      net.Conn
 	timeout time.Duration
@@ -796,14 +611,8 @@ type connWriter struct {
 
 var _ shimwire.ContextWriter = connWriter{}
 
-// aLongTimeAgo is a write deadline already past. Setting it ends a write that waits on the peer.
 var aLongTimeAgo = time.Unix(1, 0)
 
-// WriteContext writes p within the RPC timeout and within ctx, whichever ends first. While p's own
-// bytes are written, a cut is armed on ctx. The cut sets a deadline already past, which ends the
-// blocked write. A cut write returns ctx's cause and closes the connection, as any failed write
-// does. A cut that fires after the write returned is waited for, so its deadline is set before the
-// next frame sets its own. A context that can never end arms no cut.
 func (w connWriter) WriteContext(ctx context.Context, p []byte) (int, error) {
 	if ctx.Err() != nil {
 		return 0, context.Cause(ctx)
@@ -830,13 +639,10 @@ func (w connWriter) WriteContext(ctx context.Context, p []byte) (int, error) {
 	return w.closeOnError(n, err)
 }
 
-// Write writes p within the RPC timeout.
 func (w connWriter) Write(p []byte) (int, error) {
 	return w.WriteContext(context.Background(), p)
 }
 
-// closeOnError closes the connection after a write that failed, since the peer may hold part of a
-// frame.
 func (w connWriter) closeOnError(n int, err error) (int, error) {
 	if err != nil {
 		w.nc.Close()

@@ -53,12 +53,6 @@ func TestLegionTopicsMatchTheirContractSubjects(t *testing.T) {
 	}
 }
 
-// A publish the listener refuses for the message itself, 400 for a field or a topic it does not
-// take and 413 for a message larger than NATS takes whole, each with its own JSON error
-// (writeJSONError, writeNATSError, packages/envoy/cmd/listener/api.go), is told apart from every
-// other failure: the listener answers the same message the same way however often it is sent. A
-// 400 or a 413 with no such error, as a proxy in front of the listener could write, stays an
-// ordinary failure, and so does every other status.
 func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -103,7 +97,6 @@ func TestHTTPPublisherTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 
 func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The Envoy listener answers an unauthenticated publish with 401 (packages/envoy/cmd/listener/apiauth.go).
 		if r.Header.Get("Authorization") != "Bearer envoy-bearer" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -111,13 +104,9 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
 			t.Fatalf("request = %s %s, want POST /v1/messages/publish", r.Method, r.URL.Path)
 		}
-		// The body is read as the listener's publish route reads it. The daemon keeps its own
-		// queue of notices, so it asks the listener to keep nothing and to answer a role nobody
-		// holds with its 404 (ErrNoHolder). A missing keep would read as the listener's default,
-		// which is to keep.
 		var body listenerwire.PublishRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			w.WriteHeader(http.StatusBadRequest) // the listener answers "invalid json"
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		if body.Topic != "notifications.legion.LEGION.LEGION-208" || body.Message != "worker-died on LEGION-208" || body.DedupeKey != "legion-outbox:42" {
@@ -145,14 +134,6 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 	}
 }
 
-// A role publish the listener took answers the session it stored the message for: the holder its
-// 200 names (listenerwire.PublishResponse.Holder), which is the one evidence a sender has of who
-// was told at the write (the listener's roleSend.delivered). An answer that names no holder, a
-// 200 with no body, and one whose body is not the listener's JSON are a publish taken for a
-// recipient nobody named: no error, and no holder. A hand-off's recipient
-// (listenerwire.PublishResponse.Recipient) is a stopped session for which the listener queued the
-// hand-off, not a named live holder. The publisher returns no holder for it, including in an answer
-// to a repeat; the daemon's publishes opt out of the hand-off.
 func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -213,8 +194,6 @@ func TestHTTPPublisherPublishStoredAnswersTheEventIDAndRepeatOfTheStoredMessage(
 
 func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The listener writes the JetStream publish error as {"error": ...} with 500
-		// (packages/envoy/cmd/listener/api.go publishHandler); the log line is the only place it surfaces.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"error":"nats: no response from stream"}`))
@@ -227,11 +206,6 @@ func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	}
 }
 
-// A role publish no session can take is refused 404 with the listener's reason
-// (packages/envoy/cmd/listener/api.go writeRoleHolderError): nobody claimed the role, or its
-// holder's registration lapsed. That is the one refusal a caller holds a notice for, so it is told
-// apart from every other failure; a 404 with no such reason (a route an older listener lacks) is
-// not a missing holder, and stays an ordinary failure.
 func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -263,14 +237,6 @@ func TestHTTPPublisherTellsANoHolderRefusalFromAnyOther(t *testing.T) {
 	}
 }
 
-// A kept publish asks the listener to keep a role message no live session holds the role for
-// (keep: true), and the listener's answers are told apart by status alone: 200, a live holder
-// took it; 202 kept, for a claim whose holder is not live (holder_lapsed) or a role nobody claims
-// (unclaimed), the listener of cybermonklabs/legion#4079 keeping the copy on the role's kept lane
-// for an hour; and the 404 holder_lapsed a listener before #4079 answers a claim whose holder is
-// not live, keeping nothing, which is ErrNoHolder for a holder that is gone and
-// ErrHolderUnresponsive for one that is unresponsive. A 202's body is not read, so the envelope a
-// kept answer carries, however long, changes nothing.
 func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T) {
 	long := strings.Repeat("x", refusalBodyLimit+1)
 	for _, tc := range []struct {
@@ -325,7 +291,6 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			if kept != tc.kept {
 				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
 			}
-			// Only a message stored for a session names it: a kept one waits for the role's next
 			// holder, whoever its answer says held the role before, and a 200 whose body the
 			// publisher cannot read names nobody.
 			wantHolder := ""
@@ -351,12 +316,6 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 	}
 }
 
-// A listener that carries the session's state in its refusal tells an unresponsive holder from a
-// dead one (dispatch://INFRA-392): `holder_lapsed` with `holder_state` `unresponsive` is a session
-// past its live window but inside its gone horizon, which still holds the role, so the publish is
-// held and sent again (ErrHolderUnresponsive) rather than read as a role nobody holds. A holder
-// already `gone`, a role nobody claimed, and a `holder_lapsed` from a listener that names no state
-// at all are each no holder.
 func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -387,14 +346,6 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 	}
 }
 
-// A listener that confirms a role message before it answers says why it did not deliver one:
-// 504 with receipt_timeout or delivery_failed, naming the holder and the envelope it forwarded
-// (listenerwire.RoleSendFailure), 403 with capability when the holder cannot take the payload's
-// delivery mode (listenerwire.CapabilityRefusal), or 403 with no reason when
-// the NATS server denied the forward under the listener's own grant (writeBusUnavailable,
-// packages/envoy/cmd/listener/api.go). Each is told apart from every other failure, and a 504 or
-// 403 whose body is not that JSON — a proxy's gateway timeout, a reason this daemon does not
-// know — stays an ordinary failure.
 func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -452,13 +403,6 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 	}
 }
 
-// A message in an agent's name goes through the listener's direct-message route with the fields
-// its sendHandler reads (listenerwire.SendRequest, a message body plus target_session): the
-// agent as source_session, the envelope it answers as in_reply_to, and the idempotency key the
-// listener scopes its dedupe key by. It carries no `handoff` field, unlike every publish of the
-// daemon's: a message to a target that is stopped must reach that target's own daemon, and the
-// mark Send's caller puts on each such message is what keeps that daemon from answering the
-// hand-off. A refusal names the listener's error.
 func TestSendPostsADirectMessageInTheAgentsName(t *testing.T) {
 	refuse := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -503,9 +447,6 @@ func TestSendPostsADirectMessageInTheAgentsName(t *testing.T) {
 	}
 }
 
-// A send's answer that is a 4xx is ErrRefused, a refusal a second send meets again, unless it is an
-// outage (listenerwire.Outage): a 408 or a 429, which a later send may outlast, as RoleHolder reads
-// them. A 5xx is no refusal either. Each is an error naming the status.
 func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -537,9 +478,6 @@ func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 	}
 }
 
-// A message for a session that is running now and for nobody else carries `"handoff": false`, so
-// a listener that finds no live session does not hand it to that agent's daemon: the answer loop
-// sends one when the agent it has an answer for started again.
 func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -559,13 +497,6 @@ func TestSendForALiveSessionOnlyCarriesHandoffFalse(t *testing.T) {
 	}
 }
 
-// Every publish of the daemon opts out of the listener's hand-off: its body carries "handoff":
-// false, so the listener hands no notice to a stopped agent's daemon (optedOutOfHandoff,
-// packages/envoy/cmd/listener). A handed-off notice answers 200, and the outbox records an
-// owner-step that a 200 answers as told (ownerStepTold), although no turn of the owner heard it.
-// The daemon's publishers are Publish, which answers the holder the listener stored the message
-// for, and PublishKept. A stand-in listener records each request body as it came, so a body with
-// no handoff field fails as a body with handoff: true does.
 func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 	const topic = "notifications.role.legion-demo-architect"
 	for _, tc := range []struct {

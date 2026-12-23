@@ -13,7 +13,6 @@ import (
 // So whatever order the publish's answer, the card's take, its turn's end and the compaction's end
 // reach the machine in, the task is published once and its own card takes it — and a send that
 // ends before its publish leaves the task unsent, whatever turn runs.
-
 // An unrelated turn under compaction cannot take a task the listener refused; idle release
 // must keep the still-owed task.
 func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {

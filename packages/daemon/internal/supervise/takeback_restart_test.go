@@ -11,19 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A provider error's take-back whose write the store does not take, where the store goes on taking
 // every write of the claim alone, survives a restart. The end of the turn that took the task, its
 // last answer stopped on the provider's failure, clears the task's confirmation in memory, the
 // store owes that write (WriteOwed), and the turn's end then writes the claim. That write carries
 // the take-back (carryPending), so it fails with it, and the store keeps the claim and the task as
 // they stood before the take-back. After the restart the Uncertain report retires nothing and the
 // claim's deaths are what the store held.
-// The restored rows are those from before the take-back, as a crash between a decision and its
-// write leaves them, so this row does not drive the turn's end the restored daemon asks about.
-//
-// The negative control is the obligation not set: the turn's end writes the claim alone, idle
-// with deaths reset, beside the task still confirmed. The Uncertain report then retires the
-// task as served.
 func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	if got := writeFailureOf(errBoom); got != WriteOwed {
@@ -51,14 +44,10 @@ func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 	}
 }
 
-// The take-back holds while the daemon runs when its write fails owed: the turn's end retires
 // nothing, the claim goes idle with the task pending and untaken, and the sweep's Alive report
 // publishes the task once the store takes writes again, as a message of its own the agent can
 // take. The failed write leaves the attempt counted in memory, so the next provider error waits
 // for the second step of the ladder.
-//
-// The negative control is a take-back written before memory moves: the failed write would leave
-// the task confirmed, and the turn's end would retire it as served.
 func TestAProviderErrorsTakeBackHoldsWithoutARestart(t *testing.T) {
 	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)
@@ -84,13 +73,6 @@ func TestAProviderErrorsTakeBackHoldsWithoutARestart(t *testing.T) {
 	wantNoTakeBackRetirement(h)
 }
 
-// While every write that carries the take-back fails owed, no write stores the claim without it:
-// the turn's end and the next decision's repair of that owed write each fail, memory moves on
-// (idle, the task unconfirmed), and the store keeps the claim and the task as they stood before
-// the take-back.
-//
-// The negative control is the obligation not set: the store's history records the claim written
-// alone, idle, beside the task still confirmed.
 func TestNoClaimWriteLeavesAnOwedTakeBackBehind(t *testing.T) {
 	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)
@@ -113,11 +95,8 @@ func TestNoClaimWriteLeavesAnOwedTakeBackBehind(t *testing.T) {
 	wantTakeBackPending(h, before.Pending.Task)
 }
 
-// Once the write that carries the take-back lands, the store holds what memory holds and nothing is
 // owed, and the next restart reads the task as taken back: untaken, published again at the sweep's
 // Alive report as a message of its own, not retired, the deaths unchanged.
-//
-// The negative control is a write that lands without the take-back: the restored claim would read
 // the task as confirmed beside a turn that is over and retire it instead of publishing it.
 func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	t.Parallel()
@@ -169,7 +148,6 @@ func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) 
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)
 
-	// Block only the delivery writes, after the queue's own write lands.
 	h.store.fail("PutDelivery", errBoom)
 	h.observe(runtime.Alive)
 	if p := h.pending(); p.SendFailures != 2 || !p.ConfirmedAt.IsZero() {
@@ -181,7 +159,6 @@ func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) 
 	wantSuspensionWritesTheClaimAlone(h, task)
 }
 
-// workingClaimBeforeTakeBack returns the working claim after one death and a relaunch. Its
 // second turn has taken the task, and the store still counts the death against that task.
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	t.Helper()
@@ -231,7 +208,6 @@ func wantPublishedAgainOfItsOwn(h *harness, sent int, task *Delivery) {
 	}
 }
 
-// wantTakeBackPending is memory holding task pending and unconfirmed: taken back, not retired.
 func wantTakeBackPending(h *harness, task string) {
 	h.t.Helper()
 	if p := h.pending(); p.Task != task || !p.ConfirmedAt.IsZero() {
@@ -239,9 +215,6 @@ func wantTakeBackPending(h *harness, task string) {
 	}
 }
 
-// wantSuspensionWritesTheClaimAlone is the operator's suspension written with the claim alone: the
-// store holds the claim suspended beside the task still pending and unconfirmed, and no carry
-// stands.
 func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
 	h.t.Helper()
 	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
@@ -261,7 +234,6 @@ func wantSuspensionWritesTheClaimAlone(h *harness, task string) {
 	wantTakeBackPending(h, task)
 }
 
-// wantNoTakeBackRetirement is a delivery log with no retirement: no task was retired as served.
 func wantNoTakeBackRetirement(h *harness) {
 	h.t.Helper()
 	for _, write := range h.store.deliveryLog() {

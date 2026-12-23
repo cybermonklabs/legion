@@ -3,63 +3,21 @@
 // This live proof follows what provider errors do to worker tasks and how the operator retries
 // the affected claims. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e`,
 // starts nats-server and accepts a loopback PostgreSQL from the caller.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go),
-// so the proof exercises the real configuration, the real store and its migrations, the real HTTP
-// API, the real claim supervision and its worker stream, and the real workflow. Each worker is a
 // real `omp --mode rpc` under the real `legion worker-shim`, started as a child process group by
 // localruntime_live_test.go, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`
 // installed into an Oh My Pi profile of the run's own. The agents register
 // and report ready over the daemon's own routes, as they do in production, and take each task the
 // daemon publishes to their role as an Envoy card from the real listener every pane registers with
 // (paneEnvoy, live_agent_proof_test.go), whose take Oh My Pi writes on the worker stream.
-//
 // What stands in is the model endpoint, and, as for every whole-daemon driver, the listener the
 // daemon's own notices go to (noticeListener). Three HTTP stand-ins of the test's own answer the
 // panes' provider requests, over the live-proof base this proof shares with the compaction proof —
 // the stand-in, the answers it writes, the overlay writers, liveAgentProof's own reads and the
 // recording log (live_agent_proof_test.go):
 //
-//   - overloaded: every request 529, with `retry-after: 3600`. The header is over the Oh My Pi
-//     client's `maxRetryDelayMs` cap (60 s), which declines the retry and surfaces the original
-//     status untouched (@oh-my-pi/pi-ai src/providers/anthropic-client.ts), so one send is one
-//     request. Without it, the pane retries the same request eleven times over about fifty
-//     seconds whatever `retry.enabled` and `retry.maxRetries` say, which would hide the ladder's
-//     own gaps inside the host's.
-//   - filtered: an OpenAI chat completion that streams text and then ends `finish_reason:
-//     content_filter`, which Oh My Pi reports as the turn error `Provider finish_reason:
-//     content_filter` with no HTTP status at all. The role's chain names one model, so no
-//     fallback is left, and an error that carries no status is one the daemon publishes the task
-//     again for.
-//   - malformed: once armed, requests return 400 with an `invalid_request_error` body. The
-//     tester's claim fails without holding the issue. The proof sets launch_failure_limit to 1,
-//     so the first loss of the entered testing step stops automatic restarts for that entry.
+//	fallback is left, and an error that carries no status is one the daemon publishes the task
 //
-// Each pane's Oh My Pi overlay sets `retry.enabled: false` (PI_CONFIG_FILES, the key an operator's
-// `runtime.tmux.pi_config_files` carries), so the host walks no fallback chain of its own and
-// every failed turn reaches the daemon.
-//
-// How long it takes. The ladder's first ladderWaitedOut rungs are waited out where they are real:
-// 30 s, 60 s and 120 s of wall clock, measured between the daemon's sends. Every rung above them
-// is driven on the daemon's own clock (ladderDriven, ladderClock), because waiting the fourth and
 // fifth out would add twelve minutes and measure the same ladder twice.
-//
-// What the daemon already holds when it boots. Each issue is seeded holding its tree's admission
-// slot, in a worker phase, with that worker's claim mid-launch and the task that phase's start
-// carried pending on the claim — because a start is one row and carries its task (workflow's
-// StartOrOwe), so a slotted worker holding no task at all is not a state a start leaves. It is
-// the state admission repairs: resumeSlottedWorkers (internal/admit/admit.go) gives any such
-// claim its phase's resume task on the first pass after boot, and a seed with no pending
-// delivery meets that repair before this driver delivers anything of its own, which answers
-// every deliver 409 "a delivery is already pending". A pending delivery of the issue's own
-// generation and phase is what the repair passes over (workflow.StartFor, the delivery's
-// StillWorked), so the seed holds one.
-//
-// The ladder's claim is seeded with the task step 1 measures, and step 1 reads the daemon's own
-// first send of it rather than making one. That also keeps the repair off the planner for the
-// whole run: a provider error takes the task back unconfirmed (supervise's takeBackPending), so
-// it is still worked at every rung and while step 5 leaves the claim stopped. The other two
 // claims are seeded with a warm-up task their stand-in answers, so each is idle and live before
 // the proof delivers the task that will fail. For the tester, the seed also records the step's
 // entry so the workflow can count its loss and send that entry's stored task on retry.
@@ -97,7 +55,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The three model stand-ins, by the provider name each is given in the run's models.yml.
 const (
 	overloadedProvider = "overloaded"
 	filteredProvider   = "filtered"
@@ -112,24 +69,12 @@ const (
 
 const taskCardTakenMessage = "supervise: the agent took the task from its Envoy card"
 
-// ladderSends is how many times the daemon sends the ladder's task: the first send and five
-// re-sends, so the sixth turn's error is the one that reaches providerErrorRunTold and tells the
-// issue's architect and the project's controller.
 const ladderSends = 6
 
-// ladderWaitedOut is how many of the ladder's rungs the proof waits out where they are real: its
-// first three. Every rung above them is driven (ladderDriven).
 const ladderWaitedOut = 3
 
-// ladderDrivenSpan is what a driven rung is armed for instead: short enough that the two rungs
-// cost seconds rather than twelve minutes, long enough that the send is the timer's and not a
-// race with the turn that armed it.
 const ladderDrivenSpan = 2 * time.Second
 
-// ladderDriven says whether wait is a rung of the ladder the proof drives on the daemon's clock
-// rather than waits out, and the span it is armed for instead. The rungs are read off ladderDelays
-// (live_agent_proof_test.go), so a ladder that grows a step or changes one is still shortened
-// above ladderWaitedOut rather than leaving a literal duration behind that matches nothing.
 func ladderDriven(wait time.Duration) (time.Duration, bool) {
 	if slices.Contains(ladderDelays[ladderWaitedOut:], wait) {
 		return ladderDrivenSpan, true
@@ -137,37 +82,20 @@ func ladderDriven(wait time.Duration) (time.Duration, bool) {
 	return 0, false
 }
 
-// ladderTolerance is how much longer than its armed wait a send-to-send gap may be: the turn whose
-// error armed the wait runs inside the gap, and so does the agent's own start of the next one.
 const ladderTolerance = 45 * time.Second
 
 const filterRouteCooldown = 5 * time.Minute
 const cardTakeBound = time.Minute
 
-// providerErrorLive is one run of the proof: the booted daemon, the local runtime that started
-// each pane, the daemon's own log as this driver reads it back, and the three issues it drives.
 type providerErrorLive struct {
 	liveAgentProof
-	clock *ladderClock
-	// ladder, refused and failing are the three issues, each in the phase its one worker works.
+	clock                    *ladderClock
 	ladder, refused, failing string
-	// stands is each stand-in by its provider name.
-	stands map[string]*providerStandin
-	// seeded is the three issues as the seed wrote them, built once in newProviderErrorLive so
-	// the task each claim holds pending at boot and the marker that task asks for are the same
-	// in the seed and in the step that reads them back (seededIssue).
-	seeded []seededIssue
-	// ladderTask is the task the planner holds pending from the moment the daemon boots, which
-	// step 1 measures the ladder's sends of, the ladder keeps on the claim, and the operator's
-	// retry in step 5 sends to the fresh session.
-	ladderTask string
+	stands                   map[string]*providerStandin
+	seeded                   []seededIssue
+	ladderTask               string
 }
 
-// TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive drives the five steps in the
-// order each one's state follows from the last: the ladder a 529 walks, the controller's notice at
-// the sixth turn, a content filter's refusal that carries no status, an error that cannot clear,
-// and the operator's commands over the claims the first and the fourth leave.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -179,10 +107,6 @@ func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *test
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
 }
 
-// newProviderErrorLive readies everything a pane needs before the daemon boots: the `legion`
-// binary and the two plugins built from this checkout, an Oh My Pi profile of the run's own routed
-// to the three stand-ins, the three issues seeded with their phase worker mid-launch and that
-// worker's task pending on its claim (seed), and the daemon booted over the local runtime.
 func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -240,12 +164,6 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	return r
 }
 
-// registerController registers a controller session for the project. The daemon tells a
-// controller nothing while none is registered (admit's wakeController), and the controller's copy
-// of the notice a run of provider errors earns is the one thing step 2 reads, so a session is
-// registered here as `legion controller start` registers the operator's own
-// (ControllerLaunchOperator). No controller process runs: the proof reads what the daemon published
-// to the listener for it, never what an agent did with it.
 func (r *providerErrorLive) registerController() {
 	t := r.t
 	t.Helper()
@@ -265,32 +183,16 @@ func (r *providerErrorLive) registerController() {
 	}, false); status != http.StatusOK {
 		t.Fatalf("register the controller = %d %s, want 200", status, body)
 	}
-	// The listener names the registered session the controller role's live holder, as it does once
-	// the controller claims the role, so a notice for it is published there (the outbox's
-	// controllerNotice).
 	r.notices.holds(string(claim.ControllerToken(r.project)), session)
 	r.note("the project's controller is registered as %s and holds its role, so a notice for it is published rather than kept waiting", session)
 }
 
-// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
-// ladder's clock, and the workflow's App tokens stood in for.
 func (r *providerErrorLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.clock, o.workflowTokens = r.clock, &workflowTokenRecorder{}
 	return o
 }
 
-// seed records the three issues as the daemon would hold them at the moment each one's worker
-// began: a root handed to Legion, in the phase its worker works, holding its tree's admission slot
-// with its lifecycle open, that worker's claim mid-launch, which this boot relaunches, and the
-// task that phase's start left pending on the claim. The claim is how the proof reaches three
-// live panes without an operator's spawn, and the pending task is what keeps admission's repair
-// of a slot whose worker has no task off them: resumeSlottedWorkers (internal/admit/admit.go)
-// would otherwise give each claim its phase's resume task on the first pass after boot, and
-// every deliver this driver makes would be refused "a delivery is already pending". A delivery
-// of the issue's own generation and phase, unconfirmed, is one the repair passes over
-// (workflow.StartFor, the delivery's StillWorked), which is also what a real start leaves
-// behind: the relaunch and the task are written together (workflow's StartOrOwe).
 func (r *providerErrorLive) seed() {
 	t := r.t
 	t.Helper()
@@ -308,8 +210,6 @@ func (r *providerErrorLive) seed() {
 				return err
 			}
 			if seeded.key == r.failing {
-				// A synthetic run from SeedAt has no entry. Worker loss counts only an entered
-				// run, and the operator's retry sends that run's stored task.
 				if _, err := recordtest.SeedEntry(ctx, tx, r.records, seeded.key, seeded.role, record.RunEntry{
 					Entry: testerEntry, Task: seeded.task, Given: seeded.task, From: phase.Implementing,
 				}, time.Time{}); err != nil {
@@ -337,8 +237,6 @@ func (r *providerErrorLive) seed() {
 		}); err != nil {
 			t.Fatalf("record the unfinished launch of %s: %v", token, err)
 		}
-		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of
-		// an agent, so the relaunched pane is sent it once it reports ready.
 		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
 			ID: "seeded-start-" + randomSuffix(t), Task: seeded.task, Generation: 1,
 			Phase: seeded.phase, Entry: entry, QueuedAt: time.Now(),
@@ -353,10 +251,6 @@ func (r *providerErrorLive) seed() {
 		r.failing, phase.Testing, malformedProvider)
 }
 
-// seededIssue is one of the proof's three issues: its key, the phase it stands in, the role that
-// works that phase, the stand-in that role's pane talks to, the task the seed leaves pending on
-// that role's claim, and the word that task asks for, which tells this claim's turns from every
-// other request its stand-in answers.
 type seededIssue struct {
 	key      string
 	title    string
@@ -367,10 +261,8 @@ type seededIssue struct {
 	marker   string
 }
 
-// issues is the three issues as newProviderErrorLive built them.
 func (r *providerErrorLive) issues() []seededIssue { return r.seeded }
 
-// seededFor is the seeded issue of key, and fails the run when the key is none of the three.
 func (r *providerErrorLive) seededFor(key string) seededIssue {
 	r.t.Helper()
 	for _, seeded := range r.issues() {
@@ -382,7 +274,6 @@ func (r *providerErrorLive) seededFor(key string) seededIssue {
 	return seededIssue{}
 }
 
-// token is the claim token of role on key, as the daemon spells it.
 func (r *providerErrorLive) token(key string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, key, role)
@@ -392,14 +283,8 @@ func (r *providerErrorLive) token(key string, role claim.Role) claim.Token {
 	return token
 }
 
-// ---- the steps ---------------------------------------------------------------------------------
-
 // ladderWalks shows that after an HTTP 529 the planner keeps its task and the daemon republishes
 // it to the same session after 30 s, 60 s and 120 s without failing the claim.
-//
-// The task is the one the planner's claim has held pending since the daemon booted, which is
-// what its phase's start left there (seed), so the first send is the daemon's own and this step
-// waits for it rather than delivering a task of its own. It is read off the delivery's read
 // mark, the instant the listener stored the first publish of it for the planner's session
 // (supervise's taskPublished), which a provider error keeps (supervise's takeBackPending) — so
 // every gap below is measured from the send that began the ladder and not from a later rung. Each
@@ -485,8 +370,6 @@ func (r *providerErrorLive) ladderWalks() {
 	for _, card := range r.publishedUnderNewKeys(token, held, ladderSends) {
 		r.awaitCardTake(card, cardTakeBound)
 	}
-	// The send's record precedes the HTTP request: wait for the stand-in itself, not for
-	// the poll of that record to happen late enough for the request to arrive.
 	r.await("the overloaded stand-in to receive every send carrying the task", paneReady, func() bool {
 		return r.stands[overloadedProvider].requestsHolding(marker) >= ladderSends
 	})
@@ -494,9 +377,6 @@ func (r *providerErrorLive) ladderWalks() {
 		r.stands[overloadedProvider].count(), r.stands[overloadedProvider].requestsHolding(marker))
 }
 
-// controllerIsTold reads the controller's copy of the notice a run of provider errors earns, one
-// of two, since the issue's architect and the project's controller are each told: at the sixth
-// turn in a row the controller is told, once, and nothing is held.
 func (r *providerErrorLive) controllerIsTold() {
 	t := r.t
 	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
@@ -531,10 +411,6 @@ func (r *providerErrorLive) controllerIsTold() {
 
 // refusalGoesAgain shows that a turn ended by a content filter carries no HTTP status, so the
 // daemon republishes the task to the same session after 30 s under a new key without an issue hold.
-//
-// The claim answers the warm-up task its seed left pending first, so it is idle and holds
-// nothing when this step gives it the task whose turns the filter refuses, and the stand-in is
-// armed only once that is true: the refusals this step reads are this task's and no other's.
 func (r *providerErrorLive) refusalGoesAgain() {
 	t := r.t
 	token := r.token(r.refused, claim.RoleImplementer)
@@ -543,9 +419,6 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	r.stands[filteredProvider].arm()
 	marker := "FILTERED-" + randomSuffix(t)
 	task := "Say the word " + marker + " and nothing else."
-	// The log is marked before the task is given: the daemon errors and decides inside a few
-	// milliseconds of each other, so a mark taken after the first record would miss the decision
-	// that belongs to it and read the ladder's next step instead.
 	from := r.daemon.count()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: task}, true)
@@ -560,7 +433,6 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	if delivery == "" {
 		t.Fatal("the content filter's error log did not name the delivery it kept")
 	}
-	// A refusal carries no HTTP status at all, and an error with no status is one the daemon
 	// publishes the task again for. The status is the turn report's.
 	reported := r.awaitLogFrom("the content filter's turn report", from, time.Minute, func(record loggedRecord) bool {
 		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
@@ -575,8 +447,6 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	if armed.Attrs["wait"] != ladderDelays[0].String() {
 		t.Fatalf("the refusal armed %v, want %s", armed.Attrs["wait"], ladderDelays[0])
 	}
-	// The cause names the status or nothing: the daemon builds it from structured fields alone,
-	// never from a provider's text, and this turn carries no status.
 	cause, _ := armed.Attrs["cause"].(string)
 	if cause != "a provider error" {
 		t.Fatalf("the refusal's cause is %q, want the words an error with no status gives", cause)
@@ -626,9 +496,6 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	r.note("%s took retry card %s in session %s, and the filtered model received the task again", token, retry.EventID, retry.Holder)
 }
 
-// cannotClearFails drives an HTTP 400 on the entered testing step. The claim fails without a
-// restart or an issue hold, and the architect gets worker-died and worker-restarts-stopped.
-// The issue stays in testing and the task keeps the same entry.
 func (r *providerErrorLive) cannotClearFails() {
 	t := r.t
 	token := r.token(r.failing, claim.RoleTester)
@@ -807,11 +674,6 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) str
 	return now.Session
 }
 
-// ---- the Oh My Pi profile and the overlays -----------------------------------------------------------
-
-// writeOmpProfile writes the profile every pane shares: the three stand-in providers, the models
-// they serve, and the settings a pane needs to run unattended. The model each role uses is its own
-// overlay's (writeOverlays).
 func (r *providerErrorLive) writeOmpProfile(home, profile string) {
 	t := r.t
 	t.Helper()
@@ -835,15 +697,9 @@ func (r *providerErrorLive) writeOmpProfile(home, profile string) {
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/provider_error_retry_live_test.go.\n"+
 			"enabledModels:\n"+enabled.String()+
-			// A fresh profile opens Oh My Pi's setup wizard, and a pane waiting on it never starts.
 			"startup:\n  setupWizard: false\n")
 }
 
-// writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES: the
-// operator's own, shared by every pane, which turns `retry.enabled` off so the host walks no
-// fallback chain and every failed turn reaches the daemon; and one per claim naming the single
-// model that claim's stand-in serves (writeRoleOverlay), so each claim's chain has no fallback
-// below it.
 func (r *providerErrorLive) writeOverlays(work string) map[claim.Token][]string {
 	t := r.t
 	t.Helper()
@@ -862,16 +718,6 @@ func (r *providerErrorLive) writeOverlays(work string) map[claim.Token][]string 
 	return overlays
 }
 
-// ---- the model stand-ins -------------------------------------------------------------------------
-
-// providerStandin is one provider endpoint of this proof's own: it answers every model request
-// the way its provider name says, over the stand-in both proofs share (live_agent_proof_test.go),
-// which records each request so a step can count the ones a task reached it in.
-//
-// Until it is armed it answers a turn instead, which is how the claim it serves answers the
-// warm-up task its seed left pending and reaches the step that drives it idle, holding nothing
-// (seed, awaitWarmedUp). The overloaded one is armed from the start, because the task its claim
-// holds at boot is the ladder step 1 measures and every turn of it must end in the 529.
 type providerStandin struct {
 	*modelStandin
 
@@ -886,15 +732,12 @@ func newProviderStandin(t *testing.T, name string) *providerStandin {
 	return s
 }
 
-// arm is the step's word that every turn from now on is answered the way this stand-in's
-// provider name says.
 func (s *providerStandin) arm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armed = true
 }
 
-// disarm makes the provider accept requests again before the operator retries the failed claim.
 func (s *providerStandin) disarm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -919,18 +762,12 @@ func (s *providerStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case overloadedProvider:
 		writeOverloaded(w)
 	case malformedProvider:
-		// No word of this body is one Oh My Pi reads as transient, so the turn error is reported
-		// `retryable: false` with status 400.
 		writeInvalidRequest(w, `{"type":"invalid_request_error","message":"messages: unexpected role"}`)
 	case filteredProvider:
 		s.streamContentFilter(w)
 	}
 }
 
-// warmAnswer answers one request of an unarmed stand-in with a turn that ends: the Messages
-// stream for the two `anthropic-messages` providers, a chat completion that stops for the
-// `openai-completions` one, and a token count for Oh My Pi's own count request, which is no turn
-// and which an Anthropic stream would not answer.
 func (s *providerStandin) warmAnswer(w http.ResponseWriter, req *http.Request) {
 	if s.name == filteredProvider {
 		s.streamCompletion(w, "stop")
@@ -944,27 +781,14 @@ func (s *providerStandin) warmAnswer(w http.ResponseWriter, req *http.Request) {
 	streamAnthropicText(w, s.name, "WARMED")
 }
 
-// streamContentFilter answers one OpenAI chat completion: text, then a chunk whose
-// `finish_reason` is `content_filter`, which is what a provider's own filter leaves behind.
 func (s *providerStandin) streamContentFilter(w http.ResponseWriter) {
 	s.streamCompletion(w, "content_filter")
 }
 
-// streamCompletion answers one OpenAI chat completion of text and a last chunk carrying finish,
-// as modelfake writes it: `content_filter` is the refusal step 3 reads, and `stop` the warm-up
-// turn a stand-in answers before it is armed.
 func (s *providerStandin) streamCompletion(w http.ResponseWriter, finish string) {
 	modelfake.WriteTurn(w, modelfake.Chat, filteredProvider+standinModelID, modelfake.Turn{Text: "I can start on that", Stop: finish})
 }
 
-// ---- the daemon's clock --------------------------------------------------------------------------
-
-// ladderClock is the wall clock with the ladder's driven rungs shortened: a timer armed for one
-// of them (ladderDriven, read off ladderDelays) fires after ladderDrivenSpan instead, because
-// waiting the fourth and fifth rungs out would add twelve minutes and prove the same doubling the
-// first three do. Every other duration the daemon arms — its probe interval, its registration
-// deadline, and the ladder's own waited-out rungs — passes through untouched, so what the proof
-// measures is measured where it is real.
 type ladderClock struct {
 	supervise.RealClock
 }

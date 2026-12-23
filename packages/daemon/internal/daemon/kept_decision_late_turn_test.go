@@ -19,7 +19,6 @@ import (
 // take's bound and nothing else.
 const heldTaskTurnBound = 5 * time.Second
 
-// heldTaskClock gives the rig's machines clock, whose timers run only when the test fires them,
 // and heldTaskTurnBound for the bound on a published task's take.
 func heldTaskClock(clock *heldClock) heldTaskOption {
 	return func(r *heldTaskRig) {
@@ -28,7 +27,6 @@ func heldTaskClock(clock *heldClock) heldTaskOption {
 	}
 }
 
-// A root architect's start task names a decision a person made while nobody in the root's tree
 // could hear it, and the agent takes the task late: Oh My Pi spends longer than the five-second
 // bound for the take on its pre-turn work, so the daemon publishes the task again under its key
 // (supervise's noTake), which the listener answers as a repeat of the message it holds. The card
@@ -37,7 +35,6 @@ func heldTaskClock(clock *heldClock) heldTaskOption {
 // the task's delivery holds (store's tellKeptDecisions): its row goes. The turn's clean end
 // settles the task, and nothing names the decision again — neither the turn's end, nor the
 // catch-up of the architect's next launch, nor the next start sent to it.
-//
 // Were the late take to confirm nothing, the row would stay held by the delivery and the task
 // would go again, naming the decision each time and leaving it for a later catch-up too.
 func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
@@ -114,7 +111,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		t.Fatalf("the architect was published %d tasks, want the two publishes before the take and none after it: %#v", len(tasks), tasks)
 	}
 
-	// The next start sent to the claim names what was decided since, and not what was told. Its
 	// card is taken in time and its turn's end settles it, so the claim holds nothing again.
 	later := "dispatch://" + heldTaskRoot + "/ask/ask-after-the-turn"
 	keepDecision(t, r.pool, r.records, heldTaskRoot, later, time.Date(2026, 10, 24, 10, 0, 0, 0, time.UTC))
@@ -129,7 +125,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		t.Fatalf("%s keeps %s after the next start's turn, want nothing", heldTaskRoot, keptRefs(kept))
 	}
 
-	// The architect's next launch: its catch-up names what nobody holds, which is nothing now.
 	before := machine.Claim().Generation
 	r.relaunchArchitect(machine)
 	launch := machine.Claim().Generation
@@ -171,9 +166,6 @@ func (r *heldTaskRig) turnOn(machine *supervise.Machine, delivery string) {
 	}
 }
 
-// wantHeldBy fails the test unless the root keeps ref as its one decision, held by the architect's
-// claim under delivery (store's holdKeptDecisions): the row the delivery's confirmation tells
-// (tellKeptDecisions).
 func (r *heldTaskRig) wantHeldBy(ref, delivery string) {
 	r.t.Helper()
 	kept := keptDecisions(r.t, r.pool, r.records, heldTaskRoot)
@@ -182,9 +174,6 @@ func (r *heldTaskRig) wantHeldBy(ref, delivery string) {
 	}
 }
 
-// relaunchArchitect ends the architect's process as the runtime's sweep sees a process gone, which
-// the supervisor answers with a launch of the same session, and brings the agent of that launch up
-// as launchArchitect brings the first (bootArchitect).
 func (r *heldTaskRig) relaunchArchitect(machine *supervise.Machine) {
 	r.t.Helper()
 	if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
@@ -196,7 +185,6 @@ func (r *heldTaskRig) relaunchArchitect(machine *supervise.Machine) {
 	r.bootArchitect(machine, "the relaunched architect")
 }
 
-// catchUpOf is whether the outbox holds a catch-up of the root written for launch.
 func (r *heldTaskRig) catchUpOf(launch uint64) bool {
 	r.t.Helper()
 	for _, row := range catchUpRows(r.t, r.pool, heldTaskRoot) {

@@ -309,7 +309,6 @@ func TestATaskCardReadAtShutdownStillSettlesAfterRestart(t *testing.T) {
 }
 
 // Every task names why the daemon sends it: the cause its delivery holds, in this order, the
-// role's start where it holds none, and the retry it is of before it.
 func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 	implementing := Delivery{Phase: phase.Implementing}
 	for _, tc := range []struct {
@@ -383,7 +382,6 @@ func TestCrashDuringPublishLeavesOutcomeUnknown(t *testing.T) {
 		select {}
 	}
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	// The child runs under the harness's wait, so a child that never crashes ends with the test.
 	ctx, cancel := context.WithTimeout(context.Background(), helperWait(t))
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashDuringPublishLeavesOutcomeUnknown$")
@@ -428,9 +426,6 @@ func TestCrashDuringPublishLeavesOutcomeUnknown(t *testing.T) {
 	}
 }
 
-// imageRuntime is the fake runtime with a pod per issue, as the pod runtime has
-// (runtime.WorkerImageReader): images is what each issue's pod runs, and an issue it does not name
-// has no live pod.
 type imageRuntime struct {
 	*fake.Runtime
 	images map[string]string
@@ -441,9 +436,6 @@ func (r imageRuntime) WorkerImageReference(issue string) (string, bool) {
 	return image, found
 }
 
-// A registration on the pod runtime keeps its pod's image for the launch event, and one whose
-// pod's image is not read is taken all the same, its launch naming no image: the agent's plugin
-// sends a refused registration no second time.
 func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -514,8 +506,6 @@ func workerFacts(h *harness) func() []workerevent.Event {
 	}
 }
 
-// A role an issue's plan defines (runtime.SpawnSpec.PlanRole) runs the model that definition gives
-// it, and the launch keeps that selector for the lane's launch event (the store's
 // queueClaimWorker reads Claim.SessionRun.WorkerModel); its task's intent names the plan role and
 // a reason, as every intent does, and the take of its card confirms that send under that role.
 func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing.T) {
@@ -586,7 +576,6 @@ func wantNoConfirmation(t *testing.T, events []workerevent.Event, delivery, afte
 	}
 }
 
-// factsOf is each event of send as kind:reason-or-outcome, in the order the lane got them.
 func factsOf(events []workerevent.Event, send string) []string {
 	var facts []string
 	for _, event := range events {
@@ -597,7 +586,6 @@ func factsOf(events []workerevent.Event, send string) []string {
 	return facts
 }
 
-// The readings of a send (sendReading).
 const (
 	readDelivered    = "delivered"
 	readNotDelivered = "not delivered"

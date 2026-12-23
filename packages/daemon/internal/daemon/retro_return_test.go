@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport exercises the merger's return while the
-// implementer is mid-turn in the retro beside the merge, through the whole daemon over the real
-// Dispatch and fake runtime.
 func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	t.Parallel()
 	t.Run("with a rating and reason", func(t *testing.T) {
@@ -49,16 +46,12 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
 
-	// Keep the retro unsent until the merger takes its phase task: the implementer's pod is
-	// released, so the retro waits for the implementer's relaunch.
 	r.releaseIdlePod(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
 	}
 
-	// The merger takes its phase task while the implementer waits for ready after release.
-	// Reattach the implementer only then, so the retro runs beside the merger's turn.
 	merger := r.worker(claim.RoleMerger)
 	takeText(merger)
 	r.awaitLaunch(implementer.token)
@@ -82,8 +75,6 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 		t.Fatalf("POST /api/v1/issues/%s/messages returned no message id", r.key)
 	}
 
-	// While the implementer is still in its retro turn, the merger sends the work back to
-	// implementing.
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
 		GrantID: merger.grant(),
 		To:      phase.Implementing,
@@ -94,7 +85,6 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 	merger.endTurn()
 	r.waitPhase(phase.Implementing)
 
-	// The merger's move back leaves the retro and its step record open.
 	readRunRetro := func() (endedAt *time.Time, outcome, endedBy string) {
 		t.Helper()
 		if err := r.st.Pool().QueryRow(context.Background(),
@@ -204,7 +194,6 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 	}
 	r.runStep("tester", answerPass, phase.Accepting)
 
-	// The next sign-off starts the merger alone and opens no second retro.
 	beforeRetro := slices.DeleteFunc(r.stepStarts(), func(start string) bool {
 		return !strings.HasPrefix(start, "a retro ")
 	})

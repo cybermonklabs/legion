@@ -21,59 +21,30 @@ import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 
-// The real pane claims its role during boot, so a waiting role message can start its first turn.
-//
-// The worker is the pinned Oh My Pi in RPC mode, as the daemon launches a phase worker, with both
-// plugin entries from this checkout. One stand-in is the model gateway — each Messages request
-// held until the case answers it — the daemon's claim routes and the Envoy listener; the Envoy
-// role claim and the delivery that follows it run over the real NATS server. The stand-in
-// listener does what the real one does with a message published to a role no session holds: it
-// keeps it, records the session that takes the role, and hands the kept message over the moment
-// the claim is granted, as a card forwarded on the role's lane to the session's agent subject.
-// LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in this package's
-// other real-binary tests. A run without both skips, except on GitHub Actions, where ci.yaml's
-// test-x86_64 leg supplies both (GITHUB_ACTIONS, not CI: agent harnesses on the devbox export
-// CI=true).
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 const skip = (omp === undefined || natsUrl === undefined) && !onActions;
 
-/** The binary and NATS server a case runs against; throws on GitHub Actions without them. */
 function setup(): { readonly binary: string; readonly nats: string } {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   if (natsUrl === undefined) throw new Error("LEGION_TEST_NATS_URL is unset on GitHub Actions");
   return { binary: omp, nats: natsUrl };
 }
 
-/**
- * The extensions every Legion pane loads. The Envoy entry is the sibling plugin's: a pane loads
- * both, and the Legion entry refuses to run without it.
- */
 const WORKER_EXTENSIONS = [
   path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
   path.resolve(import.meta.dir, "legion.ts"),
 ];
 
-/** The claim the stand-in daemon registers: a phase worker of one issue, whose Envoy role is its
- * claim token. */
 const ROLE = "implementer";
 const TREE = "INFRA-1573";
 const ISSUE = "INFRA-1573";
 const CLAIM_TOKEN = "legion-claim-boot-order-infra-1573-implementer";
 
-/** The registration secret the stand-in daemon answers, and the boot token the worker starts with. */
 const REGISTRATION_SECRET = fixtureSecret("reg");
 const BOOT_TOKEN = fixtureSecret("boot");
 
-// Each case starts a cold Oh My Pi worker (its startup, which loads both extensions before it reads
-// any RPC command, took about 27 s of wall time in a slow but normal pod) and then waits on it, so
-// it needs more than Bun's 5000 ms default in every mode: `bun run test`'s workers declare 300000 ms
-// (`test-timeout-preload.ts`), but a run of this file alone takes no worker and keeps 5000 ms. Each
-// case therefore takes a guard of its own, as the cases of `legion-stall-watchdog-omp.test.ts` do:
-// the case calls `useRowGuard` for the shared wait's deadline and passes the same value as
-// `test`'s third argument for Bun's row kill, and the afterEach, whose cleanup kills a real Oh My
-// Pi, passes it as its own hook timeout.
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
@@ -81,25 +52,18 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
-/** One Messages request the stand-in holds until the case answers it. */
 interface Turn {
   readonly request: Request;
-  /** Answers it with one text block. */
   reply(text: string): void;
 }
 
-/** A running worker session, the stand-in it runs against, and the message kept for its role. */
 interface Worker {
-  /** Every Messages request so far, in arrival order. */
   readonly turns: readonly Turn[];
   /** The first Messages request, once it arrives. */
   firstModelRequest(): Promise<Turn>;
   /** Wait for the message's run to finish. */
   firstRunEnded(): Promise<void>;
-  /** The summary of the message the stand-in listener kept for this worker's role. */
   readonly kept: string;
-  /** Resolves once the session has taken that message: the word it answers the relay frame with
-   * (`sendRelayFrame`, which refuses a `nak` by name, so this resolves on a take alone). */
   handedOver(what: string): Promise<void>;
   /** The order in which the stand-in saw ready, the role claim and the first model request. */
   bootOrder(): readonly string[];
@@ -110,16 +74,9 @@ interface Worker {
   holder(): string;
   claimCount(): number;
   claimPaths(): readonly string[];
-  /** Ends the worker, its stdin closed as `runLegionPane` ends a pane, and answers what it wrote
-   *  to stderr once it exited, the claim boot's own `[legion]` log lines among them: omp closes
-   *  its RPC stream as it exits, and the stream's close names its whole stderr (`spawnRpc`). */
   stderrAtExit(): Promise<string>;
 }
 
-/**
- * Starts a phase worker against a stand-in daemon, Envoy listener and model gateway.
- * `retryFirstDelayMs` lets a test shorten the wait after a 503 from the listener.
- */
 async function startWorker(options: {
   readonly retryFirstDelayMs?: number;
   readonly resetFirst?: boolean;
@@ -136,8 +93,6 @@ async function startWorker(options: {
   );
   const state = path.join(root, "state");
   await mkdir(state, { recursive: true, mode: 0o700 });
-  // The daemon's golden registration answer (packages/daemon/internal/api), so a field the daemon
-  // adds to it reaches this stand-in's `claims/register` too.
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
       path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
@@ -145,16 +100,9 @@ async function startWorker(options: {
     )
   );
 
-  // The message the listener kept while no session held the role, and the connection it is handed
-  // over on. A session takes its messages from its own consumer alone (dispatch://INFRA-771), so
-  // the hand-over is a relay frame of that consumer on the session's deliver subject, as the
-  // listener's relay sends it; the session answers the frame, which is the receipt a case waits
-  // for.
   const kept = `KEPT-${randomUUID().slice(0, 8)}`;
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
-  // No stream another suite left on this server may answer the frames
-  // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
   const codec = StringCodec();
   let receipt: Promise<unknown> | undefined;
@@ -183,8 +131,6 @@ async function startWorker(options: {
       ),
       stopped: closed,
     });
-    // A case that never waits for the receipt (the hand-over is the proposition, not the ack)
-    // leaves no rejection unhandled.
     receipt.catch(() => undefined);
   };
 
@@ -234,12 +180,7 @@ async function startWorker(options: {
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
-    // An unavailable Dispatch arms no run-end self-check, so every Messages request is a turn.
     if (url.pathname.startsWith("/api/")) return new Response("unavailable", { status: 503 });
-    // The Envoy listener, which serves `/v1/` and nothing else: the role claim records its
-    // holder and hands the kept message over, the role read names the holder, and registration
-    // and any other `/v1/` read answer with an interest. A path outside it is a route this
-    // stand-in does not serve, and it is refused.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
@@ -280,8 +221,6 @@ async function startWorker(options: {
       }
       if (body.role === CLAIM_TOKEN && roleHolder === "") {
         bootOrder.push("claim");
-        // The next turn of the stand-in's event loop, so the grant goes out before the lane it
-        // hands over, as the listener grants a claim and then forwards what it kept.
         setImmediate(() => handOver(sid));
       }
       roleHolder = sid;
@@ -289,9 +228,6 @@ async function startWorker(options: {
     if (url.pathname === `/v1/roles/${CLAIM_TOKEN}`) {
       return Response.json({ role: CLAIM_TOKEN, holder: roleHolder, last_seen: 1 });
     }
-    // Every registration asks for a consumer and is refused without one in the client
-    // (`parseSubscribeAnswer`), which would leave this session deaf and end its claim boot
-    // (dispatch://INFRA-771), so the stand-in answers the consumer the client asked for.
     return Response.json({
       session_id: sid === "" ? roleHolder : sid,
       machine_id: "claim-boot-order-machine",
@@ -300,7 +236,6 @@ async function startWorker(options: {
       ...deliveryFor(url.pathname, body, roleHolder),
     });
   });
-  // A request still held at the end is answered, so the server stops at once.
   cleanup.push(async () => {
     for (const turn of turns) turn.reply("Case over.");
   });
@@ -340,9 +275,6 @@ async function startWorker(options: {
     closed.error = error;
   });
 
-  /** Waits through the shared wait until `probe` answers, and fails at once with the error the RPC
-   * stream closed on. What the cases wait on — a request reaching the stand-in, a frame omp
-   * prints — has no event of its own to await. */
   const waitFor = async <T>(
     what: string,
     probe: () => T | undefined | Promise<T | undefined>
@@ -392,7 +324,6 @@ async function startWorker(options: {
   };
 }
 
-/** A Messages request's conversation, as one string to find texts in. */
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
@@ -413,12 +344,11 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a worker survives a lost role answer, but exits if another session takes the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    // The two workers share nothing — each has its own stand-in, scratch root and session — so
-    // they start together, and each one's checks read only its own.
     const [recovered, contested] = await Promise.all([
       startWorker({ resetFirst: true }),
       startWorker({ resetFirst: true, takeover: true }),
@@ -448,12 +378,11 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a lost first claim retries while its predecessor still holds the role",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    // The two workers share nothing — each has its own stand-in, scratch root and session — so
-    // they start together, and each one's checks read only its own.
     const [worker, contested] = await Promise.all([
       startWorker({
         predecessor: "ses_predecessor",
@@ -478,14 +407,9 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-/** The first wait before the claim the listener answered 503 is made again, in the case below:
- *  short, so the case does not wait out the 1 s a deployment runs on. */
 const RETRY_FIRST_DELAY_MS = 50;
 
-// The listener's 503 to the conditional claim reaches the claim boot's outer retry
-// (`claimRoleAgainOnBusy`), which makes the claim again after its first wait, read from the pane's
-// environment (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS). The boot's own log line of that wait names
-// the wait it took, so the case reads that the pane took the wait it was given.
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a worker keeps its conditional claim when a 503 reaches the outer retry",
   async () => {

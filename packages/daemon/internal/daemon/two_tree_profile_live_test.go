@@ -48,7 +48,6 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 	if err := os.MkdirAll(work, 0700); err != nil {
 		h.t.Fatal(err)
 	}
-	// OMPHome requires a fresh native directory; the runtime HOME already has its native links.
 	installHome := filepath.Join(work, "install-home")
 	installProofPlugins(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv))
 	profile := filepath.Join(h.home, ".omp", "profiles", name)
@@ -192,7 +191,6 @@ exec ` + shellQuote(os.Getenv(liveOmpPathEnv)) + ` "$@"
 		return
 	}
 	h.claudeLauncher = filepath.Join(h.work, "launch-claude")
-	// Resolve the launch aliases before exec, so a later selection cannot redirect a retained host's MCP or hooks.
 	claude := `#!/usr/bin/env bash
 set -euo pipefail
 alias_root=` + shellQuote(filepath.Join(h.work, "claude-active")) + `
@@ -374,9 +372,6 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	// runs on the daemon's broker and the front serves the panes too.
 	r.envoy = sharedPaneEnvoy(t, filepath.Dir(r.rt.paneLogs), r.cfg.NatsURLs[0], r.notices)
 	r.cfg.EnvoyURL = r.envoy.url
-	// The daemon refuses a role overlay that runtime.tmux.pi_config_files already gives every role,
-	// and any overlay for a role on another harness (config's checkRoleConfigFiles), so each Oh My
-	// Pi role names only the overlay it adds after those, and a Claude role names none.
 	r.cfg.RoleConfigFiles = map[claim.Role][]string{}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		own := slices.DeleteFunc(slices.Clone(r.overlays[r.token(role)]), func(file string) bool {
@@ -417,9 +412,6 @@ func (h *twoTreeHarness) predictFreshRegistrations(server, client twoTreeBuild, 
 	}
 }
 
-// observeRegistration waits for token's claim to register at contract: the current launch helpers'
-// for a fresh pane, or the contract a pane still in the turn it began under an earlier daemon
-// loaded, whose claim is then the one already seen.
 func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 	h.t.Helper()
 	var refusal map[string]any

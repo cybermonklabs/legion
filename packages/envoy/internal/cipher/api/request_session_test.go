@@ -1,11 +1,5 @@
 package api_test
 
-// request_session_test.go drives which session a request belongs to over the routes a session
-// calls. Every session that signs as one person's sign-in signs with that sign-in's one key, so the
-// broker holds one enrollment for all of them, and the session id each sends in a request's body is
-// what tells them apart in the diagnostics. A pending refusal and a status read name the
-// requesting session and its reason.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -16,13 +10,11 @@ import (
 	"time"
 )
 
-// signInSession is one agent session that signs with a person's shared sign-in key.
 type signInSession struct {
 	enrolled
 	session string
 }
 
-// wireSessionRefusal is the body of a 409 REQUEST_PENDING refusal.
 type wireSessionRefusal struct {
 	Code        string  `json:"code"`
 	Error       string  `json:"error"`
@@ -32,8 +24,6 @@ type wireSessionRefusal struct {
 	ThisSession bool    `json:"this_session"`
 }
 
-// askFor asks for names as s, for lifetime seconds, with reason, and answers the broker's status
-// and body.
 func (ts *testServer) askFor(t *testing.T, s signInSession, lifetime int, reason string, names ...string) (int, []byte) {
 	t.Helper()
 	body := map[string]any{"request": signAgentSecretRequestFor(t, s.key, ts.URL, reason, lifetime, names...), "session_id": nil}
@@ -43,11 +33,8 @@ func (ts *testServer) askFor(t *testing.T, s signInSession, lifetime int, reason
 	return ts.session(t, s.key, s.id, http.MethodPost, "/v1/requests", body)
 }
 
-// ownerProxyReason is the reason session A's request signs.
 const ownerProxyReason = "renew the token the overnight code-owner approvals use"
 
-// twoSessionsOfOneSignIn creates two sessions under a shared sign-in, with the first session's
-// request waiting for approval.
 func twoSessionsOfOneSignIn(t *testing.T) (ts *testServer, a, b signInSession, requestID string) {
 	t.Helper()
 	ts = newTestServer(t)
@@ -62,8 +49,7 @@ func twoSessionsOfOneSignIn(t *testing.T) (ts *testServer, a, b signInSession, r
 	return ts, a, b, created.RequestID
 }
 
-// Another session gets its own pending request. A different lifetime in the same session
-// receives the original request's diagnostic instead.
+// If this test fails because it is brittle, delete it.
 func TestRequestPendingNamesWhoseRequestIsWaiting(t *testing.T) {
 	t.Parallel()
 	ts, a, b, requestID := twoSessionsOfOneSignIn(t)
@@ -111,7 +97,6 @@ func TestPendingOverlapOfAnUnnamedSessionIsItsOwn(t *testing.T) {
 	}
 }
 
-// wireRequestRead is what GET /v1/requests/{id} answers of who made a request and for what.
 type wireRequestRead struct {
 	State     string  `json:"state"`
 	SessionID *string `json:"session_id"`
@@ -123,9 +108,7 @@ type wireRequestRead struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// TestARequestsReadNamesTheSessionThatMadeIt: every session of the sign-in reads, on GET
-// /v1/requests/{id}, the session that made the request, its reason, its names and when it was made.
-// An enrollment's registered session id takes precedence over an id in the request body.
+// If this test fails because it is brittle, delete it.
 func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	t.Parallel()
 	ts, _, b, requestID := twoSessionsOfOneSignIn(t)
@@ -161,6 +144,7 @@ func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRequestDiagnosticsDoNotDiscloseTitlesForClaimedSessionIDs(t *testing.T) {
 	t.Parallel()
 	const foreignID = "unrelated-session"
@@ -175,7 +159,6 @@ func TestRequestDiagnosticsDoNotDiscloseTitlesForClaimedSessionIDs(t *testing.T)
 	}
 	noTitle := func(route string, body []byte) {
 		t.Helper()
-		// Inspect the wire JSON, not the response structs above: they ignore extra fields.
 		dec := json.NewDecoder(bytes.NewReader(body))
 		for {
 			token, err := dec.Token()

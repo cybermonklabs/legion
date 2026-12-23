@@ -1,6 +1,3 @@
-// The whole-daemon tests of issues of one task that the release before this slice left mid-walk
-// (check p9-one-task-release; copies Task 14 and engine Task 16 of part P9's row 7), on the rig of
-// an issue the release before left (leftIssueRig, tasks_release_rig_test.go).
 package daemon
 
 import (
@@ -20,24 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// defaultStepsAtTesting is an issue of one task, the project's default steps `implementer tester
-// reviewer` as the task default, that the release before left at its tester's step.
 var defaultStepsAtTesting = leftIssue{source: record.PlanSourceDefault, task: stepplan.DefaultTask,
 	steps: []string{"implementer", "tester", "reviewer"}, place: 2}
 
-// Check p9-one-task-release, its first test. An issue of one task that the release before task
-// copies left at testing keeps the working copy of the issue: its tester, resumed, tests there, and
-// the task of its reviewer, as this release composes it (composedTask) and as the walk is given it,
-// names legion/<KEY> and the issue's own working copy, which every role is given (issuesCopy). No
-// name is given in plan_branches: it holds the one row the upgrade wrote, the issue's branch given
-// as to a plan of one task, and no other. No task_branch row is queued after the upgrade (queued),
-// and each step's task names the issue's working copy and the pod holds no working copy of a task
-// (onTheIssuesCopy). The issue then goes on to done.
-//
-// Its control (the check's first): record.PlanTask.BranchOf answers legion/<KEY>.default for a task
-// row that holds no branch, its `return claim.IssueBranch(issueKey)` read as
-// `return claim.TaskBranch(issueKey, "default")`. The test fails on the task of the reviewer,
-// which then names that branch.
 func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	t.Parallel()
 	r := newLeftIssueRig(t, defaultStepsAtTesting)
@@ -71,18 +53,6 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	r.onTheIssuesCopy()
 }
 
-// Check p9-one-task-release, its second test. Issues of one task that the release before left at
-// each step of `implementer reviewer`, and one that it held at testing for a failed claim of its
-// tester, each go on from that step to done (wentOnFromItsStep): the first step the walk takes
-// after the boot is the one the issue stood at, by that step's role, and no step of an earlier place
-// is taken. The claims the boot resumes keep the sessions the release before recorded
-// (resumedInItsSession). The held issue goes on once its owner retries it (retryHeld).
-//
-// Its control (the check's second): the boot starts each issue of one task that the release before
-// left at a step again at its first step. In workflow's booted (internal/workflow/resume.go), after
-// the status repair, each issue whose plan holds one task standing at a step past its first is
-// started there again (Engine.startAtFirstStep). The subtest of the issue left at its step 2 then
-// fails, because the issue starts again at its first step, the implementer's.
 func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	t.Parallel()
 	ofTwoSteps := []string{"implementer", "reviewer"}
@@ -112,9 +82,6 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	}
 }
 
-// composedTask waits for the latest run of role's step at the left task's place, at the issue's
-// generation, to hold the task this release composed for that step's start (record.RunEntry.Task,
-// step_starts.entry_task), which the claim's delivery keeps and sends, and answers it.
 func (r *leftIssueRig) composedTask(role claim.Role, place int) string {
 	r.t.Helper()
 	var task string
@@ -129,8 +96,6 @@ func (r *leftIssueRig) composedTask(role claim.Role, place int) string {
 	return task
 }
 
-// branchesGiven is each name plan_branches holds as given for the issue, `<branch>` and ` one task`
-// where it was given as to a plan of one task, in branch order.
 func (r *leftIssueRig) branchesGiven() []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select branch, one_task from plan_branches where issue = $1 order by generation, branch`, r.key)
@@ -156,9 +121,6 @@ func (r *leftIssueRig) branchesGiven() []string {
 	return given
 }
 
-// retryHeld is the owner of the held issue retrying it, as its architect retries an issue held for
-// a failed claim (retry_or_escalate, `POST /legion/v1/phase/retry` with the decision retry and no
-// task named), in a turn of its own.
 func (r *leftIssueRig) retryHeld() {
 	r.t.Helper()
 	architect := r.meet(claim.RoleArchitect)
@@ -170,10 +132,6 @@ func (r *leftIssueRig) retryHeld() {
 	}
 }
 
-// wentOnFromItsStep fails the test unless the issue went on from the step the release before left
-// it at: the first step of its task the walk took after the boot is that step, at its place, taken
-// by the claim of its role; no step at an earlier place was taken. Its caller's walkOn(nil) has
-// already driven the issue to done.
 func (r *leftIssueRig) wentOnFromItsStep() {
 	r.t.Helper()
 	left := r.left

@@ -1,11 +1,5 @@
 package supervise
 
-// A process the runtime reports ended with a pod the daemon itself replaced while it ran
-// (runtime.Observation.Displaced: the Sandbox runtime replacing a role's issue pod to launch
-// another role there, LEGION-729) is not a death: these tests pin that the claim is relaunched at
-// once on its recorded session, charging neither a launch failure nor a death, however often it
-// happens, and that a held suspension ends in a suspension instead.
-
 import (
 	"errors"
 	"strings"
@@ -16,17 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// observeDisplaced is the runtime's verdict that the claim's process ended with a pod the daemon
-// replaced: the field, beside the kind the runtime read the pod as.
 func (h *harness) observeDisplaced(kind runtime.ObservationKind) {
 	h.t.Helper()
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: kind, At: h.clock.Now(), Displaced: true}})
 }
 
-// A claim in any live state whose pod the daemon replaced, whether the runtime reads the pod gone
-// or another pod in its place, is relaunched at once and charged nothing, where a death charges a
-// launch failure (TestAProcessFoundGoneIsRelaunchedAsTheSameSession). A registered claim resumes
-// its recorded session after the ended incarnation; one that never registered spawns again.
 func TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []runtime.ObservationKind{runtime.Gone, runtime.NotRecordedProcess} {
@@ -58,9 +46,6 @@ func TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing(t *te
 	}
 }
 
-// A process the daemon's replacement ends mid-turn gives its task back (interrupted), as a death in
-// a turn does, but counts no death with work outstanding: more replacements in a row than the launch
-// failure limit leave the claim relaunched each time, its task re-sent, never failed.
 func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -89,9 +74,6 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 	}
 }
 
-// A held suspension is not waited out for a process that ended with its pod: there is no turn left
-// to end. The replacement ends the hold as a death does (endHeld): the claim is suspended at once,
-// charged nothing, and nothing is launched only to be suspended again.
 func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -114,7 +96,6 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 	}
 }
 
-// An update round's replacement ends its pod's processes with a signal, and the dying agent
 // reports the end of the turn it was in before the runtime reports its process gone. The hold the
 // replacement's last word put on the process (HoldForPodReplacement) keeps the task of that turn
 // through that end, and through the round's end: nothing is retired and nothing is sent to the
@@ -159,7 +140,6 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	}
 }
 
-// A hold whose replacement took nothing is released, and what it kept is decided as the turn's
 // end would have decided it: the turn that ended under the hold retires its task, and nothing is
 // sent again. A release that names another replacement releases nothing, and a hold is put only on
 // the process, the pod and the round's opening the last word read.

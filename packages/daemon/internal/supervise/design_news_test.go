@@ -13,20 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// queuedNews is what a reviewer's phase start carries of news of the approved design, as the start
-// read it from the record (record.DeliveryNews, encoded JSON): the start's own text, two items, and
-// the gate's opening. The machine carries it as the bytes the start wrote (Delivery.News).
 const queuedNews = `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
 	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}],` +
 	`"openings":[{"issue":"LEGION-209","audience":"holder"}]}`
 
-// queuedTask is the text the start queued with it, rendered when the start ran.
 const queuedTask = "Review the change. Issue: LEGION-209. Phase: reviewing.\n\n" +
 	"The design gate of LEGION-208 opened: a person approved version 5 of its spec document (artifact-spec)."
 
-// designNewsAnswer is a Deps.DesignNews that answers task and news, and records each delivery it
-// was asked about, in order.
 type designNewsAnswer struct {
 	task  string
 	news  []byte
@@ -38,7 +32,6 @@ func (a *designNewsAnswer) answer(_ context.Context, _ Claim, d Delivery) (strin
 	return a.task, a.news, nil
 }
 
-// newsHarness is a machine over the queued implementer claim whose Deps.DesignNews is answer.
 func newsHarness(t *testing.T, answer *designNewsAnswer) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -51,15 +44,12 @@ func newsHarness(t *testing.T, answer *designNewsAnswer) *harness {
 	return h
 }
 
-// newsStart is the reviewer's phase start carrying queuedNews, from outbox row id.
 func newsStart(id string, row int64) RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: queuedTask, ID: id, Row: row, Phase: phase.Reviewing, Generation: 7,
 		News: []byte(queuedNews)}
 }
 
-// A task that carries news of the approved design is sent as the record reads at its send, not as
 // it read when the start was queued: the gate it names can have closed since, and the message must
-// say so. The machine asks Deps.DesignNews about the delivery it is about to send, writes the
 // answer to the store under the same id before the publish, and publishes that text, so a restart
 // reads the task this send carried and the take of it raises what it named.
 func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
@@ -87,7 +77,6 @@ func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	}
 }
 
-// An item DesignNews drops — a later approval replaced it, or another delivery's confirmation told
 // it — goes from the delivery as well as from the text. The agent's take of the delivery is what
 // raises each item its message carried as taken (Delivery.Carried), so a dropped item left on it
 // would be recorded as told by a message that never named it.
@@ -118,10 +107,7 @@ func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *te
 	}
 }
 
-// A task queued for its news alone that has nothing left to say at its send — every item it
-// carried stopped standing, and no opening is owed while the gate stands open — is retired rather
 // than sent: a message saying nothing costs a model turn, and its take would raise nothing.
-// The claim stays as it was, ready for the next task.
 func TestANewsOnlyTaskLeftWithNothingToSayIsRetiredUnsent(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{}
@@ -186,7 +172,6 @@ func TestATaskWithNothingLeftToSayARestartHoldsIsRetiredUnsent(t *testing.T) {
 	}
 }
 
-// restoredUnsentNews is a daemon restarted over a ready claim that holds a task carrying news of
 // the approved design that no publication carried (Delivery.EventID and Delivery.Carried empty): a
 // task that has never had a send attempt, or one whose publish failed. The connection is registered.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
@@ -223,11 +208,8 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 func TestARestartNeverConfirmsANewsTaskNoPublicationCarriedByATurnOfTheAgentsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// first is what reaches the restored claim first.
-		first Event
-		// prompted is whether an earlier daemon's send marked the task Prompted and failed before
-		// it published anything.
+		name     string
+		first    Event
 		prompted bool
 	}{
 		{name: "the ready's send publishes it beside a turn of the agent's own",
@@ -265,7 +247,6 @@ func TestARestartNeverConfirmsANewsTaskNoPublicationCarriedByATurnOfTheAgentsOwn
 	}
 }
 
-// A task carrying news is a task like any other in when it is sent: queued while the claim is in
 // a turn, it is published into that turn at once, its news rendered at that send, and it names the
 // task the turn took as the one it replaces. The end of that turn takes nothing of it and publishes
 // nothing again: its publication stands, and nothing reads its news a second time.
@@ -297,7 +278,6 @@ func TestATaskCarryingNewsQueuedInATurnGoesIntoItAsTheRecordReadsAtItsSend(t *te
 	}
 }
 
-// A task that carries no news is sent as it was queued, and nothing asks the record about it.
 func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: "never this"}
@@ -314,15 +294,10 @@ func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	}
 }
 
-// newsOnlyNews is what a start queued for the news alone carries (record.DeliveryNews, encoded
-// JSON): no text of the start's own, and two items. That it was queued for its news is the
-// request's own mark (RequestDeliver.NewsOnly), never the news's.
 const newsOnlyNews = `{"task":"",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
 	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}]}`
 
-// newsCarryingStart is one start that carries news of the approved design, and what DesignNews
-// answers of its task once the record has moved under it: its criteria item stopped standing.
 type newsCarryingStart struct {
 	name      string
 	start     RequestDeliver
@@ -330,8 +305,6 @@ type newsCarryingStart struct {
 	movedNews string
 }
 
-// newsCarryingStarts is the two starts that carry news: a phase start, whose news follows its own
-// task, and a start queued for the news alone (the daemon's news-only start).
 func newsCarryingStarts() []newsCarryingStart {
 	return []newsCarryingStart{
 		{
@@ -553,20 +526,15 @@ func TestARestartCreditsTheNewsOfATaskPublishedIntoATurnOfTheAgentsOwn(t *testin
 	}
 }
 
-// A relaunched claim that holds nothing at its ready holds the daemon's own delivery of what the
 // relaunch ended (queueRelaunch), and a task carrying news that arrives while no publication of
 // that delivery stands takes its place (replaceable), as any newer task does. The relaunch neither
 // drops the news nor tells it twice, and the record's sentence is neither lost nor duplicated:
-//
 //   - a task whose news still stands is published at once, with the record's sentence in front of
 //     the text its news renders to then, and the one take of it confirms both: the delivery
 //     carrying the news, and the record told by that delivery;
-//   - a task queued for its news alone that has nothing left to say at that send is retired
-//     unsent, and the drop gives the claim the daemon's own delivery of the record again
 //     (relaunchAfterDrop), which is published at once, the sentence alone.
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	t.Parallel()
-	// relaunched is a claim whose worker ran a turn, died, and came back holding the daemon's own
 	// delivery of what that death ended, whose publish at the ready the listener did not take, so
 	// no publication of it stands.
 	relaunched := func(t *testing.T, answer *designNewsAnswer) *harness {

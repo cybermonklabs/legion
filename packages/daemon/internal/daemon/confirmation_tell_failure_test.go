@@ -9,16 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A start's task names a decision a person made while nobody in the root's tree could hear it, and
 // the root's architect takes it: it takes the task's card, so the architect has been told. The
-// write recording that confirmation is the one that tells the decision (store.tellKeptDecisions),
-// and it can fail while the turn goes on. The daemon then cannot record that it told, so the
-// decision must be named again rather than lost: the tree's rule is that a person's decision is
-// never lost and that telling it twice is the lesser fault (the architect's decision on #2163,
-// review round cap, 31 October 2026). What this test holds is that the decision is told again,
-// never zero times, so a failed write cannot lose it.
-//
-// Here the server refuses the write (a trigger's SQLSTATE P0001), which the claim's machine sorts
 // as refused under fault.ClaimWrite: it reads the claim's row and builds itself again over it, so
 // the task stands unconfirmed with its publication standing and still holds the decision, and the
 // claim's writes then wait one probe interval. The card was read once, so no take of that
@@ -81,9 +72,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 	}
 }
 
-// refusedConfirmationTurn is the root architect's turn on a start task naming ref, whose
-// confirmation the database refused: the rig, its held clock, the architect's machine, and the
-// task's delivery id.
 type refusedConfirmationTurn struct {
 	rig     *heldTaskRig
 	clock   *heldClock
@@ -113,8 +101,6 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 		t.Fatalf("the architect was published %#v, want the start's task naming %s", tasks, ref)
 	}
 
-	// The confirmation's write is refused for as long as the turn lasts: the database refuses the
-	// telling of the row the delivery holds.
 	for _, statement := range []string{
 		`create function refuse_the_tell() returns trigger language plpgsql as $$
 			begin raise exception 'the confirmation''s write did not commit'; end $$`,
@@ -143,7 +129,6 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 	return refusedConfirmationTurn{rig: r, clock: clock, machine: machine, ref: ref, sent: sent}
 }
 
-// repairAfterTheWindow moves the clock past the window and makes the claim's first decision after
 // it: the sweep's observation of the architect's process.
 func (turn refusedConfirmationTurn) repairAfterTheWindow(t *testing.T) {
 	t.Helper()

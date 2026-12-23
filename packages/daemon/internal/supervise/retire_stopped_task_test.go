@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// The task of a phase the workflow stopped under its worker (a parent moved into
-// awaiting_children) is retired, and nothing of it is sent afterwards: not to the agent a
-// relaunch or a resume brings back during the wait, and not after the return puts the issue back
-// in that same phase at the same run, where the phase fence holds a task of that phase again. A
-// task of another phase, another run or a later entry is not this phase's work and stays; the
-// return's own start, on an entry of its own, is delivered as any start is.
 func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateReady)
@@ -28,10 +22,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
-	// The issue stands in implementing again, as it does after the return: the fence that drops a
-	// task of a phase the issue has left holds this one.
 	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
-	// No agent is connected yet, so nothing is sent while the claim is built.
 	h.start(restored)
 
 	for _, other := range []struct {
@@ -64,7 +55,6 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
 	h.wantPrompts(0)
 
-	// The return's own start, on an entry of its own, reaches the worker.
 	h.must(RequestDeliver{Claim: testToken, Task: "carry the implementation on after the wait", ID: "outbox:9",
 		Phase: phase.Implementing, Generation: restored.Generation, Entry: 4})
 	if sent := h.wantPrompts(1)[0]; !strings.Contains(sent.Message, "carry the implementation on after the wait") {
@@ -72,15 +62,6 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	}
 }
 
-// A task the daemon holds for its pod (Deps.DeliveryWaits) is held under the machine's one hold
-// source, and its retirement ends that same hold (Deps.DeliveryHoldEnds), though a take-back took
-// the task back while it was held (takeBackPending): the hold lasts the task's life, so the
-// daemon's record of what waits keeps no hold the machine no longer has. The take-back keeps the
-// task's id (Delivery), so the hold's source never followed the id.
-//
-// The fault it guards: the machine named its hold by the task's id, so a take-back that gave the
-// task a new id while it was held left a hold under the old id that no retirement ended, and it
-// dated the claim's later held messages from the old task's moment.
 func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateReady)
@@ -247,7 +228,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 			t.Fatalf("the relaunching claim holds %+v, want the stopped phase's task its death took back", p)
 		}
 		// The relaunched process says it is ready while no connection carries a task to it, so
-		// the task its death took back is held, and the ready queues no delivery of the record.
 		h.wantState(StateLaunching)
 		h.connect()
 		h.register()
@@ -268,7 +248,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 			t.Fatalf("the row's retry = %t, %v; want the record's delivery, which names no phase, left where it is", retired, err)
 		}
 
-		// The connection comes back: the agent reads the record's sentence alone.
 		h.connect()
 		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
 			t.Fatalf("the relaunched claim was published %+v, want the record's sentence alone under %s", sent, p.ID)
@@ -278,7 +257,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 		h.wantEndedTold(true, p.ID, "once the agent took the sentence's card")
 		h.must(StreamTurnEnd{Claim: testToken})
 
-		// The return's own start reaches the worker with nothing in front of it: the record is told.
 		h.must(returned)
 		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task {
 			t.Fatalf("published after the return = %+v, want the return's task alone", sent)

@@ -10,16 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// olderCause is the cause of the record every row of the relaunch record's table starts its claim
-// with: a let-go before the row's own, already told, in words no let-go writes (the cause
 // constants and functions of endedwork.go). A message that names it names an older let-go's cause.
 const olderCause = "an older let-go's cause"
 
-// olderToldClaim is the queued claim each row starts from, as the spawn route leaves one, holding
-// the told record of an older let-go of a turn and its task: newHarnessOf seeds a claim's record
 // as relaunch_test.go's cases of a forgotten session do. Told, it stands in front of no message
 // (EndedWork.Tells), so a message that names its cause, or that says no cause was recorded, is a
-// task re-sent under a record that is not its own let-go's (Delivery.message, interruptedTask).
 func olderToldClaim() Claim {
 	c := queuedClaim()
 	c.EndedWork = EndedWork{At: epoch.Add(-time.Hour), Cause: olderCause, Turn: true, TaskTurn: true,
@@ -27,20 +22,12 @@ func olderToldClaim() Claim {
 	return c
 }
 
-// letGoCell is the claim of one row of the table, in the state the row's let-go lands in: its
-// harness, and, where that state is a compaction, the compaction its connection holds
-// (compactHeld) with the answer Machine.Compact gives once it is released.
 type letGoCell struct {
 	h         *harness
 	release   func()
 	compacted chan error
 }
 
-// endCompaction lets the held compaction answer, and holds that answer to want: nil for a
-// compaction whose claim is given back to the process it ran on (compactEnded),
-// ErrCompactProcessGone for one whose process a let-go took first (ownsCompaction), and
-// ErrCompactSuspended for one whose end a held suspension took. A cell with no compaction, or one
-// whose compaction has already answered, ends none.
 func (c *letGoCell) endCompaction(want error) {
 	c.h.t.Helper()
 	if c.release == nil {
@@ -54,18 +41,12 @@ func (c *letGoCell) endCompaction(want error) {
 	testwait.Returns(c.h.t, "the machine's decisions in flight to end", c.h.m.Wait)
 }
 
-// claimState is one state a claim can be in when a let-go lands: its name, the background work
-// its process's own report names, read after the state's last turn began, and the setup that
-// puts a claim there reporting that work. The record keeps what the report names
-// (EndedWork.Background, Kinds) and the sentence names it (relaunchSentence).
 type claimState struct {
 	name  string
 	kinds []string
 	setup func(t *testing.T, kinds ...string) *letGoCell
 }
 
-// claimInNoTurn is an idle claim holding no task: the turn of the task it was handed ended and
-// settle retired that task (reach), and its process reported after that turn.
 func claimInNoTurn(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
@@ -86,9 +67,6 @@ func claimInATurn(t *testing.T, kinds ...string) *letGoCell {
 	return &letGoCell{h: h}
 }
 
-// claimInACompaction is compactingIdle over the seeded claim: an idle claim holding no task, its
-// process reporting after its last turn, taken for a compaction its connection holds, which
-// stores the claim working in no turn (compactHeld, compactStart).
 func claimInACompaction(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
@@ -99,10 +77,6 @@ func claimInACompaction(t *testing.T, kinds ...string) *letGoCell {
 	return &letGoCell{h: h, release: release, compacted: compacted}
 }
 
-// claimInATurnUnderACompaction is claimInACompaction with a turn Oh My Pi started under the
-// compaction (turnStartedWhileBusy, compacting.inTurn), as
-// TestARelaunchRecordsTheTurnStartedUnderACompaction drives it. The claim holds no task, so the
-// turn is no task's; its process reports again after the turn began.
 func claimInATurnUnderACompaction(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	c := claimInACompaction(t, kinds...)
@@ -112,10 +86,6 @@ func claimInATurnUnderACompaction(t *testing.T, kinds ...string) *letGoCell {
 	return c
 }
 
-// letGoKind is one kind of let-go the table lands: the name its rows go by, the drive that lands
-// it on a cell, and the request that brings the claim's next process up after it — the relaunch
-// coming up to ready, the operator's resume of a suspension, or the operator's retry of a stopped
-// claim.
 type letGoKind struct {
 	name  string
 	drive func(c *letGoCell)
@@ -138,19 +108,16 @@ func retiresAfterPromptFailures(c *letGoCell) {
 	}
 }
 
-// dies is the claim's process found gone (judge, died).
 func dies(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.observe(runtime.Gone)
 }
 
-// repoints is the claim's process found alive at a stale address (judge, repoint).
 func repoints(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.observe(runtime.StaleAddress)
 }
 
-// relaunchesOntoTheCurrentPlugin is the stale-plugin lane's post over a claim whose process speaks
 // an older contract than the daemon's (refreshPlugin): the harness's register() walk records
 // h.deps's contract, so the relaunched process comes up on the contract this daemon now speaks.
 func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
@@ -159,17 +126,11 @@ func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.must(StalePlugin{Claim: c.h.token, Trigger: "sweep"})
 }
 
-// stopsForTheOperator is the operator's stop (stop, end, retire), which records what it ended
-// under its own cause (endStopped) and puts the claim where the operator's retry reaches it:
-// retired (RequestAskedRetry's row, askedRetry).
 func stopsForTheOperator(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.must(RequestStop{Claim: c.h.token, By: SuspendedByOperator})
 }
 
-// backstopsTheStall is the daemon's stall backstop once the claim's last step is past its role's
-// bound, posted with the record the store holds, as the sweep reads it (backstop,
-// backstopStalledTurn).
 func backstopsTheStall(c *letGoCell) {
 	h := c.h
 	h.t.Helper()
@@ -178,20 +139,15 @@ func backstopsTheStall(c *letGoCell) {
 	h.must(h.backstop(last))
 }
 
-// operatorSuspension is the operator's suspension every suspension row asks for.
 func operatorSuspension(h *harness) RequestSuspend {
 	return RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
 }
 
-// suspendsAtOnce is the operator's suspension of a claim nothing runs on, decided where it
-// arrives (suspend, suspendNow).
 func suspendsAtOnce(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.must(operatorSuspension(c.h))
 }
 
-// holdsTheSuspension is the operator's suspension of a claim working for a turn or a compaction,
-// held for its end and bounded by the stop timeout (holdSuspension).
 func holdsTheSuspension(h *harness) {
 	h.t.Helper()
 	if err := h.handle(operatorSuspension(h)); !errors.Is(err, ErrSuspendHeld) {
@@ -199,33 +155,24 @@ func holdsTheSuspension(h *harness) {
 	}
 }
 
-// suspendsAtTheTurnsEnd lands the held suspension at the end of the turn it was held for
-// (turnEnded, suspendHeldAtEnd).
 func suspendsAtTheTurnsEnd(c *letGoCell) {
 	c.h.t.Helper()
 	holdsTheSuspension(c.h)
 	c.h.must(StreamTurnEnd{Claim: c.h.token})
 }
 
-// suspendsAtTheCompactionsEnd lands the held suspension at the end of the compaction it was held
-// for (compactEnded, suspendHeldAtEnd).
 func suspendsAtTheCompactionsEnd(c *letGoCell) {
 	c.h.t.Helper()
 	holdsTheSuspension(c.h)
 	c.endCompaction(ErrCompactSuspended)
 }
 
-// suspendsAtTheHoldsDeadline lands the held suspension at its deadline, while what it was held
-// for still runs (TimerSuspend, suspendAtTimeout).
 func suspendsAtTheHoldsDeadline(c *letGoCell) {
 	c.h.t.Helper()
 	holdsTheSuspension(c.h)
 	c.h.advance(testStop)
 }
 
-// suspendsAtTheTurnsEndAfterTheCompactions ends the compaction first, which leaves the claim
-// working for the turn under it with the suspension still held (compactEnded's inTurn branch);
-// that turn's end then lands it (turnEnded, suspendHeldAtEnd).
 func suspendsAtTheTurnsEndAfterTheCompactions(c *letGoCell) {
 	c.h.t.Helper()
 	holdsTheSuspension(c.h)
@@ -234,9 +181,6 @@ func suspendsAtTheTurnsEndAfterTheCompactions(c *letGoCell) {
 	c.h.must(StreamTurnEnd{Claim: c.h.token})
 }
 
-// suspendsAtTheCompactionsEndAfterTheTurns ends the turn first, which leaves the claim working for
-// the compaction with the suspension still held (turnEnded's compaction branch); the compaction's
-// end then lands it (compactEnded, suspendHeldAtEnd).
 func suspendsAtTheCompactionsEndAfterTheTurns(c *letGoCell) {
 	c.h.t.Helper()
 	holdsTheSuspension(c.h)
@@ -245,56 +189,38 @@ func suspendsAtTheCompactionsEndAfterTheTurns(c *letGoCell) {
 	c.endCompaction(ErrCompactSuspended)
 }
 
-// relaunchedToReady brings the process a relaunch started up to ready (relaunched).
 func relaunchedToReady(h *harness) {
 	h.t.Helper()
 	h.relaunched()
 }
 
-// resumedByTheOperator is the operator's resume of the suspended claim, brought up to ready
-// (resume, revive).
 func resumedByTheOperator(h *harness) {
 	h.t.Helper()
 	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.relaunched()
 }
 
-// retriedByTheOperator is the operator's retry of the stopped claim, brought up to ready
-// (askedRetry, retry, revive).
 func retriedByTheOperator(h *harness) {
 	h.t.Helper()
 	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
 	h.relaunched()
 }
 
-// recorded is what a row's let-go records (recordEnd): its cause, whether a turn was running, and
-// whether the turn of the task the claim holds was cut off. A let-go that records nothing has no
-// cause.
 type recorded struct {
 	cause          string
 	turn, taskTurn bool
 }
 
-// firstPrompt is what the claim's next process is sent first.
 type firstPrompt int
 
 const (
 	// sentNothing is no message at all: the claim holds no task and no record that tells.
 	sentNothing firstPrompt = iota
-	// sentRecordAlone is the daemon's own delivery of the record to a claim holding no task
-	// (queueRelaunch), whose text is the record's sentence (RelaunchSentence).
 	sentRecordAlone
-	// sentTask is the task the claim holds, never taken back from a turn, behind the record's
-	// sentence (Delivery.message).
 	sentTask
-	// sentTaskTakenBack is the task the let-go took back from the turn it cut off (interrupted),
-	// marked Interrupted, behind the record's sentence (Delivery.message).
 	sentTaskTakenBack
 )
 
-// relaunchRecordRow is one cell of the table: a let-go kind landing on a claim in one state. A
-// row whose kind does not let the process go in that state names the state the claim keeps
-// instead. Every other row names what its let-go records, what the next process is sent first,
 // and the statement that message makes of the turn (saysNoTurn, saysTurnCut, saysTaskTurn).
 type relaunchRecordRow struct {
 	kind   letGoKind
@@ -305,9 +231,6 @@ type relaunchRecordRow struct {
 	says   string
 }
 
-// run lands the row's let-go on a claim in the row's state and holds what follows to the row. The
-// rule runs before the checks that stop the row (wantFirstPrompt, wantEndedLine), so a row that
-// breaks it says so whatever else it breaks.
 func (row relaunchRecordRow) run(t *testing.T) {
 	c := row.state.setup(t, row.state.kinds...)
 	h := c.h
@@ -336,10 +259,6 @@ func (row relaunchRecordRow) run(t *testing.T) {
 		want := EndedWork{At: at, Cause: row.record.cause, Died: row.kind.died, Generation: letGo, Turn: row.record.turn,
 			TaskTurn: row.record.taskTurn, Background: len(row.state.kinds) > 0, Kinds: row.state.kinds, Reported: true}
 		if row.kind.died {
-			// A death keeps the told record it replaces whole (EndedWork.Earlier), for a read that
-			// finds the process running to put back, and names the id its take-back gave the task
-			// (EndedWork.TookBack); no prompt tells that record (wantFirstPrompt and
-			// wantNoTaskSentInterruptedWithoutItsRecord below).
 			older := olderToldClaim().EndedWork
 			want.Earlier = &older
 			if row.sent == sentTaskTakenBack {
@@ -360,10 +279,6 @@ func (row relaunchRecordRow) run(t *testing.T) {
 }
 
 // wantFirstPrompt is the first of the messages the next process was sent (sent), as the row says:
-// none at all, the daemon's own delivery of the record, or the task the claim holds, taken back
-// from the turn or not; and the sentence it reads: because the row's own cause, the row's
-// statement of the turn and no other, and the subagent the state's report named, or no
-// background work where the report named none.
 func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []handedTask) {
 	t := h.t
 	t.Helper()
@@ -405,9 +320,6 @@ func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []handedTask) {
 	}
 }
 
-// wantOnlyTheOlderRecord is a claim the row's let-go recorded nothing on: it holds the told record
-// it started with (olderToldClaim), in the machine and in the store, and no line says a let-go
-// ended work. It is wantNoEnded for a claim seeded with a record.
 func (h *harness) wantOnlyTheOlderRecord() {
 	h.t.Helper()
 	h.wantEnded(olderToldClaim().EndedWork)
@@ -417,13 +329,8 @@ func (h *harness) wantOnlyTheOlderRecord() {
 }
 
 // wantNoTaskSentInterruptedWithoutItsRecord is the rule the table holds, on every row's messages
-// from its let-go on (sent). A task sent as interrupted goes behind the record of the let-go that
-// took it back: the claim's record is that let-go's own — its cause, and its launch (letGo) —
 // and the message says that the task's turn was interrupted and why. A row whose kind let no
-// process go, or whose let-go recorded nothing, has no cause, and a task it sends as interrupted
 // is that fault. And no message names the older let-go's cause (olderCause), nor says that the
-// daemon recorded none, which is what a task taken back with no record of its own let-go is told
-// (interruptedTask).
 func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []handedTask) {
 	h.t.Helper()
 	held := h.claim()
@@ -440,25 +347,11 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 	}
 }
 
-// The relaunch record's table: every kind of let-go of a claim's process, against every state the
-// claim can be in when it lands (dispatch://INFRA-3276, the Verification document's c-r3-tests).
-// Each row states what the let-go records — its own cause, whether a turn and the task's turn were
-// cut off, and the background work the newest report named — and the sentence the next process
-// reads first: that cause, that statement of the turn, and that work. Every claim starts with an
-// older let-go's record already told (olderToldClaim), and the rule holds on every row
-// (wantNoTaskSentInterruptedWithoutItsRecord): no task is sent as interrupted without the record
 // of the let-go that took it back, and no message names the older cause or says none was recorded.
-//
-// The cells where the kind does not let the process go, each of which asserts that the claim
-// keeps its process and state and that nothing is recorded:
-//
 //   - A retirement after prompt failures, in a turn, and in a compaction with or without a turn:
 //     no bound for a take runs out to charge. A take disarms the bound (confirmCarrying,
 //     TimerTurn), the bound decides nothing in working (noTake's row), and nothing is published to
 //     a claim being compacted (sendPending), so noTake and chargePrompt are never reached.
-//   - A stale-plugin relaunch in a turn, and in a compaction with or without a turn: the claim is
-//     working, so the relaunch waits for that end (refreshPlugin's holdStaleRelaunch, run by
-//     afterTurn).
 //   - A stall backstop in no turn: the table ignores the backstop outside StateWorking
 //     (fillTable's onStallBackstop rows).
 //
@@ -485,7 +378,6 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		stallBackstop     = letGoKind{name: "a stall backstop", drive: backstopsTheStall, next: relaunchedToReady}
 		suspensionAtOnce  = letGoKind{name: "a suspension landing at once", drive: suspendsAtOnce, next: resumedByTheOperator}
 	)
-	// The held suspension's landings: at the end of what it was held for, or at its deadline.
 	var (
 		suspensionAtTurnEnd = letGoKind{
 			name: "a suspension landing at the turn's end", drive: suspendsAtTheTurnsEnd, next: resumedByTheOperator,
