@@ -15,6 +15,7 @@ private theorem parentEnqueueLabel {e : RuleRunner.Event} {key : ParentDutyKey}
     cases e <;> try contradiction
     exact Or.inr (congrArg (fun event => RuleRunner.Event.gap (.fleet event)) (Option.some.inj label))
   case acceptReady => cases label
+  case recoverReady => cases label
   case eligibility => cases label
   case dutyInput duty attempt => cases duty <;> cases label
   case duties e =>

@@ -11,14 +11,17 @@ theorem handoverKeepsEffect {s : NativeDrain.State} {f : TimedFleet.State} {owne
     ((s.handoverGrants f owner target epoch).rows issue).effects addr = some effect := by
   by_cases same : issue = owner
   · subst issue
-    simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_left rfl]
-    split
-    · rename_i eligible
+    classical
+    change (if addr.1 = .admissionGrant epoch ∧ s.canHandoverGrant f owner epoch addr.2 then
+      some (⟨addr.2, .admissionGrant epoch, target, epoch⟩ : OpaqueModeDrain.Effect)
+      else (s.rows owner).effects addr) = some effect
+    have notSelected : ¬ (addr.1 = .admissionGrant epoch ∧ s.canHandoverGrant f owner epoch addr.2) := by
+      intro eligible
       have exactAddr : addr = (.admissionGrant epoch, addr.2) := Prod.ext eligible.1 rfl
       have absent := eligible.2.2.2.2.2
       rw [← exactAddr, saved] at absent
       cases absent
-    · exact saved
+    simpa only [ite_eq_right notSelected] using saved
   · simpa only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_right same] using saved
 
 theorem handoverKeepsOtherDisposition (s : NativeDrain.State) (f : TimedFleet.State)
@@ -46,10 +49,9 @@ theorem switchAttachedKeepsOtherDisposition (s : NativeDrain.State) (f : TimedFl
     (other : ∀ generation, addr.1 ≠ .admissionGrant generation) :
     ((s.switchAttachedGrants f owner next event).rows issue).dispositions addr = (s.rows issue).dispositions addr := by
   cases event <;> try rfl
-  · exact handoverKeepsOtherDisposition _ _ _ _ _ _ other
+  · exact handoverKeepsOtherDisposition _ _ _ _ _ _ _ other
   · cases phase : next.phase <;> simp only [NativeDrain.State.switchAttachedGrants, phase]
-    · exact handoverKeepsOtherDisposition _ _ _ _ _ _ other
-    · rfl
+    exact handoverKeepsOtherDisposition _ _ _ _ _ _ _ other
 
 theorem switchAttachedKeepsReceipts (s : NativeDrain.State) (f : TimedFleet.State)
     (owner issue : IssueId) (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
@@ -57,7 +59,12 @@ theorem switchAttachedKeepsReceipts (s : NativeDrain.State) (f : TimedFleet.Stat
   cases event <;> try rfl
   · exact NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _
   · cases phase : next.phase <;> simp only [NativeDrain.State.switchAttachedGrants, phase]
-    · exact NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _
-    · rfl
+    exact NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _
+
+#print axioms handoverKeepsEffect
+#print axioms handoverKeepsOtherDisposition
+#print axioms switchAttachedKeepsEffect
+#print axioms switchAttachedKeepsOtherDisposition
+#print axioms switchAttachedKeepsReceipts
 
 end Engine.V7.Contracts.Proofs.R9

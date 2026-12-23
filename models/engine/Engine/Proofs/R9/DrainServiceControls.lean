@@ -23,7 +23,8 @@ private theorem tickDoesNotTouchDrain (d : NativeDrain.State) (before after : Ti
       funext a
       obtain ⟨kind, id⟩ := a
       cases kind <;> rfl
-    change { d.rows i with effects := _, receipts := _ } = d.rows i
+    unfold NativeDrain.State.afterFleet
+    dsimp only
     rw [effects, receipts]
     cases d.rows i
     rfl
