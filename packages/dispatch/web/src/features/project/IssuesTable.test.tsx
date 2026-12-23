@@ -1009,6 +1009,7 @@ test("a refused merge move leaves the source open and does not post the close re
   );
   expect((await screen.findByRole("alert")).textContent).toContain("CORE-3");
   expect(requests.map(({ path }) => path)).toEqual([
+    "/api/v1/issues/CORE-1/status-change",
     "/api/v1/issues/CORE-3",
     "/api/v1/issues/CORE-4",
   ]);
@@ -3264,7 +3265,9 @@ test("Finish retries a refused action's writes eight at a time", async () => {
   let peak = 0;
   let refuse = true;
   const held: (() => void)[] = [];
-  const send = spyOn(api, "send").mockImplementation(async () => {
+  const send = spyOn(api, "send").mockImplementation(async (request) => {
+    if (request.path.endsWith("/status-change"))
+      return { issue: savedIssue("CORE-98"), changed: [] } as never;
     if (refuse) throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
     inFlight += 1;
     peak = Math.max(peak, inFlight);
@@ -7643,7 +7646,11 @@ test("a row's mark clicked as another row's Start next is answered is not kept l
 test("a Finish whose writes sent again outlast the bound together, each sent within it, keeps its press live", async () => {
   const user = userEvent.setup();
   let refuse = true;
-  const send = spyOn(api, "send").mockImplementation(async () => {
+  let patches = 0;
+  const send = spyOn(api, "send").mockImplementation(async (request) => {
+    if (request.path.endsWith("/status-change"))
+      return { issue: savedIssue("CORE-98"), changed: [] } as never;
+    if (request.method === "PATCH") patches += 1;
     if (refuse) throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
     const answered = Promise.withResolvers<void>();
     setTimeout(answered.resolve, 25_000);
@@ -7683,7 +7690,7 @@ test("a Finish whose writes sent again outlast the bound together, each sent wit
   refuse = false;
   const interrupted = await screen.findByRole("region", { name: "Interrupted table action" });
   act(() => within(interrupted).getByRole("button", { name: "Finish" }).focus());
-  const sentBefore = send.mock.calls.length;
+  const sentBefore = patches;
   jest.useFakeTimers();
   try {
     await userOnFakeClock().keyboard("{Enter}");
@@ -7691,7 +7698,7 @@ test("a Finish whose writes sent again outlast the bound together, each sent wit
     expect({
       armed: pressArmed(),
       refused,
-      sentAgain: send.mock.calls.length - sentBefore,
+      sentAgain: patches - sentBefore,
     }).toEqual({
       armed: true,
       refused: 20,

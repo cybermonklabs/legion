@@ -4,6 +4,8 @@
 # refusedLine's server message or moveFailure's server message, respectively, makes them fail.
 # The going catalogue refusal pin passes on the base: the catalogue already relays the HTTP response.
 # The CLI's include_children parent-conflict test also stays unchanged and green on the base.
+# Finish's concurrency and press-hold tests guard the old write behavior; their dry run fixtures
+# answer the read separately so those tests count only writes.
 # Browser cmd rows need the usual isolated Playwright DATABASE_URL and installed Chromium.
 bun packages/envoy-client a\sclose\sthe\sdry\srun\srefuses\swith\s409\sISSUE_CHECKS_NOT_PASSING packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
 bun packages/envoy-client a\sclose\sthe\sdry\srun\srefuses\swith\s503\sISSUE_CHECKS_UNREADABLE packages/envoy-client/src/__tests__/dispatch-status-rule.test.ts
@@ -27,3 +29,4 @@ cmd packages/dispatch replace-discarded-merge-reason packages/dispatch/web/src/f
 cmd packages/dispatch keep-renamed-target-merge-reason packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.resumed.merge.whose.target.was
 cmd packages/dispatch cross-project-open-child-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.merge.whose.source.holds.an.open.child
 cmd packages/dispatch cross-project-open-grandchild-preflight packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.merge.whose.source.holds.a.closed.child
+cmd packages/dispatch refused-member-move-preview packages/dispatch/web/src/features/project/IssuesTable.test.tsx -- bun run test:web web/src/features/project/IssuesTable.test.tsx -t a.refused.merge.move.leaves.the.source.open
