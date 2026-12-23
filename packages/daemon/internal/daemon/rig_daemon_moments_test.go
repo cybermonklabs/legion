@@ -157,6 +157,9 @@ func (r *rigDaemon) configureMoment(o *overrides, file rigWorldFile) {
 	// retro already delivered keeps its turn, so the close would not send the new task.
 	var released atomic.Bool
 	o.holdOutbox = func(row record.OutboxRow) bool {
+		if r.heldOutbox.holds(row) {
+			return true
+		}
 		if released.Load() || row.Issue != r.key || row.Kind != record.OutboxKindSupervise {
 			return false
 		}
@@ -300,10 +303,21 @@ func (r *rigDaemon) mergeAtMoment() {
 
 func (r *rigDaemon) closeMergedForRetro() {
 	r.t.Helper()
+	r.heldOutbox.hold(r.key, record.OutboxKindCloseRead)
 	r.mergeAtMoment()
 	// A merge before merging records the merge but does not close the issue. A person's
 	// subsequent done closes the merged child, which still owes its retro.
+	if r.personStatus == nil {
+		// The fake world seeds an after-merge check. A person can record the pass
+		// Dispatch requires even when the steps have no tester.
+		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+			"check": doneByChecksCheck, "verdict": "pass", "commit": doneByChecksMergeCommit,
+			"surface": "cli", "run": "go test ./internal/widgets/", "observed": "The widgets passed at the merge.",
+			"negative_control": "The widget test failed with a broken widget.",
+		}, http.StatusCreated, nil)
+	}
 	r.moveMomentIssue(r.key, "done", "done", phase.Done)
+	r.heldOutbox.releaseKind(r.key, record.OutboxKindCloseRead)
 	r.releaseRetroStart()
 }
 

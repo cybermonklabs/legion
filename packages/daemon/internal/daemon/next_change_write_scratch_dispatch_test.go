@@ -685,9 +685,16 @@ func TestAHandOverQueuedBehindTheMarkedWriteKeepsItsFenceAgainstScratchDispatch(
 	r.proxy.watch(r.child, markedForwarded)
 	r.startChange()
 	handOver := r.rows.hold(r.child, record.HandOverStatusRow)
+	// Dispatch requires a pass to close the merged root. Hold the daemon's read
+	// of that pass so the person's done still triggers the hand-over.
+	r.heldOutbox.hold(r.root, record.OutboxKindCloseRead)
+	r.on(r.root)
+	r.recordCheck(doneByChecksCheck, "pass", doneByChecksMergeCommit)
+	r.on(r.child)
 	var closed createdIssue
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.root, map[string]any{"status": record.DoneStatus}, http.StatusOK, &closed)
 	r.awaitApplied("the person's done of "+r.root, r.root, func(event doneByChecksEvent) bool { return event.Seq == closed.LastSeq })
+	r.heldOutbox.releaseKind(r.root, record.OutboxKindCloseRead)
 	fence := r.awaitHandover()
 	r.promoted = r.standing()
 
