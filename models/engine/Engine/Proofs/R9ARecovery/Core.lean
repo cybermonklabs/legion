@@ -8,3 +8,5 @@ import Engine.Proofs.R9ARecovery.IssueFootprint
 import Engine.Proofs.R9ARecovery.PreTicketOutcome
 import Engine.Proofs.R9ARecovery.TransferHistory
 import Engine.Proofs.R9ARecovery.WorkerOutcome
+import Engine.Proofs.R9ARecovery.GrantSettlement
+import Engine.Proofs.R9ARecovery.StartDrainResult
