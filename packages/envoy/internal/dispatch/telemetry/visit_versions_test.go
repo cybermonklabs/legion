@@ -9,23 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// visitVersionsMigration is the migration that makes events.stage_visit_versions.
 const visitVersionsMigration = "schema/20261222063453_stage_visit_versions.up.sql"
 
-// versionsQuery reads the workflow version of each visit of one issue of project TL.
 const versionsQuery = "SELECT stage, visit, start_record, workflow_version, base, version_source, missing_reason " +
 	"FROM events.stage_visit_versions WHERE project = 'TL' AND issue_key = '%s' ORDER BY started_at, vid"
 
-// Each stage visit's workflow version, against a hand count: TL-71, a farm-run spec-change, has
-// five `Stage started` comments: the first with a Role files and a Base line, the second with an
-// empty Base line, the third with neither line, the fourth (still open) with an empty Role files
-// line and the fifth with a Role files line and no Base line; TL-72, a proof with a Legion step
-// record, has a visit no record of which names the role files. A visit whose comment gives both
-// commits reads role_files; each other reads missing, with a reason naming each line absent or
-// empty, and keeps whichever commit its comment names. The controls: the view made again reading
-// the Base line as the version, and the view made again that takes a visit with no Base commit as
-// complete, each give another answer; and legion_reader reads no row of TL until a stream event
-// marks TL public, then each of them.
 func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -91,9 +79,6 @@ func TestEachVisitNamesItsWorkflowVersion(t *testing.T) {
 	}
 }
 
-// changedVersionsView makes events.stage_visit_versions again with old replaced by new, as the
-// schema login; the replacement must change the text, so a control cannot pass because its rule
-// moved. restore makes the view as the migration writes it.
 func changedVersionsView(t *testing.T, store *telemetrytest.Store, old, new string) (restore func()) {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile(visitVersionsMigration)
