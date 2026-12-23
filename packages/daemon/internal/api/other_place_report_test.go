@@ -21,30 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Task a of LEGION-208 walks the roles `other next`, which the test puts in the engine's role table
-// (workflow.Config.Deployment), both of the type testing, its own pull request open, so its work
-// is not on main; task z runs next at its own step 1, so some task runs next at step. next's claim
-// fails or passes a's step 2 while a stands at step 1, its next run
-// ended and its other run open, or fails it while a stands at step 2 waiting for its agent: the
-// workflow core refuses the completion 409 HANDOFF_NOT_CURRENT_STEP, unspent: a stays where it
-// stands with no pass counted, no defect is recorded, nothing is queued, no event is marked
-// processed, and the owed route tells the claim it owes nothing, before the completion and after.
-//
-// The fault it catches is the core reading the completion current by its phase alone, or by z
-// running next: the fail sends a back with its pass raised, and the pass moves it on; and the owed
-// route reading `next` current by z, so a refused claim is reminded at every turn's end.
-// The controls report while a stands at step 2 with the reporter's run open: the claim owes its
-// step, the fail returns a to step 2 with its pass raised, and the pass moves a on; each is taken
-// and marked processed.
 func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		name    string
 		verdict string
 		current bool
-		// waits holds a's start at step 2 for its agent (record.StepWaitAgent): its next run there is
-		// open, but a has no current run while it waits, whatever z runs.
-		waits bool
+		waits   bool
 	}{
 		{name: "the fail of a's ended step-2 run while a stands at step 1", verdict: "fail"},
 		{name: "its pass", verdict: "pass"},
@@ -173,9 +157,6 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 			outbox := func() int { return count(`select count(*) from outbox`) }
 			grant := reporter.grant(t)
 			before, processedBefore, outboxBefore := taskA(), processed(), outbox()
-			// The owed route reads rule 9a as the core does: the claim of a's own current run owes its
-			// step, and the claim of another place's run, or of a task waiting for its agent, owes
-			// nothing, whatever z runs.
 			refused := !tc.current || tc.waits
 			if owed := reporter.owed(t); owed.Owes == refused {
 				t.Fatalf("before the completion the next's claim owes %t (%q), want %t", owed.Owes, owed.Work, !refused)
@@ -208,14 +189,10 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 				if n := processed(); n != processedBefore {
 					t.Fatalf("the refusal marked %d completions processed, want none: its key is unspent", n-processedBefore)
 				}
-				// A refused completion that the owed route still asks for would be reminded and
-				// refused again at every turn's end.
 				if owed := reporter.owed(t); owed.Owes {
 					t.Fatalf("after the refusal the next's claim owes %q, want nothing", owed.Work)
 				}
 			case tc.verdict == "fail":
-				// a's line has no step of the type implementation before step 2, so its fail returns a
-				// to step 2 with its pass raised.
 				if n := processed(); answer.Code != http.StatusOK || after != "running step/2 pass=1" || n != processedBefore+1 {
 					t.Fatalf("next's fail of the step a stands at = %d %s, a %s then %s, processed %d then %d; want 200, a running at step 2 with pass 1 and the completion processed",
 						answer.Code, answer.Body, before, after, processedBefore, n)

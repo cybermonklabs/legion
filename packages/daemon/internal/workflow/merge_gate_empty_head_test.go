@@ -15,22 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A implements; B, the task that merges, needs A and implements nothing, and its one step is the
-// planner's, which plan validation takes for a task with no implementer. A person merges A's pull
-// request into main before B's join ends, so the outbox opens no pull request for B
-// (daemon/outbox_task_branch.go's openTaskPullRequest; B's row is deleted as the state it leaves).
-// B's planner reports its plan. A person then opens a pull request of B's branch onto main, #60,
-// and merges it, so B's own pull request merged to main (onMainByOwnPullRequest), whose merge's
-// gate passes with no head check.
-//
-//   - The planner names no commit, as its role completes (the route asks a commit of the
-//     implementer, the merger and the roles of the issue's plan alone, api/handoff.go): B's last
-//     step passes at no commit and no pull request, an empty passed head.
-//   - The control: the planner names its branch's head, so B's passed head is not empty.
-//
-// B must leave its merge's gate and the issue its merging: B's last step's pass is taken, and after
-// #60 merged to main the issue stands past merging (verifying, or done), B no longer running. The
-// test logs B's passed head at each point, the head a later reader would read.
 func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, commit string }{
@@ -79,17 +63,12 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 	}
 }
 
-// completionAnswered applies the completion fact under id as the completion route does
-// (completeRaw: the workflow core's runner over the engine), but answers its error rather than
-// failing the test on it.
 func completionAnswered(t *testing.T, f *attestationFixture, id string, fact intake.HandoffComplete) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, f.pool, f.engine)
 	return intake.ApplyFact(context.Background(), testpg.ForProject(f.pool), "api", id, fact, completion(f.pool, f.engine, id), f.engine, admissionStub{})
 }
 
-// factAnswered applies fact under id as applyFactsRaw does, but answers its error rather than
-// failing the test on it.
 func factAnswered(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, pool, engine)

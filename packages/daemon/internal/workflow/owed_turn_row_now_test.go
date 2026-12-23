@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A role's row now is the row of the step of the run whose start raised the role's highest entry
-// (record.RoleRowNowRun over the issue's entry runs, read by rowNowOf), and a worker weighed on that row
-// (PhaseWorkerOwedTurn) is owed a turn by its completion alone: a completion recorded on any other
-// row of the role is no completion of the entry the worker serves. The tester works the three
-// steps of task a; its run at step 2 raised entry 3, above its runs at step 1 (entry 1) and at
-// step 3 (entry 2, the step the task stands at). Where the rows of steps 1 and 3 hold a completion
-// and step 2's none, the worker is owed its turn; where step 2's holds one and the other two none,
-// it is owed none. So the row read is step 2's in both: neither the row of the step the task
-// stands at nor the later step. A role with no row and no run is read the empty row, and is owed
-// its turn.
 func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 	t.Parallel()
 	done := time.Date(2026, 11, 22, 7, 0, 0, 0, time.UTC)
@@ -42,8 +32,6 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 			seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleTester, claim.RoleTester, claim.RoleTester}, 3, tester)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), record.NewStore()
-				// The open run of step 3 the seed started raised no entry; the start of each step
-				// raises the tester's entry as written here, step 2's last but one.
 				open, _, err := records.LatestRun(ctx, tx, root.Key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
 				if err != nil {
 					return err

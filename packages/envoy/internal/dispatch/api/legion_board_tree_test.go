@@ -67,7 +67,6 @@ func TestTheBoardAndTheMetricsPutAnIssueInTheSameTree(t *testing.T) {
 	seedLegionProjects(t, handler, "INFRA")
 	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
 	now := time.Now().UTC()
-	// The tracking issue above the tree: Dispatch holds it, the daemon reports nothing of it.
 	tracking := seedLegionIssue(t, database, "INFRA", 900, "The tracking issue", "a", nil, "")
 	parent := tracking
 	for number := 901; number <= 940; number++ {
@@ -100,8 +99,6 @@ func TestTheBoardAndTheMetricsPutAnIssueInTheSameTree(t *testing.T) {
 	}
 }
 
-// seedLegionHandoff records one handoff of the issue, the other kind of Legion phase work
-// (legion/metrics/population.go's readHandoffs).
 func seedLegionHandoff(t *testing.T, database *store.Store, issue, phase string, at time.Time) {
 	t.Helper()
 	legionExec(t, database, `insert into handoffs (issue_key, phase, version, body, author, created_at)
@@ -121,9 +118,6 @@ func TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork(t *testing.T) {
 	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
 	now := time.Now().UTC()
 	hourAgo := now.Add(-time.Hour)
-	// Two chains, each a reported ancestor over a middle issue the daemon reports nothing of
-	// over a reported child; under each child a closed issue. The first middle carries a
-	// handoff, the second a Legion role session's event.
 	for _, chain := range []struct{ ancestor, middle, card, closed int }{{800, 801, 802, 803}, {810, 811, 812, 813}} {
 		for _, issue := range []struct {
 			number int
@@ -214,9 +208,6 @@ func TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue(t *testing.T) 
 			seedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, hourAgo)
 		}
 	}
-	// The middle carries an event of a Legion role, titled for the issue that role works and
-	// not for this one: a tracking issue a worker reports under is written on by Legion
-	// sessions and carries no phase work of its own.
 	seedLegionRoleEvent(t, database, "INFRA-841", "s-842", "implementer", "INFRA-842", hourAgo)
 	closeLegionIssue(t, database, "INFRA-843", hourAgo)
 	seedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
@@ -264,8 +255,6 @@ func TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn(t *testing
 	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
 	now := time.Now().UTC()
 	hourAgo := now.Add(-time.Hour)
-	// No admission block is recorded, so the Queue is Dispatch's rank order over the issues
-	// waiting for a slot (the board's own fallback).
 	seedLegionIssue(t, database, "INFRA", 820, "The issue with only phase work", "a", nil, "")
 	seedLegionHandoff(t, database, "INFRA-820", "plan", hourAgo)
 	for _, issue := range []struct {
@@ -394,9 +383,6 @@ func TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename(t *testing.T) {
 	closeLegionIssue(t, database, "INFRA-863", hourAgo)
 	seedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
 
-	// One session, two events: it wrote on the tracking issue under that issue's own title, and
-	// was renamed to the issue it went on to work. Its newest title is the only title Dispatch
-	// resolves, so no issue carries phase work by the first event any more.
 	seedLegionRoleEvent(t, database, "INFRA-861", "s-860", "implementer", "INFRA-861", hourAgo)
 	seedLegionRoleEvent(t, database, "INFRA-862", "s-860", "implementer", "INFRA-862", now.Add(-30*time.Minute))
 
@@ -433,16 +419,11 @@ func TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork(t *testing.T) {
 	}
 	seedLegionRead(t, database, "INFRA", now.Add(-time.Hour), "")
 
-	// The session's title names the middle issue, on an event it wrote on the bottom one: the
-	// middle carries no phase work yet.
 	seedLegionRoleEvent(t, database, bottom, "s-990", "implementer", middle, now.Add(-45*time.Minute))
 	if tree := legionCard(t, legionBoardOf(t, handler, "INFRA"), bottom).Tree; tree != bottom {
 		t.Fatalf("the board puts %s in tree %q, want itself: the issue above it carries no phase work yet", bottom, tree)
 	}
 
-	// The same session writes on the middle issue carrying no title: the rule reads it under the
-	// session's newest title, so the middle carries phase work from here and the bottom's tree
-	// climbs past it.
 	seedSessionEvent(t, database, middle, "s-990", "", now.Add(-30*time.Minute))
 	if tree := legionCard(t, legionBoardOf(t, handler, "INFRA"), bottom).Tree; tree != top {
 		t.Errorf("after the title-less event the board puts %s in tree %q, want %s: the event gave %s phase work", bottom, tree, top, middle)
@@ -466,8 +447,6 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
 	now := time.Now().UTC()
-	// A chain whose walk climbs onto an issue the daemon reports nothing of, so the board's read
-	// reads that issue's phase work.
 	top := seedLegionIssue(t, rig.database, "INFRA", 870, "The top, which the daemon reports", "a", nil, "")
 	middle := seedLegionIssue(t, rig.database, "INFRA", 871, "The tracking issue the daemon reports nothing of", "b", nil, top)
 	bottom := seedLegionIssue(t, rig.database, "INFRA", 872, "The bottom, which the daemon reports", "c", nil, middle)

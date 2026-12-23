@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// Only the one move Dispatch holds no record of posts a reason on the issue: a worker's backward
-// move. transition also carries a reason for a review that requests changes (the review's whole
-// body), which the review hand-off already records, and validateOutboxPayload takes a reason on
-// any ordinary row, so this guard is the one thing that keeps that text off the issue. Every
-// trigger is given the same reason here, so a trigger that passed it through would post it. The
-// control is the guard removed, which makes every other trigger here post a sentence.
 func TestOnlyTheBackwardMovePostsAReasonOnTheIssue(t *testing.T) {
 	t.Parallel()
 	const given = "the review's whole body, which must not reach the issue a second time"
@@ -31,10 +25,6 @@ func TestOnlyTheBackwardMovePostsAReasonOnTheIssue(t *testing.T) {
 	}
 }
 
-// A backward move names the role that asked, the role running the step it left (at step the role
-// the issue's plan or its repository's .legion/roles defines), and gives that role's words as they
-// end, with one full stop added where
-// they end in none; words that are only space read as none.
 func TestABackwardMoveNamesWhoAskedAndGivesTheirWords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

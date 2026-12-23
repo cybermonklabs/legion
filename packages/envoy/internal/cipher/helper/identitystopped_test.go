@@ -19,35 +19,25 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// stoppedLoopRig is a helper in identity mode over a broker whose trade answers what the test
-// sets: a credential, a refusal no retry cures, or a token with no credential in it. The trade
-// loop's waits are the test's (tradeWaits), so it trades when the test says.
 type stoppedLoopRig struct {
-	broker *enrolBroker
-	helper *Broker
-	served *rig
-	out    *syncBuffer
-	expiry *expiryWatch
-	waits  *tradeWaits
-	trades func() int
-	// requests counts every request to the token endpoint, whatever it is answered: a trade the
-	// loop makes after it stopped is one, refused or not.
+	broker   *enrolBroker
+	helper   *Broker
+	served   *rig
+	out      *syncBuffer
+	expiry   *expiryWatch
+	waits    *tradeWaits
+	trades   func() int
 	requests atomic.Int32
-	// cancel ends the helper's context, as a shutdown does.
-	cancel  context.CancelFunc
-	refusal atomic.Pointer[stopAnswer]
+	cancel   context.CancelFunc
+	refusal  atomic.Pointer[stopAnswer]
 }
 
-// stopAnswer is what the token endpoint answers while it is set: an OAuth refusal, or, for
-// noCredential, a 200 that serves a token and no launcher credential.
 type stopAnswer struct {
 	status       int
 	body         map[string]string
 	noCredential bool
 }
 
-// newStoppedLoopRig starts the helper, with a credential already traded unless the test set a
-// refusal first, and serves it on a socket of its own.
 func newStoppedLoopRig(t *testing.T, first *stopAnswer) *stoppedLoopRig {
 	t.Helper()
 	r := &stoppedLoopRig{broker: newEnrolBroker(t)}
@@ -108,27 +98,18 @@ func newStoppedLoopRig(t *testing.T, first *stopAnswer) *stoppedLoopRig {
 	return r
 }
 
-// loginStatus is what `agent-secrets machine login-status` reads over the socket.
 func (r *stoppedLoopRig) loginStatus(t *testing.T) Response {
 	t.Helper()
 	return r.served.call(t, Request{Op: "login-status"})
 }
 
-// signLauncher is what a machine command's sign-launcher reads over the socket.
 func (r *stoppedLoopRig) signLauncher(t *testing.T) Response {
 	t.Helper()
 	return r.served.call(t, Request{Op: "sign-launcher", Method: http.MethodGet, URL: r.broker.srv.URL + "/v1/operator/machines"})
 }
 
-// stoppedLine is the log line the trade loop writes when it stops.
 const stoppedLine = "the helper stopped trading this machine's identity: nothing renews its launcher credential, and no session enrols under this machine's credential once that lapses, until the helper restarts"
 
-// TestAStoppedTradeLoopSaysNothingTradesAgain: a helper in identity mode whose trade the broker
-// refuses in a way no retry cures (a machine no entry of the deployment lists) stops its trade
-// loop, and from then on tells a session and the operator that, not that a trade is coming: the
-// enrolment's error, the socket's NO_CREDENTIAL answer to a machine command, and login-status,
-// whose answer carries identity_stopped. None names a login, which would not list the machine
-// either. Its log gives the reason, the broker's own refusal.
 func TestAStoppedTradeLoopSaysNothingTradesAgain(t *testing.T) {
 	t.Parallel()
 	const refusal = "The subject token was refused: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."
@@ -160,14 +141,6 @@ func TestAStoppedTradeLoopSaysNothingTradesAgain(t *testing.T) {
 	}
 }
 
-// TestAStoppedTradeLoopHoldingACredentialPromisesNoRenewal: the loop stops while the credential
-// it last traded for is still live, which is what a stop looks like for the hour it lasts. The
-// helper keeps serving sessions with that credential, and says so: sign-launcher signs, with
-// machine_identity and identity_stopped both set, and login-status is `issued` and exits 0, while
-// its line says nothing renews the credential and that no session enrols under this machine's
-// credential once it lapses. At its expiry the drop line, the enrolment's error and login-status
-// are the stopped state. The stopping trade is the one token request made from the moment the
-// test triggers it, at the stop and through the expiry.
 func TestAStoppedTradeLoopHoldingACredentialPromisesNoRenewal(t *testing.T) {
 	t.Parallel()
 	r := newStoppedLoopRig(t, nil)
@@ -215,8 +188,6 @@ func TestAStoppedTradeLoopHoldingACredentialPromisesNoRenewal(t *testing.T) {
 	}
 }
 
-// TestAStoppedFlagIsNotSetByAShutdown: a helper whose context ends stops trading because it was
-// told to, which is no fault of the deployment's, so nothing says the loop stopped.
 func TestAStoppedFlagIsNotSetByAShutdown(t *testing.T) {
 	t.Parallel()
 	r := newStoppedLoopRig(t, nil)
