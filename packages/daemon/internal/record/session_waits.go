@@ -110,6 +110,7 @@ func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string,
 	}
 	tag, err := tx.Exec(ctx, `update declared_waits as w set state = 'woken'
 		where w.attempt_id = $1 and w.wait_id = $2 and w.state = 'open'
+		  and w.fact_recorded_at is not null
 		  and not exists (select 1 from engine_issues i where i.issue_key = w.issue_key
 		      and (i.run_epoch <> w.run_epoch or i.mode_epoch <> w.mode_epoch or i.mode <> 'a2'))
 		  and (w.deadline <= $3 or exists (
@@ -153,6 +154,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' where w.state = 'open'
+		and w.fact_recorded_at is not null
 		and (w.deadline <= $1 or exists (select 1 from jsonb_array_elements(w.ends_on) p
 		 join engine_obligations o on o.issue_key = w.issue_key and o.state = 'open'
 		 where p->>'type' = 'work.obligation_opened' and (p->>'id' is null or p->>'id' = o.obligation_id::text)))
@@ -168,7 +170,8 @@ func NextEngineWaitDeadline(ctx context.Context, tx pgx.Tx) (*time.Time, error) 
 	err := tx.QueryRow(ctx, `select min(w.deadline) from declared_waits w
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
-		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' where w.state = 'open'`).Scan(&deadline)
+		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2'
+		where w.state = 'open' and w.fact_recorded_at is not null`).Scan(&deadline)
 	return deadline, err
 }
 

@@ -71,6 +71,12 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 		if _, accepted, err := RegisterEngineWait(ctx, tx, desired); err != nil || !accepted {
 			t.Fatalf("register deadline-only wait: %v, %v", accepted, err)
 		}
+		if woken, err := ResolveEngineWait(ctx, tx, attempt.ID, desired.ID, desired.Deadline); err != nil || woken {
+			t.Fatalf("unacknowledged waiting fact allowed a wake: %v, %v", woken, err)
+		}
+		if err := MarkEngineWaitFact(ctx, tx, EngineWaitKey{AttemptID: attempt.ID, WaitID: desired.ID}, at); err != nil {
+			t.Fatal(err)
+		}
 		if woken, err := ResolveEngineWait(ctx, tx, attempt.ID, desired.ID, desired.Deadline.Add(-time.Second)); err != nil || woken {
 			t.Fatalf("deadline woke too early: %v, %v", woken, err)
 		}
