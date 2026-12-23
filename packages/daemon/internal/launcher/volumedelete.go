@@ -3,6 +3,7 @@ package launcher
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -228,9 +229,10 @@ type containedRemover struct {
 	// at is the child's descriptor number for each directory the listing opened. The
 	// descriptors are passed at the exec and never again, so a directory the listing did not
 	// open is a directory this remover cannot be asked about at all.
-	at   map[*sweepDir]int
-	said *saidBuffer // what the child wrote to its standard error, which a failure carries
-	gone error       // the first failure of the remover itself, which every later call answers
+	at    map[*sweepDir]int
+	said  *saidBuffer // what the child wrote to its standard error, which a failure carries
+	gone  error       // the first failure of the remover itself, which every later call answers
+	grace time.Duration
 }
 
 // startContainedRemover starts the deleter for one sweep: the child in namespaces of its own
@@ -385,7 +387,7 @@ func (r *containedRemover) close() {
 	go func() { ended <- r.cmd.Wait() }()
 	select {
 	case <-ended:
-	case <-time.After(volumeRemoverGrace):
+	case <-time.After(cmp.Or(r.grace, volumeRemoverGrace)):
 		_ = r.cmd.Process.Kill()
 		<-ended
 	}
