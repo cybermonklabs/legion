@@ -18,7 +18,7 @@ private theorem auditClock {v s p e t} (move : Audit.MoveWith v s p e t) :
     (s : TimedFleet.State).now ≤ t.now := by
   cases move <;> first
   | exact Nat.le_refl _
-  | (have actual := ‹TimedFleet.Step _ _ _ _›; exact nativeClock actual)
+  | (have proved := nativeClock ‹TimedFleet.Step _ _ _ _›; exact proved)
   | (rw [(TimedFleet.afterBaseClockAndStarts _ _ _).1]; exact Nat.le_refl _)
 
 private theorem admissionClock {v s p e t} (move : AdmissionControls.MoveWith v s p e t) :
@@ -52,7 +52,8 @@ private theorem dutyClock {d s z p e e' t z'} (move : NativeDuties.Step d s z p 
   case delivery => cases ‹NativeDuties.Duty› <;> exact Nat.le_refl _
   case finalized =>
     have recorded := ‹NativeFinalization.Step _ _ _ _ _ _›
-    exact finalizationClock recorded
+    have proved := finalizationClock recorded
+    exact proved
 
 /-- Neither the transport lane nor any internal sidecar resets runner time. -/
 theorem stepClockMonotone {rules : Rules} {s t : RuleRunner.State} {p e}
@@ -82,7 +83,8 @@ theorem stepClockMonotone {rules : Rules} {s t : RuleRunner.State} {p e}
     · exact Nat.le_refl _
   case creditWrongDelivery =>
     have actual := ‹NativeDuties.Step _ _ _ _ _ _ _ _›
-    exact dutyClock actual
+    have proved := dutyClock actual
+    exact proved
 
 theorem composedClockMonotone {rules : Rules} {s t : RuleRunner.State} {before after p e sender}
     (move : ComposedStep rules s before p e sender t after) : (timed s).now ≤ (timed t).now := by
