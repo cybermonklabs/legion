@@ -414,7 +414,8 @@ func (r *heldActRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
 // heldStandingFinish is a rig whose issue's implementer is ready in its pod, with a launch's own
 // replacement of the issue's Sandbox and its volume left standing as a record of no round, and the
 // scheduler running, whose finish of that record waits on the read of its act until held.letGo.
-// bound, where not zero, is the controller's request's bound (roundRecordBound).
+// bound, where not zero, is the controller's request's bound (roundRecordBound). Its project
+// release mark holds nothing until a test sets it.
 func heldStandingFinish(t *testing.T, bound time.Duration) (*podUpdateRig, *heldActRuntime, *podUpdateRoute) {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -424,6 +425,7 @@ func heldStandingFinish(t *testing.T, bound time.Duration) (*podUpdateRig, *held
 	held := &heldActRuntime{Runtime: rig.rt, issue: podUpdateIssue, entered: make(chan struct{}), release: make(chan struct{})}
 	rig.s.runtime = held
 	rig.s.plan.orphanSweep = time.Second
+	rig.s.plan.release = &projectRelease{}
 	rig.s.podRoundRecordBound = bound
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.s.wg.Add(1)
@@ -444,13 +446,17 @@ const podUpdateWaitLine = "supervise: the project's controller asked for the rep
 // it ends the waiting request opens the round, once. Where another operation of the issue starts
 // between the finish's end and the request's next turn, the request waits for that one too. Where
 // the finish outlasts the bound, the request is refused 503 POD_UPDATE_BUSY, naming the operation
-// in flight, and nothing is opened.
+// in flight, and nothing is opened. Where the project release sets its mark while the request
+// waits, after the route read the mark clear, the request reads it again under the walk's turn and
+// is refused 409 PROJECT_RELEASED, as the route refuses it, and opens nothing; the release's wait
+// for the finish ends first (awaitPodUpdates).
 //
 // The negative control is the request without its wait (decideRequestedPodUpdate's podOperationEnd
-// case): it opens the round while the read still waits, so the first two cases find the request
-// answered during the finish and the last finds it answered 200. A request that checks for an
-// operation only before its first wait fails the second case alone: it opens the round beside the
-// second operation.
+// case): it opens the round while the read still waits, so the first, second and last cases find
+// the request answered during the finish and the third finds it answered 200. A request that
+// checks for an operation only before its first wait fails the second case alone: it opens the
+// round beside the second operation. A request that does not read the release's mark under the
+// turn fails the last case alone: it opens the round while the release holds.
 func TestPodUpdateTheControllerAsksForWaitsForTheIssuesStandingRecordsFinish(t *testing.T) {
 	t.Parallel()
 	// waitingRequest sends the request on a goroutine of its own and returns once the request
@@ -530,6 +536,28 @@ func TestPodUpdateTheControllerAsksForWaitsForTheIssuesStandingRecordsFinish(t *
 		}
 		if _, active := rig.s.podOperationEnd(podUpdateIssue); !active {
 			t.Fatal("the finish of the issue's record ended before the refusal, want it in flight past the bound")
+		}
+	})
+	t.Run("the project release sets its mark while the request waits", func(t *testing.T) {
+		t.Parallel()
+		rig, held, route := heldStandingFinish(t, 0)
+		answered := waitingRequest(t, rig, route)
+		rig.s.plan.release.mark()
+		waited := make(chan error, 1)
+		go func() { waited <- rig.s.awaitPodUpdates(context.Background()) }()
+		held.letGo()
+		if err := testwait.Receive(t, "the release's wait for the finish to end", waited); err != nil {
+			t.Fatalf("awaitPodUpdates = %v, want nil once the finish ended", err)
+		}
+		got := testwait.Receive(t, "the waiting request's answer once the finish ends", answered)
+		var failure api.Failure
+		if err := json.Unmarshal(got.body, &failure); got.status != http.StatusConflict || err != nil || failure.Code != "PROJECT_RELEASED" ||
+			!strings.Contains(failure.Error, api.ProjectReleaseHeldSentence) {
+			t.Fatalf("the request answered %d %s once the finish ended, want 409 PROJECT_RELEASED with the release's sentence", got.status, got.body)
+		}
+		rig.settle(claim.RoleImplementer)
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+			t.Fatalf("the implementer records round %q while the project release holds, want none", c.UpdateRound)
 		}
 	})
 }

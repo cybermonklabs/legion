@@ -20,10 +20,11 @@ import (
 //   - the Sandbox runtime itself (sandbox.Options.ProjectReleaseHolds), which creates no Sandbox,
 //     patches none to Running, makes no repository cache or probe and replaces no pod;
 //   - the machines, which hand no claim its task (supervise.Deps.ProjectReleaseHolds);
-//   - the daemon's periodic work: the orphan sweep and its cache sweep, the pod update sweep, the
-//     stale-plugin refresh and the unfinished-launch relaunch (supervision.sweepOnce,
-//     relaunchUnfinished), the idle and unowned ticks (workflowRuntime.idlePass), the controller
-//     keeper (controllerKeeper.keep) and the wakes (workflowRuntime.wakePass);
+//   - the daemon's periodic work: the orphan sweep and its cache sweep, the stale-plugin refresh
+//     and the unfinished-launch relaunch (supervision.sweepOnce, relaunchUnfinished), the
+//     pod-update scheduler's walk and ask passes (walkPodUpdates, settlePodUpdateAsks), the idle
+//     and unowned ticks (workflowRuntime.idlePass), the controller keeper (controllerKeeper.keep)
+//     and the wakes (workflowRuntime.wakePass);
 //   - the outbox, which answers a wait for every row that would start or prompt a role
 //     (record.HeldByProjectRelease);
 //   - the operator's routes that start or prompt a role (api.Options.ProjectReleaseHolds).
@@ -33,7 +34,8 @@ import (
 // claim's `launching` write, just before the launcher starts the role (the Sandbox runtime's
 // launch), so a launch either sees the mark or is among the claims the release stops. It clears
 // the mark only when its start answers an error before that commit: its request ended while it
-// waited for a pass of the sweep (awaitSweep), or the commit failed. Otherwise only the process's
+// waited for a pass of the sweep (awaitSweep) or of the pod-update scheduler
+// (supervision.awaitPodUpdates), or the commit failed. Otherwise only the process's
 // end clears it, and the next boot, which ends the record, starts the claims the release stopped.
 // The zero value holds nothing, and so does a nil mark: a test that builds a part of the daemon by
 // hand reads every start as free.
@@ -41,11 +43,15 @@ import (
 // A pass of the sweep reads the mark, and runs the acts it holds, holding the sweep's turn
 // (sweep), and the release takes that turn once it has set the mark (awaitSweep): a pass that read
 // the mark clear before it was set finishes those acts before the release records itself, reads,
-// asks or deletes anything, and every pass after reads the mark set and skips them. So no pod
-// update round writes the record of a replacement (recordRoundReplacement) after the release's
-// settle has read the records of its pod (projectReleaser.settleReplacements), and none ends as a
-// replacement made over a pod the release deleted. A release whose request ends while it waits
-// for that turn clears the mark and records nothing (projectReleaser.Start).
+// asks or deletes anything, and every pass after reads the mark set and skips them. The pod-update
+// scheduler runs apart from the sweep, so that no sweep step holds a round past its bound: each
+// of its passes reads the mark holding the walk's turn, and the release takes that turn too and
+// then waits for each replacement and finish of standing records registered by then
+// (supervision.awaitPodUpdates). So no pod update round writes the record of a replacement
+// (recordRoundReplacement) after the release's settle has read the records of its pod
+// (projectReleaser.settleReplacements), and none ends as a replacement made over a pod the
+// release deleted. A release whose request ends while it waits clears the mark and records
+// nothing (projectReleaser.Start).
 type projectRelease struct {
 	marked atomic.Bool
 	// hook is the release once its record has committed (recorded), nil before and once unmark

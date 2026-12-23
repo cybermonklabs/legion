@@ -194,6 +194,13 @@ const callerPodUpdate = "pod_update"
 // after the walk, outside the turn, each on a goroutine of its own (schedulePodUpdates). The walk
 // registers each of them active before it gives up its turn (beginPodOperations), so a request
 // that takes the turn next opens no round over the issue's pod while it runs.
+//
+// While the project release holds the project (projectRelease), the walk does nothing once it has
+// the turn: it reads no hold or record, opens no round, finishes no record and decides no
+// replacement, since the release asks and deletes the project's pods itself. It reads the mark
+// holding the turn, and the release takes that turn once it has set the mark
+// (supervision.awaitPodUpdates), so a walk that read the mark clear ends, and registers every
+// operation it leaves, before the release waits for those operations and records anything.
 func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Claim) []podOperation {
 	issues, byIssue := s.supervisor.podUpdateGroups(claims)
 	turn := s.podUpdateWalkTurn()
@@ -203,6 +210,9 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	case turn <- struct{}{}:
 	}
 	defer func() { <-turn }()
+	if s.plan.release.held() {
+		return nil
+	}
 	now := s.plan.clock.Now()
 	grouped := make([]supervise.Claim, 0, len(claims))
 	for _, issue := range issues {
@@ -2256,9 +2266,9 @@ type roundCall struct {
 // record is forgotten, one line is logged, no late round is told, and the round stays open. A call
 // that fails otherwise is logged and its record left for the next sweep (finishStanding), and
 // past the bound it holds the round, so it is told to the controller once (tellLateRound,
-// failedReplacementReason). While the project release holds the project no sweep reads that
-// record, and the release settles it under the pod's launch turn before it deletes the pod
-// (projectReleaser.settleReplacements).
+// failedReplacementReason). While the project release holds the project no walk reads that record
+// (walkPodUpdates), and the release settles it under the pod's launch turn before it deletes the
+// pod (projectReleaser.settleReplacements).
 //
 // A call that answers nil made the replacement, or found the round's pod already taken and asked
 // no last word. Such a call took nothing, and the round ends as the act that did take the pod: as
@@ -2292,9 +2302,11 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 // replaceRoundPod is replaceForRound's work after its decision: the read of the workspace, the
 // record and the call. It answers the operation of the record it wrote ("" where it wrote none),
 // how the operation ended, and the error it ended on: kept where the read kept the pod
-// (keepPodForRound), unrecorded where the store refused the record (recordRoundReplacement),
-// refused where the last word refused or a launch's act overtook the call, error where the call
-// or the finish of the record failed, and completed where the round ended as its replacement.
+// (keepPodForRound), unrecorded where the store refused the record or found a stop of a project's
+// pause over the pod (recordRoundReplacement, runtime.ErrPauseStopCovers), released where the
+// project release held the pod (runtime.ErrProjectReleased), refused where the last word refused
+// or a launch's act overtook the call, error where the call or the finish of the record failed,
+// and completed where the round ended as its replacement.
 func (s *supervision) replaceRoundPod(ctx context.Context, replace podReplacement, at time.Time, told, live []supervise.Claim, clock roundClock,
 	rc roundCall) (operation, outcome string, err error) {
 	issue, round, pod, reasons := replace.issue, replace.round, replace.pod, replace.reasons

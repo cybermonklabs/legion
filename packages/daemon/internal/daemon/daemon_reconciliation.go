@@ -463,9 +463,12 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // acts holding the mark's sweep turn (projectRelease.sweep), which the release takes once it has
 // set the mark (projectRelease.awaitSweep), so the release waits for a pass in flight that read
 // the mark clear, and records, reads, asks and deletes nothing until that pass has ended those
-// acts. Pod-update rounds run in their own scheduler (schedulePodUpdates), whose replacements the
-// runtime refuses once the mark is set (runtime.ErrProjectReleased). A release whose request ends
-// while it waits clears the mark and records nothing, and every pass after runs those acts again.
+// acts. Pod-update rounds run in their own scheduler (schedulePodUpdates), whose passes read the
+// mark under the walk's turn and do nothing while it holds, and the release waits for that
+// scheduler's pass in flight and each replacement or finish it left running too
+// (supervision.awaitPodUpdates), since the runtime's refusal (runtime.ErrProjectReleased) reaches
+// only a call that starts after the mark. A release whose request ends while it waits clears the
+// mark and records nothing, and every pass after runs those acts again.
 // The stall backstop and the silence report run outside that turn, and still run while the mark
 // holds: neither makes a pod itself, and what each starts is held where it starts — the launch
 // check refuses the backstop's relaunch, and the outbox holds the starts the silence report's
