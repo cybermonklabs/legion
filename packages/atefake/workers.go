@@ -1,0 +1,234 @@
+package atefake
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"syscall"
+	"time"
+
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+func labelsMatch(labels, selector map[string]string) bool {
+	for k, want := range selector {
+		if got, ok := labels[k]; !ok || got != want {
+			return false
+		}
+	}
+	return true
+}
+
+type nodeState struct {
+	err  error
+	gone bool
+}
+
+func (n nodeState) answering() bool { return n.err == nil && !n.gone }
+
+func (n nodeState) dialError() error {
+	if n.gone {
+		return ErrNoWorkerOnNode
+	}
+	return n.err
+}
+
+func (s *Server) chooseWorker(a *localActor) *worker {
+	tmpl, _ := s.template(a.record.ActorTemplate)
+	var chosen *worker
+	for name, w := range s.workers {
+		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_ACTIVE || s.nodes[w.record.NodeName].gone ||
+			!labelsMatch(w.record.Labels, tmpl.WorkerSelector) || !labelsMatch(w.record.Labels, a.record.GetWorkerSelector().GetMatchLabels()) {
+			continue
+		}
+		if name == a.record.Status.AssignedNode {
+			return w
+		}
+		if chosen == nil || name < chosen.record.Metadata.Name {
+			chosen = w
+		}
+	}
+	return chosen
+}
+
+func (s *Server) getWorker(ref *ateapi.ObjectRef) (*worker, error) {
+	if ref.GetAtespace() != "" || !label.MatchString(ref.GetName()) {
+		return nil, status.Error(codes.InvalidArgument, "worker requires a name and no atespace")
+	}
+	w := s.workers[ref.GetName()]
+	if w == nil {
+		return nil, status.Errorf(codes.NotFound, "worker %q not found", ref.GetName())
+	}
+	return w, nil
+}
+
+func (s *Server) SetWorkerLabels(name string, labels map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, err := s.getWorker(&ateapi.ObjectRef{Name: name})
+	if err != nil {
+		return err
+	}
+	w.record.Labels = maps.Clone(labels)
+	bump(w.record.Metadata)
+	return nil
+}
+
+// SetNodeError injects the node's response error independently of its worker
+// record. Nil restores the node's normal response.
+func (s *Server) SetNodeError(name string, err error) error {
+	return s.setNodeState(name, nodeState{err: err})
+}
+
+// SetNodeGone models deletion of the Node object, not proof that the node's
+// processes have stopped.
+func (s *Server) SetNodeGone(name string) error {
+	return s.setNodeState(name, nodeState{gone: true})
+}
+
+func (s *Server) setNodeState(name string, node nodeState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.nodes[name]; !ok {
+		return status.Errorf(codes.NotFound, "node %q not found", name)
+	}
+	s.nodes[name] = node
+	return nil
+}
+
+func (s *Server) ListWorkers(ctx context.Context, r *ateapi.ListWorkersRequest) (*ateapi.ListWorkersResponse, error) {
+	return call(ctx, s, "ListWorkers", nil, func() (*ateapi.ListWorkersResponse, error) {
+		workers := make([]*ateapi.Worker, 0, len(s.workers))
+		for _, w := range s.workers {
+			workers = append(workers, w.record)
+		}
+		slices.SortFunc(workers, func(a, b *ateapi.Worker) int { return compareMetadata(a.Metadata, b.Metadata) })
+		workers, token, err := page(r.GetOptions(), workers)
+		return &ateapi.ListWorkersResponse{Workers: workers, NextPageToken: token}, err
+	})
+}
+
+func (a *localActor) assignedTo(w *worker) bool {
+	return a.record.Status.GetWorkerAssignment().GetWorker().GetName() == w.record.Metadata.Name
+}
+
+func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListWorkerActorAssignmentsRequest) (*ateapi.ListWorkerActorAssignmentsResponse, error) {
+	return call(ctx, s, "ListWorkerActorAssignments", nil, func() (*ateapi.ListWorkerActorAssignmentsResponse, error) {
+		w, err := s.getWorker(r.GetWorker())
+		if err != nil {
+			return nil, err
+		}
+		var assignments []*ateapi.ActorAssignment
+		for id, a := range s.actors {
+			if !a.assignedTo(w) {
+				continue
+			}
+			u := a.record.Metadata.Uid
+			assignments = append(assignments, &ateapi.ActorAssignment{Metadata: &ateapi.ResourceMetadata{Name: u}, Actor: &ateapi.ObjectRef{Atespace: id.space, Name: id.name}, ActorUid: u})
+		}
+		slices.SortFunc(assignments, func(a, b *ateapi.ActorAssignment) int { return compareMetadata(a.Metadata, b.Metadata) })
+		assignments, token, err := page(r.GetOptions(), assignments)
+		return &ateapi.ListWorkerActorAssignmentsResponse{ActorAssignments: assignments, NextPageToken: token}, err
+	})
+}
+
+func (s *Server) DrainWorker(ctx context.Context, r *ateapi.DrainWorkerRequest) (*ateapi.DrainWorkerResponse, error) {
+	return call(ctx, s, "DrainWorker", nil, func() (*ateapi.DrainWorkerResponse, error) {
+		w, err := s.getWorker(r.GetWorker())
+		if err != nil {
+			return nil, err
+		}
+		markDraining(w)
+		return &ateapi.DrainWorkerResponse{Worker: proto.CloneOf(w.record)}, nil
+	})
+}
+
+func markDraining(w *worker) {
+	if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_DRAINING {
+		w.record.Status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
+		bump(w.record.Metadata)
+	}
+}
+
+// TerminateWorker simulates shutting down the worker pod. DrainWorker only
+// blocks placement; shutdown signals the programs that are already assigned.
+func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkContext(context.Background()); err != nil {
+		return nil, err
+	}
+	w, err := s.getWorker(&ateapi.ObjectRef{Name: name})
+	if err != nil {
+		return nil, err
+	}
+	if !w.terminating {
+		for _, a := range s.actors {
+			if !a.assignedTo(w) || a.proc == nil {
+				continue
+			}
+			if err := a.proc.signalLeader(syscall.SIGTERM); err != nil {
+				return nil, status.Error(codes.Internal, err.Error())
+			}
+		}
+		markDraining(w)
+		w.terminating = true
+		s.drains.Go(func() { s.finishTermination(w) })
+	}
+	return proto.CloneOf(w.record), nil
+}
+
+func (s *Server) finishTermination(w *worker) {
+	timer := time.NewTimer(s.cfg.TerminationBudget)
+	defer timer.Stop()
+	select {
+	case <-s.closed:
+		return
+	case <-timer.C:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.workers[w.record.Metadata.Name] == w {
+		_ = s.crashAssignedActors(w, true)
+	}
+}
+
+func (s *Server) crashAssignedActors(w *worker, terminate bool) error {
+	for _, a := range s.actors {
+		if !a.assignedTo(w) {
+			continue
+		}
+		if terminate {
+			if err := a.stop(); err != nil {
+				return status.Error(codes.Internal, err.Error())
+			}
+		}
+		if a.record.Status.State == deleting {
+			a.record.Status.WorkerAssignment = nil
+			bump(a.record.Metadata)
+		} else {
+			a.markCrashed("worker stopped")
+		}
+	}
+	return nil
+}
+
+func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest) (*ateapi.Worker, error) {
+	return call(ctx, s, "DeleteWorker", nil, func() (*ateapi.Worker, error) {
+		w, err := s.getWorker(r.GetWorker())
+		if err != nil {
+			return nil, err
+		}
+		if err := guard(w.record.Metadata, r.GetOptions().GetUid(), r.GetOptions().GetVersion()); err != nil {
+			return nil, err
+		}
+		if err := s.crashAssignedActors(w, s.nodes[w.record.NodeName].answering()); err != nil {
+			return nil, err
+		}
+		delete(s.workers, w.record.Metadata.Name)
+		return proto.CloneOf(w.record), nil
+	})
+}

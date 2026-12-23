@@ -1,0 +1,209 @@
+package atefake
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"syscall"
+	"time"
+)
+
+const processDeadline = 3 * time.Second
+
+type process struct {
+	cmd    *exec.Cmd
+	group  cgroup
+	done   chan struct{}
+	frozen bool
+}
+
+func (a *localActor) writeMetadata(activation string) error {
+	meta := a.record.Metadata
+	for name, value := range map[string]string{"actor-name": meta.Name, "atespace": meta.Atespace, "actor-uid": meta.Uid, "activation-uid": activation} {
+		if err := os.WriteFile(filepath.Join(a.paths.Metadata, name), []byte(value), 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func startProcess(root, activation string, command []string, paths Paths) (*process, error) {
+	cmd := exec.Command(command[0], command[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Dir = paths.Volume
+	cmd.Env = append(os.Environ(), "ATEFAKE_SHARE="+paths.Share, "ATEFAKE_VOLUME="+paths.Volume, "ATEFAKE_METADATA="+paths.Metadata)
+	log, err := os.OpenFile(filepath.Join(paths.Share, "pid1.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer log.Close()
+	cmd.Stdout, cmd.Stderr = log, log
+	group, err := startInCgroup(cmd, root, activation)
+	if err != nil {
+		return nil, err
+	}
+	return &process{cmd: cmd, group: group, done: make(chan struct{})}, nil
+}
+
+func (p *process) freeze(ctx context.Context, stop bool) error {
+	ctx, cancel := context.WithTimeout(ctx, processDeadline)
+	defer cancel()
+	var err error
+	switch {
+	case p.group != "":
+		err = p.group.freeze(ctx, stop)
+	case stop:
+		err = stopProcessGroup(ctx, p.cmd.Process.Pid)
+	default:
+		err = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGCONT)
+	}
+	if err == nil {
+		p.frozen = stop
+	}
+	return err
+}
+
+type groupMember struct {
+	pid, parent int
+	stopped     bool
+}
+
+func stopProcessGroup(ctx context.Context, pgid int) error {
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	var previous []groupMember
+	for {
+		members, err := processGroupMembers(ctx, pgid)
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(members, func(a, b groupMember) int { return a.pid - b.pid })
+		stopped := len(members) > 0
+		for _, member := range members {
+			if member.stopped {
+				continue
+			}
+			stopped = false
+			// Stopping a pre-exec vfork child can strand its parent in the
+			// kernel. Stop each parent before signaling its group children.
+			i, found := slices.BinarySearchFunc(members, member.parent, func(a groupMember, pid int) int { return a.pid - pid })
+			if found && !members[i].stopped {
+				continue
+			}
+			if !found && member.parent > 0 {
+				if parentGroup, err := syscall.Getpgid(member.parent); err == nil && parentGroup == pgid {
+					continue
+				}
+			}
+			group, err := syscall.Getpgid(member.pid)
+			if errors.Is(err, syscall.ESRCH) || err == nil && group != pgid {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := syscall.Kill(member.pid, syscall.SIGSTOP); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return err
+			}
+		}
+		// A fork can land during the first scan. Require the same fully
+		// stopped group on two successive observations.
+		if stopped && slices.Equal(previous, members) {
+			return nil
+		}
+		if stopped {
+			previous = members
+		} else {
+			previous = nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func stoppedTask(state byte) bool {
+	return state == 'T' || state == 't' || state == 'Z' || state == 'X'
+}
+
+func (p *process) signalLeader(sig syscall.Signal) error {
+	err := p.cmd.Process.Signal(sig)
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+	return err
+}
+
+func (p *process) stop() error {
+	if p.group != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), processDeadline)
+		defer cancel()
+		if err := p.group.kill(ctx); err != nil {
+			return err
+		}
+	} else if err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	select {
+	case <-p.done:
+		return nil
+	case <-time.After(processDeadline):
+		return errors.New("actor process did not exit after SIGKILL")
+	}
+}
+
+func (a *localActor) stop() error {
+	if a.proc == nil {
+		return nil
+	}
+	if err := a.proc.stop(); err != nil {
+		return err
+	}
+	a.proc = nil
+	return nil
+}
+
+func (a *localActor) hasLiveExecution() bool {
+	return a.proc != nil && !a.proc.frozen
+}
+
+func (s *Server) orphanActor(a *localActor) {
+	s.orphans[a.proc] = a
+	a.proc = nil
+}
+
+func (s *Server) hasOrphans(a *localActor) bool {
+	for _, owner := range s.orphans {
+		if owner == a {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) forgetOrphan(p *process, a *localActor) error {
+	delete(s.orphans, p)
+	if s.actors[metaID(a.record.Metadata)] != a && !s.hasOrphans(a) {
+		return os.RemoveAll(filepath.Dir(a.paths.Share))
+	}
+	return nil
+}
+
+func (s *Server) observeExit(a *localActor, p *process) {
+	go func() {
+		_ = p.cmd.Wait()
+		close(p.done)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if a.proc == p {
+			_ = a.crash("PID 1 exited")
+		} else if orphan := s.orphans[p]; orphan != nil && p.stop() == nil {
+			_ = s.forgetOrphan(p, orphan)
+		}
+	}()
+}
