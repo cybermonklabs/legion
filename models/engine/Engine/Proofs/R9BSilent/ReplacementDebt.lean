@@ -1,4 +1,5 @@
 import Engine.Proofs.R9BSilent.ArchitectUniqueness
+import Engine.Proofs.R9BSilent.ArchitectSlot
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -74,5 +75,39 @@ theorem selectedReplacementHasCurrentReader (r : Runner Original) (n id : Nat) (
 
 #print axioms selectedReplacementOwesArchitect
 #print axioms selectedReplacementHasCurrentReader
+
+private theorem replacementFramesOtherDebt {s t : RuleRunner.State} {p selected attempt}
+    (step : RuleRunner.Step Original s p (.replaceSilent selected attempt) t) :
+    (world t).dispatch.obligations = (world s).dispatch.obligations ∧
+    (world t).dispatch.decided = (world s).dispatch.decided ∧
+    (world t).daemon.nudged = (world s).daemon.nudged := by
+  cases step
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Replacing the reader on one duty leaves every other duty's durable
+clock, decision and nudge untouched. The reader's same run owes its replacement. -/
+theorem competingReplacementPreservesOpenDuty (r : Runner Original) (boot : Boots r)
+    (n queried selected : Nat) (attempt : SessionId) (owed : OwedRecord)
+    (label : r.event n = .replaceSilent selected attempt)
+    (reader : (world (r.state n)).currentArchitect owed.key attempt)
+    (stored : (world (r.state n)).dispatch.obligations queried = some owed)
+    (pending : (world (r.state n)).dispatch.decided queried = none) :
+    (world (r.state (n+1))).dispatch.obligations queried = some owed ∧
+    (world (r.state (n+1))).dispatch.decided queried = none ∧
+    (world (r.state (n+1))).daemon.nudged queried = (world (r.state n)).daemon.nudged queried ∧
+    ArchitectOwed (r.state (n+1)) owed.key := by
+  obtain ⟨cause, known, current, live⟩ := selectedReplacementHasCurrentReader r n selected attempt label
+  have sameAttempt := Option.some.inj (live.2.symm.trans reader.2)
+  have sameKey := congrArg Attempt.key sameAttempt
+  have edge := r.nativeStepAt n _ label (by intro _ impossible; cases impossible)
+  have pinned : r.policy n = Original := by simp [Runner.policy]
+  rw [pinned] at edge
+  obtain ⟨obligations, decisions, nudges⟩ := replacementFramesOtherDebt edge
+  have next := selectedReplacementOwesArchitect r boot n selected attempt cause label known
+    (currentArchitectHasAdmittedSlot r boot n attempt cause.key current live) live
+  exact ⟨(congrFun obligations queried).trans stored, (congrFun decisions queried).trans pending,
+    congrFun nudges queried, sameKey ▸ next⟩
+
+#print axioms competingReplacementPreservesOpenDuty
 
 end Engine.V7.Contracts.Proofs.R9BSilent
