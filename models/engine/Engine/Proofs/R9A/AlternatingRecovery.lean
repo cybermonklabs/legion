@@ -2203,4 +2203,192 @@ def workerJoinedAlternation (merge : OpaqueMerge.State) : Runner Original :=
 #print axioms trackedGrantPrefix
 #print axioms trackedReleasePrefix
 
+private abbrev gapStopRow : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private abbrev gapStopRequest : TerminalRequest := .stop root (.person 0) 0 3
+
+private def gapStopAdvance (s : RuleRunner.State) (event : TerminalAction) (next : Fleet.State) : RuleRunner.State :=
+  let f := s.fleet.afterBase (.terminal event) next
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.base (.terminal event)) f }
+
+private def gapBeforeStop (merge : OpaqueMerge.State) : RuleRunner.State :=
+  { pendingReleased merge with gap := none }
+
+private def gapStopRequested (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := gapBeforeStop merge
+  gapStopAdvance s (.submit 2) (s.fleet.fleet.applyTerminal
+    { s.fleet.fleet.terminal with outbox := put s.fleet.fleet.finalRequests 2 (some gapStopRequest) })
+
+private noncomputable def gapStopped (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := gapStopRequested merge
+  gapStopAdvance s (.answer 2) (s.fleet.fleet.applyTerminal
+    { s.fleet.fleet.terminal with
+      engine := { s.fleet.fleet.engine with world := (world s).stopFamily root gapStopRow (.person 0) }
+      replies := put s.fleet.fleet.finalReplies 2 (some .committed) })
+
+private theorem gapStopRequestedEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (gapBeforeStop merge) .agent (.fleet (.base (.terminal (.submit 2)))) (gapStopRequested merge) := by
+  let s := gapBeforeStop merge
+  let t := gapStopRequested merge
+  have submitted : Fleet.Step s.fleet.fleet .agent (.terminal (.submit 2)) t.fleet.fleet :=
+    .terminal _ _ _ _ (.submit _ 2 gapStopRequest rfl
+      ⟨gapStopRow, rfl, rfl, rfl, rfl, fun _ bad => by cases bad⟩) trivial
+  have nativeDrain : Original.permitsDrainFleet s (.base (.terminal (.submit 2))) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base (.terminal (.submit 2))) t.fleet .original
+    refine ⟨fun _ row known => ⟨row, known, rfl, rfl⟩, ?_, ?_⟩
+    · rintro issue ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      have selected : (decide (2 = id ∧ s.fleet.fleet.finalRequests id = none) &&
+          (t.fleet.fleet.finalRequests id).any (fun req => decide (req.key.issue = issue))) = true := by
+        change (if (decide (2 = id ∧ s.fleet.fleet.finalRequests id = none) &&
+          (t.fleet.fleet.finalRequests id).any (fun req => decide (req.key.issue = issue))) then _ else none) =
+          some effect at queued
+        split at queued
+        · assumption
+        · cases queued
+      have sameId : 2 = id := by
+        by_cases same : 2 = id
+        · exact same
+        · simp [same] at selected
+      subst id
+      have sameIssue : issue = 0 := by
+        change decide (0 = issue) = true at selected
+        exact (of_decide_eq_true selected).symm
+      subst issue
+      have sameEffect := Option.some.inj queued
+      subst effect
+      exact ⟨rfl, rfl, gapStopRow, rfl, ⟨(by intro bad; cases bad), rfl, rfl, rfl, rfl⟩⟩
+    · rintro _ ⟨kind, _⟩ taken
+      cases kind <;> cases taken
+  exact .fleet _ (.native (.base _ _ _ _ submitted trivial trivial)) (by intro _ bad; cases bad)
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ nativeDrain
+
+private theorem gapStoppedEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (gapStopRequested merge) .dispatch (.fleet (.base (.terminal (.answer 2)))) (gapStopped merge) := by
+  let s := gapStopRequested merge
+  let t := gapStopped merge
+  have stop : TerminalCommit gapStopRequest (world s) (world t) :=
+    .stop _ root (.person 0) 0 3 gapStopRow rfl rfl (Or.inl rfl) rfl rfl (fun _ bad => by cases bad)
+  have accepted : Fleet.Step s.fleet.fleet .dispatch (.terminal (.answer 2)) t.fleet.fleet :=
+    .terminal _ _ _ _ (.accept _ 2 gapStopRequest _ rfl rfl stop) trivial
+  have nativeDrain : Original.permitsDrainFleet s (.base (.terminal (.answer 2))) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base (.terminal (.answer 2))) t.fleet .original
+    refine ⟨?_, ?_, ?_⟩
+    · intro i row known
+      by_cases localRow : i = 0
+      · subst i
+        have same : gapStopRow = row := Option.some.inj known
+        subst row
+        exact ⟨gapStopRow.withStop root (.person 0), by
+          change ((world s).stopFamily root gapStopRow (.person 0)).dispatch.issues 0 = _
+          simp [World.stopFamily, root, put], rfl, rfl⟩
+      · change (world s).dispatch.issues i = some row at known
+        change ∃ y, ((world s).stopFamily root gapStopRow (.person 0)).dispatch.issues i = some y ∧
+          y.modeEpoch = row.modeEpoch ∧ y.stepless = row.stepless
+        by_cases descends : (world s).stopDescendant 0 i = true
+        · by_cases done : row.row.status = .done
+          · exact ⟨row, by simp [World.stopFamily, root, put, localRow, descends, known, done], rfl, rfl⟩
+          · exact ⟨row.withStop (row.key i) (.person 0), by
+              simp [World.stopFamily, root, put, localRow, descends, known, done], rfl, rfl⟩
+        · exact ⟨row, by simp [World.stopFamily, root, put, localRow, descends, known], rfl, rfl⟩
+    · rintro _ ⟨kind, _⟩ _ queued
+      cases kind <;> cases queued
+    · rintro issue ⟨kind, id⟩ taken
+      cases kind <;> try cases taken
+      have sameId : id = 2 := by
+        by_cases same : id = 2
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at taken
+      subst id
+      have sameIssue : issue = 0 := by
+        change decide (0 = issue) = true at taken
+        exact (of_decide_eq_true taken).symm
+      subst issue
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect queued
+      have chosen := Option.some.inj queued
+      subst effect
+      exact ⟨gapStopRow, rfl, Or.inl ⟨(by intro bad; cases bad), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+  exact .fleet _ (.native (.base _ _ _ _ accepted trivial trivial)) (by intro _ bad; cases bad)
+    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ nativeDrain
+
+private def gapStoppedTracked (merge : OpaqueMerge.State) : RuleRunner.State :=
+  tracked (gapStopped merge) (published (grantCursor merge) .dispatch)
+
+private noncomputable def nextPauseWithObsoleteStart (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := gapStoppedTracked merge
+  let f := { s.fleet with fleet := { s.fleet.fleet with release := .active 2 }, releaseActor := some (.operator 0) }
+  trackedFleet s (published (grantCursor merge) .dispatch) (.beginRelease 2) f
+
+private theorem gapStoppedNoCurrent (merge : OpaqueMerge.State) (key : EscalationKey) :
+    ¬ (gapStoppedTracked merge).fleet.current key := by
+  rintro ⟨row, known, _, active⟩
+  have before : (world (gapStopRequested merge)).dispatch.issues key.issue =
+      (put (put (fun _ => none) 0 _) 0 (some gapStopRow)) key.issue := rfl
+  by_cases same : key.issue = 0
+  · rw [same] at known
+    have changed : (gapStopRow.withStop root (.person 0)) = row := Option.some.inj known
+    subst row
+    rcases active with stopped | stopped <;> cases stopped
+  · have absent : (world (gapStopRequested merge)).dispatch.issues key.issue = none := by simp [before, put, same]
+    change ((world (gapStopRequested merge)).stopFamily root gapStopRow (.person 0)).dispatch.issues key.issue =
+      some row at known
+    have impossible : none = some row := by
+      simpa [World.stopFamily, root, put, same, absent] using known
+    cases impossible
+
+private theorem gapStoppedCanPause (merge : OpaqueMerge.State) :
+    (gapStoppedTracked merge).fleet.canPauseForRelease := by
+  apply Or.inr
+  apply Or.inr
+  rintro (⟨_, ticket, _, _, current⟩ | ⟨key, _, wanted, _, _⟩ | ⟨key, _, _, _, current, _⟩)
+  · exact gapStoppedNoCurrent merge ticket.key current
+  · obtain ⟨row, _, _, _, known, exactKey, active, _⟩ := wanted
+    exact gapStoppedNoCurrent merge key ⟨row, known, exactKey.symm, active⟩
+  · exact gapStoppedNoCurrent merge key current
+
+private theorem nextPauseBeforeRetirement (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (gapStoppedTracked merge) .daemon (.gap (.fleet (.beginRelease 2)))
+      (nextPauseWithObsoleteStart merge) := by
+  let s := gapStoppedTracked merge
+  let t := nextPauseWithObsoleteStart merge
+  have canPause := gapStoppedCanPause merge
+  have edge : TimedFleet.Step s.fleet .daemon (.beginRelease 2) t.fleet :=
+    .beginRelease _ 2 (.operator 0) _ canPause (.releaseBegan _ 1 2 rfl (by decide))
+  exact trackedDaemon rfl rfl rfl rfl edge trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
+    (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨2, rfl⟩)) rfl)
+
+/-- A later pause can follow a recorded stop before the formerly owed
+start is marked obsolete. This is a finite transition witness only. -/
+theorem stopCanPauseBeforeObsoleteRetirement (merge : OpaqueMerge.State) :
+    ∃ ready asked stopped paused retired,
+      RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) ready ∧
+      (fleet ready).release = .ready 1 ∧ PendingStart ready 3 pendingTicket ∧
+      RuleRunner.Step Original ready .agent (.gap (.fleet (.base (.terminal (.submit 2))))) asked ∧
+      RuleRunner.Step Original asked .dispatch (.gap (.fleet (.base (.terminal (.answer 2))))) stopped ∧
+      (fleet stopped).release = .ready 1 ∧ PendingStart stopped 3 pendingTicket ∧
+      ¬ (timed stopped).current root ∧
+      RuleRunner.Step Original stopped .daemon (.gap (.fleet (.beginRelease 2))) paused ∧
+      PendingStart paused 3 pendingTicket ∧ (fleet paused).release = .active 2 ∧
+      RuleRunner.Step Original paused .daemon (.retireOlder 3) retired ∧
+      (timed retired).results 3 = some (.obsolete (timed paused).now) := by
+  let paused := nextPauseWithObsoleteStart merge
+  let attempt : Attempt := ⟨root, .architect, .pending⟩
+  let row := gapStopRow.withStop root (.person 0)
+  let retired := { paused with fleet := NativeTiming.retireOlder paused.fleet 3 attempt }
+  have request : RuleRunner.Step Original (pendingReleased merge) .agent
+      (.gap (.fleet (.base (.terminal (.submit 2))))) (tracked (gapStopRequested merge) (grantCursor merge)) :=
+    addTracking (gapStopRequestedEdge merge) (grantCursor merge) rfl trivial rfl (by intro _ observed; cases observed)
+  have stop : RuleRunner.Step Original (tracked (gapStopRequested merge) (grantCursor merge)) .dispatch
+      (.gap (.fleet (.base (.terminal (.answer 2))))) (gapStoppedTracked merge) :=
+    addTracking (gapStoppedEdge merge) (grantCursor merge) rfl trivial rfl (by intro _ observed; cases observed)
+  have retirement : RuleRunner.Step Original paused .daemon (.retireOlder 3) retired :=
+    .retireOlder _ _ attempt row rfl rfl (Or.inl (by decide)) (by intro bad; cases bad)
+  exact ⟨pendingReleased merge, _, gapStoppedTracked merge, paused, retired,
+    pendingReleasePrefix merge, rfl, ⟨rfl, rfl, rfl, rfl⟩, request, stop, rfl,
+    ⟨rfl, rfl, rfl, rfl⟩, gapStoppedNoCurrent merge root, nextPauseBeforeRetirement merge,
+    ⟨rfl, rfl, rfl, rfl⟩, rfl, retirement,
+    (NativeTiming.retireOlderExactly paused.fleet 3 attempt).2.1⟩
+
+#print axioms stopCanPauseBeforeObsoleteRetirement
+
 end Engine.V7.Contracts.Proofs.R9A
