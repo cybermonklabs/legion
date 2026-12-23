@@ -242,6 +242,31 @@ func TestReadinessFenceDoesNotTreatUnreadRefSyntaxAsNonApplying(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceDoesNotTreatMissingIncludesAsExclusion distinguishes a
+// missing or null include list from a list that explicitly includes no refs.
+func TestReadinessFenceDoesNotTreatMissingIncludesAsExclusion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		include, exclude string
+		verified         bool
+	}{
+		{"", "refs/heads/release", false},
+		{`"include":null,`, "refs/heads/release", false},
+		{`"include":[],`, "refs/heads/release", true},
+		{"", "refs/heads/main", true},
+	} {
+		var policy windowReadinessPolicy
+		body := fmt.Sprintf(`{"id":71,"target":"branch","enforcement":"active",
+			"conditions":{"ref_name":{%s"exclude":[%q]}},"rules":[{"type":"required_status_checks"}]}`, tc.include, tc.exclude)
+		if err := json.Unmarshal([]byte(body), &policy); err != nil {
+			t.Fatal(err)
+		}
+		if got := policy.matches("main", nil); got != tc.verified {
+			t.Errorf("include %q, exclude %q, no effective rules: verified = %t, want %t", tc.include, tc.exclude, got, tc.verified)
+		}
+	}
+}
+
 // TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified retains check
 // events while it cannot yet determine which new runs the rules require.
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
