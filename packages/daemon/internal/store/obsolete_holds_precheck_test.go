@@ -264,9 +264,12 @@ func TestTheObsoleteHoldsPrecheckCountsEachStopOfItsMigration(t *testing.T) {
 
 // A held task at a step place its plan holds no step at, within its count of steps (positions that
 // skip one), stops 20261223002503_obsolete_holds at its check of the task's place, naming the
-// issue, and the check before the upgrade counts it there. Before, the migration stopped one read
-// later, at its read of the place's phase, with Postgres' "query returned no rows", which names no
-// row and no stop the check could count.
+// issue, and the check before the upgrade counts it there: LEGION-931, held at place 3 of steps 1,
+// 2 and 4. The control is LEGION-932, held at place 2 of the same steps, a place its plan holds:
+// the check counts it at no stop, and once LEGION-931 is cleared the migration releases it, its
+// task running at its tester's step and the issue in testing with no hold. Before, the migration
+// stopped one read later, at its read of the place's phase, with Postgres' "query returned no
+// rows", which names no row and no stop the check could count.
 func TestTheObsoleteHoldsMigrationStopsAtAStepPlaceItsPlanSkips(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -277,14 +280,16 @@ func TestTheObsoleteHoldsMigrationStopsAtAStepPlaceItsPlanSkips(t *testing.T) {
 	}
 	execAll(t, st,
 		`insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq,held_from,repo,github_repo,default_branch)
-		 values ('LEGION-931','LEGION-931','LEGION','a plan that skips a place','held',1,'in_progress','A',1,'testing','acme/widgets','acme/widgets','main')`,
+		 values ('LEGION-931','LEGION-931','LEGION','a plan that skips a place','held',1,'in_progress','A',1,'testing','acme/widgets','acme/widgets','main'),
+			('LEGION-932','LEGION-932','LEGION','a place the plan holds','held',1,'in_progress','B',1,'testing','acme/widgets','acme/widgets','main')`,
 		`insert into issue_plans (issue,generation,version,source,artifact_id,given_by,given_at)
-		 values ('LEGION-931',1,1,'owner','plan-legion-931','legion-legion-legion-931-architect','2026-12-19T06:00:00Z')`,
+		 select key, 1, 1, 'owner', 'plan-' || lower(key), 'legion-legion-' || lower(key) || '-architect', '2026-12-19T06:00:00Z' from issues`,
 		`insert into plan_tasks (issue,generation,task,plan_version,block_text,state,hold_reason,running_kind,position,branch)
-		 values ('LEGION-931',1,'a',1,'Make the change.','held','','step',3,'legion/LEGION-931')`,
+		 values ('LEGION-931',1,'a',1,'Make the change.','held','','step',3,'legion/LEGION-931'),
+			('LEGION-932',1,'a',1,'Make the change.','held','','step',2,'legion/LEGION-932')`,
 		`insert into plan_steps (issue,generation,task,position,role,type,agent)
-		 values ('LEGION-931',1,'a',1,'implementer','implementation','implementer'), ('LEGION-931',1,'a',2,'tester','testing','tester'),
-			('LEGION-931',1,'a',4,'reviewer','review','reviewer')`,
+		 select t.issue, 1, 'a', s.position, s.role, s.type, s.role
+		 from plan_tasks t cross join (values (1,'implementer','implementation'), (2,'tester','testing'), (4,'reviewer','review')) s (position, role, type)`,
 	)
 	stops := obsoleteHoldsStopMessages(all[holds].SQL)
 	const place = "obsolete hold has no current line place"
@@ -295,12 +300,22 @@ func TestTheObsoleteHoldsMigrationStopsAtAStepPlaceItsPlanSkips(t *testing.T) {
 		t.Fatalf("the migration over a task at a place its plan skips applied %d migrations: %v; want it stopped at %q naming LEGION-931 at position 3",
 			n, err, place)
 	}
+	execAll(t, st, `update issues set status = 'done' where key = 'LEGION-931'`)
+	if n, err := st.migrate(ctx, all[:holds+1]); err != nil || n != 1 {
+		t.Fatalf("the migration over LEGION-932, held at a place its plan holds, applied %d migrations: %v; want it applied", n, err)
+	}
+	const released = `select jsonb_build_array(i.key, i.phase, i.held_from, i.hold_reason, t.state, t.hold_reason, t.running_kind, t.position)::text
+		from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation where i.key = 'LEGION-932'`
+	if got, want := rowsAsText(t, st, released), []string{`["LEGION-932", "testing", null, null, "running", "", "step", 2]`}; !slices.Equal(got, want) {
+		t.Fatalf("after the migration, LEGION-932 and its task stand %v; want %v: released at its tester's step", got, want)
+	}
 }
 
 // A held merge on the merger's open run gets the merger's start from 20261223002503_obsolete_holds,
 // with an open step obligation for its entry, whatever the state of its pull request: LEGION-941's
-// merged, LEGION-942's open. The merger reports a merged pull request itself. Before, the
-// migration read the pull request's state and passed over a merged one with no start, so
+// merged, LEGION-942's open. The daemon's boot takes LEGION-941's merge (workflow's sweepMerged),
+// since a report of a merge the record already holds moves nothing (workflow's merged). Before,
+// the migration read the pull request's state and passed over a merged one with no start, so
 // LEGION-941's merger was never started again; LEGION-942, the control, got its start then too.
 func TestTheObsoleteHoldsMigrationStartsTheMergerOfAHeldMergeWhosePullRequestMerged(t *testing.T) {
 	t.Parallel()
@@ -351,9 +366,10 @@ select issue, 'acme/widgets', substr(issue, 8)::integer, 'legion/' || issue, '01
 // A plan of two or more tasks at its issue's generation with no needs among them stops
 // 20261223002503_obsolete_holds, naming the issue, its generation, the plan's version and its
 // tasks, and the check before the upgrade counts it: LEGION-951, at implementing, tasks a and b of
-// version 2. No writer of this release stores such a plan. The controls migrate once LEGION-951 is
-// cleared: LEGION-952, whose task a stands at its merge with b done (the one such plan whose merge
-// a release takes); LEGION-953, where b needs a; and LEGION-954, a done issue of two such tasks.
+// version 2. Intake takes no such plan, and a new generation copies none of which no one task takes
+// the merge (workflow's CarriesForward). The controls migrate once LEGION-951 is cleared:
+// LEGION-952, whose task a stands at its merge with b done (the one such plan whose merge a release
+// takes); LEGION-953, where b needs a; and LEGION-954, a done issue of two such tasks.
 // The issue's hold for its plan's unrecorded needs (hold reason plan-sinks), which this release no
 // longer has, is released as any other: LEGION-955, held so for a plan of one task running at its
 // implementer's step, stands at implementing with no hold. The marks the release before kept of

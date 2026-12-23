@@ -9,8 +9,9 @@
 -- 20261218200127_legacy_agent_waits, with DeliverBound for an entered step and StartBound only for
 -- an unentered agent wait. A retro or merge that no run of its visit entered, held with no start
 -- saved, gets the same fresh start at its place, and no wait on the children is written. A held
--- merge on its open run gets its merger's start whatever the state of its pull request: the merger
--- reports a merged pull request itself.
+-- merge on its open run gets its merger's start whatever the state of its pull request. Where the
+-- pull request merged already, the daemon's boot takes that merge (workflow's sweepMerged): a report
+-- of a merge the record already holds moves nothing (workflow's merged).
 -- Where the migration cannot tell what to start, it stops and names the row. The check
 -- store/obsolete_holds_precheck.sql counts each such stop before the upgrade
 -- (docs/rollbacks/20261223002503_obsolete_holds.md).
