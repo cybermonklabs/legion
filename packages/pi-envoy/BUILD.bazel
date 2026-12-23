@@ -60,14 +60,12 @@ _OMP_NATS = [
     "extensions/tmux-place-omp.test.ts",
 ]
 
-_OMP_PARTS = {
-    "extensions/session-surface-context-omp.test.ts": ("turn", "a (turn publishes its frame as it starts|replay after the turn carries)"),
-    "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
-}
-
+# The reply-grant rows run their own configured NATS server from the declared binary.
+# resources:memory: its processes held 2,034 MB at once (run 50601219288's test-x86_64 (8), its
+# leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
-    size = "small",
+    size = "medium",
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _OMP + [
@@ -76,8 +74,11 @@ bun_test(
             "scripts/prepack.test.ts",
         ],
     ),
-    bun_args = _TIMEOUT,
-    data = _TEST_DATA,
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA + _PACKS,
+    env = {
+        "LEGION_E2E": "1",
+    },
     overlay = API_GENERATED,
     script = None,
     tags = ["x86_64"],
@@ -138,26 +139,14 @@ bun_test(
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
     tags = [
-        "cpu:2",
+        "resources:memory:2300",
         "x86_64",
     ],
-    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
-) for src in _OMP for part, rows in ([
-    (
-        "_" + _OMP_PARTS[src][0],
-        [
-            "-t",
-            "'^%s'" % _OMP_PARTS[src][1],
-        ],
-    ),
-    (
-        "",
-        [
-            "-t",
-            "'^(?!%s)'" % _OMP_PARTS[src][1],
-        ],
-    ),
-] if src in _OMP_PARTS else [("", [])])]
+    tools = [
+        "nats_servers",
+        "omp",
+    ],
+)
 
 bun_test(
     name = "bun_test_pack",
@@ -186,7 +175,8 @@ bun_script_test(
     data = _PACK_DATA + _PACKS,
 )
 
-_STACK_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
+# The live suites start the declared stack binaries on loopback inside their sandbox.
+_STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
 _STACK_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
@@ -197,34 +187,42 @@ _STACK_ENV = {
 bun_test(
     name = "bun_test_stall",
     size = "medium",
-    srcs = [_ENVOY],
+    srcs = ["extensions/envoy.test.ts"],
     bun_args = [
         "--timeout",
         "310000",
         "-t",
         "'NATS path freezes'",
     ],
-    data = _STACK_DATA,
-    env = _STACK_ENV,
+    data = _STALL_DATA,
+    deadline = 300,
+    env = _STALL_ENV,
     overlay = API_GENERATED,
-    script = None,
+    script = "test:main",
     tools = ["envoy_stack"],
 )
 
 bun_test(
     name = "bun_test_role_topics",
-    size = "small",
+    size = "medium",
     srcs = ["extensions/role-topics.test.ts"],
-    bun_args = _TIMEOUT,
-    data = _STACK_DATA,
-    env = _STACK_ENV,
-    script = None,
+    bun_args = ["extensions/role-topics.test.ts"],
+    data = _STALL_DATA,
+    deadline = 300,
+    env = _STALL_ENV,
+    script = "test:main",
     tools = ["envoy_stack"],
 )
 
-[bun_script_test(
-    name = "smoke_role_takeover_" + group,
-    size = "small",
+# Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`
+# from the root). It starts natsd, fixturebuckets and the listener of
+# //packages/envoy:envoy_stack_binaries, as test/envoy-stack.ts does, and drives each row with real
+# clients: Oh My Pi Envoy extension instances (scripts/role-takeover/omp-client.ts, this package's
+# extensions/envoy.ts) and the Claude Code channel server (packages/claude-envoy/bin/envoy-channel.ts);
+# it uses Bun, the declared jq executable, and curl for local HTTP requests.
+bun_script_test(
+    name = "smoke_role_takeover",
+    size = "medium",
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
@@ -236,6 +234,11 @@ bun_test(
         "//packages/contracts:daemon_api_fixtures",
         "//scripts/e2e/lib:host-tools.sh",
     ],
+    data = _STALL_DATA + [
+        "//packages/claude-envoy:channel_server",
+        "//packages/contracts:daemon_api_fixtures",
+    ],
+    deadline = 300,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",

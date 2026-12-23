@@ -238,17 +238,16 @@ export function natsServerWithConfig(directory: string, configuration: string): 
           throw new Error(`NATS container ${name}: its docker start failed: ${reason(error)}`);
         });
       }
+      // nats-server logs to stderr: the two ports it bound, then that it is ready.
       let log: string;
       for (let logs = 1; ; logs += 1) {
         log = native
           ? readFileSync(journal, "utf-8")
-          : (
-              await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
-                throw new Error(
-                  `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
-                );
-              })
-            ).stderr;
+          : (await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
+              throw new Error(
+                `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
+              );
+            })).stderr;
         if (log.includes("Server is ready")) break;
         if (native && (processUnderTest?.exitCode !== null || performance.now() >= deadline)) {
           throw new Error(`NATS process ${name} did not become ready: ${log}`);
@@ -286,6 +285,9 @@ export function natsServerWithConfig(directory: string, configuration: string): 
             );
       monitor = undefined;
       try {
+        // With -v, so the removal takes any anonymous volume of the container with it. With -f, a
+        // container that is not there, one a start never made or `--rm` already removed, is no
+        // error: docker exits 0 for it.
         if (native) {
           if (processUnderTest) {
             processUnderTest.kill("SIGKILL");
@@ -315,6 +317,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
     },
     async log(deadline) {
       if (native) return readFileSync(journal, "utf-8");
+      // `docker logs` splits the container's output into the two streams it was written to.
       const { stdout, stderr } = await docker(deadline, "the log read's", "logs", name).catch(
         (error: unknown) => {
           throw new Error(`NATS container ${name}: its docker logs failed: ${reason(error)}`);

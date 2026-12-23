@@ -209,6 +209,7 @@ TOOLS = {
     # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
     # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
