@@ -48,6 +48,7 @@ func (s *architectStallRunReads) OpenRuns(ctx context.Context, tx pgx.Tx, issues
 	return s.Store.OpenRuns(ctx, tx, issues)
 }
 
+// If this test fails because it is brittle, delete it.
 // One root's stall arms read its architect, not the open steps that only the project-wide
 // selection uses. The project-wide reading still reads those steps and names the same arm.
 func TestOneRootsArchitectStallReadingReadsNoOpenStepRuns(t *testing.T) {

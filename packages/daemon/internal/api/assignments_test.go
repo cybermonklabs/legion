@@ -39,6 +39,7 @@ func assignmentsOf(t *testing.T, body []byte, key string) []map[string]any {
 // instant, which is how a reader tells a unit settled at no arm from a unit never drawn, which
 // carries no row — and no key at all, since the wire never writes an empty list.
 func TestTheStateShowsEveryIssueTheExperimentsItRunsUnder(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 
 	drawn := drawnAt(t, "memory")
