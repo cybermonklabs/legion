@@ -49,9 +49,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   its own, puts what people wrote to the session in the last 72 hours (answers to its asks, replies
   to its comments, comments on documents it wrote, messages to it) into the
   context, read from `GET /api/v1/agents/{session_id}/answers` for the hook input's `session_id`,
-  which at `SubagentStart` is the parent's: the same list, under 8,000 characters, that every
-  Oh My Pi model request carries (`@legion/envoy-client/session-answers`). It prints within 800 ms
-  of its start, Bun's start-up included, or 150 ms after its own code begins when the start-up alone
+  which at `SubagentStart` is the parent's.
+  The list stays under 8,000 characters.
+  The hook prints within 800 ms of its start, Bun's start-up included, or 150 ms after its own code begins when the start-up alone
   took longer, carrying the last list read (`answers.json` in the session's Dispatch state
   directory) when Dispatch has not answered by then, or one line saying the list could not be read
   and why when no list read before has an item to show, and exits 50 ms after that, always with

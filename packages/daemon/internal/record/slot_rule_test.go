@@ -7,6 +7,7 @@ import (
 )
 
 func TestTheDaemonStartsAP0OutsideTheCapAndBeforeP0DoesNot(t *testing.T) {
+	t.Parallel()
 	urgent := Issue{Key: "ACME-1", Priority: P0}
 	if !MainRule.StartsNow || !MainRule.StartsOutsideCap(urgent) || !(SlotRule{}).StartsOutsideCap(urgent) {
 		t.Errorf("the daemon's own rule starts no P0 issue outside the cap (StartsNow %t), want it to start one",
