@@ -90,7 +90,7 @@ private theorem attachedFenceKeepsOldMode {s t : RuleRunner.State} {p issue old 
   cases ‹OpaqueModeDrain.Step _ _ _ _ _›
   expose_names
   simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
-    NativeDrain.State.setControl, NativeDrain.State.ledger, NativeDrain.State.freezeWorkers,
+    NativeDrain.State.setControl, NativeDrain.State.ledger,
     OpaqueModeDrain.State.fence, configured, put] at after
   cases after
   exact aligned.1.trans active

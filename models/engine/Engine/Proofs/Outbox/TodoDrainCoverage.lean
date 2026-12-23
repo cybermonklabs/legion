@@ -214,15 +214,9 @@ theorem todoDrainTypedCoverage (r : Runner Original) (boot : Boots r) (limits : 
     {id fence epoch : Nat} {old target : Mode} (drain : PermanentGrantDrain r res id fence epoch old target) :
     ∀ n ≥ fence+1, (r.state n).native.dutyDrain.covered (timed (r.state n)) res.key.issue old (epoch-1) := by
   cases old
-  · obtain ⟨row, found, todo⟩ := drain.todoBefore
-    obtain ⟨stampRow, _, visible, stamp, window⟩ := drain.stampAtFence
-    have same := Option.some.inj (visible.symm.trans found)
-    subst stampRow
+  · obtain ⟨row, found, todo, stamp, selected⟩ := permanentTodoGrantFence r limits config res drain
     have exactOld : epoch-1 = row.modeEpoch := by omega
     rw [exactOld]
-    have selected : IssueFenceAt r res.key.issue row.modeEpoch fence .a1 target :=
-      ⟨fenceUsesExactOldMode r fence res.key.issue .a1 target (config fence) drain.fenceLabel
-        (drain.phase (fence+1) (Nat.le_refl _)), window.epoch.trans window.rowEpoch.symm, drain.fenceLabel⟩
     refine Proofs.R9BSilent.todoLegacyDrainIsCovered r boot limits config fence res.key.issue target row found todo selected ?_
     intro m later
     obtain ⟨visibleRow, seen, mode⟩ := drain.rowEpochAt m later
