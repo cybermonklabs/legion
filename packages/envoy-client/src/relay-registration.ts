@@ -2,13 +2,15 @@
 //
 // One registration of a session that holds a relay, as every host makes it: the topics the
 // listener will store for the session, the relay's delivery request, the outage told once
-// (`inboundUnavailable`, `./inbound-outage`), and, where an edge listener refuses topics of no
+// (`inboundUnavailable`, `./inbound-outage`), the retry its failure leaves owed
+// (`registrationRetry`, `./registration-retry`), and, where an edge listener refuses topics of no
 // project of the session's token, exactly those topics dropped, the session told which, and the
 // rest registered again.
 
 import type { ConsumerDelivery } from "./consumer-delivery";
 import { envoyNoticeText } from "./delivery-ledger";
 import type { InboundUnavailable } from "./inbound-outage";
+import type { RegistrationRetry } from "./registration-retry";
 import { registrationTopics } from "./stream-topics";
 import { type DeliveryRequest, EnvoyApiError, expandSubscriptionTopics } from "./transport";
 
@@ -41,6 +43,12 @@ export interface RelayRegistration<Result> {
   readonly roles?: readonly string[];
   /** This session's outage report, told once per outage. */
   readonly outage: InboundUnavailable;
+  /**
+   * This session's retry tracker (`registrationRetry`, `./registration-retry`), told of each
+   * registration as it is sent and of how it ended, so whichever path registered, the retry it
+   * leaves owed is the one policy's. A host with no heartbeat to retry on gives none.
+   */
+  readonly retry?: RegistrationRetry;
   /** Sends the registration carrying these topics and this delivery request. */
   readonly send: (topics: readonly string[], delivery: DeliveryRequest) => Promise<Result>;
   /**
@@ -135,7 +143,9 @@ export class RegistrationStoppingError extends Error {
 /**
  * One registration, as every host that holds a relay makes it: the topics the listener will
  * store (`registrationTopics`), stamped on the relay before the registration carries them, then
- * sent, with the outage told once whichever way it ends.
+ * sent, with the outage told once whichever way it ends, and the host's retry tracker (`retry`)
+ * told that it was sent and how it ended: the retry it leaves owed is the same whichever path
+ * sent it. One refused for want of a relay subject sends nothing, so a retry owed stays owed.
  *
  * A registration whose host began stopping (`stopping`) before it is sent is refused first, with
  * `RegistrationStoppingError`, whether or not the session holds a relay subject: it sends nothing
@@ -170,6 +180,7 @@ export async function registerWithRelay<Result>({
   subagentTopics,
   roles,
   outage,
+  retry,
   send,
   answered,
   drop,
@@ -194,11 +205,13 @@ export async function registerWithRelay<Result>({
   for (;;) {
     let result: Result;
     try {
+      retry?.sending();
       result = await send(topics, relay.registration());
     } catch (error) {
       const refused = projectRefusedTopics(error, topics, ownAgentSubject);
       if (refused === undefined || stopping()) {
         outage.refused(error);
+        retry?.refused(error);
         throw error;
       }
       drop(refused.topics, refused.reason);
@@ -218,6 +231,7 @@ export async function registerWithRelay<Result>({
       continue;
     }
     outage.accepted();
+    retry?.accepted();
     answered(result);
     return result;
   }

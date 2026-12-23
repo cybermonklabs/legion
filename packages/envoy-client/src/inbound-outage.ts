@@ -1,6 +1,7 @@
 import { envoyNoticeText } from "./delivery-ledger";
+import { UNREACHED_RETRY_MAX_MS } from "./envoy-settings";
 import { messageFor } from "./errors";
-import { EnvoyApiError, isBusUnanswered } from "./transport";
+import { EnvoyApiError, EnvoyUnreachedError, isBusUnanswered } from "./transport";
 
 /**
  * The kind of failure an outage report (`inboundUnavailable`) tells a session of, sorted once,
@@ -33,16 +34,26 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  *   lists (`transport.ts`), or the registration failed. The listener gave the session no consumer,
  *   which is the only path an Envoy message reaches it by, so it receives nothing until a
  *   registration is accepted.
+ * - `unreached`: the registration reached no listener (`EnvoyUnreachedError`): the listener's name
+ *   did not resolve, or nothing took the connection. Nothing confirms that the listener holds the
+ *   session's consumer until a registration is accepted, and the session registers again within
+ *   seconds rather than at the next heartbeat (`registrationRetry`), so its notice says so.
  * - `no_relay`: no registration was sent, because the session holds no relay subject
  *   (`InboundUnavailable.noRelay`): its relay never opened, or one that was open was lost. It
  *   receives nothing until a registration is accepted, as after `refused`.
  *
  * The kinds say how little reaches the session (`OUTAGE_DEPTH`): everything may still reach it
- * after `unrecorded`, its other messages may after `github_withheld`, and nothing does after
- * `refused` or `no_relay`. An outage is told once, and a later failure is told once more only
- * where it lets less reach the session than the told one.
+ * after `unrecorded`, its other messages may after `github_withheld`, nothing does after `refused`
+ * or `no_relay`, and nothing is confirmed to after `unreached`, which weighs as they do. An outage
+ * is told once, and a later failure is told once more only where it lets less reach the session
+ * than the told one.
  */
-export type InboundOutageKind = "unrecorded" | "github_withheld" | "refused" | "no_relay";
+export type InboundOutageKind =
+  | "unrecorded"
+  | "github_withheld"
+  | "refused"
+  | "unreached"
+  | "no_relay";
 
 /**
  * One failure an outage report told a session of (`inboundUnavailable`): its kind, and `why`, the
@@ -67,6 +78,7 @@ function refusalKind(error: unknown): InboundOutageKind {
   if (error instanceof EnvoyApiError && error.reason === REPOSITORIES_UNKNOWN) {
     return "github_withheld";
   }
+  if (error instanceof EnvoyUnreachedError) return "unreached";
   return "refused";
 }
 
@@ -75,6 +87,7 @@ const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   unrecorded: 0,
   github_withheld: 1,
   refused: 2,
+  unreached: 2,
   no_relay: 2,
 };
 
@@ -101,6 +114,10 @@ const UNAVAILABLE_NOTICES: Record<
       "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
   },
   refused: NO_CONSUMER_NOTICE,
+  unreached: {
+    notice: "Envoy inbound unavailable",
+    detail: `This session's registration reached no Envoy listener: the listener's name did not resolve, or nothing took the connection. Until a registration is accepted, nothing confirms that the listener holds this session's durable consumer, which is the only path an Envoy message reaches it by, so it may receive none. Everything else works, and the session registers again within ${UNREACHED_RETRY_MAX_MS / 1000} s, and again until a registration is accepted; what the stream stored meanwhile arrives once one is.`,
+  },
   no_relay: NO_CONSUMER_NOTICE,
 };
 
@@ -127,6 +144,7 @@ const RESTORED_NOTICES: Record<
       "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing.",
   },
   refused: RECEIVES_AGAIN_NOTICE,
+  unreached: RECEIVES_AGAIN_NOTICE,
   no_relay: RECEIVES_AGAIN_NOTICE,
 };
 

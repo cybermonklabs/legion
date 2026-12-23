@@ -3,8 +3,20 @@ body: |-
   A listener call each attempt of which met a name that did not resolve or a connection nothing
   took throws `EnvoyUnreachedError`, with the message such a call had before, so a caller can tell
   it from a call that may have reached the listener (a timeout, a 5xx), which still throws as
-  before. `unreachedRetryDelayMs` is the wait before a registration that failed so is sent again:
-  from half to all of 1 s, doubling at each retry, and never more than 15 s.
+  before. A conditional role claim, which `setRole` makes as separate requests, throws it only
+  when none of them reached the listener.
+  `registrationRetry` (`@legion/envoy-client/registration-retry`) is the retry a session owes after
+  a registration failed, whichever path sent it: `registerWithRelay` takes it as `retry` and tells
+  it of each registration sent and how it ended, and the host gives it what a retry runs and the
+  timer. A registration that reached no listener is sent again after half to all of 1 s, and each
+  retry that fails so waits up to twice as long, to 15 s (`unreachedRetryDelayMs`), until one is
+  accepted. A failure that may have reached the listener keeps the heartbeat's one extra call, 20
+  to 40 s later, which takes the place of a short retry. A retry stays owed until a registration
+  is sent, from any path, so one whose run sends none comes again; an accepted registration and
+  the session's stop drop it. `owedRetryText` words when the session registers again.
+  The outage report sorts a registration that reached no listener into a kind of its own,
+  `unreached` (`InboundOutageKind`), whose notice says the session registers again within 15 s
+  until one is accepted; a host that words its lines by kind words this one too.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

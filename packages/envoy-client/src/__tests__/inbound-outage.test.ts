@@ -10,7 +10,7 @@ import {
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
 import { registerWithRelay } from "../relay-registration";
-import { EnvoyApiError } from "../transport";
+import { EnvoyApiError, EnvoyUnreachedError } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
 
 // The outage report a registration tells (`inboundUnavailable`), through `registerWithRelay`.
@@ -702,6 +702,35 @@ describe("one registration", () => {
         error: NO_GRANT,
         detail:
           "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted.",
+      }),
+      envoyNoticeText({
+        notice: "Envoy inbound restored",
+        detail:
+          "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
+      }),
+    ]);
+  });
+
+  // Such a registration is retried within seconds rather than at the next heartbeat
+  // (`registrationRetry`), so its notice says so where every other kind's names the heartbeat.
+  test("a registration that reached no listener is handed to the host as unreached, and its notice says the session registers again within 15 s until one is accepted", async () => {
+    const UNREACHED =
+      "POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND";
+    const report = reportWording();
+
+    await report.register(() => Promise.reject(new EnvoyUnreachedError(UNREACHED)));
+    report.at(1_000);
+    await report.register(() => Promise.reject(new EnvoyUnreachedError(UNREACHED)));
+    report.at(37_000);
+    await report.register(() => Promise.resolve("registered"));
+
+    expect(report.kinds).toEqual(["unreached", "unreached"]);
+    expect(report.notices).toEqual([
+      envoyNoticeText({
+        notice: "Envoy inbound unavailable",
+        error: UNREACHED,
+        detail:
+          "This session's registration reached no Envoy listener: the listener's name did not resolve, or nothing took the connection. Until a registration is accepted, nothing confirms that the listener holds this session's durable consumer, which is the only path an Envoy message reaches it by, so it may receive none. Everything else works, and the session registers again within 15 s, and again until a registration is accepted; what the stream stored meanwhile arrives once one is.",
       }),
       envoyNoticeText({
         notice: "Envoy inbound restored",

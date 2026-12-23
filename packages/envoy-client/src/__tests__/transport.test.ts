@@ -3553,6 +3553,69 @@ describe("EnvoyClient", () => {
     );
   });
 
+  // A conditional role claim is one call made of requests of their own, one attempt each
+  // (`setRole`'s rounds): a round that timed out or was answered may have reached the listener,
+  // and a later one that met none does not make the claim one the listener never saw.
+  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener", async () => {
+    useRowGuard(10_000);
+    jest.useFakeTimers();
+    const unresolved = () =>
+      Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
+        code: "ENOTFOUND",
+        syscall: "getaddrinfo",
+      });
+    const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
+    // The claim's error, where its requests meet `answers` in turn, the last of them for good.
+    const claimFailure = async (...answers: (() => Error | Response)[]): Promise<unknown> => {
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          const answer = (answers.length > 1 ? answers.shift() : answers[0])?.();
+          if (answer instanceof Response) return answer;
+          throw answer;
+        }) as unknown as typeof fetch,
+      });
+      let outcome: unknown;
+      void client
+        .setRole({
+          sessionID: "ses_worker",
+          role: "controller",
+          retryUnansweredConditionally: true,
+        })
+        .then(
+          () => {
+            outcome = "claimed";
+          },
+          (error: unknown) => {
+            outcome = error;
+          }
+        );
+      // The rounds wait on the fake clock, and end at its thirty-second budget.
+      await turnsUntil("the claim to end", () => outcome !== undefined, {
+        each: () => jest.advanceTimersByTime(50),
+      });
+      return outcome;
+    };
+
+    expect(await claimFailure(unresolved)).toBeInstanceOf(EnvoyUnreachedError);
+
+    const afterTimeout = await claimFailure(timedOut, unresolved);
+    expect(afterTimeout).toBeInstanceOf(Error);
+    expect(afterTimeout).not.toBeInstanceOf(EnvoyUnreachedError);
+    expect((afterTimeout as Error).message).toBe(
+      "POST http://listener/v1/roles/set-if-holder got no answer: getaddrinfo ENOTFOUND"
+    );
+
+    // An older listener answered the conditional round 405, and the plain claim after it met none.
+    const afterAnswer = await claimFailure(
+      timedOut,
+      () => new Response(null, { status: 405 }),
+      unresolved
+    );
+    expect(afterAnswer).toBeInstanceOf(Error);
+    expect(afterAnswer).not.toBeInstanceOf(EnvoyUnreachedError);
+  });
+
   test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
     jest.useFakeTimers();
     let seed = 0x8474;

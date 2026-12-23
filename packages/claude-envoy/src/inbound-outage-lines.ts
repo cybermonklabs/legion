@@ -1,3 +1,4 @@
+import { UNREACHED_RETRY_MAX_MS } from "@legion/envoy-client/envoy-settings"
 import type { InboundOutageKind } from "@legion/envoy-client/inbound-outage"
 
 interface OutageLines {
@@ -23,6 +24,11 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
     told: "that its GitHub messages are withheld",
   },
   refused: RECEIVES_NOTHING,
+  unreached: {
+    line: (why) =>
+      `envoy-channel: this session's registration reached no listener (${why}); registering again within ${UNREACHED_RETRY_MAX_MS / 1000} s until a registration is accepted\n`,
+    told: "that its registration reached no listener",
+  },
   no_relay: RECEIVES_NOTHING,
 }
 
@@ -46,5 +52,6 @@ export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = 
     told: "that the listener follows its GitHub topics again",
   },
   refused: RECEIVES_AGAIN,
+  unreached: RECEIVES_AGAIN,
   no_relay: RECEIVES_AGAIN,
 }

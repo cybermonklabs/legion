@@ -24,13 +24,19 @@ import {
   inboundRestoredNoticeText,
   inboundUnavailable,
 } from "../inbound-outage";
+import { registrationRetry } from "../registration-retry";
 import {
   NoRelaySubjectError,
   type RegisteringRelay,
   RegistrationStoppingError,
   registerWithRelay,
 } from "../relay-registration";
-import { createEnvoyClient, EnvoyApiError, expandSubscriptionTopics } from "../transport";
+import {
+  createEnvoyClient,
+  EnvoyApiError,
+  EnvoyUnreachedError,
+  expandSubscriptionTopics,
+} from "../transport";
 
 const { started, standIn, podEnvironment, opened } = relaySocketFixtures("relay-registration");
 
@@ -222,6 +228,50 @@ describe("one registration", () => {
     await register();
     expect(told).toEqual(["no_grant", "restored", "no_grant", "restored"]);
     expect(inboundRestoredNoticeText("refused")).toContain("Envoy inbound restored");
+  });
+
+  // Every host's registration ends here, whichever path sent it, so the retry a host owes after a
+  // registration that reached no listener (`registrationRetry`) is owed and dropped here too.
+  test("a registration that reached no listener owes the host's retry, and an accepted one drops it", async () => {
+    const scheduled: { readonly delayMs: number; dropped: boolean }[] = [];
+    const retry = registrationRetry({
+      run: () => undefined,
+      schedule: (_run, delayMs) => {
+        const entry = { delayMs, dropped: false };
+        scheduled.push(entry);
+        return () => {
+          entry.dropped = true;
+        };
+      },
+    });
+    let reached = false;
+    const register = () =>
+      registerWithRelay({
+        relay: fakeRelay(),
+        ownAgentSubject: AGENT,
+        followed: () => [TEAM],
+        outage: inboundUnavailable(() => undefined),
+        retry,
+        send: () =>
+          reached
+            ? Promise.resolve("registered")
+            : Promise.reject(
+                new EnvoyUnreachedError(
+                  "POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND"
+                )
+              ),
+        answered: () => undefined,
+        ...quiet,
+      }).catch(() => undefined);
+
+    await register();
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(1_000);
+    expect(scheduled[0]?.dropped).toBe(false);
+    reached = true;
+    await register();
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]?.dropped).toBe(true);
   });
 
   test("any other refusal is a refusal as before: nothing dropped, nothing sent again", async () => {

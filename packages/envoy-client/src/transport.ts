@@ -1267,9 +1267,10 @@ export class EnvoyStoppingError extends Error {
 
 /**
  * A call each attempt of which met a listener name that did not resolve or a connection nothing
- * took (`reachedNothing`). The listener saw none of it, so asking again soon costs it nothing,
- * where a call that may have reached it, a timeout or a 5xx, may have met a listener under load.
- * Its message is the last attempt's, as any call that got no answer says it.
+ * took (`reachedNothing`), every request of it included where it is made of several (a
+ * conditional role claim's rounds). The listener saw none of it, so asking again soon costs it
+ * nothing, where a call that may have reached it, a timeout or a 5xx, may have met a listener
+ * under load. Its message is the last attempt's, as any call that got no answer says it.
  */
 export class EnvoyUnreachedError extends Error {
   override readonly name = "EnvoyUnreachedError";
@@ -1296,16 +1297,22 @@ type RequestOptions = {
   readonly retry?: boolean;
   /** An earlier attempt of the same logical call may have taken effect. */
   readonly afterUnanswered?: boolean;
+  /**
+   * An earlier request of the same logical call failed otherwise than by reaching no listener
+   * (`setRole`'s rounds): the listener may have seen it, so this request's failure is no
+   * `EnvoyUnreachedError` either, even where each of its own attempts reached nothing.
+   */
+  readonly afterReached?: boolean;
   /** Called for each attempt that got no answer, or a 5xx or a 408 (`mayHaveReachedServer`) other
    *  than the listener's word that it sent nothing (`EnvoyApiError.notSent`): one the listener may
    *  have acted on. */
   readonly onUnanswered?: () => void;
   /**
-   * Called when the call fails on an attempt that reached no route of the listener: its
-   * credential could not be minted and the listener's auth gate answered 401 to the request
-   * sent without it, or the attempt's deadline ended while the credential waited, so nothing
-   * was sent. Such an attempt is retried as an unanswered one is, but is never one the listener
-   * may have acted on.
+   * Called when the call fails on an attempt that reached no route of the listener: it met a
+   * name that did not resolve or a connection nothing took (`reachedNothing`), or its credential
+   * could not be minted and the listener's auth gate answered 401 to the request sent without
+   * it, or the attempt's deadline ended while the credential waited, so nothing was sent. Such an
+   * attempt is retried as an unanswered one is, but is never one the listener may have acted on.
    */
   readonly onNotSent?: () => void;
   /** Called as each attempt starts, so a caller can say how many it made. */
@@ -1348,12 +1355,15 @@ type RequestOptions = {
   readonly lastWord?: boolean;
 };
 
-/** One attempt's outcome: the listener's status and body; no answer, and why; nothing that
- *  reached a route of the listener, and why (`RequestOptions.onNotSent`); or nothing sent,
- *  because the stop gate refused the attempt (`STOP_GATE`). */
+/** One attempt's outcome: the listener's status and body; no answer, and why; the runtime's error
+ *  of an attempt that met a name that did not resolve or a connection nothing took
+ *  (`reachedNothing`); nothing else that reached a route of the listener, and why
+ *  (`RequestOptions.onNotSent`); or nothing sent, because the stop gate refused the attempt
+ *  (`STOP_GATE`). */
 type AttemptOutcome =
   | { readonly response: Response; readonly body: string }
   | { readonly unanswered: unknown }
+  | { readonly reachedNothing: unknown }
   | { readonly notSent: unknown }
   | { readonly stopping: true };
 
@@ -1493,9 +1503,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // A name that did not resolve, or a connection nothing took, sent nothing to any listener:
       // retried as an unanswered attempt is, but never one the listener may have acted on. Only
       // a request that may have left is told as sent without a credential.
-      if (reachedNothing(error)) {
-        return { notSent: noAnswer(init.method, url, error, EnvoyUnreachedError) };
-      }
+      if (reachedNothing(error)) return { reachedNothing: error };
       withoutNotice?.();
       return { unanswered: noAnswer(init.method, url, error) };
     }
@@ -1544,8 +1552,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // The last bus-outage 503 an attempt got, where the caller asked for it (`busUnansweredStands`).
     let busUnanswered: EnvoyApiError | undefined;
     // Whether an attempt reached the listener, answered or not: one the listener may have acted
-    // on. A `notSent` attempt reached no route of it, and the listener's word that an attempt sent
-    // nothing (`EnvoyApiError.notSent`) says it did not act on that one.
+    // on. A `reachedNothing` or `notSent` attempt reached no route of it, and the listener's word
+    // that an attempt sent nothing (`EnvoyApiError.notSent`) says it did not act on that one.
     let sent = false;
     // Whether an earlier attempt got no answer, a 5xx or a 408, after which the listener may have
     // acted on the call: a later answer that it sent nothing then speaks for that attempt alone.
@@ -1553,8 +1561,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // What the call throws where no attempt follows the last failed one: the error that attempt
     // ends the call with, as each branch below says.
     let lastEnd: (() => unknown) | undefined;
-    // Whether no attempt so far reached the listener (`EnvoyUnreachedError`).
-    let unreachedOnly = true;
+    // Whether every attempt so far, and every earlier request of the call (`afterReached`), met a
+    // name that did not resolve or a connection nothing took: only such a call's error is an
+    // `EnvoyUnreachedError`, decided as the call ends.
+    let reachedNothingOnly = options.afterReached !== true;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
@@ -1573,23 +1583,30 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (sent && lastEnd !== undefined) throw lastEnd();
         throw new EnvoyStoppingError(call, init.method ?? "GET", shown(url));
       }
-      unreachedOnly &&= "notSent" in outcome && outcome.notSent instanceof EnvoyUnreachedError;
+      reachedNothingOnly &&= "reachedNothing" in outcome;
       let end: () => unknown;
       if ("unanswered" in outcome) {
         unanswered = true;
         options.onUnanswered?.();
         sent = true;
         end = () => busUnanswered ?? outcome.unanswered;
-      } else if ("notSent" in outcome) {
-        const { notSent } = outcome;
-        // An earlier attempt may have reached the listener, so the call is no unreached one.
-        const failure =
-          notSent instanceof EnvoyUnreachedError && !unreachedOnly
-            ? new Error(notSent.message)
-            : notSent;
+      } else if ("reachedNothing" in outcome) {
         end = () => {
           options.onNotSent?.();
-          return busUnanswered ?? failure;
+          return (
+            busUnanswered ??
+            noAnswer(
+              init.method,
+              url,
+              outcome.reachedNothing,
+              reachedNothingOnly ? EnvoyUnreachedError : Error
+            )
+          );
+        };
+      } else if ("notSent" in outcome) {
+        end = () => {
+          options.onNotSent?.();
+          return busUnanswered ?? outcome.notSent;
         };
       } else {
         const { response, body } = outcome;
@@ -1951,6 +1968,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const ROUND_WAIT_MAX_MS = 2_000;
           const deadline = performance.now() + 30_000;
           let wait = 250;
+          // Whether an earlier round failed otherwise than by reaching no listener: the claim is
+          // one call, so a later round's failure is then no `EnvoyUnreachedError` either.
+          let afterReached = false;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1964,6 +1984,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                   actingSession: input.sessionID,
                   retry: false,
                   afterUnanswered: conditioned,
+                  afterReached,
                   timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
                   // A round held for a trade still unanswered is not sent and is made again, so
                   // it is held while the budget fits two more rounds and their longest wait.
@@ -1978,6 +1999,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               );
               break;
             } catch (error) {
+              afterReached ||= !(error instanceof EnvoyUnreachedError);
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 // An older listener knows no conditional route: retain its original retry rules.
                 retryState.legacy = true;
@@ -1985,6 +2007,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 conditioned = false;
                 raw = await post("setRole", "/v1/roles/set", body, {
                   actingSession: input.sessionID,
+                  afterReached,
                 });
                 break;
               }

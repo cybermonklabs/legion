@@ -100,11 +100,10 @@ export const HEARTBEAT_RETRY_MAX_MS = 40_000;
  * How far out that extra registration is: a fresh draw between `HEARTBEAT_RETRY_MIN_MS` and
  * `HEARTBEAT_RETRY_MAX_MS` per call, so the sessions a slow listener failed together come back
  * spread over twenty seconds instead of in one burst — the listener sees one extra call per
- * failing session per interval, never a herd on the same tick. Every plugin that heartbeats
- * draws here, so the rule is one rule (`packages/pi-envoy/extensions/envoy.ts`,
- * `packages/claude-envoy/src/envoy-channel-server.ts`). `draw` is `Math.random` unless a test
- * passes its own, so a test reads a known delay without making the spread predictable in
- * production.
+ * failing session per interval, never a herd on the same tick. Every plugin's heartbeat retries on
+ * it through one tracker (`registrationRetry`, `./registration-retry`), so the rule is one rule.
+ * `draw` is `Math.random` unless a test passes its own, so a test reads a known delay without
+ * making the spread predictable in production.
  */
 export function heartbeatRetryDelayMs(draw: () => number = Math.random): number {
   return Math.round(
@@ -125,13 +124,11 @@ export const UNREACHED_RETRY_MAX_MS = 15_000;
  * The wait before retry `retries` (0 for the first) of a registration that reached no listener: a
  * fresh draw from half to all of `UNREACHED_RETRY_FIRST_MS` doubled `retries` times, at most
  * `UNREACHED_RETRY_MAX_MS`, so the sessions of a machine whose resolver failed come back spread
- * rather than together. Both plugins draw here, as they draw `heartbeatRetryDelayMs`.
+ * rather than together. The retry tracker draws here (`registrationRetry`), as it draws
+ * `heartbeatRetryDelayMs`.
  */
 export function unreachedRetryDelayMs(retries: number, draw: () => number = Math.random): number {
-  const highestMs = Math.min(
-    UNREACHED_RETRY_MAX_MS,
-    UNREACHED_RETRY_FIRST_MS * 2 ** Math.min(retries, 30)
-  );
+  const highestMs = Math.min(UNREACHED_RETRY_MAX_MS, UNREACHED_RETRY_FIRST_MS * 2 ** retries);
   return Math.round(highestMs / 2 + (draw() * highestMs) / 2);
 }
 
