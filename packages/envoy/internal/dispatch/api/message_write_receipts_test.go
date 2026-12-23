@@ -57,7 +57,7 @@ func newWriteReceiptWorld(t *testing.T) *writeReceiptWorld {
 		base(w, r)
 	}))
 	testcleanup.Add(t, listener.Close)
-	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	created := postAgentMessage(t, world.handler, "s1", map[string]any{"body": "/unknown-command", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create direct Send: %d %s", created.Code, created.Body.String())
@@ -1415,15 +1415,16 @@ func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead
 
 // relaySend settles attempt claim.attempt of the world's message as the message relay does once
 // the listener answered its send with outcome for session: it holds the attempt's delivery intent
-// pending under the claim, as the relay's claim leaves it, and settles it (settleRelayIntent).
+// pending under the claim, past the outbox's next pass, and settles it (settleRelayIntent).
 func (w *writeReceiptWorld) relaySend(t *testing.T, claim attemptClaim, session string, outcome sendOutcome) {
 	t.Helper()
 	intent := model.DeliveryIntent{PostKind: model.IntentPostMessage, PostID: w.message.ID, Target: deref(w.message.Target), Attempt: claim.attempt}
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
-		values ($1, $2, $3, $4, $5, $6, 'steer', $7, $8)
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, next_attempt_at)
+		values ($1, $2, $3, $4, $5, $6, 'steer', $7, $8, now() + interval '1 hour')
 		on conflict (post_kind, post_id, target, attempt)
-		do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at
+		do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at,
+		    next_attempt_at = excluded.next_attempt_at
 		returning id::text
 	`, intent.PostKind, intent.PostID, intent.Target, intent.Attempt, session, model.IntentReasonDirect,
 		fmt.Sprintf("relay-send-%s-%d", w.message.ID, claim.attempt), claim.claimedAt).Scan(&intent.ID); err != nil {
