@@ -6,9 +6,6 @@ import { checkStanding, namedCommit, stateAtCommit } from "../features/issue-pag
 import { check, result } from "../features/issue-page/verification-filter/verification-fixtures";
 import type { CheckBlock, IssueCheckResults, IssueCoverage } from "./types";
 
-// The seed, row flags and expected masks come from the Go API's
-// TestResultsStandingPropertyFixture. Do not implement the selection here:
-// this test uses the rows the server's production projection actually kept.
 const masks = Buffer.from(
   readFileSync(new URL("./results-reads-masks.txt", import.meta.url), "utf8").trim(),
   "base64"
