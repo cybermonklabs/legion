@@ -242,9 +242,6 @@ limit_tellings() {
 # as its last. Each arm also needs the evidence of its own failure in the same evidence directory,
 # so a harness failure at its check is no bite: limit-child-alive the driver's complete limit
 # witness, limit-told no telling of L in tellings.jsonl, and limit-told-once two or more.
-# arm_why, and no common name such as why: lib/start-settings.test.ts reads every e2e script as
-# one namespace, so the checks.txt captures written into a common name would reach every other
-# script's variable of that name.
 judge_arm() {
   local want=$1 status=$2 checks=$3 at=0 line name verdict detail witness told
   outcome=none arm_why=''

@@ -545,7 +545,7 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		return "", nil, false
 	}
 	if !supervised {
-		c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name)
+		c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name, false)
 		if !read {
 			return "", nil, false
 		}
@@ -595,7 +595,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	}
 	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, caller.ClaimToken)
+		s.refuseReportClaim(w, r, caller.ClaimToken, caller.Secret)
 		return "", nil, false
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
@@ -763,9 +763,8 @@ func recordedAt(at time.Time) string {
 
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
-// supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret, and
-// owed answers a retired claim's recorded session that it owes nothing.
+// supervise, one no agent has registered on, and a wrong secret return false.
+// Terminal credentials cannot authorize live operations.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

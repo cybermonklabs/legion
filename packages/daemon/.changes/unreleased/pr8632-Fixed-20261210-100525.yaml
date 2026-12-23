@@ -9,7 +9,6 @@ body: |-
     under the role's claim token: its relaunch waits until an operator suspends and resumes the
     claim, and its telling past `worker_background_hours` names a refusal of each report as one
     possible cause.
-    The live proof's negative controls use the stale-caller rule.
 time: 2026-12-10T10:05:25Z
 custom:
     Issue: pr8632

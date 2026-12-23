@@ -77,11 +77,3 @@ takes `REV`'s `packages/daemon/internal/store/migrations` directory into `DIR`, 
 Those files, by name, are the migrations a daemon built from `REV` applies at its boot, and the drivers apply them before that daemon boots, with the few `HEAD` migrations their seed needs that only create functions of `legion_` names no other `HEAD` migration creates, which the old daemon never calls, or add a column with a constant default and no constraint but not null that it never names (`seedMigrations`, `internal/daemon/older_side_store_test.go`).
 A migration's version names when it was written, not when it merged, so `HEAD` can hold one numbered below `REV`'s newest that `REV`'s tree lacks; the fixed side's boot applies each migration its build embeds that the store does not record.
 It returns 1, naming why, where `REV`'s tree holds no store migration or the archive fails.
-
-## Regression fixtures
-
-`scripts/e2e/lib/stale-plugin-baseline.test.ts` sources the real helper in scratch Git repositories and runs copies of the actual numeric-contract and stamp scripts.
-Its children use `@legion/test-fixtures`' isolated home, real Git binary and PATH of host programs, without the caller's Git configuration or live workspace environment.
-The cases assert the selected commit, its unrepaired fixture content and the actual stamps, not selector source text.
-They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides, an explicit old side that already holds the repair or that `HEAD`'s history does not hold, `HEAD`'s entry under another id than main's or the old side's, a `HEAD` with no entry or with two, the store migrations of a commit against a later one that adds one numbered below its newest, and named failure boundaries.
-No fixture builds a daemon or starts a live proof.

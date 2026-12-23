@@ -31,7 +31,6 @@ So the old side is built and packed in that one tree, at one path, and every arm
 Each `--arm <arm>` names one arm of the table below, and the run makes only the arms named, in the table's order, so the arms can run at once, each as a run of its own, in separate external build Jobs; with no `--arm` it makes every arm.
 An `--arm` that names no arm of the table, one named twice or one with an empty value is refused with exit 2 before anything runs.
 Whichever arms run, the `inputs` check checks every arm's control patch, and the old tree and the driver are built as for every arm.
-`scripts/e2e/lib/stale-plugin-background-limit-controls-verdicts.test.ts` runs the script's own `select_arms` over its own arms, and the script itself, up to its argument check, with each `--arm` it refuses.
 
 `.github/e2e-scripts.json` lists it on its `elsewhere` list, with what the main script needs, so `e2e.yaml` runs it nowhere: it runs by hand from a checkout with those tools, or in an external build Job.
 Give a run of every arm 175 minutes: 1.5 times the measured container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
@@ -105,7 +104,6 @@ It neither ends the child nor creates its flag to get that observation, and it r
 
 The shell reader, `valid_limit_witness`, checks every required field and type, not the failure's prose.
 It rejects missing, empty or unreadable files, invalid JSON, multiple records, missing fields, wrong names or types, non-positive identities, a generation that did not advance, a live child, a present marker, and the `m-wake` witness's file in its place.
-`scripts/e2e/lib/stale-plugin-background-limit-controls-verdicts.test.ts` runs the script's own `judge_arm` and `valid_limit_witness` over each of those cases.
 
 ## The evidence
 

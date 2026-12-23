@@ -12,14 +12,8 @@ import (
 	actionlint "github.com/sjawhar/legion/tools/bazelci/internal/actionlintexpr"
 )
 
-// The workflows' events and the values of their expressions, which the job count and the
-// condition trace read.
-
 const ciYAML = ".github/workflows/ci.yaml"
 
-// val is an expression's value where the text fixes it; truth is its truthiness, which an
-// unknown value can still fix (1 true, 0 false, -1 unknown). nonEmpty marks an unknown string
-// that is not "".
 type val struct {
 	known    bool
 	v        any
@@ -31,8 +25,6 @@ func known(v any) val { return val{known: true, v: v, truth: truthy(v)} }
 
 var unknown = val{truth: -1}
 
-// someString is a string input of a dispatch that holds some text other than "", which the files
-// do not fix.
 type someString struct{}
 
 func truthy(v any) int {
@@ -110,10 +102,8 @@ func str(v any) string {
 	return string(out)
 }
 
-// refKey holds a dispatch's ref among its inputs; no input's name holds a dot.
 const refKey = "github.ref"
 
-// eval reads an expression for one event and one combination of a dispatch's inputs and ref.
 func eval(n actionlint.ExprNode, event string, inputs map[string]any) val {
 	if root, props, ok := chain(n); ok && root != "" {
 		switch {
@@ -292,7 +282,6 @@ func eval(n actionlint.ExprNode, event string, inputs map[string]any) val {
 	return unknown
 }
 
-// eventsOf gives ci.yaml's events, in its on:'s order.
 func eventsOf(g *ciruns.Graph) []string {
 	if !g.Tracked[ciYAML] {
 		return nil
@@ -300,17 +289,12 @@ func eventsOf(g *ciruns.Graph) []string {
 	return g.Events(ciYAML)
 }
 
-// call is a job's call of a reusable workflow: the workflow; each input it reads, as the
-// expression the calling job passes or else the input's declared default; and each passed input's
-// reads of a matrix value whose expression the trace does not follow. ci.yaml's call has no
-// inputs: it reads the event's.
 type call struct {
 	file     string
 	inputs   map[string]string
 	untraced map[string][]string
 }
 
-// calledFile is the workflow of the tree that job calls, or "".
 func calledFile(job map[string]any) string {
 	u := ciruns.Str(job["uses"])
 	if !strings.HasPrefix(u, "./.github/workflows/") {
@@ -319,8 +303,6 @@ func calledFile(job map[string]any) string {
 	return strings.SplitN(u[2:], "@", 2)[0]
 }
 
-// callOf reads the call that job makes, each passed input traced in scope sc; ok is false where
-// job calls no workflow of the tree.
 func callOf(g *ciruns.Graph, job map[string]any, sc scope) (cl call, ok bool) {
 	cl.file = calledFile(job)
 	if cl.file == "" {
@@ -343,10 +325,6 @@ func callOf(g *ciruns.Graph, job map[string]any, sc scope) (cl call, ok bool) {
 	return cl, true
 }
 
-// walkJobs visits the jobs ids of ci.yaml, then every job of each workflow of the tree that a
-// visited job calls, once for each call. A job's place is its workflow's name and its id, after
-// its caller's place and a > in a called workflow. visit gives the scope in which a job's call
-// reads what it passes, and whether to follow that call; no workflow is followed into itself.
 func walkJobs(g *ciruns.Graph, ids []string, visit func(cl call, id string, job map[string]any, where string) (scope, bool)) {
 	var walk func(cl call, ids []string, place string, seen map[string]bool)
 	walk = func(cl call, ids []string, place string, seen map[string]bool) {

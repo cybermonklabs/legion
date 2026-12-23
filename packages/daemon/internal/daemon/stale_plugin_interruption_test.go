@@ -283,7 +283,7 @@ func TestObservedChildEndNeverCreditsAReadFailure(t *testing.T) {
 
 // TestInterruptionWitnessMatchesShellFixture holds the writer to the record the shell reader
 // accepts: the fixture is race-child-alive's witness, and boot-hold's is the same record with its
-// check and child replaced, as the Bun shell-verdict test replaces them for its accepted row.
+// check and child replaced.
 func TestInterruptionWitnessMatchesShellFixture(t *testing.T) {
 	t.Parallel()
 	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "e2e", "lib", "stale-plugin-interruption.fixture.json"))

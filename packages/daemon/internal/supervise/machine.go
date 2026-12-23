@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // ClaimState is where a claim is in its life.
@@ -596,9 +597,12 @@ type Claim struct {
 	// BootTokenHash is the hash of the current launch's boot token, which the shim's hello and the
 	// agent's registration are resolved by. CapabilityHash is the hash of the secret the agent's
 	// registration was issued.
-	BootTokenHash   []byte
-	CapabilityHash  []byte
-	UncertainStreak int
+	BootTokenHash  []byte
+	CapabilityHash []byte
+	// The retained hash cannot authorize live operations or a different launch.
+	TerminalCapabilityHash       []byte `json:"-"`
+	TerminalCapabilityGeneration uint64 `json:"-"`
+	UncertainStreak              int
 	// SuspendedBy is who suspended the claim while it is suspended, and "" otherwise.
 	SuspendedBy SuspendSource
 	// SuspensionHeld is whether a suspension is held for the agent's turn (holdSuspension), and
@@ -1601,14 +1605,20 @@ const PendingTaskHold = "the claim's pending task"
 
 // Deps is what a machine is built from.
 type Deps struct {
-	Runtime  runtime.Runtime
-	Conns    runtime.Conns
-	Store    Store
-	Specs    Specs
-	Clock    Clock
-	Log      *slog.Logger
-	Limits   Limits
-	Timeouts Timeouts
+	Runtime     runtime.Runtime
+	Conns       runtime.Conns
+	Store       Store
+	Specs       Specs
+	Clock       Clock
+	Log         *slog.Logger
+	Limits      Limits
+	Timeouts    Timeouts
+	WorkerEvent func(context.Context, workerevent.Event) error
+	// WorkerPrompt records a phase assignment's prompt event, and in the same write the send_back
+	// its delivery's move back left, hashed over the prompt text the worker receives
+	// (writePromptEvent). nil records every prompt through WorkerEvent.
+	WorkerPrompt  func(context.Context, workerevent.Event, Delivery, string) error
+	WorkerRelease string
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -2286,6 +2296,17 @@ type Machine struct {
 	// the prompt still on its way to its turn. Its outcome reads the mark (refused) and clears it,
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
+	// refusedEarly is an unawaited refusal of the send in flight, by its request id, that reached
+	// the machine before the send's outcome did (fence, sending.request). The outcome comes from the
+	// send's goroutine, after its write of the send's result to the worker lane where it makes one,
+	// and the refusal from the stream's queue, so either can be first; before its outcome the send
+	// is no held prompt and has set no read mark, so the fence would drop a refusal of it, or admit
+	// it only to clear an earlier mark under the same id. The fence keeps it before any other
+	// check, and the row that decides the outcome reads it once decided, as though it came then
+	// (acked, ackedInTurn, refused: takeRefusedEarly, readRefusedEarly). An outcome no row decides —
+	// dropped at the fence, or ignored by a claim with no process to prompt — leaves it unread, and a
+	// new send, a let-go and a rebuild forget it, as they do heldSend. It is memory only.
+	refusedEarly *StreamLateRefusal
 	// unansweredPrompt is the pending task's send that wrote its prompt's frame and had no answer
 	// within its wait (runtime.ErrPromptUnanswered, refused): its delivery id and the request id the
 	// frame went out under. The frame went out, so Oh My Pi may have taken it and be about to run
@@ -2535,6 +2556,17 @@ type Machine struct {
 	// write of the delivery records it as it stands for the next prompt (Delivery.ShimRecord,
 	// shimRecord), and a build from the store reads that back (restoredShimCopy).
 	shimCopy shimCopy
+	// sends are what this machine knows of each send (recordedSend), newest last: each send it
+	// begins that records its prompt on the worker lane (a claim with an issue and a session, with
+	// worker events on: recordsPrompt), remembered before the lane is asked to record the prompt,
+	// and each send of an earlier daemon that a confirmation or a refusal named, remembered once
+	// that confirmation or refusal is recorded. The project's controller, which has no issue,
+	// remembers none. So the list also holds a send an answer made moot and one whose prompt the
+	// lane could not record (promptEvent).
+	// Conn.Prompt's answer is marked on it (sendAnswered), and a later confirmation or refusal of a
+	// send reads it (recordPromptConfirmed, recordPromptRefused). It is memory only, and bounded
+	// (maxRecordedSends).
+	sends []recordedSend
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error: the task that result completed. It ends confirmationInDoubt
 	// where that task's successful result leaves a send unanswered, so the result did not already
@@ -2582,6 +2614,12 @@ type Machine struct {
 	// decision and a read of the claim made after it. Only a test sets it, to run such a decision
 	// there (TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim); it is nil otherwise.
 	turnOutcomeDecided func()
+	// sendAsked, when it is set, runs in startSend's goroutine after the send's last ask for an
+	// answer of its task (answeredBeforePrompt) and its prompt, if it wrote one, and before its
+	// outcome is handed to the machine: the moment an answer decided after that ask can come. Only
+	// a test sets it, to decide such an answer there
+	// (TestAFailedLaneWriteOfAPromptIsLoggedWhateverAnswersItsSend); it is nil otherwise.
+	sendAsked func()
 	// askFirst is a restored claim whose agent an earlier daemon was talking to: a pending
 	// delivery it may already have sent, or a turn it saw start and may not have seen end. The
 	// machine asks the agent (get_state) before it acts on either. On a working claim it is one of
@@ -3006,10 +3044,11 @@ type answering struct {
 	written chan struct{}
 }
 
-// sending is the send in flight (startSend): its delivery id and generation, and whether an answer
-// has made its outcome moot (resulted). What its prompt
-// carries of news of the approved design is the pending delivery's own while the id is the
-// pending one's (startSend says why), so the send keeps no copy of it.
+// sending is the send in flight (startSend): its delivery id, its request id (request, the
+// runtime.Send its prompt carries), its generation, and whether an answer has made its outcome
+// moot (resulted). What its prompt carries of news of the approved design is the pending
+// delivery's own while the id is the pending one's (startSend says why), so the send keeps no copy
+// of it.
 //
 // The send's outcome reaches the machine from the send's own goroutine, and the turn its prompt
 // starts, that turn's end and the prompt's result reach it from the stream's queue. Oh My Pi
@@ -3019,9 +3058,12 @@ type answering struct {
 // lateRefused), or a result that reports a turn of an earlier prompt of the same task
 // (promptResulted). In each case the send's outcome ends the send and decides nothing about the
 // task it was sent for (fenceOutcome), and a send whose prompt is still to be written writes none
-// (startSend).
+// (startSend). An unawaited refusal of this send's own prompt can come first too, once its wait ran
+// out, or as the shim's replay on a later connection of Oh My Pi's refusal of a prompt it
+// acknowledged; it is kept for the outcome to read (Machine.refusedEarly).
 type sending struct {
 	id         string
+	request    string
 	generation uint64
 	resulted   bool
 }
@@ -3043,10 +3085,13 @@ type sending struct {
 // task as it would for an acknowledged prompt, but only tentatively, since it is no proof that Oh
 // My Pi admitted the prompt: a confirmation that rests on a held prompt is unproven, because
 // nothing yet says the turn was not another input's, so a let-go takes it back (sendUnproven), and
-// noTurn decides whether the held prompt stays when its turn does not arrive.
+// noTurn decides whether the held prompt stays when its turn does not arrive. A held entry keeps
+// its send's request id (send), since only a refusal of that send is the held prompt's
+// (refusesHeldSend).
 type awaitedPrompt struct {
 	id   string
 	held bool
+	send string
 }
 
 // LogValue logs the prompt by its id, "" for none: what it carried of news is the delivery's to
@@ -3163,7 +3208,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	m.send, m.helloDuringSend, m.heldSend, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", unansweredSend{}, false, nil
+	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", nil, unansweredSend{}, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
@@ -3508,6 +3553,20 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
+	// A refusal, and a result naming the send whose turn the agent ran, are facts of the worker lane
+	// whatever this decision makes of them, so they are given to the lane under their send before
+	// any step can end the decision: a read owed, a refused repair, a failed settle, or the fence
+	// (recordPromptRefused, recordPromptConfirmed, which say what each records). A result is given
+	// to the lane even where a turn already confirmed the task, since only the result names which
+	// send ran.
+	switch fact := ev.(type) {
+	case StreamLateRefusal:
+		m.recordPromptRefused(ctx, fact)
+	case StreamPromptResult:
+		if fact.AgentInvoked {
+			m.recordPromptConfirmed(ctx, fact.DeliveryID, fact.SendID)
+		}
+	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
 	// the memory that decision left: not the repair, not the settle, no row. A request is answered
 	// a wait there with nothing of it done, so its standing is judged only once the read has landed,
@@ -3586,8 +3645,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
-	// A row ends only in a state it names, except that a held suspension may end in suspended from
-	// whichever row the end comes through (holdSuspension); a claim that holds none may not.
 	from, held := m.claim.State, m.held != nil
 	err = r.act(m, ctx, ev)
 	if m.refusal == nil {
@@ -3602,16 +3659,26 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		return err
 	}
-	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
-		err = errors.Join(err, fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
-			r.name, m.claim.Token, from, to, errOutsideRow, r.to))
-	}
+	err = errors.Join(err, m.outsideRow(r, from, held))
 	m.reparkWake(ctx, dropped)
 	return err
 }
 
+// outsideRow is the fault of a decision by r that moved its claim from from to a state r does not
+// name among its ends, or nil. A row ends only in a state it names, except that a held suspension
+// (held, before the row ran) may end in suspended from whichever row the end comes through
+// (holdSuspension); a claim that holds none may not. handle checks every row it runs, and
+// readRefusedEarly the late refusal's row it runs inside an outcome's.
+func (m *Machine) outsideRow(r rule, from ClaimState, held bool) error {
+	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
+		return fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
+			r.name, m.claim.Token, from, to, errOutsideRow, r.to)
+	}
+	return nil
+}
+
 // errOutsideRow is the fault of a decision that moved its claim to a state its row does not name
-// among its ends (Machine.handle). The row's error wraps it, so a reader tells that fault apart
+// among its ends (Machine.outsideRow). The row's error wraps it, so a reader tells that fault apart
 // from the decision's own answer with errors.Is, whatever the error's other words, and a test that
 // reads the logs finds it by this text alone.
 var errOutsideRow = errors.New("outside the states its row names")
@@ -4820,28 +4887,44 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamLateRefusal:
+		// An unawaited refusal of the send still in flight, by its request id, is kept for that
+		// send's outcome to read (Machine.refusedEarly), whatever else would admit or drop it: it
+		// came first, and only the outcome says whether the send is the task's held prompt, whose
+		// refusal this is, or an acknowledged prompt, whose read mark it clears. Admitted here as
+		// the refusal of the prompt that set the mark, it would be used up clearing that mark before
+		// the outcome kept the prompt as held. The outcome's row reads it through this fence again
+		// (readRefusedEarly), once the outcome has ended the send or the row has started another,
+		// whose request id is not the refusal's, so it is not kept twice.
+		if send := m.send; ev.unawaited() && ev.SendID != "" && send != nil && send.request == ev.SendID {
+			early := ev
+			m.refusedEarly = &early
+			m.log.Info("supervise: a refusal of the send in flight came before the send's outcome; the outcome reads it",
+				"delivery", ev.DeliveryID, "send", ev.SendID, "outcome", string(ev.Outcome))
+			return false, nil
+		}
 		// A refusal naming the task while it is marked always reaches the table: the prompt that set
-		// the mark carried the task's one id, and the table tells by the request whether the refusal
-		// is that send's (answersAnotherSend). One naming the pending id does when its connection
-		// sent that prompt, or when it takes back a task a turn not its own confirmed
-		// (takesBackConfirmed): a replayed refusal answers an earlier send, and the pending id may be
-		// the one its connection re-sent. One that arrived on a connection older than the one whose
-		// acknowledgement set the mark answers a prompt that acknowledgement superseded, and reaches
-		// nothing (Machine.markedThrough).
+		// the mark carried the task's one id, and the table tells by the send whether the refusal
+		// is that send's (answersAnotherSend). One naming the pending id does when it is awaited, a
+		// refusal of its connection's acknowledged prompt, or when it refuses the task's held send
+		// (refusesHeldSend), which is outstanding; so does one that takes back a task a turn not its
+		// own confirmed (takesBackConfirmed). Any other unawaited refusal answers an earlier send,
+		// and the pending id may be the one its connection re-sent. One that arrived on a connection
+		// older than the one whose acknowledgement set the mark answers a prompt that
+		// acknowledgement superseded, and reaches nothing (Machine.markedThrough).
 		superseded := ev.ConnSequence != 0 && ev.ConnSequence < m.markedThrough
 		named := pending != nil && pending.MarkedBy != "" && pending.ID == ev.DeliveryID
-		pendingNamed := pending != nil && pending.ID == ev.DeliveryID && !ev.Replayed
+		pendingNamed := pending != nil && pending.ID == ev.DeliveryID && (!ev.unawaited() || ev.Unanswered || m.refusesHeldSend(ev))
 		if pending == nil || superseded || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
 	case PromptAcked:
-		// The send's request is read here, fenced out or not: a late refusal naming it names a
-		// send whose outcome is known, not the send in flight (Machine.prompts).
-		m.notePrompt(ev.DeliveryID, ev.Request, false)
+		// The send is noted here, fenced out or not: a late refusal naming it names a send whose
+		// outcome is known, not the send in flight (Machine.prompts).
+		m.notePrompt(ev.DeliveryID, ev.SendID, false)
 		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.send, false)
 	case PromptRefused:
-		m.notePrompt(ev.DeliveryID, ev.Request, false)
+		m.notePrompt(ev.DeliveryID, ev.SendID, false)
 		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.send, errors.Is(ev.Err, errSendAnswered))
 	case Timer:
 		a, ok := m.timers[ev.Kind]
@@ -5785,6 +5868,8 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	// The next write must not associate the previous launch's live hash with the new generation.
+	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
 	} else {
@@ -6482,6 +6567,13 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+	}
+	if m.deps.WorkerEvent != nil {
+		m.claim.SessionRun.WorkerModel = spec.Model
+		if runtime.Of(spec.Backend) == runtime.BackendOmp {
+			m.claim.SessionRun.WorkerModel = spec.OhMyPiModel()
+		}
+		m.claim.SessionRun.WorkerRelease = m.deps.WorkerRelease
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token
@@ -8312,7 +8404,7 @@ func (m *Machine) disarmAll() {
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
 // or none, has no memory of the old one's prompts.
 func (m *Machine) forgetSend() {
-	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.unansweredPrompt = nil, false, false, "", unansweredSend{}
+	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.refusedEarly, m.unansweredPrompt = nil, false, false, "", nil, unansweredSend{}
 }
 
 // write runs one store write of a decision under the claim-write deadline (bounded), derived from
@@ -8402,6 +8494,44 @@ func boundClaimWrite(ctx context.Context, deps *Deps) (context.Context, context.
 		return context.WithTimeout(ctx, deps.claimWrite())
 	}
 	return deps.BoundWrite(ctx, defaultClaimAcquire, deps.claimWrite())
+}
+
+// cutByStop is whether err ended a store call because the daemon is stopping: the stop's
+// cancellation, once the context the machine was built with has ended. The stop cancels that
+// context (supervision.halt in internal/daemon), and with it the context of a decision (the
+// context of each decision a route still runs when the API's drain ends among them), of a send
+// (worker) and of the supervisor's feed; a call made on context.WithoutCancel is not cut by it.
+// Such a call ended because the daemon is going, not because the database refused it or did not
+// answer: that is the stop ending a decision by design, which the daemon logs at Info too
+// (supervisor.decisionFailed), and a line at a higher level would send whoever reads it to a
+// database that refused nothing (storeFailureLine). A call that ran out its own bound while the
+// daemon stopped carries a deadline, not the stop's cancellation: it waited on the database. A
+// cancellation while the daemon runs is no stop's.
+func (m *Machine) cutByStop(err error) bool {
+	return errors.Is(err, context.Canceled) && m.ctx.Err() != nil
+}
+
+// storeFailureLines are the two lines one store call's failure can be logged under
+// (storeFailureLine): failed, the store's failure and what the machine does next, and stopped, the
+// daemon's stop cutting the call short and the same next step. A line that keeps one message
+// either way, as an owed claim write's does (owedWriteLine), names it twice.
+type storeFailureLines struct{ failed, stopped string }
+
+// storeFailureLine is the level and the line of err, the failure of a store call whose line is
+// failed at level: stopped at Info where the daemon's own stop cut the call short (cutByStop),
+// since the call got no answer and the store refused nothing; failed at level otherwise.
+func (m *Machine) storeFailureLine(err error, level slog.Level, lines storeFailureLines) (slog.Level, string) {
+	if m.cutByStop(err) {
+		return slog.LevelInfo, lines.stopped
+	}
+	return level, lines.failed
+}
+
+// logStoreFailure logs err, the failure of a store call, at the level and under the line
+// storeFailureLine chooses, with args and then the error.
+func (m *Machine) logStoreFailure(ctx context.Context, err error, level slog.Level, lines storeFailureLines, args ...any) {
+	level, msg := m.storeFailureLine(err, level, lines)
+	m.log.Log(ctx, level, msg, append(slices.Clip(args), "error", err)...)
 }
 
 // putClaim writes the claim alone, under the claim-write deadline, and marks nothing owed and
@@ -8738,11 +8868,14 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 // start (Claim.StartOwedSince): what stopped it ended whatever launch it was owed, and a start
 // that brings it back is raised afresh.
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
-	if !HoldsCapability(c.State) {
-		if len(c.CapabilityHash) != 0 {
-			changed = true
-		}
-		c.CapabilityHash = nil
+	if !HoldsCapability(c.State) && len(c.CapabilityHash) != 0 {
+		c.TerminalCapabilityHash = c.CapabilityHash
+		c.TerminalCapabilityGeneration = c.Generation
+		c.CapabilityHash, changed = nil, true
+	}
+	if c.TerminalCapabilityGeneration != c.Generation &&
+		(c.TerminalCapabilityGeneration != 0 || len(c.TerminalCapabilityHash) != 0) {
+		c.TerminalCapabilityHash, c.TerminalCapabilityGeneration, changed = nil, 0, true
 	}
 	if c.State != StateSuspended && c.SuspendedBy != "" {
 		c.SuspendedBy, changed = "", true
@@ -9031,6 +9164,7 @@ func copyClaim(c Claim) Claim {
 	}
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)
+	c.TerminalCapabilityHash = bytes.Clone(c.TerminalCapabilityHash)
 	c.RoleEntries = maps.Clone(c.RoleEntries)
 	c.LaunchFailureTimes = slices.Clone(c.LaunchFailureTimes)
 	c.Readmissions = maps.Clone(c.Readmissions)

@@ -33,7 +33,6 @@ So the old side is built and packed in that one tree, at one path, and every arm
 Each `--arm <arm>` names one arm of the table below, and the run makes only the arms named, in the table's order, so the arms can run at once, each as a run of its own, in separate external build Jobs; with no `--arm` it makes every arm.
 An `--arm` that names no arm of the table, one named twice or one with an empty value is refused with exit 2 before anything runs.
 Whichever arms run, the `inputs` check checks every arm's control patch, and the old tree and the driver are built as for every arm.
-`scripts/e2e/lib/stale-plugin-background-controls-verdicts.test.ts` runs the script's own `select_arms` over its own arms, and the script itself, up to its argument check, with each `--arm` it refuses.
 
 `.github/e2e-scripts.json` lists it on its `elsewhere` list, with what the main script needs, so `e2e.yaml` runs it nowhere: it runs by hand from a checkout with those tools, or in an external build Job.
 Give a run of every arm 280 minutes: 1.5 times the expected container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
@@ -137,7 +136,7 @@ It rejects missing, empty or unreadable files, invalid JSON, multiple records, m
 There is no self-certified teardown field: the driver's observation and write must precede its failure call.
 An error during the bounded observation never authorizes a witness; a later valid end observation may.
 Every other arm needs no interruption witness.
-The Go writer test compares its actual output with `scripts/e2e/lib/stale-plugin-interruption.fixture.json`, the `race-child-alive` record, and with that record's `check` and `child` replaced by `"boot-hold"` and `"B0"`; the Bun shell-verdict test reads the same fixture, with the same replacement, for its accepted rows.
+The Go writer test compares its actual output with `scripts/e2e/lib/stale-plugin-interruption.fixture.json`, the `race-child-alive` record, and with that record's `check` and `child` replaced by `"boot-hold"` and `"B0"`.
 `TestObservedChildEndNeverCreditsAReadFailure` exercises capture and end observations with fake file reads.
 Both Go regression tests run from untagged `stale_plugin_interruption_test.go` in the normal `daemon_test` target.
 The real process-lifecycle adapter uses the `e2e` build tag.

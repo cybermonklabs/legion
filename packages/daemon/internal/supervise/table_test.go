@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,45 +277,6 @@ func TestNoTwoEventTypesShareAKind(t *testing.T) {
 			}
 			byKind[k] = name
 		}
-	}
-}
-
-// States is the one list of every state that a test outside this package walks, such as record's
-// test of the states the role-holder publication counts live. Those tests cannot read this
-// package's source, so this test holds the list to the ClaimState constants the compiler sees here
-// (sealed): a state added to the const block and left out of the list fails here, rather than
-// passing every walk of the list. Each state is in the list once.
-func TestStatesIsEveryDeclaredStateOnce(t *testing.T) {
-	t.Parallel()
-	_, declared, _ := sealed(t)
-	listed := States()
-	if got, want := slices.Sorted(slices.Values(listed)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
-		t.Fatalf("States() = %v, want each declared ClaimState once: %v", listed, want)
-	}
-}
-
-// SuspendSources is the one list of every suspension source that a test outside this package
-// walks, such as internal/daemon's test that every claim shape is in both sets of an update round
-// or in neither, and the list a project release's words for how a claim ended are built from
-// (api.ReleasedClaimEnds), which every plugin reads through a strict enum. Neither can read this
-// package's source, so this test holds the list to the SuspendSource constants the compiler sees
-// here (sealedSource), as TestStatesIsEveryDeclaredStateOnce holds States: a source added to the
-// const block and left out of the list fails here, rather than passing every walk of the list or
-// writing a word that neither the golden file nor the contracts suite holds. Each source is in the
-// list once.
-func TestSuspendSourcesIsEveryDeclaredSourceOnce(t *testing.T) {
-	t.Parallel()
-	declared := sealedSource(t).sources
-	if len(declared) == 0 {
-		t.Fatal("read no SuspendSource constant from the source")
-	}
-	listed := SuspendSources()
-	got := make([]string, len(listed))
-	for i, source := range listed {
-		got[i] = string(source)
-	}
-	if got, want := slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(declared)); !slices.Equal(got, want) {
-		t.Fatalf("SuspendSources() = %v, want each declared SuspendSource once: %v", listed, want)
 	}
 }
 

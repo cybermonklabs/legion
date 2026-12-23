@@ -33,10 +33,10 @@ import (
 // is written by the route directly (storeActivity) and raises nothing, since it decides nothing
 // about the claim.
 //
-// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
-// clears the capability, so after authentication fails the machine's state decides the refusal,
-// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
-// claim.InvalidSecret, as does a stale claim's report of another session than the claim's or of a
+// A retired claim answers 409 CLAIM_RETIRED only when the caller proves the secret of the last
+// launch. Retirement clears the live capability, so that proof uses the terminal hash. Unknown
+// claims and wrong secrets answer claim.InvalidSecret, as does a stale claim's report of another
+// session than the claim's or of a
 // launch the claim has left. It refuses a blank field with the field's name, and a body it cannot
 // decode with 400, from a stale claim as from any other. It answers 204, for a report written and
 // for one dropped as older, as ready and exit do. A relaunch can move the claim on after the check,
@@ -67,7 +67,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+		reason := s.refuseReportClaim(w, r, req.ClaimToken, req.Secret)
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
