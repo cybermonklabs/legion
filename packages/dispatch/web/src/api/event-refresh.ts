@@ -2043,18 +2043,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  // A result is recorded against a check of this issue's Verification document, by the issue the
-  // payload names, which is this one only when the result was recorded here. Both issues' results
-  // reads move: the check's issue lists the new result under its check, and the recording issue
-  // lists the results it recorded. Nothing else reads a result — no document, ask, inbox or
-  // issue detail carries one — and this switch has a default, so the branch is deliberate and
-  // its test pins it.
-  //
-  // A retraction moves the same two reads: the result stays in both listings and stops counting
-  // as evidence there, so a page that did not refetch would keep showing it as proof.
+  // The check's results always change. Refresh the recording issue's results too when the
+  // event names that issue: a reader who cannot see it receives no recording issue key.
   if (event.type === "result.recorded" || event.type === "result.retracted") {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
-    if (event.payload.issue !== key) {
+    if (event.payload.issue && event.payload.issue !== key) {
       targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
     }
     return targets;

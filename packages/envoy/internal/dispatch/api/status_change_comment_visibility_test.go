@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func TestStatusChangeCommentsKeepForeignIssueDetailsPrivate(t *testing.T) {
@@ -205,33 +207,65 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 
 func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
+	trace := &statementTrace{}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: trace})
 	parent := rig.issue(t, brokerTestProject, "Visible parent", nil)
 	visible := rig.issue(t, brokerTestProject, "Visible issue named in the comment", nil)
 	hidden := rig.issue(t, privateTestProject, "Private issue named in the comment", nil)
 	prefix := "Dispatch reopened " + visible + " because "
 	suffix := " with " + hidden
 	// The excerpt ends at the last digit of the second issue key.
-	first := prefix + strings.Repeat("r", 480-len(prefix)-len(suffix)) + suffix
-	storeLegacyStatusComment(t, rig, parent, first+" still open.")
+	var cuts []string
+	for _, filler := range []string{"r", "s"} {
+		cut := prefix + strings.Repeat(filler, 480-len(prefix)-len(suffix)) + suffix
+		cuts = append(cuts, cut)
+		storeLegacyStatusComment(t, rig, parent, cut+" still open.")
+	}
 	rig.makePrivate(t)
 	path := "/api/v1/references?to=" + url.QueryEscape("dispatch://"+visible)
 	authorized := rig.asPerson(t, http.MethodGet, path, nil)
 	requireTaken(t, "read generated status excerpts with both projects", authorized, http.StatusOK)
-	find := func(response *httptest.ResponseRecorder) string {
+	find := func(response *httptest.ResponseRecorder) []string {
 		t.Helper()
+		var excerpts []string
 		for _, edge := range decodeBody[graphReferencesRead](t, response).Edges {
 			if edge.Excerpt != nil && strings.HasPrefix(edge.Excerpt.Text, prefix) {
-				return edge.Excerpt.Text
+				excerpts = append(excerpts, edge.Excerpt.Text)
 			}
 		}
-		return ""
+		return excerpts
 	}
-	if got := find(authorized); got != first {
-		t.Fatalf("authorized excerpt must end at the private issue key, got %q: %s", got, authorized.Body)
+	slices.Sort(cuts)
+	if got := find(authorized); !slices.Equal(slices.Sorted(slices.Values(got)), cuts) {
+		t.Fatalf("authorized excerpts must end at the private issue key, got %q: %s", got, authorized.Body)
 	}
+	from := len(trace.recorded())
 	restricted := rig.send(t, scopedToken, http.MethodGet, path, nil)
 	requireTaken(t, "read generated status excerpts without the named project", restricted, http.StatusOK)
+	if got := find(restricted); len(got) != len(cuts) {
+		t.Errorf("the restricted reader lost the visible excerpts: %s", restricted.Body)
+	}
+	var reads int
+	var edgeReadPID uint32
+	for _, event := range trace.recorded()[from:] {
+		if event.ended {
+			continue
+		}
+		switch {
+		case strings.Contains(event.sql, refs.EdgesTag):
+			edgeReadPID = event.pid
+		case event.pid == edgeReadPID && strings.EqualFold(strings.TrimSpace(event.sql), "rollback"):
+			edgeReadPID = 0
+		case strings.Contains(event.sql, "from comment_block_texts"):
+			reads++
+			if event.pid != edgeReadPID {
+				t.Errorf("comment block text was read outside the reference list's transaction")
+			}
+		}
+	}
+	if reads != 1 {
+		t.Errorf("the %d generated excerpts read full comment block text in %d statements, want one", len(cuts), reads)
+	}
 	if strings.Contains(restricted.Body.String(), hidden) {
 		t.Errorf("restricted response contains the private issue: %s", restricted.Body)
 	}

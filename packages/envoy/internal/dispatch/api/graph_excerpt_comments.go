@@ -85,8 +85,9 @@ const graphExcerptTextsTimeout = time.Second
 // with what its excerpt was cut from (refs.Edge.Source), and the whole texts its one statement of
 // whole texts read (graphExcerptBlockTexts).
 type graphEdgeList struct {
-	edges []refs.Edge
-	texts graphExcerptTexts
+	edges              []refs.Edge
+	texts              graphExcerptTexts
+	statusCommentTexts map[string]string
 }
 
 // graphExcerptTexts is what the statement of whole texts read: the blocks it was asked for, by

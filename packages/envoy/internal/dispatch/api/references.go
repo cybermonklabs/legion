@@ -244,7 +244,11 @@ func (s *server) readReferences(
 		for i := range edges {
 			edge := &edges[i]
 			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
-				s.projectStatusReferenceExcerpt(r.Context(), edge, sees)
+				source := edge.Source().Head
+				if source == "" {
+					source = listed.statusCommentTexts[edge.Node.ID]
+				}
+				s.projectStatusReferenceExcerpt(edge, source, sees)
 			}
 		}
 	}
@@ -276,26 +280,14 @@ func (s *server) readReferences(
 	return answer, true
 }
 
-func (s *server) projectStatusReferenceExcerpt(ctx context.Context, edge *refs.Edge, sees func(string) bool) {
-	source := edge.Source().Head
-	kind, id, block, isBlock := refs.ParseItemBlockNode(edge.Node.ID)
-	if source == "" && isBlock && kind == refs.ItemComment && edge.Node.ChangedVersion > 0 {
-		// Fetch the full text of the revision that owns the stored excerpt, not a newer edit.
-		var body *string
-		if err := s.deps.Store.Pool.QueryRow(ctx, `
-			select text from comment_block_texts where comment_id = $1 and block_id = $2 and revision <= $3
-			order by revision desc limit 1
-		`, id, block, edge.Node.ChangedVersion).Scan(&body); err == nil && body != nil {
-			source = *body
-		}
-	}
+func (s *server) projectStatusReferenceExcerpt(edge *refs.Edge, source string, sees func(string) bool) {
 	if source == "" {
 		edge.ReplaceExcerpt(nil, refs.ExcerptSource{})
 		return
 	}
 	if projected, changed := contracts.RedactDispatchStatusComment(source, sees); changed {
 		excerpt := *edge.Excerpt
-		if isBlock {
+		if excerpt.BlockID != "" {
 			excerpt.Text = refs.BlockExcerpt(projected, s.deps.Origins)
 		} else {
 			excerpt.Text = refs.ItemExcerpt(projected, s.deps.Origins)
@@ -304,8 +296,12 @@ func (s *server) projectStatusReferenceExcerpt(ctx context.Context, edge *refs.E
 	}
 }
 
+func isGeneratedStatusReference(node *model.GraphNode) bool {
+	return len(node.MadeBy) == 1 && contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID)
+}
+
 func projectStatusReference(node *model.GraphNode, sees func(string) bool) bool {
-	if len(node.MadeBy) != 1 || !contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID) {
+	if !isGeneratedStatusReference(node) {
 		return false
 	}
 	node.Text, _ = contracts.RedactDispatchStatusComment(node.Text, sees)
@@ -1478,12 +1474,37 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 				return err
 			}
 		}
+		if viewerHidesRows(ctx) {
+			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
+				return err
+			}
+		}
 		if trees {
 			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		}
 		return err
 	})
 	return list, err
+}
+
+func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {
+	var revisions map[string]int
+	for i := range edges {
+		edge := &edges[i]
+		node := &edge.Node
+		if edge.Excerpt == nil || edge.Source().Head != "" || node.ChangedVersion <= 0 ||
+			!isGeneratedStatusReference(node) {
+			continue
+		}
+		if kind, _, _, ok := refs.ParseItemBlockNode(node.ID); !ok || kind != refs.ItemComment {
+			continue
+		}
+		if revisions == nil {
+			revisions = make(map[string]int)
+		}
+		revisions[node.ID] = node.ChangedVersion
+	}
+	return refs.ItemBlockTextsAt(ctx, q, refs.ItemComment, revisions)
 }
 
 // documentMentionExcerpts replaces the excerpt of every mention written by a document with the

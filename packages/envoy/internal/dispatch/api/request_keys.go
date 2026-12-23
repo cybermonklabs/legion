@@ -1511,13 +1511,11 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 	s.replayStoredAnswer(w, r, route, held, ended)
 }
 
-// replayStoredAnswer answers a repeat with the first request's stored answer: its status, every
-// header its handler set, and its body, whose write_recipients alone is read again
-// (refreshWriteRecipients); on /api/v1, with the Link the first answer carried, from
-// the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
-// those values apart from the headers (readHeldRequestKey), so the two steps can run in either
-// order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
-// success passed by replayKeptOrRecovered). An answer the key did not keep, and one a delete ended
+// replayStoredAnswer answers a repeat with the first request's stored status, headers and body.
+// It refreshes write_recipients and masks issue addresses that the current caller cannot read.
+// On /api/v1 it rebuilds the Link from the values the handler recorded (recordStoredSuccessorValues).
+// The stored status can come from keyAnswered or a kept success in replayKeptOrRecovered.
+// An answer the key did not keep, and one a delete ended
 // (ended, answerEndedByDelete), is answered ANSWER_NOT_KEPT under the first answer's status instead,
 // saying which of the two it is and
 // what the request did as its key records it (committed, markRequestKeyCommitted): a request that
@@ -1530,12 +1528,22 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		body := s.refreshWriteRecipients(r.Context(), held.response)
+		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		headers := held.headers
+		if projected && headers.Get("Content-Length") != "" {
+			headers = headers.Clone()
+			headers.Del("Content-Length")
+		}
+		body = s.refreshWriteRecipients(r.Context(), body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
 		}
-		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
+		if err := deliverWriteAnswer(w, r, *held.status, headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return

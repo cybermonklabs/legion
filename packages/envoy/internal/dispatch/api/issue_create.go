@@ -778,6 +778,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
+	if err := projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
 }
 
@@ -941,6 +945,10 @@ func (s *server) respondWithExistingExternalIssue(
 	}
 	existing, err := s.loadIssue(r.Context(), adviceReadTx, existingKey)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := projectWrittenIssue(r.Context(), adviceReadTx, &existing); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

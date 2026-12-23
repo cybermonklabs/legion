@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -174,9 +175,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	viewer, held := viewerFrom(ctx)
-	access := liveEventAccess{viewer: viewer, held: held}
-	if !s.sendVisibleEvents(ctx, stream, sub, replay.start, replay.events, &access) {
+	if !s.sendVisibleEvents(ctx, stream, sub, replay.start, replay.events) {
 		return
 	}
 
@@ -211,7 +210,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if !s.sendVisibleEvents(ctx, stream, sub, after, []relayedEvent{event}, &access) {
+				if !s.sendVisibleEvents(ctx, stream, sub, after, []relayedEvent{event}) {
 					return
 				}
 				after = event.Event.ID
@@ -238,8 +237,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			}
 			subscription.cancel()
 			subscription = next
-			access.until = time.Time{}
-			if !s.sendVisibleEvents(ctx, stream, sub, after, caughtUp.events, &access) {
+			if !s.sendVisibleEvents(ctx, stream, sub, after, caughtUp.events) {
 				slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 				return
 			}
@@ -249,54 +247,32 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	}
 }
 
-type liveEventAccess struct {
-	viewer           model.Viewer
-	held             bool
-	until            time.Time
-	seesUnknownReply func() bool
-}
-
-// Access changes enter the same ordered feed as issue events. Refresh before sending the change
-// or any event after it. The regular credential interval also bounds access changes made elsewhere.
-func liveEventChangesAccess(kind string) bool {
-	switch kind {
-	case "project.access_changed", "project.created", "project.updated", "access_group.changed":
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub string, after int64, events []relayedEvent, access *liveEventAccess) bool {
-	if len(events) == 0 {
-		return true
-	}
-	if access.held && !access.viewer.All {
-		changed := slices.ContainsFunc(events, func(event relayedEvent) bool {
-			return liveEventChangesAccess(event.Event.Type)
-		})
-		now := s.clock().Now()
-		if changed || !now.Before(access.until) {
-			if request, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && request.caller.Credential != nil {
-				viewer, err := s.viewerOf(ctx, request.caller)
-				if err != nil {
-					endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
-					return false
-				}
-				access.viewer = viewer
+func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub string, after int64, events []relayedEvent) bool {
+	viewer, held := viewerFrom(ctx)
+	project := held && !viewer.All && slices.ContainsFunc(events, func(event relayedEvent) bool {
+		kind := event.Event.Type
+		return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	})
+	if project {
+		// The relay orders IDs, not commits. A grant can change before a lower-ID
+		// event reaches this delivery, even if the access event still waits behind it.
+		if request, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && request.caller.Credential != nil {
+			var err error
+			viewer, err = s.viewerOf(ctx, request.caller)
+			if err != nil {
+				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
+				return false
 			}
-			interval := s.deps.CredentialCheck
-			if interval <= 0 {
-				interval = defaultCredentialCheck
-			}
-			access.until = now.Add(interval)
-			access.seesUnknownReply = s.eventSeesUnknownReplySource(ctx, access.viewer)
 		}
+		project = !viewerSeesEveryRow(viewer)
 	}
-	viewer := access.viewer
+	var seesUnknownReplySource func() bool
+	if project {
+		seesUnknownReplySource = s.eventSeesUnknownReplySource(ctx, viewer)
+	}
 	for _, event := range events {
-		if access.held && !viewerSeesEveryRow(viewer) {
-			changed, err := projectEventRelationships(&event.Event, viewer, access.seesUnknownReply)
+		if project {
+			changed, err := projectEventRelationships(&event.Event, viewer, seesUnknownReplySource)
 			if err == nil && changed {
 				event.Encoded, err = encodeLiveEvent(event.Event)
 			}

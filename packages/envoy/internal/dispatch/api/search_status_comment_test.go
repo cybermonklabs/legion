@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestStatusCommentSearchAtACutUsesVisibleText(t *testing.T) {
@@ -181,5 +182,37 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 				}
 			}
 		})
+	}
+}
+
+func TestStatusCommentSearchHasAnIndexForGeneratedCandidates(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []string{"", "c.deleted_at is null and "} {
+		var raw []byte
+		if err := tx.QueryRow(ctx, `explain (format json)
+			select c.id, c.body from public.comments c
+			where `+extra+searchStatusCommentAuthorSQL("c.author")).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
+			if node.Index == "comments_generated_status" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("the generated-comment predicate with %q cannot take its partial index: %s", extra, raw)
+		}
 	}
 }

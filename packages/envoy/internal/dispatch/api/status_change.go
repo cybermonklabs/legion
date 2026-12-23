@@ -221,7 +221,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		s.writeStatusChangeAnswer(w, r, plan.dryRunAnswer())
 		return
 	}
 	var ran []statusChangeEntry
@@ -671,7 +671,33 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		s.writeStatusChangeRefusal(w, r, err, changed)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	s.writeStatusChangeAnswer(w, r, statusChangeAnswer{Issue: issue, Changed: changed})
+}
+
+func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
+	if err := s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed); err != nil {
+		s.writeStatusChangeRefusal(w, r, err, nil)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	fields := make([]**string, 0, 2+3*len(changed))
+	if issue != nil {
+		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
+	}
+	for i := range changed {
+		entry := &changed[i]
+		fields = append(fields, &entry.Parent)
+		if entry.Issue != nil {
+			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
+		}
+	}
+	return projectIssueKeyFields(ctx, s.deps.Store.Pool, fields...)
 }
 
 // namedIssue is the answer's issue, the named issue as its own step answered it, as the
@@ -957,6 +983,9 @@ func claimedSessionName(id string) string {
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
 // layer's gets changed [] (addChangedToRefusals).
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
+	if projectErr := s.projectStatusChangeKeys(r.Context(), nil, changed); projectErr != nil {
+		err, changed = projectErr, nil
+	}
 	if changed == nil {
 		changed = []statusChangeEntry{}
 	}

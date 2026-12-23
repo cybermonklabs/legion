@@ -10,6 +10,8 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -126,5 +128,57 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 				assert(t, events, authorized)
 			}
 		})
+	}
+}
+
+func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
+	t.Parallel()
+	held := clocktest.Held()
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), clock: held, liveSocketClock: held})
+	parent := rig.issue(t, privateTestProject, "Parent whose project closes", nil)
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	header := rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+		servedBy(rig.database).read()
+	subscribeEvents(t, client, "events", nil)
+	child := rig.issue(t, brokerTestProject, "Visible child", map[string]any{"parent": parent})
+	_, warm := eventOfType(t, client, "events", "issue.created")
+	if warm.IssueKey == nil || *warm.IssueKey != child || !strings.Contains(string(warm.Payload), parent) {
+		t.Fatalf("the reader did not first receive the child's public parent: %+v %s", warm, warm.Payload)
+	}
+
+	ctx := t.Context()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	queued, err := rig.deps.Events.Append(ctx, tx, issueOwner(child).event("issue.updated",
+		model.Actor{Kind: "user", ID: brokerTestPerson}, map[string]any{"key": child, "parent": parent}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.makePrivate(t)
+	if high := eventHead(t, rig.database); high <= queued.ID {
+		t.Fatalf("the access change id %d must commit ahead of the lower id %d", high, queued.ID)
+	}
+	requireTaken(t, "read the parent after its project closes",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, event := nextEvent(t, client, "events")
+		if event.ID < queued.ID {
+			continue
+		}
+		if event.ID != queued.ID || event.IssueKey == nil || *event.IssueKey != child {
+			t.Fatalf("the visible queued event %d was lost before the access-change event: %+v", queued.ID, event)
+		}
+		if strings.Contains(string(event.Payload), parent) {
+			t.Errorf("queued event %d named the parent after revocation: %s", event.ID, event.Payload)
+		}
+		break
 	}
 }

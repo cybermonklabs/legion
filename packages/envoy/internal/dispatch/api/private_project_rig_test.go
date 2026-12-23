@@ -10,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -390,6 +393,163 @@ func TestIssueReadsConcealPrivateParentAndPriority(t *testing.T) {
 				if strings.Contains(endpoint.path, "?project=") || strings.Contains(endpoint.path, "/projects/") {
 					check(control, controlTitle, visibleParent, 2, true)
 				}
+			}
+		})
+	}
+}
+
+func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, privateTestProject, "Private parent with priority", map[string]any{"priority": 1})
+	rig.makePrivate(t)
+	for _, version := range []string{"v1", "v2"} {
+		for _, authorized := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/authorized=%t", version, authorized), func(t *testing.T) {
+				child := rig.issue(t, brokerTestProject, "Public child "+t.Name(), map[string]any{"parent": parent})
+				path := "/api/" + version + "/issues/" + child
+				send := func(method, path string, body any) *httptest.ResponseRecorder {
+					if authorized {
+						return rig.asPerson(t, method, path, body)
+					}
+					return rig.send(t, scopedToken, method, path, body)
+				}
+				check := func(what string, issue model.Issue) {
+					t.Helper()
+					if issue.Key != child || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 {
+						t.Errorf("%s lost the visible child or its inherited priority: %+v", what, issue)
+					}
+					if authorized {
+						if issue.Parent == nil || *issue.Parent != parent || issue.PriorityFrom == nil || *issue.PriorityFrom != parent {
+							t.Errorf("%s lost the authorized parent or priority source: %+v", what, issue)
+						}
+					} else if issue.Parent != nil || issue.PriorityFrom != nil {
+						t.Errorf("%s disclosed the private parent or priority source: %+v", what, issue)
+					}
+				}
+				patched := send(http.MethodPatch, path, map[string]any{"title": "Visible renamed child " + t.Name()})
+				requireTaken(t, "patch the visible issue", patched, http.StatusOK)
+				check("patch", decodeBody[model.Issue](t, patched))
+
+				method := http.MethodPost
+				if version == "v2" {
+					method = http.MethodPut
+				}
+				claimed := send(method, path+"/claim", map[string]any{})
+				requireTaken(t, "claim the visible issue", claimed, http.StatusOK)
+				check("claim", decodeBody[model.Issue](t, claimed))
+
+				method, statusPath := http.MethodPost, path+"/status-change"
+				if version == "v2" {
+					method, statusPath = http.MethodPatch, path
+				}
+				dry := send(method, statusPath, map[string]any{"status": "in_progress", "dry_run": true})
+				requireTaken(t, "plan the visible issue's status change", dry, http.StatusOK)
+				checkStatus := func(what string, response *httptest.ResponseRecorder) {
+					t.Helper()
+					got := decodeBody[statusChangeAnswer](t, response)
+					check(what, got.Issue)
+					if len(got.Changed) != 1 || got.Changed[0].Key != child {
+						t.Errorf("%s lost the visible status-change entry: %s", what, response.Body)
+						return
+					}
+					entry := got.Changed[0]
+					if authorized && (entry.Parent == nil || *entry.Parent != parent) || !authorized && entry.Parent != nil {
+						t.Errorf("%s has the wrong parent in the status-change entry: %s", what, response.Body)
+					}
+					if entry.Issue != nil {
+						check(what+" changed issue", *entry.Issue)
+					}
+				}
+				checkStatus("dry run", dry)
+				body := map[string]any{"status": "in_progress", "include_children": true}
+				if authorized {
+					changed := send(method, statusPath, body)
+					requireTaken(t, "change the visible issue's status", changed, http.StatusOK)
+					checkStatus("status change", changed)
+					return
+				}
+				key := uuid.NewString()
+				for _, repeat := range []bool{false, true} {
+					request := rig.caller.presenting(t, method, statusPath, scopedToken, body)
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					changed := rig.serve(request)
+					requireTaken(t, "change the visible issue's status", changed, http.StatusOK)
+					if replayed := changed.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"; replayed != repeat {
+						t.Errorf("status change replayed = %t, want %t", replayed, repeat)
+					}
+					checkStatus(fmt.Sprintf("status change (replay=%t)", repeat), changed)
+				}
+			})
+		}
+	}
+}
+
+func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, version string
+		body          map[string]any
+	}{
+		{"patch", "v1", map[string]any{"title": "Renamed visible child"}},
+		{"status dry run", "v2", map[string]any{"status": "in_progress", "dry_run": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			parent := rig.issue(t, privateTestProject, "Parent with priority", map[string]any{"priority": 1})
+			child := rig.issue(t, brokerTestProject, "Visible child", map[string]any{"parent": parent})
+			path := "/api/" + tc.version + "/issues/" + child
+			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
+			inside := func() *httptest.ResponseRecorder {
+				body, err := json.Marshal(tc.body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(string(body)))
+				request.Header = asUser(brokerTestPerson)
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(contracts.IdempotencyKeyHeader, insideKey)
+				return rig.serve(request)
+			}
+			outside := func() *httptest.ResponseRecorder {
+				request := rig.caller.presenting(t, http.MethodPatch, path, scopedToken, tc.body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, outsideKey)
+				return rig.serve(request)
+			}
+			full, public := inside(), outside()
+			requireTaken(t, "keep the authorized answer", full, http.StatusOK)
+			requireTaken(t, "keep the answer while the parent is public", public, http.StatusOK)
+			if !strings.Contains(public.Body.String(), parent) {
+				t.Fatalf("the first scoped answer did not carry the public parent: %s", public.Body)
+			}
+
+			rig.makePrivate(t)
+			requireTaken(t, "the parent is now inaccessible",
+				rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
+			replayedFull, replayedScoped := inside(), outside()
+			for _, response := range []*httptest.ResponseRecorder{replayedFull, replayedScoped} {
+				requireTaken(t, "replay the kept write answer", response, http.StatusOK)
+				if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+					t.Fatalf("the request did not replay its kept answer: %s", response.Body)
+				}
+			}
+			if replayedFull.Body.String() != full.Body.String() {
+				t.Errorf("the authorized replay changed: %s", replayedFull.Body)
+			}
+			if strings.Contains(replayedScoped.Body.String(), parent) {
+				t.Errorf("the kept answer names the now-private parent: %s", replayedScoped.Body)
+			}
+			issue := decodeBody[model.Issue](t, replayedScoped)
+			if tc.version == "v2" {
+				answer := decodeBody[statusChangeAnswer](t, replayedScoped)
+				issue = answer.Issue
+				if len(answer.Changed) != 1 || answer.Changed[0].Key != child || answer.Changed[0].Parent != nil {
+					t.Errorf("the scoped replay lost or failed to project the visible plan entry: %s", replayedScoped.Body)
+				}
+			}
+			if issue.Key != child || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 ||
+				issue.Parent != nil || issue.PriorityFrom != nil {
+				t.Errorf("the scoped replay changed the visible issue or exposed its priority source: %s", replayedScoped.Body)
 			}
 		})
 	}
