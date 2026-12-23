@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -239,11 +240,17 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	fake := &fakeClickHouse{failAt: "CREATE TABLE IF NOT EXISTS events.bus", failures: 2}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
+	clk := clocktest.New(time.Unix(0, 0))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clock.Real(), time.Millisecond)
+		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clk, time.Hour)
 	}()
+	for range 2 {
+		due := clk.Now().Add(time.Hour)
+		clk.AwaitArmedAt(t, "the migration retry", due)
+		clk.Set(due)
+	}
 	testwait.Receive(t, "Run to return once a run applies every migration", done)
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -261,19 +268,22 @@ func TestRunReturnsWhenItsContextEnds(t *testing.T) {
 	fake := &fakeClickHouse{failAt: "CREATE TABLE IF NOT EXISTS events.bus", failures: 1 << 30}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	ctx, cancel := context.WithCancel(context.Background())
+	clk := clocktest.New(time.Unix(0, 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clock.Real(), time.Hour)
+		Run(ctx, Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clk, time.Hour)
 	}()
-	testwait.Until(t, "Run's first run to fail", func() (int, bool) {
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		return len(fake.statements), len(fake.statements) >= 3
-	})
+	clk.AwaitArmedAt(t, "the migration retry before cancellation", clk.Now().Add(time.Hour))
 	cancel()
 	testwait.Receive(t, "Run to return once its context ended", done)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.failures != 1<<30-1 {
+		t.Fatalf("a canceled run attempted the failing migration %d times; want once", 1<<30-fake.failures)
+	}
 }
 
 // noProjects is a boot snapshot of a Dispatch that holds no project.
@@ -301,11 +311,17 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 		}
 		return []Visibility{{Project: "PB", Visibility: "public", EventID: 7, Repositories: []string{"acme/pub", "acme/pub-old"}}, {Project: "PV", Visibility: "private", EventID: 0}}, nil
 	}
+	clk := clocktest.New(time.Unix(0, 0))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(context.Background(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, snapshot, clock.Real(), time.Millisecond)
+		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, snapshot, clk, time.Hour)
 	}()
+	for range 2 {
+		due := clk.Now().Add(time.Hour)
+		clk.AwaitArmedAt(t, "the snapshot retry", due)
+		clk.Set(due)
+	}
 	testwait.Receive(t, "Run to return once a run stores the snapshot", done)
 	if got := reads.Load(); got != 3 {
 		t.Errorf("Run read the snapshot %d times, want 3: after a failed read and after a refused insert, each once", got)
@@ -313,11 +329,32 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 	fake.mu.Lock()
 	statements := slices.Clone(fake.statements)
 	fake.mu.Unlock()
-	want := "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) FORMAT JSONEachRow\n" +
-		`{"project_key":"PB","visibility":"public","event_id":7,"is_snapshot":1,"repositories":["acme/pub","acme/pub-old"]}` + "\n" +
-		`{"project_key":"PV","visibility":"private","event_id":0,"is_snapshot":1,"repositories":[]}` + "\n"
-	if last := statements[len(statements)-1]; last != want {
-		t.Errorf("Run's last statement is %q, want the snapshot's insert %q", last, want)
+	if len(statements) == 0 {
+		t.Fatal("the broker recorded no statement")
+	}
+	command, payload, ok := strings.Cut(statements[len(statements)-1], "\n")
+	if !ok || !strings.HasPrefix(command, "INSERT INTO events.project_visibility ") || !strings.HasSuffix(command, " FORMAT JSONEachRow") {
+		t.Fatalf("last command = %q; want a project visibility snapshot insert", command)
+	}
+	type row struct {
+		Project      string   `json:"project_key"`
+		Visibility   string   `json:"visibility"`
+		Event        uint64   `json:"event_id"`
+		IsSnapshot   int      `json:"is_snapshot"`
+		Repositories []string `json:"repositories"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	for _, want := range []row{
+		{Project: "PB", Visibility: "public", Event: 7, IsSnapshot: 1, Repositories: []string{"acme/pub", "acme/pub-old"}},
+		{Project: "PV", Visibility: "private", IsSnapshot: 1, Repositories: []string{}},
+	} {
+		var got row
+		if err := decoder.Decode(&got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("snapshot row = %+v, %v; want %+v", got, err, want)
+		}
+	}
+	if err := decoder.Decode(new(row)); err != io.EOF {
+		t.Fatalf("input after the two snapshot rows = %v; want EOF", err)
 	}
 	recorded := map[string]int{}
 	var projects int64

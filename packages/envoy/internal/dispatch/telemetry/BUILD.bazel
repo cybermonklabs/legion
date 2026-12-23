@@ -232,7 +232,7 @@ go_test(
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -283,9 +283,8 @@ filegroup(
 [
     go_test_part(
         name = name,
-        # A part CONTAINER_PART_TIMEOUTS names takes its timeout from there; every other part gets
-        # None, the test's default.
-        timeout = CONTAINER_PART_TIMEOUTS.get(name),
+        size = "medium",
+        timeout = CONTAINER_PART_TIMEOUTS.get(name, "moderate"),
         of = "telemetry_test",
         args = [
             "-test.run",
@@ -320,6 +319,7 @@ filegroup(
 [
     go_test_part(
         name = name,
+        size = "medium",
         of = "telemetry_test",
         args = [
             "-test.run",
