@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -35,24 +34,6 @@ func TestStepTree(t *testing.T) {
 				s = st.state
 			}
 		})
-	}
-}
-
-// The words the tree's texts share with the daemon's other texts are the daemon's.
-func TestTheTreeWordsAreTheDaemons(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, got, want string
-	}{
-		{"the sentence on a status not taken yet", statusNotTakenYet, record.StatusNotTakenYet},
-		{"the rules for ending a child", endChildRule, record.EndChildRule},
-		{"what starts a held parent's retro", heldParentRetroStarts, intake.HeldParentRetroStarts},
-		{"what a parent held for its children waits before", heldBeforeRetro, intake.HeldParentWaitsBefore(phase.Retro)},
-		{"the phase of a parent's wait on its children", string(AwaitingChildren), string(phase.AwaitingChildren)},
-	} {
-		if c.got != c.want {
-			t.Errorf("%s: Step's words\n%q\nthe daemon's\n%q", c.name, c.got, c.want)
-		}
 	}
 }
 

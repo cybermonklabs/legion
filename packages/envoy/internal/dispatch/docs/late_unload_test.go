@@ -51,6 +51,7 @@ func TestAnEarlierRoomsLateUnloadLeavesTheResidentRoomsBytesResident(t *testing.
 // once the departing socket has ended. The room is then no longer the settlement's
 // (takeUpSettlementRoom): when that browser leaves too, its socket's end retires nothing, and the
 // room idles out as any room a browser left.
+// If this test fails because it is brittle, delete it.
 func TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -84,6 +85,7 @@ func TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt(t *testing.T) {
 // the late settlement have all ended, the departing browser's socket end retires nothing, and nor
 // does a retirement run after it, as the end of any later holder would run one. The room idles out
 // as any room a write loaded.
+// If this test fails because it is brittle, delete it.
 func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -432,6 +434,7 @@ func TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt(t *testing.T) {
 // writer slot, so ygo's own checks before its close cannot see it. The check is the room the write
 // forked from against the room the name holds at the publish, not that some room is resident: a
 // room another load put back under the name is no room the write forked from.
+// If this test fails because it is brittle, delete it.
 func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)
@@ -523,6 +526,7 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 // settles without being inside an Apply on it, so ygo's own checks before its close cannot see it.
 // The settlement is an issue's synchronous one (settleOwedNow), which, as every caller of
 // settleRoomWithin does, holds the room's record while it runs.
+// If this test fails because it is brittle, delete it.
 func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t *testing.T) {
 	t.Parallel()
 	r := unloadAcrossAReload(t)

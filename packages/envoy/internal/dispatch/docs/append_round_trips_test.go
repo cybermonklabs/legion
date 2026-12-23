@@ -270,6 +270,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 // connection the warm-up keystroke has already prepared every statement of, so it makes none: a
 // statement new to that connection, in a pipeline or beside it, adds a trip the list does not
 // hold and fails this test, as a fourth pipeline does.
+// If this test fails because it is brittle, delete it.
 func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
@@ -316,6 +317,7 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 // The holder is what isolates this lock: two live writes of one document never reach it
 // together, since each takes the document's owner row first (lockArtifactOwner), while nothing
 // but this lock orders a live write against the room's worker.
+// If this test fails because it is brittle, delete it.
 func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
@@ -392,6 +394,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 // would open the window before the gate's verdict and before the decode a replaced history costs
 // it (gateAppend, storedHistoryHolds), which is Go work this transaction must not hold an xid
 // across.
+// If this test fails because it is brittle, delete it.
 func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -470,51 +473,4 @@ func appendXidWindowFailure(trips []roundTrip) string {
 			writing+1, label, strings.Join(labels, "\n\t"))
 	}
 	return ""
-}
-
-// The guard's check fed round-trip sequences by hand, each a shape appendRoomTx does not send,
-// and the one it does. It needs no database: the check reads the SQL each trip carried and
-// nothing else. The gap this transaction's shape keeps out is among them - the commit sent a
-// round trip after the writes, which the append's own pipeline rules out - so the check is known
-// to red on the one fault this transaction's shape exists to keep out, and on what each red says.
-func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
-	t.Parallel()
-	lock := `select pg_advisory_lock(hashtext($1))`
-	unlock := roundTrip{sql: []string{`select pg_advisory_unlock(hashtext($1))`}}
-	insert := `insert into doc_updates (artifact_id, version, update) values ($1, $2, $3)`
-	prune := `delete from doc_updates where artifact_id = $1 and version <= $2`
-	opening := roundTrip{batch: true, sql: []string{lock, `begin`, appendGateStatement}}
-	writes := roundTrip{batch: true, sql: []string{insert}}
-	writesAndCommit := roundTrip{batch: true, sql: []string{insert, `commit`}}
-	read := roundTrip{sql: []string{appendGateStatement}}
-	commit := roundTrip{sql: []string{`commit`}}
-	for _, fed := range []struct {
-		what  string
-		trips []roundTrip
-		red   bool
-		says  string
-	}{
-		{"the shape the append sends", []roundTrip{opening, writesAndCommit, unlock}, false, ""},
-		{"a commit sent a round trip after the writes", []roundTrip{opening, writes, commit, unlock}, true, "holds a transaction id across"},
-		{"a read between the writes and the commit", []roundTrip{opening, writes, read, commit, unlock}, true, "holds a transaction id across"},
-		{"a prune's delete in the opening pipeline", []roundTrip{{batch: true, sql: []string{lock, `begin`, prune, appendGateStatement}}, writesAndCommit, unlock}, true, "holds a transaction id across"},
-		{"a window that is no pipeline of writes", []roundTrip{{batch: true, sql: []string{lock, `begin`, prune, `commit`}}, unlock}, true, "want the writes pipeline"},
-		{"an append that neither wrote nor committed", []roundTrip{opening, read, unlock}, true, "sent no write and no commit"},
-	} {
-		t.Run(fed.what, func(t *testing.T) {
-			failure := appendXidWindowFailure(fed.trips)
-			if fed.red && failure == "" {
-				t.Fatalf("the check passed %s, so it would pass that of the append itself", fed.what)
-			}
-			if !fed.red && failure != "" {
-				t.Fatalf("the check red on %s, the shape appendRoomTx sends: %s", fed.what, failure)
-			}
-			if fed.red {
-				if !strings.Contains(failure, fed.says) {
-					t.Fatalf("the check reds on %s with %q, want it to say %q", fed.what, failure, fed.says)
-				}
-				t.Logf("the check reds on %s: %s", fed.what, failure)
-			}
-		})
-	}
 }

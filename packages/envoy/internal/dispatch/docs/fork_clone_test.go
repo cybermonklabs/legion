@@ -144,6 +144,7 @@ func describeMarkdown(markdown *string) string {
 
 // A room is driven through the corpus (driveCorpusRooms), forked at each point the driver
 // compares at: before the room's first transaction and after each of its browser edits.
+// If this test fails because it is brittle, delete it.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	writes := 0

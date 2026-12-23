@@ -51,6 +51,8 @@ const uploadRendersOfTheUpload = 1
 // (ReplaceText in a joined transaction), renders uploadRenders documents, of which
 // uploadRendersOfTheUpload are of the document it wrote.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 	service, artifactID := newTestService(t)

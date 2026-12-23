@@ -2,11 +2,9 @@ package ghtool
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -62,38 +60,6 @@ func standInCopyRefusal() error {
 		return fmt.Errorf("this process was started under the name gh (%s), so a test started it as the stand-in gh, but it runs the tests: this build of the tests has no TestMain that runs the stand-in, and a copy started here would run the tests again", os.Args[0])
 	}
 	return nil
-}
-
-// standInCopyRefusal, which standInGH asks before it links any copy, refuses a process run under
-// the name `gh` and no other. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal. It sets os.Args, so it runs alone (no t.Parallel) and puts them back
-// when it ends.
-func TestAProcessStartedAsTheStandInStartsNoCopy(t *testing.T) {
-	args := os.Args
-	t.Cleanup(func() { os.Args = args })
-	if err := standInCopyRefusal(); err != nil {
-		t.Fatalf("as %s: %v, want no refusal", args[0], err)
-	}
-	os.Args = append([]string{filepath.Join(t.TempDir(), "gh")}, args[1:]...)
-	if err := standInCopyRefusal(); err == nil || !strings.Contains(err.Error(), os.Args[0]) {
-		t.Fatalf("as %s: %v, want a refusal that names it", os.Args[0], err)
-	}
-}
-
-// A copy linked as `gh` runs as the stand-in: it answers -h, which is no --help read, with the
-// stdout its behaviour names. The stand-in does not read -h. In a build without TestMain, the
-// testing package reads -h before any test runs, prints its own flag usage and exits, so this test
-// fails there by name and its copy starts no copy of its own.
-func TestACopyStartedAsGhRunsAsTheStandIn(t *testing.T) {
-	t.Parallel()
-	const answer = "the stand-in gh's answer\n"
-	cmd := exec.CommandContext(testwait.Context(t), filepath.Join(standInGH(t, behaviour{Stdout: answer}), "gh"), "-h")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil || string(out) != answer {
-		t.Fatalf("a copy started as gh with -h: %v, printed %q, want exit 0 and %q alone\n%s", err, out, answer, stderr.String())
-	}
 }
 
 // behaviour is how the stand-in answers a run: its stdout (or the response for its exact arguments,

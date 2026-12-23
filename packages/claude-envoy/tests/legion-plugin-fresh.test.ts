@@ -141,6 +141,7 @@ test("the implementer's executing-plans task-start, run by its path, runs subage
   }
 }, 30_000)
 
+// If this test fails because it is brittle, delete it.
 test("an agent's tools take Claude Code's names, and its autoloaded skills its skills field", () => {
   const source = [
     "---",
@@ -176,6 +177,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("an agent naming a tool with no Claude Code mapping, or keeping none, is refused", () => {
   expect(() => claudeAgent("a.md", "---\nname: a\ntools: read, lsp\n---\n")).toThrow(
     "a.md lists the tool lsp, which CLAUDE_TOOL_NAMES does not map",

@@ -49,6 +49,7 @@ go_test(
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
+        "faults_ready_test.go",
         "go_limit_test.go",
         "interrupt_report_test.go",
         "lean_test.go",

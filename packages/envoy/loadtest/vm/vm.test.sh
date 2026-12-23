@@ -3,7 +3,7 @@
 set -euo pipefail
 exec </dev/null
 
-readonly -a parts=(check-reset tunnel oslogin example defects-credentials modes-store pg-interrupt)
+readonly -a parts=(check-reset tunnel oslogin defects-credentials example modes-store)
 
 refuse_command_line() {
   {
@@ -61,6 +61,20 @@ mkdir -p "$fake" "$bin" "$tmp/root"
 
 printf '#!%s\n' "$BASH" >"$bin/ssh-keygen"
 cat >>"$bin/ssh-keygen" <<'EOF'
+set -eu
+if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
+      $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
+  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the run directory\n' >&2
+  exit 2
+fi
+(umask 177; printf 'private fixture for %s\n' "$7" >"$9")
+printf 'ssh-ed25519 public-fixture-for-%s\n' "$7" >"$9.pub"
+EOF
+
+printf '#!%s\n' "$BASH" >"$bin/ssh-keygen"
+cat >>"$bin/ssh-keygen" <<'EOF'
+# SSH and OS Login are already local stand-ins. Give them a distinct keypair per run
+# without depending on an OpenSSH installation on the worker.
 set -eu
 if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
       $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
@@ -958,9 +972,6 @@ pass "every ssh accepts a new host key into the run's own known_hosts file and r
 
 
 
-reset_fake
-run_vm up --config "$config"
-((RC == 0)) || fail "up failed before the credential case"
 run_vm seed --config "$config" --embed-timeout 8h
 ((RC == 0)) || fail "the seed of the credential case failed: see the output above"
 run_vm step --config "$config" 1x 1 --duration 10m
@@ -1043,6 +1054,21 @@ seed-finish	-pg-file	$pg_url
 seed-finish	-token-file	dispatch-secret
 EOF
 pass "the seed's own phases read their credentials from files of mode 600 under the run's directory on this pod, each removed when the seed ends"
+
+pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
+for collector in pg-statements pg-size; do
+  IFS=$'\t' read -r path mode content < <(credential_read "$collector" -pg-file) || true
+  [ -n "${path:-}" ] || fail "$collector was given no -pg-file: $(grep -m1 -- "$collector" "$fake/loadgen.log")"
+  [[ $path == "$(run_dir)"/* ]] ||
+    fail "$collector read its -pg-file from $path, which is not under the run's own directory on this pod"
+  [ "$content" = "$pg_url" ] ||
+    fail "$collector's -pg-file held '$content', not the step database's own URL"
+  [ "$mode" = 600 ] || fail "$collector's -pg-file ($path) is mode $mode on this pod, not 600"
+  [ ! -e "$path" ] || fail "$path is still on this pod after the step that wrote it"
+done
+! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
+  fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
+pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
 
 [ -d "$run_secrets" ] || fail "the run wrote no credential directory on the load machine before down"
 run_vm down --config "$config"
@@ -1150,29 +1176,8 @@ pass "every path up hands a container is reachable by the reader that reads it: 
 
 }
 
-part_pg_interrupt() {
-restore_up
-seeded_run
-: >"$fake/actions.log"
-run_vm step --config "$config" pg 1 --duration 10m
-((RC == 0)) || fail "the Postgres collector case's step failed: see the output above"
-pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
-for collector in pg-statements pg-size; do
-  IFS=$'\t' read -r path mode content < <(credential_read "$collector" -pg-file) || true
-  [ -n "${path:-}" ] || fail "$collector was given no -pg-file: $(grep -m1 -- "$collector" "$fake/loadgen.log")"
-  [[ $path == "$(run_dir)"/* ]] ||
-    fail "$collector read its -pg-file from $path, which is not under the run's own directory on this pod"
-  [ "$content" = "$pg_url" ] ||
-    fail "$collector's -pg-file held '$content', not the step database's own URL"
-  [ "$mode" = 600 ] || fail "$collector's -pg-file ($path) is mode $mode on this pod, not 600"
-  [ ! -e "$path" ] || fail "$path is still on this pod after the step that wrote it"
-done
-! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
-  fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
-pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
-
-}
-
+# The part the command line named. It is called plainly, outside any if, && or ||, so the set -e
+# above holds inside it as it holds at the top level.
 "part_${part//-/_}"
 
 printf 'PASS: packages/envoy/loadtest/vm/vm.test.sh\n'

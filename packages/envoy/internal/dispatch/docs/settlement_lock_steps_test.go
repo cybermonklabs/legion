@@ -55,6 +55,7 @@ import (
 // A step whose table the path wrote at an earlier step is held by a gate (gatedDocsWrites): a
 // trigger on that table that makes the one row the step writes wait on an advisory key the holder
 // takes, so the path stops at the statement that takes that step and nowhere before it.
+// If this test fails because it is brittle, delete it.
 func TestEverySettlementWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

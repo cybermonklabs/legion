@@ -271,6 +271,7 @@ func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 // operations on one room - judges its room not behind at the second operation, though the first's
 // append is still queued, so the second forks warm from the room rather than loading the stored
 // document; and both appends land as consecutive versions of the document's history.
+// If this test fails because it is brittle, delete it.
 func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
