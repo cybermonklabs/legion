@@ -167,7 +167,7 @@ func TestGoVPairChangeCase1ANewPairIsTakenFromCatchupAndTheViewIsReadAgain(t *te
 	if v.RegistrationSeq != newPair.Seq || v.RegistrationStream != newPair.Stream {
 		t.Fatalf("view %+v, want the pair %+v catch-up answered", v, newPair)
 	}
-	writes := registeredWrites(t, x.tap, x.ctx)
+	writes := x.awaitRegisteredWrites(t, x.tap)
 	if len(writes) != 1 || writes[0].RegistrationSeq != newPair.Seq || writes[0].RegistrationStream != newPair.Stream || writes[0].ReadSeq != 0 ||
 		writes[0].AccountedSeq != gone-1 || !writes[0].AccountedAt.Equal(accountedAt) || writes[0].MailboxSeq != 0 {
 		t.Fatalf("the session wrote registered positions %+v, want one of the new pair at read_seq 0 with the answer's first watermark and mailbox_seq kept", writes)
@@ -360,8 +360,22 @@ func TestGoVPairChangeCase5ARetryUnderAChangedPairStartsReadSeqAtZero(t *testing
 	changed := pairOf(t, "restored-notifications-"+id.New(), 41)
 	x.s.registered(t, retry, req.Change, changed, 0, time.Time{})
 	x.awaitView(s, "the changed pair", func(v nativeclient.ContextView) bool { return v.RegistrationSeq == changed.Seq })
-	writes := registeredWrites(t, tap, x.ctx)
+	writes := x.awaitRegisteredWrites(t, tap)
 	if len(writes) != 1 || writes[0].ReadSeq != 0 || writes[0].RegistrationStream != changed.Stream {
 		t.Fatalf("the session wrote registered positions %+v, want one at the changed pair with read_seq 0", writes)
 	}
+}
+
+// awaitRegisteredWrites waits until the session has written a position with outcome registered
+// after its first write, and returns each such write. The view takes a registration's pair before
+// the session's write of it reaches the wire, so a read of the writes right after the view's
+// change can find none.
+func (x *reportRig) awaitRegisteredWrites(t *testing.T, tap *wireTap) []native.NativePosition {
+	t.Helper()
+	var writes []native.NativePosition
+	x.until("the session's registered position write", func() bool {
+		writes = registeredWrites(t, tap, x.ctx)
+		return len(writes) > 0
+	})
+	return writes
 }
