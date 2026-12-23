@@ -52,10 +52,12 @@ import (
 // with which its client posts the taken receipt over the not-yet-known reply: the attempt's
 // transcript_unread answer or line carried the report the journal held when it went out
 // (takenOf), so it told nothing of a take proved later. Only a client whose opening line lists
-// taken, "reads":["transcript_unread","taken"], is sent one; where such a connection gets the
-// attempt's transcript_unread line after the take, that line leaves the report row_unsaved to the
-// taken line. No taken line goes out once the attempt's settled line does, and the ack of that
-// settled line retires it too: the written receipt the client posts there replaces the taken one.
+// taken, "reads":["transcript_unread","taken"], is sent one. Where a connection gets the attempt's
+// transcript_unread line after the take, as on a reconnect before both lines' acks, that line
+// carries the report too, since a line with none reads as the cannot-tell, which a take its echo or
+// a result proves never shows; the client posts the report once. No taken line goes out once the
+// attempt's settled line does, and the ack of that settled line retires it too: the written
+// receipt the client posts there replaces the taken one.
 //
 // A marked person's Send the bridge wrote and answered codeTranscriptUnread at its bound keeps an
 // owed mark (markUnread), as one a restart whose read failed keeps (recoverAttempt). The later
@@ -210,7 +212,8 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 // recorded unsynced (recordUnsynced), whose transcript_unread line goes out in its place, once no
 // echo of a take its row alone proves can come any more, and the take record of one that came is
 // durable (lostNow). A taken line goes out only while its attempt's settled line does not
-// (JournalLateTake), and the report row_unsaved goes on it alone where the connection reads both.
+// (JournalLateTake), and the transcript_unread line of an attempt that owes one carries the report
+// too, so no connection reads the cannot-tell ahead of it.
 func (b *bridge) publishReceipts() {
 	if b.journal == nil {
 		return
@@ -260,10 +263,10 @@ func (b *bridge) publishReceipts() {
 				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "" && r.Outcome != codeSuperseded, r.Drop
 			case JournalAckUnsynced:
 				line.Error, line.Taken = r.Reason, b.takenOf(r.Attempt)
-				if w.taken && late[r.Attempt] && line.Taken != nil && line.Taken.Reason == takenRowUnsaved {
-					// The taken line after it on this connection carries the report, so the
-					// client posts it once.
-					line.Taken = nil
+				if line.Taken == nil && late[r.Attempt] {
+					// A newer take of the attempt rests on its row alone, but the late take's
+					// evidence still proves the take.
+					line.Taken = &takenReport{Reason: takenRowUnsaved}
 				}
 			case JournalAckTaken:
 				line.Taken = &takenReport{Reason: takenRowUnsaved}

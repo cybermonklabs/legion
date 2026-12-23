@@ -334,6 +334,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A Send's take that its echo, or a result naming it alone, proves only after its `transcript_unread` answer or line went out, as where the row's fsync stalls past the take's bound and the echo follows, gets a `taken` line with the bridge's report of the take, which the journal owes until the plugin acknowledges it: that answer or line told only what the journal held when it went out.
   The line goes only to a receipts connection whose opening line lists it, and not once the Send's settled line goes out, whose written receipt replaces the taken one.
+  The Send's `transcript_unread` line, where it goes out after the take, as on a reconnect before the acks, carries the report too, since a line with none reads as the cannot-tell, which a take its echo or a result proves never shows.
 
 - Claude Code skips a stdin line whose uuid it has read, answering with its echo alone, so the bridge never writes one uuid twice to the Claude Code process that read it, on any path that brings a line back.
   It hands a line over again under a row id of its own only once Claude Code can no longer take the line it has, which only Claude Code's report of a lasting drop shows: a cancel Claude Code confirmed, a prompt check's error, or a hook's removal or block of the line.

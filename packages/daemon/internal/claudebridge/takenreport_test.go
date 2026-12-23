@@ -225,12 +225,13 @@ func acknowledgedLine(t *testing.T, b *bridge, of string) {
 }
 
 // A late take's taken line goes once to each receipts connection whose opening line lists taken,
-// with the report row_unsaved, after the Send's transcript_unread line, which leaves that report to
-// it there; a connection that lists transcript_unread alone, as a client that predates the taken
-// line opens, gets that report on the transcript_unread line and no taken line, and one that lists
-// neither gets no line. The taken line stays owed once the transcript_unread line is acknowledged,
-// and a new connection then gets it alone, until its own ack. A bridge that sends no taken line,
-// sends it to every connection or again on one, or tells one connection of the take twice fails.
+// with the report row_unsaved, after the Send's transcript_unread line, which carries that report
+// too, so the client reads no cannot-tell ahead of it; a connection that lists transcript_unread
+// alone, as a client that predates the taken line opens, gets that report on the transcript_unread
+// line and no taken line, and one that lists neither gets no line. The taken line stays owed once
+// the transcript_unread line is acknowledged, and a new connection then gets it alone, until its
+// own ack. A bridge that sends no taken line, sends it to every connection or again on one, or
+// sends the transcript_unread line with no report ahead of it fails.
 func TestATakenLineGoesOnceToEachReceiptsConnectionThatReadsIt(t *testing.T) {
 	b := lateTakeBridge(t)
 	both := receiptsReader(b, "both", JournalAckUnsynced, JournalAckTaken)
@@ -247,7 +248,7 @@ func TestATakenLineGoesOnceToEachReceiptsConnectionThatReadsIt(t *testing.T) {
 		w    *receiptsWatch
 		want []receiptLine
 	}{
-		{w: both, want: []receiptLine{unreadLine, takenLine}},
+		{w: both, want: []receiptLine{reported, takenLine}},
 		{w: unread, want: []receiptLine{reported}},
 		{w: none},
 	} {
@@ -266,6 +267,37 @@ func TestATakenLineGoesOnceToEachReceiptsConnectionThatReadsIt(t *testing.T) {
 	b.publishReceipts()
 	if got := slices.Concat(sentLines(both), sentLines(unread), sentLines(none), sentLines(again), sentLines(after)); len(got) != 0 {
 		t.Fatalf("once the taken line was acknowledged, the connections were sent %+v, want nothing", got)
+	}
+}
+
+// The transcript_unread line of an attempt whose journal owes a taken line carries the report
+// row_unsaved also where a newer take of the attempt rests on its row alone, which no report names
+// (takenOf): the late take's echo or result still proves the take, and a line with no report reads
+// as the cannot-tell. A bridge that sends that line with no report has its client post the
+// cannot-tell ahead of the taken line.
+func TestATranscriptUnreadLineOfAnAttemptOwedATakenLineCarriesAReport(t *testing.T) {
+	b := lateTakeBridge(t)
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceRow, RowFound: true}},
+		durable: func() {}, unwritable: keepTrying})
+	settleAll(t, b)
+	if got := b.takenOf(JournalAttempt{ID: "send", UUID: dispatchUUID}); got != nil {
+		t.Fatalf("a newer take on the attempt's row left the report %+v, want none", got)
+	}
+	both := receiptsReader(b, "both", JournalAckUnsynced, JournalAckTaken)
+	unread := receiptsReader(b, "unread", JournalAckUnsynced)
+	b.publishReceipts()
+	unsaved := &takenReport{Reason: takenRowUnsaved}
+	reported := receiptLine{Kind: JournalAckUnsynced, ID: "send", UUID: dispatchUUID, Error: unsyncedReason, Taken: unsaved}
+	for _, c := range []struct {
+		w    *receiptsWatch
+		want []receiptLine
+	}{
+		{w: both, want: []receiptLine{reported, {Kind: JournalAckTaken, ID: "send", UUID: dispatchUUID, Taken: unsaved}}},
+		{w: unread, want: []receiptLine{reported}},
+	} {
+		if got := sentLines(c.w); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("the connection %s was sent %+v, want %+v", c.w.id, got, c.want)
+		}
 	}
 }
 
