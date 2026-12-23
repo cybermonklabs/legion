@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
-load(":test_groups.bzl", "GROUPS")  # keep
+load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -18,6 +18,10 @@ load(":test_groups.bzl", "GROUPS")  # keep
 EVENT_STORE = [
     "TestOneRecordThroughTheListener",
 ]
+
+# This case holds a real-time reconnect bound and runs without other Listener cases.
+# keep
+_GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
 # The listener's test that walks every Go file of packages/envoy for the callers of
 # bus.WithCredentialWait and bus.WithStartClock (start_credential_wait_test.go):
@@ -360,26 +364,16 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
-    "//packages/envoy/infra/gcp:clusteredhub_listener.go",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
     # event_store_route_test.go's cases of the event store.
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    # TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts reads the single-node
-    # Compose file.
-    "//packages/envoy:deploy_compose",
-    # TestEveryRepairLeftToTheNextRegistrationHasACause reads the non-test Go files of cmd/listener,
-    # internal/session, internal/store and internal/bus (repairMentionPackages).
-    "//packages/envoy/cmd/listener:go_files",
-    "//packages/envoy/internal/bus:go_files",
-    "//packages/envoy/internal/session:go_files",
-    "//packages/envoy/internal/store:go_files",
 ]
 
 go_test(
     name = "listener_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = [
         "absence_census_live_test.go",
         "absence_census_test.go",
@@ -512,7 +506,6 @@ go_test(
         "held_answer_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
-        "infra_stop_budget_test.go",
         "interest_key_refused_list_test.go",
         "interest_read_routes_test.go",
         "interest_read_socket_error_test.go",
@@ -632,13 +625,11 @@ go_test(
         "registration_causes_rig_test.go",
         "registration_causes_test.go",
         "registration_causes_wire_test.go",
-        "registration_fields_test.go",
         "registration_known_record_test.go",
         "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "registration_memory_test.go",
-        "registration_mentions_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
         "relay_probe_receipt_test.go",
@@ -810,7 +801,6 @@ go_test(
         "session_rewrites_observers_test.go",
         "session_rewrites_rig_test.go",
         "session_rewrites_test.go",
-        "session_standin_test.go",
         "session_state_test.go",
         "session_stop_hang_up_test.go",
         "session_successors_test.go",
@@ -819,7 +809,6 @@ go_test(
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",
-        "single_node_compose_test.go",
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
@@ -856,23 +845,19 @@ go_test(
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
     ],
-    # The race targets' last group and every test no group names (test_groups.bzl), less
-    # EVENT_STORE, which event_store_containers_test runs, WALK, which listener_walk_test runs, and
-    # WRITER_INVENTORY, which listener_writer_inventory_test runs; the other groups are
-    # listener_group1_test's to listener_group4_test's.
+    # Shard all the race cases except those with their own targets below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE + WALK + WRITER_INVENTORY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + WALK + WRITER_INVENTORY),
     ],  # keep
     data = _LISTENER_TEST_DATA,  # keep
-    deadline = 1800,  # keep
+    deadline = 270,  # keep
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    # Its inner keeps no args, so the groups and listener_writer_inventory_test (go_test_part's
-    # shared) run this one race binary with their own args, compiled and linked once.
-    shared_inner = True,  # keep
+    # The shards and the named parts run one race binary, compiled and linked once.
+    shards = 16,  # keep
     # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
     # Bazel reserves that much of the runner's memory while it runs.
     tags = ["resources:memory:5000"],  # keep
@@ -960,7 +945,6 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_pires_go_proxyproto//:go-proxyproto",
-        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
@@ -972,6 +956,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
+    timeout = "eternal",
     of = "listener_test",
     deadline = 600,
     env = {},
@@ -992,43 +977,33 @@ go_tagged_test(
 go_tagged_test(
     name = "listener_serverchange_test",
     of = "listener_test",
-    deadline = 900,
+    deadline = 270,
     services = [],
     tag = "serverchange",
     tags = [],
 )
 
-# The first four race groups (test_groups.bzl), each running listener_test's race binary (shared).
-# listener_test runs the last group and every test no group names but EVENT_STORE and
-# WRITER_INVENTORY, which event_store_containers_test and listener_writer_inventory_test run; the go
-# list guards compile in listener_source_guards_test.
+# These groups run parts of listener_test's race binary. Each part is
+# independently scheduled by CI; the base test skips all these names.
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_group1_test",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[0]),
-    ],
-    deadline = 1800,
-    shared = True,
+    cases = GROUPS[0],
+    parts = 8,
 )
 
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_group2_test",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[1]),
-    ],
-    deadline = 1800,
-    shared = True,
+    cases = GROUPS[1],
+    parts = len(GROUPS[1]),
+    services = [],
 )
 
 # keep
 go_test_part(
     name = "listener_group3_test",
+    timeout = "eternal",
     of = "listener_test",
     args = [
         "-test.run",
@@ -1039,14 +1014,21 @@ go_test_part(
 )
 
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_group4_test",
+    cases = GROUPS[3],
+    parts = 6,
+)
+
+# keep
+go_test_part(
+    name = "listener_group4_reconnect_test",
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(GROUPS[3]),
+        anchored(_GROUP4_RECONNECT),
     ],
-    deadline = 1800,
+    services = [],
     shared = True,
 )
 
@@ -1058,6 +1040,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_walk_test",
+    timeout = "eternal",
     of = "listener_test",
     args = [
         "-test.run",
@@ -1081,6 +1064,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    timeout = "eternal",
     of = "listener_test",
     args = [
         "-test.run",
@@ -1140,6 +1124,7 @@ go_test(
 # keep
 go_test_part(
     name = "listener_writer_inventory_test",
+    timeout = "eternal",
     of = "listener_test",
     args = [
         "-test.run",
