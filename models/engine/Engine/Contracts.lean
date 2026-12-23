@@ -2364,6 +2364,28 @@ theorem Runner.nativeStepAt {rules : Rules} (r : Runner rules) (n : Nat) (e : Ru
 /-- Reconciliation of an exact attempt is scheduled by its handler label.
 The settlement is derived from the selected native edge, not assumed by
 the service premise. -/
+theorem Runner.retireWhenRecurring {rules : Rules} (r : Runner rules) (n id : Nat)
+    (service : DaemonService r)
+    (recurs : ∀ k ≥ n, ∃ m ≥ k, ∃ t,
+      RuleRunner.Step (r.policy m) (r.state m) .daemon (.retireOlder id) t ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.retireOlder id)) :
+    ∃ m ≥ n, r.event m = .retireOlder id ∧ ∃ attempt,
+      (world (r.state m)).daemon.attempts id = some attempt ∧
+      (world (r.state (m + 1))).daemon.attempts id = some {attempt with phase := .ended} := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler, _⟩ := service
+  obtain ⟨m, later, _, fired⟩ := handler id n (by
+    intro k bound
+    obtain ⟨m, after, t, step, urgent⟩ := recurs k bound
+    exact ⟨m, after, _, t, rfl, step, urgent⟩)
+  have step := r.nativeStepAt m _ fired (by intro action impossible; cases impossible)
+  obtain ⟨_, attempt, _, found, _, _, _, settled⟩ := step.retireOlderEffect
+  refine ⟨m, later, fired, attempt, found, ?_⟩
+  change (r.state (m + 1)).fleet.fleet.engine.world.daemon.attempts id = _
+  rw [settled]
+  exact (NativeTiming.retireOlderExactly _ _ _).1
+
+#print axioms Runner.retireWhenRecurring
+
 theorem Runner.retireOlderWhenRecurring {rules : Rules} (r : Runner rules) (n id : Nat)
     (service : DaemonService r)
     (recurs : ∀ k ≥ n, ∃ m ≥ k, ∃ attempt row,
@@ -2374,17 +2396,10 @@ theorem Runner.retireOlderWhenRecurring {rules : Rules} (r : Runner rules) (n id
     ∃ m ≥ n, r.event m = .retireOlder id ∧ ∃ attempt,
       (world (r.state m)).daemon.attempts id = some attempt ∧
       (world (r.state (m+1))).daemon.attempts id = some { attempt with phase := .ended } := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler, _⟩ := service
-  obtain ⟨m, later, _, fired⟩ := handler id n (by
-    intro k bound
-    obtain ⟨m, after, attempt, row, found, current, older, live, urgent⟩ := recurs k bound
-    exact ⟨m, after, _, _, rfl, .retireOlder _ _ attempt row found current older live, urgent⟩)
-  have step := r.nativeStepAt m _ fired (by intro action impossible; cases impossible)
-  obtain ⟨_, attempt, _, found, _, _, _, settled⟩ := step.retireOlderEffect
-  refine ⟨m, later, fired, attempt, found, ?_⟩
-  change (r.state (m+1)).fleet.fleet.engine.world.daemon.attempts id = _
-  rw [settled]
-  exact (NativeTiming.retireOlderExactly _ _ _).1
+  apply r.retireWhenRecurring n id service
+  intro k bound
+  obtain ⟨m, after, attempt, row, found, current, older, live, urgent⟩ := recurs k bound
+  exact ⟨m, after, _, .retireOlder _ _ attempt row found current (Or.inl older) live, urgent⟩
 
 theorem projectedModeReceipt {rules : Rules} (r : Runner rules) (input : InputTrace) (n i : Nat)
     (e : TimedFleet.Event) (effect : OpaqueModeDrain.Effect)
