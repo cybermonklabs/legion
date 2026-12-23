@@ -775,7 +775,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
-        ],
+        ] + (["merge-group-excluded"] if "e2e/backlink-count-first-drawing.e2e.ts" in group["specs"] else []),
         tools = ["node"] + (["postgresql"] if group["mode"] == "real" else []),
     )
     for group in _BROWSER_GROUPS_RUN
