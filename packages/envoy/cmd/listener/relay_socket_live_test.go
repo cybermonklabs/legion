@@ -25,6 +25,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -471,9 +472,9 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	return client
 }
 
-// openInWait is open for a wait's reopen: a dial or a ping that fails from the test's give-up on
-// answers its error, for the wait to report its give-up. An earlier failure fails the row at once,
-// as open's does.
+// openInWait is open for a wait's reopen: a dial, a ping or a close from the test's give-up on, or
+// a first pong still missing there, answers its error, for the wait to report its give-up. An
+// earlier failure fails the row at once, as open's does.
 func (r *relayLiveRig) openInWait(t *testing.T, s *relayLiveSession, token string) (*relaySocketClient, error) {
 	t.Helper()
 	client, response, err := r.dial(t, s, r.b, token)
@@ -490,9 +491,12 @@ func (r *relayLiveRig) openInWait(t *testing.T, s *relayLiveSession, token strin
 	select {
 	case <-client.pongs:
 	case err := <-client.closed:
+		if testwait.PastGiveUp(client.giveUp) {
+			return nil, err
+		}
 		t.Fatalf("the socket of %s closed before its first pong: %v", s.id, err)
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatalf("the socket of %s answered no ping in time", s.id)
+	case <-client.giveUp.Done():
+		return nil, fmt.Errorf("the socket of %s answered no ping by the give-up: %w", s.id, client.giveUp.Err())
 	}
 	return client, nil
 }
