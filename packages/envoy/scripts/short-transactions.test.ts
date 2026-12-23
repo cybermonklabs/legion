@@ -220,7 +220,6 @@ import {
   pageCacheArgv,
   parkedState,
   parseTopIssueShares,
-  pgMemorySizing,
   pgTextArray,
   pickProtectedRead,
   postgresScramVerifier,
@@ -27232,33 +27231,6 @@ test("RF4: legion-shape's counts hold each figure exactly, and every count from 
   }
 });
 
-test("RF5: pg-memory sizes shared_buffers and the page cache as production's shares of the fixture's database size, states its arithmetic, and refuses to size without each production figure", () => {
-  const production = { sharedBuffersMiB: 69632, pageCacheMiB: 113664, databaseBytes: 681826795520 };
-  expect(pgMemorySizing(production, 80530636800)).toMatchObject({
-    shared_buffers_mib: 8224,
-    page_cache_allowance_mib: 13425,
-  });
-  const figures = [
-    ["--prod-shared-buffers-mib", "69632"],
-    ["--prod-page-cache-mib", "113664"],
-    ["--prod-database-bytes", "681826795520"],
-    ["--fixture-database-bytes", "80530636800"],
-  ] as const;
-  const sized = Bun.spawnSync(["bun", SCRIPT, "pg-memory", ...figures.flat()]);
-  expect(sized.exitCode).toBe(0);
-  expect(JSON.parse(sized.stdout.toString())).toMatchObject({
-    shared_buffers_mib: 8224,
-    page_cache_allowance_mib: 13425,
-    arithmetic:
-      "shared_buffers = 69632 MiB x 80530636800 / 681826795520 bytes = 8224 MiB; page cache = 113664 MiB x 80530636800 / 681826795520 bytes = 13425 MiB",
-  });
-  for (const [name] of figures) {
-    const refused = Bun.spawnSync(["bun", SCRIPT, "pg-memory", ...figures.filter(([other]) => other !== name).flat()]);
-    expect(refused.stderr.toString()).toContain(`${name} is required`);
-    expect(refused.exitCode).toBe(2);
-  }
-});
-
 test("RF6: issue-artifacts writes every document, file and version through the upload route as the actor it names, reads each artifact's slug from the route's answer and records the two issues for the drive", async () => {
   const uploads: { key: string; name: string; actor: string; multipart: boolean }[] = [];
   const server = Bun.serve({
@@ -27373,6 +27345,40 @@ test("RF7: the top-issue drive reads both issues through the four routes by its 
   } finally {
     server.stop(true);
   }
+});
+
+test("RF8: the drive logs and records the copy's embeddings_cosine-to-shared_buffers ratio beside the sampled hour's 2.58 and today's 0.69, and still refuses a ratio under 2.58", () => {
+  const indexRatio = (sizes: string) => {
+    const out = join(work, `rf8-${runs++}`);
+    mkdirSync(out, { recursive: true });
+    const ran = recipeShell(
+      ["st_index_ratio", "st_refuse", "st_die"],
+      `usage() { :; }
+st_psql() { printf '%s\\n' "$ST_SIZES"; }
+st_log() { printf 'LOG %s\\n' "$*"; }
+st_out=$ST_OUT
+st_index_ratio postgres://copy`,
+      [],
+      { ST_SIZES: sizes, ST_OUT: out }
+    );
+    return { ran, out };
+  };
+  const passed = indexRatio("1073741824 402653184");
+  expect(passed.ran.exitCode).toBe(0);
+  expect(passed.ran.stdout.toString()).toContain(
+    "LOG embeddings_cosine is 1073741824 bytes, 2.66 times shared_buffers (402653184 bytes); production's index was 2.58 times its shared_buffers in the sampled hour, the bound this run is held to, and is about 0.69 times today's 68 GB (information only; index-ratio.json)"
+  );
+  expect(JSON.parse(readFileSync(join(passed.out, "index-ratio.json"), "utf8"))).toEqual({
+    fixture_embeddings_cosine_bytes: 1073741824,
+    shared_buffers_bytes: 402653184,
+    fixture_ratio: 2.66,
+    sampled_hour_ratio: 2.58,
+    today_ratio: 0.69,
+  });
+  const refused = indexRatio("1000000000 402653184");
+  expect(refused.ran.stderr.toString()).toContain("less than 2.58 times shared_buffers");
+  expect(refused.ran.exitCode).toBe(2);
+  expect(JSON.parse(readFileSync(join(refused.out, "index-ratio.json"), "utf8")).fixture_ratio).toBe(2.48);
 });
 
 let leftByMH16: string | undefined;

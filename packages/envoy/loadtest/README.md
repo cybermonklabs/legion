@@ -6429,14 +6429,6 @@ $S postgres-stop --pgbin /usr/lib/postgresql/18/bin --dir "$RUN/pg"
   `artifacts=0.62,versions=0.20,issue=0.14,events=0.04`, that issue's routes over seven days): the
   artifact list, the issue read and the events alternate between the two issues, and the version
   reads spread over every version of their artifacts. Its record is `top-issue-drive.json`.
-- `short-transactions.ts pg-memory --prod-shared-buffers-mib N --prod-page-cache-mib N
-  --prod-database-bytes N --fixture-database-bytes N` sizes a run's `shared_buffers` and page-cache
-  allowance as the shares of the fixture's database size that production's `shared_buffers` and
-  page cache in use are of production's database size, each to a whole MiB, and prints the
-  arithmetic; it refuses to size without each figure. The launcher reads the fixture's size from
-  its pin (`database_bytes`, which a stage Job records after the seal), and a drive given
-  `--fixture-database-bytes N` refuses a restored fixture more than 1% off that size, since its
-  PostgreSQL was sized against it; `--memory-sizing FILE` puts the sizing in the drive's log.
 
 ### The drive
 
@@ -8397,6 +8389,7 @@ come after the generator.
 | `r3-waiver.json`, `logs/r3-waiver.log` | A cold control's R3 waiver, written only where its server's source holds no R3 observer: the commit read and why the database's timer alone judges it |
 | `restart-admission.json`, `logs/restart-admission.log` | A restart's admission: its private session's pid, backend start, PostgreSQL's start and the server's clock, `embeddings`' block counters read first and last, the census of other sessions, the HBA rules, both rejected-login probes, the client release, its verification and the restoration hashes |
 | `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read, each as `SHOW` gives it, with `shared_buffers` in bytes beside it |
+| `index-ratio.json` | The copy's `embeddings_cosine` bytes and `shared_buffers` bytes and their ratio, which the drive refuses below the sampled hour's 2.58, beside today's production ratio of about 0.69 (47,028,830,208 bytes of index against 68 GB of `shared_buffers`), which is information only |
 | `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota) and its CPU model (`/proc/cpuinfo`'s first `model name`, empty under gVisor, which names it `unknown`), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
 | `fills.json` | The first boot's fill passes (FILL_LEASES): each lease's line that ended its pass, what any lease still owed, and the verdict, with the bound and how long the boot waited |
 | `cache-state-cold-start.json`, `cache-state-measured-start.json`, `cache-state-load-span-end.json`, `cache-state-measured-end.json` | `shared_buffers`' state before the measured boot, at the measured load's start, at a drive's load span's end and at the measured load's end, read through `pg_buffercache`: PostgreSQL's start time, buffer size, buffers in use, database buffers, twenty largest buffer residents, and every HNSW index of `embeddings` with its size and buffers. Also every index's identity, size, block reads and hits from `pg_statio_user_indexes`, the database's stats reset, the time of the read, and the session that read them |
