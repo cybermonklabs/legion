@@ -205,6 +205,13 @@ func (r *anchorRig) blocks(t *testing.T) versionBlocksAnswer {
 // names the block it means where that block's id is the thing under test.
 func (r *anchorRig) blockID(t *testing.T, text string) string {
 	t.Helper()
+	return r.firstBlockID(t, text, 1)
+}
+
+// firstBlockID is the id of the first, in document order, of the count live blocks whose
+// rendering opens with text, for a row whose upload writes that text in more than one block.
+func (r *anchorRig) firstBlockID(t *testing.T, text string, count int) string {
+	t.Helper()
 	answer := r.blocks(t)
 	var found []model.ArtifactBlock
 	for _, block := range *answer.Blocks {
@@ -212,8 +219,8 @@ func (r *anchorRig) blockID(t *testing.T, text string) string {
 			found = append(found, block)
 		}
 	}
-	if len(found) != 1 {
-		t.Fatalf("%d blocks of %+v open with %q (markdown %q), want one", len(found), *answer.Blocks, text, answer.Markdown)
+	if len(found) != count {
+		t.Fatalf("%d blocks of %+v open with %q (markdown %q), want %d", len(found), *answer.Blocks, text, answer.Markdown, count)
 	}
 	return found[0].ID
 }
@@ -1010,9 +1017,11 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	for _, row := range []struct {
 		name, seed, upload, quote string
 		occurrence                int
-		// markedIn opens the uploaded block that keeps the mark; "" keeps the live id, and
-		// orphaned wants no mark at all.
+		// markedIn opens the uploaded block that keeps the mark, the first of markedOf blocks
+		// that open so where markedOf is set; "" keeps the live id, and orphaned wants no mark
+		// at all.
 		markedIn string
+		markedOf int
 		orphaned bool
 	}{
 		{
@@ -1128,7 +1137,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		},
 		{
 			name: "a quoted paragraph changed to the words of a live item that stands",
-			seed: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n", quote: "Q", orphaned: true,
+			seed: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n", quote: "Q", markedIn: "blue Q", markedOf: 2,
 		},
 		{
 			name: "a paragraph changed to the words of the paragraph after it",
@@ -1238,7 +1247,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		{
 			name:   "the first of four equal paragraphs, a unique one among them moved to the front",
 			seed:   "S\n\nS\n\nU\n\nS\n\nS\n",
-			upload: "U\n\nS\n\nS\n\nS\n\nS\n", quote: "S", orphaned: true,
+			upload: "U\n\nS\n\nS\n\nS\n\nS\n", quote: "S",
 		},
 		{
 			name: "a paragraph between two unique ones that cross, its words on both sides of them in the upload",
@@ -1267,7 +1276,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			case row.markedIn == "":
 				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(held), anchorBlock: held})
 			default:
-				marked := rig.blockID(t, row.markedIn)
+				marked := rig.firstBlockID(t, row.markedIn, max(row.markedOf, 1))
 				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(marked), anchorBlock: marked})
 			}
 		})

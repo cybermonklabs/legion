@@ -3,7 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"hash/fnv"
-	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-// alignCostWall bounds the alignment of the timed shapes: a map or subsequence walk that grows
-// with the square of the blocks takes many seconds to minutes there, and a linear one well under
-// a second even on a shared machine.
+// alignCostWall bounds the alignment of the timed shapes: a map or a search that grows with the
+// square of the blocks takes many seconds to minutes there, and a linear one well under a second
+// even on a shared machine.
 const alignCostWall = 2 * time.Second
 
 // The upload's alignment pairs each live block of each cost shape, keeps the id of every block
@@ -24,11 +24,12 @@ const alignCostWall = 2 * time.Second
 // takes linear time, whatever the document holds: a long table uploaded unchanged, many equal
 // paragraphs between two unique ends it swaps, many blocks of one text that only an attribute
 // tells apart - code blocks of distinct languages, callouts of distinct names, and paragraphs
-// each holding an object-valued attribute of its own, which the upload drops, or keeps with the
-// first and the last swapped - many paragraphs of equal-length texts that share one hash under an
-// unkeyed FNV-1a, and many paragraphs reversed, unique or each text written twice, where the
-// distance a walk covers is the whole document, so the walk reaches the budget (alignBudget) and
-// the alignment pairs without it. The test is not parallel, so the timed shapes run alone.
+// each holding an object-valued attribute of its own, which the upload drops, so each stands in
+// and takes a fresh id - many paragraphs of equal-length texts that share one hash under an
+// unkeyed FNV-1a, and many paragraphs reversed, unique or each text written twice. Many paragraphs
+// of two texts with a copy of one inserted keep every id without falling back, and so does each
+// TBD. of the second half of the half-reversed TBD. upload, which a cut at their common end decides
+// (cut). The test is not parallel, so the timed shapes run alone.
 func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *testing.T) {
 	var table strings.Builder
 	table.WriteString("| Name | Value |\n| --- | --- |\n")
@@ -58,6 +59,7 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 	}
 	same := func(int) string { return "Same paragraph." }
 	colliding := fnvCollidingTexts(t, 256)
+	keptTable, editedTable := "| A | B |\n| --- | --- |\n| 0 | 0 |\n\n", "| A | B |\n| --- | --- |\n| 0 | 1 |\n\n"
 	collision := func(index int) string { return colliding[index] }
 	most := mostShortParagraphs(t)
 	short := func(index int) string { return fmt.Sprintf("Short-%05d.", index) }
@@ -70,30 +72,23 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 	}
 	halfReversed := firstHalfReversed(most, tbd, "TBD.")
 	byIndex := func(at int) float64 { return float64(at) }
-	endsSwapped := func(count int) func(int) int {
-		return func(at int) int {
-			switch at {
-			case 0:
-				return count - 1
-			case count - 1:
-				return 0
-			}
-			return at
-		}
-	}
 	for _, shape := range []struct {
 		name         string
 		live, upload string
 		// liveObjects gives each top-level paragraph of the live document the object-valued
-		// attribute zz = {"n": liveObjects(index)} (alignCostTree), and uploadObjects each uploaded
-		// paragraph a copy of the zz of the live paragraph it names (alignCostUpload); nil gives
-		// none.
-		liveObjects   func(int) float64
-		uploadObjects func(int) int
-		timed         bool
+		// attribute zz = {"n": liveObjects(index)} (alignCostTree); nil gives none.
+		liveObjects func(int) float64
+		timed       bool
 		// someUnpaired says the shape leaves live blocks without a pair: a reversal of texts
-		// written twice falls back to the common ends of one sub-gap, which hold none.
+		// written twice passes the readings' budget, so its blocks pair with nothing, and an edit
+		// of a count into a count the upload holds no free copy of leaves its block none.
 		someUnpaired bool
+		// fresh says each live block stands in and takes a fresh id, as one whose value no markdown
+		// writes the upload drops does.
+		fresh bool
+		// keeps says which top-level live blocks must carry their id, by index and text; nil
+		// asks it of none beyond the unique ones.
+		keeps func(index int, text string) bool
 	}{
 		{name: "a table of 2,000 rows uploaded unchanged", live: table.String(), upload: table.String()},
 		{name: "6,000 equal paragraphs whose two unique ends swap", live: paragraphs("Start unique.", "End unique."), upload: paragraphs("End unique.", "Start unique.")},
@@ -115,31 +110,87 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 			live: repeated(6_000, text(6_000), ""), upload: repeated(6_000, reversed(text(6_000)), ""), timed: true},
 		{name: "6,000 paragraphs of 3,000 texts, each written twice, reversed",
 			live: repeated(6_000, text(3_000), ""), upload: repeated(6_000, reversed(text(3_000)), ""), timed: true, someUnpaired: true},
+		{name: "6,000 paragraphs of two texts, with a copy of one inserted in the middle",
+			live: repeated(6_000, text(2), ""), upload: repeated(6_000, text(2), text(2)(0)), timed: true,
+			keeps: func(int, string) bool { return true }},
 		{name: "as many short unique paragraphs as one upload may hold, reversed",
 			live: repeated(most, short, ""), upload: repeated(most, shortReversed, ""), timed: true},
 		{name: "as many short paragraphs as one upload may hold, every tenth TBD., the first half's unique ones reversed, the first written as TBD. and the last changed",
-			live: repeated(most, tbd, ""), upload: repeated(most, func(index int) string { return halfReversed[index] }, ""), timed: true, someUnpaired: true},
+			live: repeated(most, tbd, ""), upload: repeated(most, func(index int) string { return halfReversed[index] }, ""), timed: true, someUnpaired: true,
+			keeps: func(index int, text string) bool { return index >= most/2 && text == "TBD." }},
+		{name: "count tables whose rows repeat, edited past their counts' surplus, a row both a copy and an edit", live: "Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 2 | 2 |\n| 2 | 0 | 1 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n| 1 | 0 |\n\nUnique words 5 stand here.\n", upload: "Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 2 | 1 |\n| 0 | 0 | 2 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 1 |\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n| 1 | 0 |\n\n2\n\nUnique words 5 stand here.\n",
+			keeps: func(_ int, text string) bool { return strings.HasPrefix(text, "Unique words") }},
+		{name: "count tables and count lists edited past their counts' surplus, with copies of two counts pasted at the top", live: "Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 2 | 0 |\n| 0 | 0 | 2 |\n| 0 | 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n\n- 2\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 0 |\n| 2 | 0 | 0 |\n| 2 | 2 | 2 |\n\nUnique words 9 stand here.\n", upload: "0\n\nUnique words 7 stand here.\n\n0\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 2 | 0 |\n| 0 | 0 | 2 |\n| 0 | 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 2 | 2 |\n\n- 2\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 2 |\n| 2 | 0 | 0 |\n| 2 | 1 | 2 |\n\nUnique words 9 stand here.\n",
+			someUnpaired: true,
+			keeps:        func(_ int, text string) bool { return strings.HasPrefix(text, "Unique words") }},
+		{name: "eight copies of a table before 1,000 unique paragraphs reversed, one copy kept and seven edited alike, the unique ends swapped",
+			live:   "Alpha unique.\n\n" + strings.Repeat(keptTable, 8) + repeated(1_000, text(1_000), "") + "Omega unique.\n",
+			upload: "Omega unique.\n\n" + keptTable + strings.Repeat(editedTable, 7) + repeated(1_000, reversed(text(1_000)), "") + "Alpha unique.\n", timed: true},
+		{name: "nine copies of a table, one kept and eight edited alike, which spend the readings' whole budget",
+			live:   "Alpha unique.\n\n" + strings.Repeat(keptTable, 9) + "Omega unique.\n",
+			upload: "Omega unique.\n\n" + keptTable + strings.Repeat(editedTable, 8) + "Alpha unique.\n", timed: true, someUnpaired: true},
+		{name: "nine copies of a table before 12,000 unique paragraphs reversed, one copy kept and eight edited alike, which pass the coupled blocks one place's loose readings read",
+			live:   "Alpha unique.\n\n" + strings.Repeat(keptTable, 9) + repeated(12_000, text(12_000), "") + "Omega unique.\n",
+			upload: "Omega unique.\n\n" + keptTable + strings.Repeat(editedTable, 8) + repeated(12_000, func(index int) string { return text(12_000)(12_000 - 1 - index) }, "") + "Alpha unique.\n",
+			timed:  true, someUnpaired: true},
+		{name: "count lists and count tables edited, two copies of a count pasted at the top", live: "Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 0\n\n  Unique words 5 stand here.\n\n- 2\n\n  Unique words 6 stand here.\n\n- 2\n\n  Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 0 |\n| 2 | 0 | 2 |\n| 1 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n| 0 | 0 | 1 |\n| 1 | 2 | 1 |\n\nUnique words 8 stand here.\n", upload: "Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 0\n\n  Unique words 5 stand here.\n\n- 0\n\n  Unique words 6 stand here.\n\n- 1\n\n  Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 0 |\n| 0 | 0 | 2 |\n| 1 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n| 0 | 0 | 1 |\n| 0 | 2 | 1 |\n\n2\n\nUnique words 8 stand here.\n\n2\n",
+			someUnpaired: true,
+			keeps:        func(_ int, text string) bool { return strings.HasPrefix(text, "Unique words") }},
 		{name: "4,000 paragraphs of one text, each holding an object-valued attribute of its own that the upload drops",
-			live: repeated(4_000, same, ""), upload: repeated(4_000, same, ""), liveObjects: byIndex, timed: true},
-		{name: "4,000 paragraphs of one text that differ only in an object-valued attribute, which the upload keeps with the first and the last swapped",
-			live: repeated(4_000, same, ""), upload: repeated(4_000, same, ""), liveObjects: byIndex, uploadObjects: endsSwapped(4_000), timed: true},
+			live: repeated(4_000, same, ""), upload: repeated(4_000, same, ""), liveObjects: byIndex, timed: true, fresh: true},
 		{name: "256 paragraphs of equal-length texts of one unkeyed FNV-1a hash, with one paragraph inserted",
 			live: repeated(256, collision, ""), upload: repeated(256, collision, "Inserted paragraph."), timed: true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			live := alignCostTree(t, shape.live, shape.liveObjects)
-			next := alignCostUpload(t, shape.upload, live, shape.uploadObjects)
+			next, err := parseUnstamped(shape.upload, NewWriteBudget())
+			if err != nil {
+				t.Fatal(err)
+			}
 			written := writtenBlockIDs(next)
 			started := time.Now()
-			alignment := alignUpload(live, next, written, alignBudget)
+			alignment := alignForTest(live, next, written, alignBudget)
 			took := time.Since(started)
 			blocks := len(blockPaths(live))
-			t.Logf("%d live blocks, %d paired: walks charged %d of %d, fell back %t, %v",
+			t.Logf("%d live blocks, %d paired: readings charged %d of %d, fell back %t, %v",
 				blocks, len(alignment.pairs), alignment.charged, alignBudget, alignment.fellBack, took)
 			if !shape.someUnpaired && len(alignment.pairs) != blocks {
 				t.Errorf("the alignment pairs %d of the %d live blocks, want each", len(alignment.pairs), blocks)
 			}
 			requireUniqueBlocksKeepTheirIDs(t, live, next, alignment)
+			if shape.keeps != nil {
+				if alignment.fellBack {
+					t.Errorf("the alignment fell back, having charged %d", alignment.charged)
+				}
+				lost, kept := 0, 0
+				for index, block := range live.Children {
+					if !shape.keeps(index, TextContent(block)) {
+						continue
+					}
+					if pair, paired := alignment.pairs[block]; paired && pair.carry != nil {
+						kept++
+					} else if lost++; lost <= 3 {
+						t.Errorf("live block %d %q does not carry its id", index, TextContent(block))
+					}
+				}
+				if lost > 0 || kept == 0 {
+					t.Errorf("%d of the %d blocks the shape names lose their id", lost, lost+kept)
+				}
+			}
+			if shape.fresh {
+				kept, away := 0, 0
+				for _, pair := range alignment.pairs {
+					if pair.carry != nil {
+						kept++
+					}
+					if !pair.standsIn {
+						away++
+					}
+				}
+				if kept > 0 || away > 0 {
+					t.Errorf("%d of the %d live blocks carry their id and %d do not stand in, want none of either", kept, blocks, away)
+				}
+			}
 			if shape.timed && took > alignCostWall {
 				t.Errorf("the alignment took %v, want at most %v", took, alignCostWall)
 			}
@@ -147,11 +198,80 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 	}
 }
 
+// An upload's readings hold what its document holds, not what its ties number: in a document of
+// 10,000 unique paragraphs, a part whose search finds 1,680 equally best readings - eight equal
+// paragraphs uploaded as four after two headings changed past them, so any four of the eight, in
+// any order, may be the ones kept - allocates at most twice what the part of two such paragraphs
+// does. The test is not parallel, so no other test allocates while it measures.
+func TestAnUploadOfManyTiedReadingsAllocatesAtMostTwiceWhatOneOfTwoDoes(t *testing.T) {
+	var quoted strings.Builder
+	for index := range 10_000 {
+		fmt.Fprintf(&quoted, "> Unique paragraph %d.\n>\n", index)
+	}
+	allocated := func(copies int) uint64 {
+		t.Helper()
+		same := strings.Repeat("Same.\n\n", copies)
+		kept := strings.Repeat("Same.\n\n", copies/2)
+		live := alignCostTree(t, quoted.String()+"\nStart unique.\n\n## Alpha x\n\n## Beta y\n\n"+same+"End unique.\n", nil)
+		next, err := parseUnstamped(quoted.String()+"\nStart unique.\n\n"+kept+"## Gamma u\n\n## Delta v\n\nEnd unique.\n", NewWriteBudget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		written := writtenBlockIDs(next)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		alignment := alignForTest(live, next, written, alignBudget)
+		runtime.ReadMemStats(&after)
+		if alignment.fellBack {
+			t.Fatalf("the upload of %d equal paragraphs as %d fell back, having charged %d", copies, copies/2, alignment.charged)
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	few, many := allocated(2), allocated(8)
+	t.Logf("two equal paragraphs: %d bytes; eight: %d bytes", few, many)
+	if many > 2*few {
+		t.Errorf("the upload of eight equal paragraphs as four allocated %d bytes, more than twice the %d of two as one", many, few)
+	}
+}
+
+// An upload whose moves path would read more links than the budget allows allocates none of
+// them: 3,000 equal paragraphs on each side of a unique one, between two unique ends, with the
+// three unique blocks reversed, give the one content 6,000 live and 6,000 uploaded copies, 36M
+// links, which the path refuses from the counts. The upload allocates at most twice what the
+// same document reuploaded unchanged does. The test is not parallel, so no other test allocates
+// while it measures.
+func TestAnUploadWhoseLinksPassTheBudgetAllocatesNoneOfThem(t *testing.T) {
+	equal := strings.Repeat("Same.\n\n", 3_000)
+	document := func(first, middle, last string) string {
+		return first + "\n\n" + equal + middle + "\n\n" + equal + last + "\n"
+	}
+	live := alignCostTree(t, document("Start unique.", "Middle unique.", "End unique."), nil)
+	allocated := func(markdown string) uint64 {
+		t.Helper()
+		next, err := parseUnstamped(markdown, NewWriteBudget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		written := writtenBlockIDs(next)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		alignForTest(live, next, written, alignBudget)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	unchanged := allocated(document("Start unique.", "Middle unique.", "End unique."))
+	reversed := allocated(document("End unique.", "Middle unique.", "Start unique."))
+	t.Logf("reuploaded unchanged: %d bytes; with the unique blocks reversed: %d bytes", unchanged, reversed)
+	if reversed > 2*unchanged {
+		t.Errorf("the upload with the unique blocks reversed allocated %d bytes, more than twice the %d of the unchanged reupload", reversed, unchanged)
+	}
+}
+
 // requireUniqueBlocksKeepTheirIDs holds each live block whose content no other block of either
 // tree has (alignCostContent) to a pair with the uploaded block of that content that carries its
 // id, as R5 keeps the id of a block an upload leaves unchanged where its content is unique,
 // moved or not.
-func requireUniqueBlocksKeepTheirIDs(t *testing.T, live, next *Node, alignment *blockAlignment) {
+func requireUniqueBlocksKeepTheirIDs(t *testing.T, live, next *Node, alignment *alignedUpload) {
 	t.Helper()
 	counts := map[string][2]int{}
 	uploaded := map[string]*Node{}
@@ -175,7 +295,7 @@ func requireUniqueBlocksKeepTheirIDs(t *testing.T, live, next *Node, alignment *
 			continue
 		}
 		unique++
-		if pair, paired := alignment.pairs[block]; !paired || pair.next != uploaded[content] || !pair.carries {
+		if pair, paired := alignment.pairs[block]; !paired || pair.carry != uploaded[content] {
 			if lost++; lost <= 3 {
 				t.Errorf("the live %s %q of unique content does not carry its id to the uploaded block of that content (paired %t)",
 					block.Type, TextContent(block), paired)
@@ -290,31 +410,6 @@ func alignCostTree(t *testing.T, markdown string, object func(int) float64) *Nod
 		t.Fatalf("%d of the %d paragraphs read back hold an object-valued zz", held, len(live.Children))
 	}
 	return StripAnchorMarks(live)
-}
-
-// alignCostUpload is markdown as an upload's parse takes it, before any id is carried or minted.
-// With from each top-level paragraph also holds a copy of the zz of live's paragraph from(its
-// index), set on the parsed tree since no markdown writes it, so the object's value, read back as
-// the live document holds it, is all that tells the paragraphs apart.
-func alignCostUpload(t *testing.T, markdown string, live *Node, from func(int) int) *Node {
-	t.Helper()
-	next, err := parseUnstamped(markdown, NewWriteBudget())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if from != nil {
-		for index, paragraph := range next.Children {
-			object, held := live.Children[from(index)].Attrs.carried["zz"].(map[string]any)
-			if paragraph.Type != "paragraph" || !held {
-				t.Fatalf("block %d of the upload is a %s, and live's block %d holds zz %t; want paragraphs holding it", index, paragraph.Type, from(index), held)
-			}
-			if paragraph.Attrs.carried == nil {
-				paragraph.Attrs.carried = carriedAttrs{}
-			}
-			paragraph.Attrs.carried["zz"] = maps.Clone(object)
-		}
-	}
-	return next
 }
 
 // fnvCollidingTexts is the first count of crafted.FNVCollidingTexts, failing t unless they hash

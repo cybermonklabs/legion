@@ -8,10 +8,10 @@ import (
 
 // StandIns is the block of an upload that stands in for each block of the live document it
 // replaces, as the upload's one alignment found it (alignUpload) in the parse that carried the
-// ids (ParseWritten): an unchanged block where the text tells it from every block of its content
-// in its place, and a block changed in place where no other could stand there (settleStandIns).
-// An upload writes an anchor's mark again only inside the block standing for the one that held it
-// (docs' ReplaceText), so a block with no stand-in leaves its anchors with no mark.
+// ids (ParseWritten): the block every reading of the two texts keeps it at, unchanged or edited in
+// place (align). An upload writes an anchor's mark again only inside the block standing
+// for the one that held it (docs' ReplaceText), so a block with no stand-in leaves its anchors
+// with no mark.
 type StandIns struct {
 	// live is the live document the parse aligned, parsed the parse's own tree, and blocks the
 	// block of parsed standing in for each block of live.
@@ -87,16 +87,20 @@ func twinBlocks(from, to *Node) (map[*Node]*Node, error) {
 // opened a second row on the same question. An untouched block keeping its id is what keeps an
 // upload from writing those, and keeps an anchor or a reference keyed on the block on it.
 //
-// An id goes to a block of unchanged content, wherever the upload put it among blocks it
-// inserted, deleted or moved, and to an untyped container the run rule keeps at its place though
-// its contents changed, whose identity is that place rather than what it holds (isUntypedContainer).
-// It goes onto nothing else: every other changed block, a leaf included - an edited or retyped
-// paragraph, heading, code block or frontmatter - a typed block whose markdown names an id no
-// live block holds, a block of a repeated content the alignment leaves out, and every block it
-// pairs with nothing still take a fresh id from EnsureBlockIDs. An id next names anywhere is not
-// carried, nor is one no ask row or anchor could store (storedBlockID). written is the id each
-// block of next names, by path (writtenBlockIDs). A repeat live carries may be carried to both
-// holders, and EnsureBlockIDs keeps it for the first, as it would have.
+// An id goes along one best reading of the two texts (align): to a block of the live
+// block's whole content, wherever the upload put it among blocks it inserted, deleted or moved,
+// and to an untyped container whose contents alone an edit in place changed, whose identity is
+// its place rather than what it holds (isUntypedContainer); and a block whose whole content occurs
+// once in each text gives its id to the block of that content, at any budget and whatever the
+// reading. It goes onto nothing else: every other changed block, a leaf included - an edited or
+// retyped paragraph, heading, code block or frontmatter - a block whose values outside the schema
+// the upload dropped, a typed block whose markdown names an id no live block holds, the other
+// blocks of a part of the readings past the budget, and every block the reading pairs with
+// nothing still take a fresh id from EnsureBlockIDs. An id
+// next names anywhere is not carried, nor is one no ask row or anchor could store
+// (storedBlockID). written is the id each block of next names, by path (writtenBlockIDs). A
+// repeat live carries may be carried to both holders, and EnsureBlockIDs keeps it for the first,
+// as it would have.
 //
 // It answers the stand-ins of the same alignment, keyed by the blocks of live, nil where there is
 // no live document. The alignment reads a copy of live without its anchor marks (StripAnchorMarks),
@@ -122,10 +126,10 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 		if pair.standsIn {
 			stands.blocks[held[block]] = pair.next
 		}
-		if !pair.carries || pair.kind == pairChanged && !isUntypedContainer(pair.next.Type) {
+		if pair.carry == nil {
 			continue
 		}
-		carryID(pair.next, block, named)
+		carryID(pair.carry, block, named)
 	}
 	return stands, nil
 }
@@ -229,13 +233,14 @@ func writtenBlockIDs(doc *Node) map[string]string {
 }
 
 // isUntypedContainer reports whether nodeType is an untyped block whose identity is its place in
-// the tree and not what it holds, the one kind of changed block the run rule's pair gives live's
-// id (carryBlockIDs). Each holds blocks and no text of its own, so an edit inside it changes what it holds and
-// not which block it is: a bullet or an ordered list is the run of items at its place, and a list
-// item, a task item among them (a list item whose checked attribute is set), is one place in that
-// run; a blockquote quotes the blocks it holds; a footnote definition holds the blocks of the
-// note at its place; a table is the grid at its place, and a header row, a row, a header cell and
-// a cell are one row or one cell of that grid, a cell holding the one paragraph written there.
+// the tree and not what it holds, the one kind of block that keeps live's id through an edit in
+// place (carryBlockIDs). Each holds blocks and no text of its own, so an edit inside it changes
+// what it holds and not which block it is: a bullet or an ordered list is the run of items at its
+// place, and a list item, a task item among them (a list item whose checked attribute is set), is
+// one place in that run; a blockquote quotes the blocks it holds; a footnote definition holds the
+// blocks of the note at its place; a table is the grid at its place, and a header row, a row, a
+// header cell and a cell are one row or one cell of that grid, a cell holding the one paragraph
+// written there.
 // Nothing else is on the list: a textblock and a frontmatter block are their text, an hr has
 // neither content nor attributes to change, and html, an image, a hard break and a footnote
 // reference are inline atoms, which hold no block id.
@@ -262,4 +267,15 @@ func unchangedContentAttrs(next, live *Node) bool {
 		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
 	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, true)
+}
+
+// sameContainerAttrs compares an untyped container's own attributes in next and live as its id
+// reads them: as unchangedContentAttrs compares them, the values outside the schema included, but
+// for a list's or a list item's spread, which follows the blocks its items hold and the blank
+// lines between them, so that an insert into a tight item changes it and no person sets it alone.
+func sameContainerAttrs(next, live *Node) bool {
+	n, l := &Node{Type: next.Type, Attrs: next.Attrs}, &Node{Type: live.Type, Attrs: live.Attrs}
+	setListSpread(n, Attr[bool]{})
+	setListSpread(l, Attr[bool]{})
+	return unchangedContentAttrs(n, l)
 }

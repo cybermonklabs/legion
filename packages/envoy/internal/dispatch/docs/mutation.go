@@ -1308,7 +1308,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				// no such occurrence is not marked at all: its row loses its block id and the
 				// write's refresh orphans it. Where that one occurrence stands somewhere the
 				// schema allows no mark of its type (pmdoc.ErrMarkNotAllowed: an ask's quote in a
-				// code block, any anchor's in the front matter), the upload is refused, as its
+				// code block that a paragraph of its text became), the upload is refused, as its
 				// markdown's to fix (reanchorError): the text the anchor was written about is
 				// there, in a place its mark may not stand.
 				writer := pmdoc.NewMarkWriter(scratchFragment)
@@ -1700,19 +1700,17 @@ func reanchorError(mark anchoredMark, causes ...error) error {
 // with where each such place begins (pmdoc.MarkNotAllowedError.At): a quote left in two code blocks
 // is one refusedPlace holding two, so the refusal says "two code blocks" and its author moves both
 // out in one pass over the markdown, while two occurrences in one code block are one place. singular
-// and plural are pmdoc.MarkNotAllowedError's words for the place, the plural empty where the schema
-// holds one place of the kind at most.
+// and plural are pmdoc.MarkNotAllowedError's words for the place.
 type refusedPlace struct {
 	singular string
 	plural   string
 	at       []int
 }
 
-// String names the place as a person counts it: "a code block" for one, "two code blocks" for two,
-// and "the front matter" always, since a document inside the schema holds one.
+// String names the place as a person counts it: "a code block" for one, "two code blocks" for two.
 func (p refusedPlace) String() string {
 	count := len(p.at)
-	if count < 2 || p.plural == "" {
+	if count < 2 {
 		return p.singular
 	}
 	if count < len(spelledCounts) {
@@ -1726,8 +1724,8 @@ func (p refusedPlace) String() string {
 // glance anyway.
 var spelledCounts = [...]string{2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
 
-// placeList reads the places a refused anchor's quote stands as a person says them: "a code
-// block", "the front matter and two code blocks".
+// placeList joins the places a refused anchor's quote stands in as a person says them, the last
+// after "and".
 func placeList(places []string) string {
 	if len(places) < 2 {
 		return strings.Join(places, "")

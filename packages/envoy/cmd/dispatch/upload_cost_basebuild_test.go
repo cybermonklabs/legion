@@ -97,7 +97,10 @@ func costShapes(t *testing.T) []costShape {
 // uploads inserts one paragraph before them. Two more weigh the landmarks of the stand-ins: a
 // run of 800 unique paragraphs reversed after 12,000 that the upload deletes, which the walks
 // before and after each reversed paragraph read, and one unique paragraph moved past 10,000
-// others between equal paragraphs, which crosses each of them.
+// others between equal paragraphs, which crosses each of them. The last spends the readings'
+// whole budget: nine copies of a table, one kept and eight edited alike, pass the blocks one
+// place's loose readings read both ways, so its tables fall back after the search, before 12,000
+// unique paragraphs reversed.
 func additionalCostShapes() []costShape {
 	objects := strings.Repeat("Same paragraph.\n\n", 4_000)
 	texts := crafted.FNVCollidingTexts()
@@ -110,6 +113,8 @@ func additionalCostShapes() []costShape {
 	kept := numberedParagraphs(801, func(index int) string { return fmt.Sprintf("Kept-%04d.", index) })
 	reversed := numberedParagraphs(800, func(index int) string { return fmt.Sprintf("Reversed-%04d.", index) })
 	crossed := numberedParagraphs(10_000, func(index int) string { return fmt.Sprintf("Crossed-%05d.", index) })
+	ordered := numberedParagraphs(12_000, func(index int) string { return fmt.Sprintf("Ordered-%05d.", index) })
+	kept, edited := "| A | B |\n| --- | --- |\n| 0 | 0 |", "| A | B |\n| --- | --- |\n| 0 | 1 |"
 	return []costShape{
 		{
 			// Dropping zz alone renders the same Markdown and takes the upload's no-op branch.
@@ -131,6 +136,12 @@ func additionalCostShapes() []costShape {
 			live:   joinParagraphs(slices.Concat([]string{"Same-words.", "Same-words."}, crossed, []string{"Moved-words.", "Same-words.", "Same-words."})),
 			upload: joinParagraphs(slices.Concat([]string{"Same-words.", "Moved-words.", "Same-words."}, crossed, []string{"Same-words.", "Same-words."})),
 			quotes: []string{"Crossed-"},
+		},
+		{
+			name:   "nine_table_copies_past_the_coupled_bound_before_a_reversal",
+			live:   joinParagraphs(slices.Concat([]string{"Alpha-unique."}, slices.Repeat([]string{kept}, 9), ordered, []string{"Omega-unique."})),
+			upload: joinParagraphs(slices.Concat([]string{"Omega-unique.", kept}, slices.Repeat([]string{edited}, 8), reversedParagraphs(ordered), []string{"Alpha-unique."})),
+			quotes: []string{"Ordered-"},
 		},
 	}
 }

@@ -91,7 +91,7 @@ func TestATaskCountThroughItsRouteParsesTheStoredMarkdownNoMore(t *testing.T) {
 	// docs' weighRendering reads). Neither counts a task. It is read of the spec without the
 	// owned attributes, whose few bytes more the half read spared covers.
 	before := pmdoc.ScanWork()
-	if _, _, err := pmdoc.ParseWritten(taskCountSpec(false), nil); err != nil {
+	if _, _, _, err := pmdoc.ParseWritten(taskCountSpec(false), nil); err != nil {
 		t.Fatalf("parse the spec as a write does: %v", err)
 	}
 	pmdoc.MeasureDocument(taskCountSpec(false))

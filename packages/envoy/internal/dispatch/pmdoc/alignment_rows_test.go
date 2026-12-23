@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"maps"
 	"strings"
 	"testing"
 )
@@ -44,25 +43,11 @@ func TestAnUploadKeepsTheIDsEachAlignmentRowNames(t *testing.T) {
 	})
 }
 
-// The same rows hold the reference alignment: the ids its pairs carry (carriedIDs) are the ids
-// each row names, so the rows and the reference that the generated test holds the code to read
-// the rules alike.
-func TestTheReferenceAlignmentKeepsTheIDsEachRowNames(t *testing.T) {
-	t.Parallel()
-	alignRowsRun(t, func(t *testing.T, row alignRow, live *Node, upload string) map[string]string {
-		next, err := parseUnstamped(upload, NewWriteBudget())
-		if err != nil {
-			t.Fatalf("parse the upload: %v", err)
-		}
-		ref := newAlignRef(StripAnchorMarks(live), next, writtenBlockIDs(next))
-		return ref.expectedIDs(ref.align(alignBudget))
-	})
-}
-
-// At budget zero every walk falls back: the anchors are the longest increasing run of the unique
-// pairs, and a sub-gap pairs its common ends alone. Each row's ids are then the reference's at
-// budget zero, through the same steps the upload's parse takes (alignRowsAtBudget).
-func TestTheIDsEachAlignmentRowLeavesAtBudgetZeroAreTheReferences(t *testing.T) {
+// Falling back never moves an id: at budget zero, where every part of the readings falls back and
+// only the forced pairs and the blocks of a whole content unique in both trees keep their ids, each
+// uploaded block of each row that keeps a live id keeps the one the upload's parse gives it at the
+// code's budget.
+func TestTheIDsEachAlignmentRowKeepsAtBudgetZeroAreTheCodesBudgets(t *testing.T) {
 	t.Parallel()
 	for _, group := range alignRowGroups() {
 		for _, row := range group.rows {
@@ -73,19 +58,19 @@ func TestTheIDsEachAlignmentRowLeavesAtBudgetZeroAreTheReferences(t *testing.T) 
 					liveIDs[path], held[node.ID()] = node.ID(), path
 				}
 				markdown := alignRowUpload(row.upload, liveIDs)
-				parsed, written, _, ref := alignRowsAtBudget(t, live, markdown, 0)
-				expected := ref.expectedIDs(ref.align(0))
-				for node, path := range blockPaths(parsed) {
-					got, want := node.ID(), expected[path]
-					switch {
-					case want != "" && got != want:
-						t.Errorf("uploaded block %s has id %q (%s), the reference's pairs give it %q", path, got, alignRowFrom(held, got), want)
-					case want == "" && held[got] != "":
-						t.Errorf("uploaded block %s has live %s's id %q, the reference's pairs give it a fresh one", path, held[got], got)
-					}
+				full, err := ParseForWrite(markdown, live)
+				if err != nil {
+					t.Fatalf("ParseForWrite: %v", err)
 				}
-				if t.Failed() {
-					t.Logf("live:\n%s\nupload:\n%s\nwritten: %v", row.live, markdown, written)
+				fullIDs := map[string]string{}
+				for node, path := range blockPaths(full) {
+					fullIDs[path] = node.ID()
+				}
+				parsed, _, _, _ := alignRowsAtBudget(t, live, markdown, 0)
+				for node, path := range blockPaths(parsed) {
+					if got := node.ID(); held[got] != "" && got != fullIDs[path] {
+						t.Errorf("at budget zero uploaded block %s has live %s's id %q, at the code's budget %s", path, held[got], got, alignRowFrom(held, fullIDs[path]))
+					}
 				}
 			})
 		}
@@ -129,16 +114,18 @@ type alignStandRow struct {
 	stands             map[string]string
 }
 
-// At budget zero the stand-ins of each row are the reference's at budget zero.
-func TestTheStandInsOfEachRowAtBudgetZeroAreTheReferences(t *testing.T) {
+// Falling back never adds a stand-in: at budget zero each row's stand-ins are among those the
+// row names at the code's budget.
+func TestTheStandInsOfEachRowAtBudgetZeroAreAmongTheRowsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range alignStandRows() {
 		t.Run(row.name, func(t *testing.T) {
 			_, _, live, _ := liveMarkdown(t, row.live)
-			parsed, _, stands, ref := alignRowsAtBudget(t, live, row.upload, 0)
-			got := alignStandPaths(live, parsed, stands)
-			if reference := alignRefStands(ref, ref.align(0)); !maps.Equal(got, reference) {
-				t.Errorf("the blocks standing in are %v, the reference's %v", standInPaths(got), standInPaths(reference))
+			parsed, _, stands, _ := alignRowsAtBudget(t, live, row.upload, 0)
+			for held, stand := range alignStandPaths(live, parsed, stands) {
+				if row.stands[held] != stand {
+					t.Errorf("at budget zero live %s stands in as %s, which the row's own stand-ins %v do not hold", held, stand, standInPaths(row.stands))
+				}
 			}
 		})
 	}
@@ -151,17 +138,6 @@ func alignStandPaths(live, next *Node, stands map[*Node]*Node) map[string]string
 	paths := map[string]string{}
 	for held, stand := range stands {
 		paths[livePaths[held]] = nextPaths[stand]
-	}
-	return paths
-}
-
-// alignRefStands is the reference's pairs that stand in, by the paths of their two blocks.
-func alignRefStands(ref *alignRef, pairs map[*Node]alignedPair) map[string]string {
-	paths := map[string]string{}
-	for held, paired := range pairs {
-		if paired.standsIn {
-			paths[ref.path[held]] = ref.path[paired.next]
-		}
 	}
 	return paths
 }
@@ -181,10 +157,10 @@ func alignStandRows() []alignStandRow {
 			stands: map[string]string{"0": "0", "3": "3"},
 		},
 		{
-			name:   "a changed paragraph and a changed list that changed places: neither stands in, the list's unchanged item does",
+			name:   "a changed paragraph and a changed list that changed places: the list, the one list of its run, stands in with its items",
 			live:   alignRowDoc("Intro words.", "Alpha beta gamma.", "- item one\n- item two", "Outro words."),
 			upload: alignRowDoc("Intro words.", "- item one\n- item three", "Alpha beta gamma changed.", "Outro words."),
-			stands: map[string]string{"0": "0", "2/0": "1/0", "2/0/0": "1/0/0", "3": "3"},
+			stands: map[string]string{"0": "0", "2": "1", "2/0": "1/0", "2/0/0": "1/0/0", "2/1": "1/1", "2/1/0": "1/1/0", "3": "3"},
 		},
 		{
 			name:   "a changed heading moved past a paragraph changed in place: the heading does not stand in",
@@ -213,6 +189,58 @@ func alignRowGroups() []alignRowGroup {
 		{"repeated blocks around unique ones", alignRowsRepeatedAroundUniques()},
 		{"copies kept in order", alignRowsRotations()},
 		{"blocks that differ in one attribute alone", alignRowsAttributeOnly()},
+		{"containers whose own attributes change", alignRowsContainerAttributes()},
+		{"common ends", alignRowsCommonEnds()},
+	}
+}
+
+// A container keeps its id through an edit in place only where its own attributes but its spread
+// are unchanged: the spread follows the blocks an item holds, and a task item's checked state and
+// an ordered list's start are what the container is.
+func alignRowsContainerAttributes() []alignRow {
+	return []alignRow{
+		{name: "a paragraph inserted into a tight list item: the item and the list keep their ids", live: "- a\n- b\n", upload: "- a\n\n  a2\n- b\n",
+			keep: [][2]string{{"0", "0"}, {"0/0", "0/0"}, {"0/0/0", "0/0/0"}, {"0/1*", "0/1"}}, fresh: []string{"0/0/1"}},
+		{name: "a task item checked: the item takes a fresh id, its paragraph keeps its own", live: "Intro.\n\n- [ ] x\n- [ ] y\n", upload: "Intro.\n\n- [x] x\n- [ ] y\n",
+			keep: [][2]string{{"0", "0"}, {"1", "1"}, {"1/0/0", "1/0/0"}, {"1/1*", "1/1"}}, fresh: []string{"1/0"}},
+		{name: "an ordered list's start changed: the list takes a fresh id, its items keep theirs", live: "Intro.\n\n1. a\n2. b\n", upload: "Intro.\n\n3. a\n4. b\n",
+			keep: [][2]string{{"0", "0"}, {"1/0/0", "1/0/0"}, {"1/1/0", "1/1/0"}}, fresh: []string{"1"}},
+		{name: "a column added to two of three tables and the third deleted: the two keep their ids and their cells'",
+			live:   "Alpha unique.\n\n| H1 | H2 |\n| --- | --- |\n| 0 | 0 |\n\n| K1 | K2 |\n| --- | --- |\n| 0 | 0 |\n\n| M1 | M2 |\n| --- | --- |\n| 0 | z |\n\nBeta unique.\n\nGamma unique.\n",
+			upload: "Beta unique.\n\n| H1 | H2 | H3 |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n\n| K1 | K2 | K3 |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n\nGamma unique.\n\nAlpha unique.\n",
+			keep: [][2]string{{"0", "4"}, {"4", "0"}, {"5", "3"},
+				{"1", "1"}, {"1/0", "1/0"}, {"1/0/0*", "1/0/0"}, {"1/0/1*", "1/0/1"}, {"1/1", "1/1"}, {"1/1/0*", "1/1/1"}, {"1/1/1*", "1/1/2"},
+				{"2", "2"}, {"2/0", "2/0"}, {"2/0/0*", "2/0/0"}, {"2/0/1*", "2/0/1"}, {"2/1", "2/1"}, {"2/1/0*", "2/1/1"}, {"2/1/1*", "2/1/2"}},
+			fresh: []string{"1/0/2", "1/1/0", "2/0/2", "2/1/0"}},
+		{name: "two counts each edited in two list items past what their surplus leaves over: one copy of each keeps its id at its new paragraph",
+			live:   "Alpha unique.\n\n- 0\n\n  x\n- 0\n\n  y\n\nGamma unique.\n\n- 9\n\n  v\n- 9\n\n  w\n\nBeta unique.\n",
+			upload: "Beta unique.\n\n- 1\n\n  x\n- 2\n\n  y\n\n0\n\nGamma unique.\n\n- 8\n\n  v\n- 7\n\n  w\n\n9\n\nAlpha unique.\n",
+			keep: [][2]string{{"0", "6"}, {"2", "3"}, {"4", "0"},
+				{"1", "1"}, {"1/0", "1/0"}, {"1/0/1", "1/0/1"}, {"1/1", "1/1"}, {"1/1/1", "1/1/1"}, {"1/0/0", "2"},
+				{"3", "4"}, {"3/0", "4/0"}, {"3/0/1", "4/0/1"}, {"3/1", "4/1"}, {"3/1/1", "4/1/1"}, {"3/0/0", "5"}},
+			fresh: []string{"1/0/0", "1/1/0", "4/0/0", "4/1/0"}},
+	}
+}
+
+// A cut at a common end of both child lists stands only where no best reading pairs a block
+// across it. In the first row the content C has a live surplus before the common end F and an
+// uploaded one after it, so a reading that keeps both live copies keeps one across F (S4). In the
+// second the common end Foxtrot., TBD. holds unchanged pairs alone, and the left's surplus of
+// TBD. is the upload's, so the cut stands and the live TBD. keeps its id after Foxtrot.; an edit
+// of the left-over Delta. into the first TBD. would move Alpha. and Beta., so no best reading
+// edits it. In the third the common end F., Echo., Golf. holds two edits, which a reading that
+// keeps the left's two C. at the two after F. leaves out: it moves F. alone, where keeping them
+// at the two before Alpha. moves both, so no cut stands there.
+func alignRowsCommonEnds() []alignRow {
+	return []alignRow{
+		{name: "opposite surpluses of a content either side of a common end: both copies keep their ids", live: alignRowDoc("C", "C", "F", "Z"), upload: alignRowDoc("C", "W", "F", "C"),
+			keep: [][2]string{{"0", "0"}, {"1", "3"}, {"2", "2"}}},
+		{name: "a left-over paragraph whose one edit in order before a common end costs the left a run",
+			live: alignRowDoc("Alpha.", "Beta.", "Delta.", "Foxtrot.", "TBD."), upload: alignRowDoc("TBD.", "Alpha.", "Beta.", "Foxtrot.", "TBD."),
+			keep: [][2]string{{"0", "1"}, {"1", "2"}, {"3", "3"}, {"4", "4"}}, fresh: []string{"0"}},
+		{name: "two left-over paragraphs at a common end edited into copies of a content the left holds: the left's copies keep their ids past the end",
+			live: alignRowDoc("Alpha.", "Beta.", "C.", "C.", "F.", "Echo.", "Golf."), upload: alignRowDoc("C.", "C.", "Alpha.", "Beta.", "F.", "C.", "C."),
+			keep: [][2]string{{"0", "2"}, {"1", "3"}, {"2", "5"}, {"3", "6"}, {"4", "4"}}, fresh: []string{"0", "1"}},
 	}
 }
 
@@ -466,16 +494,16 @@ func alignRowsSwapsAndEdits() []alignRow {
 			keep: [][2]string{{"0", "0"}, {"2", "1"}, {"3", "2"}, {"1/0*", "3/0"}}, fresh: []string{"3/1/0"}},
 		{name: "a blockquote holding a list moved", live: alignRowDoc("A", "> Q head.\n>\n> - qa\n> - qb", "B", "C"), upload: alignRowDoc("B", "C", "A", "> Q head.\n>\n> - qa\n> - qb"),
 			keep: [][2]string{{"0", "2"}, {"1*", "3"}, {"2", "0"}, {"3", "1"}}},
-		{name: "a unique paragraph swapped with the repeated one after it: the repeated one takes a fresh id", live: alignRowDoc("X unique.", "TBD.", "Other.", "TBD."), upload: alignRowDoc("TBD.", "X unique.", "Other.", "TBD."),
-			keep: [][2]string{{"0", "1"}, {"2", "2"}, {"3", "3"}}, fresh: []string{"0"}},
-		{name: "a big section moved past a small one: the small section's repeated paragraph takes a fresh id",
+		{name: "a unique paragraph swapped with the repeated one after it: the repeated one keeps its id", live: alignRowDoc("X unique.", "TBD.", "Other.", "TBD."), upload: alignRowDoc("TBD.", "X unique.", "Other.", "TBD."),
+			keep: [][2]string{{"0", "1"}, {"1", "0"}, {"2", "2"}, {"3", "3"}}},
+		{name: "a big section moved past a small one: the small section's repeated paragraph keeps its id",
 			live:   alignRowDoc("## Big", "b1", "b2", "b3", "b4", "## Small", "TBD.", "## End", "TBD."),
 			upload: alignRowDoc("## Small", "TBD.", "## Big", "b1", "b2", "b3", "b4", "## End", "TBD."),
-			keep:   [][2]string{{"5", "0"}, {"0", "2"}, {"1", "3"}, {"2", "4"}, {"3", "5"}, {"4", "6"}, {"7", "7"}, {"8", "8"}}, fresh: []string{"1"}},
-		{name: "a paragraph moved past an edited list: the list takes a fresh id, and so do its items, the repeated one included",
+			keep:   [][2]string{{"5", "0"}, {"6", "1"}, {"0", "2"}, {"1", "3"}, {"2", "4"}, {"3", "5"}, {"4", "6"}, {"7", "7"}, {"8", "8"}}},
+		{name: "a paragraph moved past an edited list: the list and its items keep their ids, its changed paragraph alone takes a fresh one",
 			live:   alignRowDoc("Intro.", "Mover.", "- gamma\n- TBD", "Outro.", "1. TBD"),
 			upload: alignRowDoc("Intro.", "- gamma two\n- TBD", "Mover.", "Outro.", "1. TBD"),
-			keep:   [][2]string{{"0", "0"}, {"1", "2"}, {"3", "3"}, {"4*", "4"}}, fresh: []string{"1", "1/0", "1/0/0", "1/1", "1/1/0"}},
+			keep:   [][2]string{{"0", "0"}, {"1", "2"}, {"2", "1"}, {"2/0", "1/0"}, {"2/1*", "1/1"}, {"3", "3"}, {"4*", "4"}}, fresh: []string{"1/0/0"}},
 		{name: "a paragraph moved past an edited named plan_task holding a repeated paragraph",
 			live:   alignRowDoc("Intro.", "Mover.", alignRowTyped("plan_task", "t1", "Status: open.", "Do X."), alignRowTyped("plan_task", "t2", "Status: open.", "Do Y.")),
 			upload: alignRowDoc("Intro.", alignRowTyped("plan_task", "t1", "Status: open.", "Do X now."), "Mover.", alignRowTyped("plan_task", "t2", "Status: open.", "Do Y.")),
@@ -553,17 +581,17 @@ func alignRowsRepeatedParagraphs() []alignRow {
 			keep: [][2]string{{"1", "0"}, {"2", "1"}, {"3", "2"}}},
 		{name: "equal paragraphs under three parents, with a unique paragraph moved", live: alignRowDoc("S", alignRowCallout("c1", "S", "In."), "> S", "U"), upload: alignRowDoc("U", alignRowCallout("c1", "S", "In."), "S", "> S"),
 			keep: [][2]string{{"1*", "1"}, {"3", "0"}}},
-		{name: "a unique paragraph moved past the equal one after it: it stays, and that equal one takes a fresh id", live: alignRowDoc("S", "U", "S"), upload: alignRowDoc("S", "S", "U"),
-			keep: [][2]string{{"0", "0"}, {"1", "2"}}, fresh: []string{"1"}},
-		{name: "a unique paragraph moved past the equal one after it, between unique ends", live: alignRowDoc("A", "S", "U", "S", "B"), upload: alignRowDoc("A", "S", "S", "U", "B"),
-			keep: [][2]string{{"0", "0"}, {"1", "1"}, {"2", "3"}, {"4", "4"}}, fresh: []string{"2"}},
+		{name: "a unique paragraph moved past the equal one after it: both equal ones keep an id", live: alignRowDoc("S", "U", "S"), upload: alignRowDoc("S", "S", "U"),
+			keep: [][2]string{{"0", "0"}, {"1", "2"}, {"2", "1"}}},
+		{name: "a unique paragraph moved past the equal one after it, between unique ends: both equal ones keep an id", live: alignRowDoc("A", "S", "U", "S", "B"), upload: alignRowDoc("A", "S", "S", "U", "B"),
+			keep: [][2]string{{"0", "0"}, {"1", "1"}, {"2", "3"}, {"3", "2"}, {"4", "4"}}},
 	}
 }
 
 func alignRowsTypedIDChanges() []alignRow {
 	return []alignRow{
-		{name: "a callout renamed: its unique paragraph keeps its id", live: alignRowDoc(alignRowCallout("ca", "Unique inside.", "Same."), "Same."), upload: alignRowDoc(alignRowCallout("cb", "Unique inside.", "Same."), "Same."),
-			keep: [][2]string{{"0/0", "0/0"}, {"1", "1"}}, fresh: []string{"0/1"}},
+		{name: "a callout renamed: its paragraphs keep their ids", live: alignRowDoc(alignRowCallout("ca", "Unique inside.", "Same."), "Same."), upload: alignRowDoc(alignRowCallout("cb", "Unique inside.", "Same."), "Same."),
+			keep: [][2]string{{"0/0", "0/0"}, {"0/1", "0/1"}, {"1", "1"}}},
 		{name: "a plan_task renamed: its unique paragraphs keep their ids", live: alignRowDoc("A", alignRowTyped("plan_task", "t1", "C one.", "C two."), "B"), upload: alignRowDoc("A", alignRowTyped("plan_task", "t9", "C one.", "C two."), "B"),
 			keep: [][2]string{{"0", "0"}, {"1/0", "1/0"}, {"1/1", "1/1"}, {"2", "2"}}},
 		{name: "two callouts swap their ids: each paragraph keeps its own", live: alignRowDoc(alignRowCallout("ca", "X body."), alignRowCallout("cb", "Y body.")), upload: alignRowDoc(alignRowCallout("cb", "X body."), alignRowCallout("ca", "Y body.")),
@@ -611,9 +639,9 @@ func alignRowsRepeatedAroundUniques() []alignRow {
 			keep: [][2]string{{"2", "0"}, {"3", "1"}, {"4", "2"}, {"5", "3"}}},
 		{name: "an hr inserted after the title, among other hrs", live: alignRowDoc("# Title", "Intro.", "---", "Body.", "---", "End."), upload: alignRowDoc("# Title", "---", "Intro.", "---", "Body.", "---", "End."),
 			keep: [][2]string{{"0", "0"}, {"1", "2"}, {"2", "3"}, {"3", "4"}, {"4", "5"}, {"5", "6"}}, fresh: []string{"1"}},
-		{name: "two sections swapped, each holding a repeated paragraph: the heading left in place keeps its section's paragraph",
+		{name: "two sections swapped, each holding a repeated paragraph: each paragraph keeps its id with its heading",
 			live: alignRowDoc("## A", "TBD.", "## B", "TBD.", "## C", "Done."), upload: alignRowDoc("## B", "TBD.", "## A", "TBD.", "## C", "Done."),
-			keep: [][2]string{{"0", "2"}, {"2", "0"}, {"1", "3"}, {"4", "4"}, {"5", "5"}}, fresh: []string{"1"}},
+			keep: [][2]string{{"0", "2"}, {"2", "0"}, {"1", "3"}, {"3", "1"}, {"4", "4"}, {"5", "5"}}},
 		{name: "a plan_task inserted before named plan_tasks sharing a line",
 			live:   alignRowDoc(alignRowTyped("plan_task", "t1", "Status: open.", "Do X."), alignRowTyped("plan_task", "t2", "Status: open.", "Do Y.")),
 			upload: alignRowDoc(alignRowTyped("plan_task", "t0", "Status: open.", "Do W."), alignRowTyped("plan_task", "t1", "Status: open.", "Do X."), alignRowTyped("plan_task", "t2", "Status: open.", "Do Y.")),
@@ -627,10 +655,10 @@ func alignRowsRepeatedAroundUniques() []alignRow {
 // stand in place.
 func alignRowsRotations() []alignRow {
 	return []alignRow{
-		{name: "the first of three sections moved to the end: the other two sections' repeated paragraphs keep their ids",
+		{name: "the first of three sections moved to the end: each repeated paragraph keeps its id with its heading",
 			live:   alignRowDoc("## A", "TBD.", "## B", "TBD.", "## C", "TBD."),
 			upload: alignRowDoc("## B", "TBD.", "## C", "TBD.", "## A", "TBD."),
-			keep:   [][2]string{{"2", "0"}, {"3", "1"}, {"4", "2"}, {"5", "3"}, {"0", "4"}}, fresh: []string{"5"}},
+			keep:   [][2]string{{"2", "0"}, {"3", "1"}, {"4", "2"}, {"5", "3"}, {"0", "4"}, {"1", "5"}}},
 		{name: "an equal paragraph inserted before the first unique one: the three between the unique ones keep theirs",
 			live:   alignRowDoc("A", "S", "S", "S", "B"),
 			upload: alignRowDoc("S", "A", "S", "S", "S", "B"),

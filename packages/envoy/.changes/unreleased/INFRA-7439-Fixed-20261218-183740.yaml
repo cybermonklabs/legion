@@ -1,17 +1,21 @@
 kind: Fixed
 body: |-
   A Dispatch block keeps its id through the edits that leave it, and an anchored comment stays
-  on its own text or becomes an orphan. A whole-document upload pairs its blocks with the live
-  ones by one alignment of what they hold, so a block the upload leaves unchanged keeps its id
-  when the upload moves another block past it or inserts blocks before it, the paragraphs of a
-  typed block that keeps its id included, a block the upload moves keeps its id, under any
-  parent, where no other block of either text holds the same content, and copies of one content
-  keep their own ids among the blocks they stood among. The alignment's work grows with the
-  document and the size of its change up to a fixed budget per upload; past it, as in a
-  reversal or a wholesale reorder, each block of unique content still keeps its id, a repeated
-  block keeps its id only where the blocks around it hold it in place, and the upload costs
-  about one pass. The accept of a suggestion that splits a paragraph leaves
-  the paragraph's id on one half, as a `replace` does. Each block of a
+  on its own text or becomes an orphan. A whole-document upload reads the two texts' best
+  readings: the matchings of live blocks to uploaded blocks that keep the most blocks unchanged,
+  then move the fewest blocks, then keep the most edited in place, so an edit that would move a
+  block is read as a delete and an add. Each block's id follows one best
+  reading, chosen the same way each time, to a block of its whole content, or, for a list, a quote
+  or a table edited in place, to the block it became where its own attributes are unchanged. So a
+  block the upload leaves unchanged keeps its id when the upload moves other blocks past it or
+  inserts blocks before it, the paragraphs of a typed block that keeps its id included, and copies
+  of one content keep their ids where the upload leaves them, without exchanging them; a block
+  whose whole content, a value no markdown writes included, occurs once in each text keeps its id
+  wherever it moved; and a block the upload changed in place, or whose value no markdown writes
+  the upload dropped, takes a fresh one. The readings' work has a fixed budget per upload; past
+  it, as in a reversal of repeated blocks, those blocks take fresh ids, each block of unique
+  content still keeps its id, and the upload costs about one pass. The accept of a suggestion that
+  splits a paragraph leaves the paragraph's id on one half, as a `replace` does. Each block of a
   past version that the version routes serve carries an id derived from the artifact and the
   block's content, the same at every read, and an id the writer wrote is kept. Every write,
   whether a server's, a peer's settled update or an upload, gives an anchor its block by one rule:
@@ -24,23 +28,18 @@ body: |-
   that stood there. So a comment whose mark lay across two paragraphs keeps its block id while
   that block stands, and a comment made beside a peer's repeated id names no block until the
   settlement repairs it. An upload marks an anchor again only in the block that stands for its
-  own, judged by the text an upload can write: a block of content unique in both texts wherever
-  it moved; an unchanged block where the landmarks around it leave as many blocks of its content
-  on each side, paired in order, or paired with no block beside a container above it holding a
-  copy of it. The landmarks are read from the written text as the alignment reads its anchors: a
-  block unique in both texts, then one unique in its gap, each kept unless leaving it out lengthens
-  the common subsequence and every repeated block that subsequence pairs stays on one side of it;
-  landmarks that cross are one group, in which only a landmark stands in. A block changed in
-  place stands in where no live block
-  holds its new words, no other block of its place holds its old words, and every block of the
-  upload holding its old words is paired with a live block of those words. A copy pasted into
-  another place takes no anchor from an unchanged block, while a copy pasted beside the anchored
-  block or two equal blocks of one place one of which changed make the comment an orphan, and an
-  attribute that no markdown writes tells no block apart.
-  `backfill-anchor-blocks` pins a row only to the
-  block that holds its own mark. A background pass under the lease
+  own, judged by the text an upload can write: a block the upload left unchanged where every best
+  reading keeps it, counting an edit no better than a delete and an add, since the text cannot tell
+  them apart; a block it changed where every best reading edits it in place there, also with an
+  edit free to cross the blocks of its run between two unique blocks, and in order with each
+  unchanged block beside it. So no comment moves to other text, and a comment becomes an orphan
+  where the readings disagree, as where a copy is pasted beside the anchored block or a changed
+  block trades places with an unchanged one. An upload that rewrites a commented paragraph as
+  front matter is taken and the comment orphaned, where it was refused with a 400: the two blocks
+  differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins
+  a row only to the block that holds its own mark. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
-  form into its canonical spelling, so a serving process opens one more connection: 128.
+  form into its canonical spelling, so a serving process opens one more connection: 131.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439

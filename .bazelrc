@@ -176,7 +176,8 @@ build:race --@rules_go//go/config:race
 # the files of that tag into the go_test targets of the run. A target of a tag's tests sets the
 # tag itself (gotags, go_tagged_test). A go vet target passes its tags in its own args (modellive,
 # moto), forced-order.sh its own -tags odatrace to the go tool, a person who runs pmdoc's corpus
-# test -tags corpus to the go tool, and the daemon cores' Lean targets
+# test -tags corpus, and a builds Job its forty-block drawn test -tags drawn40, to the go tool, and
+# the daemon cores' Lean targets
 # (packages/daemon/internal/core/lean/cores.bzl) build their go_test targets with the tag leancopy,
 # which links the Lean copies, through a transition of their own, so none of them has a
 # configuration here.
