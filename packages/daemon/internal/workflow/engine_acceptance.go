@@ -12,55 +12,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// endChildrenFirst is what close_root's refusals over children, while an issue
-// beneath is still in the workflow (one that waits in verifying refuses close_root's alone) or a
-// Dispatch child is open (acceptanceHolds), tell the architect to do: wait for its status write to
-// be taken, end a child by that write (record.EndChildRule), and ask the person about a child that
-// no move fits. hold is what the architect holds until the person answers.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
 
-// endChildWords is the sentence on a status the daemon has not taken yet, then the rules for
-// ending a child (record.StatusNotTakenYet, record.EndChildRule), which the architect's refusals
-// over children still in the workflow and the retro-held notice carry. endChildrenFirst puts it
-// before its sentence on asking the person (close_root's refusals,
-// acceptanceHolds); the architect's WAITING_ON_CHILDREN refusal (waitingRefusal) and
-// retroHeldNotice end with it. The notices over open children end a child by childrenLeave
-// instead.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
-// endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
-// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase). A merge into
-// a join branch ends with joinMergeWords instead.
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
-// joinMergeWords is what a merge into a join branch, the issue's own, a task's or another issue's,
-// means for the issue's end: its change is on no base of the issue, so the merge ends nothing, and
-// only a later merge that carries the task's branch to the default branch takes the change there.
-// It ends the notice of that merge (otherIssueBaseReason), a carried root's task in merging
-// (writeCarriedPhase) and the retro beside such a merge (retroStackedMergeTask), in place of the
-// words that end a root or a child.
 const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
 
-// mergeEnding is how the words of a merge that moves no phase end: the notice of that merge
-// (otherIssueBaseReason) and a carried root's task in merging after it (writeCarriedPhase) both
-// end by it (mergeEndingOf, words).
 type mergeEnding int
 
 const (
-	// endChild: a child's architect ends it with its own status write (endChildWords).
 	endChild mergeEnding = iota
-	// endRoot: a person closes the root (endRootWords).
 	endRoot
-	// noEndJoin: the merge put the change on a join branch, no base of the issue, so the issue is
-	// not to be ended for it (joinMergeWords).
 	noEndJoin
 )
 
-// mergeEndingOf is the ending of the words of a merge into base of a root (root) or a child:
-// noEndJoin for a join branch (claim.JoinedBranch), else endRoot or endChild.
 func mergeEndingOf(base string, root bool) mergeEnding {
 	switch {
 	case claim.JoinedBranch(base) != base:
@@ -71,7 +40,6 @@ func mergeEndingOf(base string, root bool) mergeEnding {
 	return endChild
 }
 
-// words is the sentence the ending is said with.
 func (m mergeEnding) words() string {
 	switch m {
 	case noEndJoin:
@@ -82,71 +50,38 @@ func (m mergeEnding) words() string {
 	return endChildWords
 }
 
-// childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
-// children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
-// not the architect's to release or end (otherProjectChild), and a released child and an
-// unreleased one leave by the architect's own status write, by the rules for ending a child
-// (record.EndChildRule).
 const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
 
-// otherProjectChild is what each text that tells a parent's architect to release and run each
-// open Dispatch child says of a child of another project, which counts as an open child of the
-// parent though no act of the parent's tree moves it: the children-first and the awaiting-children
-// notices (childrenLeave), the close's refusal over an open Dispatch child and
-// the retro-held notice of a parent such a child holds (acceptanceHolds),
-// the WAITING_ON_CHILDREN refusal (waitingRefusal).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
-// The three holds on an issue's acceptance (the workflow core's sign_off) and on a root's close (closeRoot) after the
-// work under it, by their refusal codes, in the order the daemon answers them when more than one
-// holds (dispatch://INFRA-3320, R8).
 const (
 	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
 	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
 	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
 )
 
-// acceptanceHold is the first of the three holds that holds an issue's acceptance or its close
-// (acceptanceHeld): its refusal code, "" for none, and the issues it names, each as the refusal
-// names it.
 type acceptanceHold struct {
 	code  string
 	names string
 }
 
-// The words each hold acceptanceHeld answers names its issues with: the clause every text that
-// names the issues of a hold reads before them (holdTexts.holding, and its refusals).
 const (
 	beneathHolding   = "these issues beneath it are still in the workflow"
 	restingHolding   = "these roots that rest on its approval are still in the workflow"
 	openChildHolding = "these Dispatch children of it are open"
 )
 
-// holding is what holds the issue h holds, in the words the refusals of h use, followed by each
-// issue h names: "these issues beneath it are still in the workflow: LEGION-209". The retro-held
-// notice (retroHeldNotice), the refusal of a release of that hold and the reason beside a todo
-// set back on a held root (heldParentWait) read it.
 func (h acceptanceHold) holding() string {
 	return acceptanceHolds[h.code].holding + ": " + h.names
 }
 
-// The sentences that more than one text of the holds acceptanceHeld answers says
-// (acceptanceHolds), whose two readers are close_root's refusal and the retro-held notice:
-// restingAfter, a format of the issue's key, the start of why a resting root holds the issue, which
-// each of the two ends in its own words; restingTreeMover, who moves a resting root; and
-// ownTreeChildMover, who moves a child that runs as a tree of its own.
 const (
 	restingAfter      = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
 	restingTreeMover  = "Each is a tree of its own: its own architect, or a person, moves it."
 	ownTreeChildMover = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 
-// architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
-// the close of a root (closeRoot), which an acceptance hold refuses (acceptanceHold.refusal), and
-// the owner's stop of a task (taskStopped), which a parent's wait on its children refuses
-// (waitingRefusal). The owner's sign-off is the workflow core's to refuse (its sign_off event), and
-// so is the move back (its backward event).
 type architectAct string
 
 const (
@@ -154,14 +89,6 @@ const (
 	actStopTask  architectAct = "stop_task"
 )
 
-// holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
-// clause every text that names the hold's issues reads before them (acceptanceHold.holding).
-// close is close_root's refusal text for the hold (acceptanceHold.refusal): a format of the
-// issue's key (%[1]s) and the names the hold carries (%[2]s); the two holds over children end with
-// endChildrenFirst's words, which carry no formatting verb. retro is what the retro-held notice of a
-// parent the hold holds before its retro tells the owner to do about its issues (retroHeldNotice),
-// a format of the parent's key (%[1]s) that the notice's own format carries, and childRules says
-// that notice ends with the rules for ending a child (endChildWords).
 type holdTexts struct {
 	holding    string
 	close      string
@@ -184,20 +111,6 @@ func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
 	return refused(h.code, fmt.Sprintf(text, key, h.names)), true
 }
 
-// acceptanceHeld reads the three holds on issue's acceptance and on its close, in R8's order, and
-// answers the first that holds; each later one is read only when the one before it holds nothing.
-// First, an issue beneath it in its own tree whose work has still to happen (record.WorkBeneath,
-// SIGNOFF_CHILD_IN_WORKFLOW): a child in verifying has merged its work and holds no acceptance
-// (D10), though close_root, which ends the tree, refuses on it first (OpenBeneath). Then a root
-// of any tree whose design-gate step rests on its approval and is still in the workflow
-// (record.RestingRoots, SIGNOFF_RESTING_ROOT_IN_WORKFLOW): the checks
-// of the issues under an ancestor prove its requirements together, so it is accepted only after
-// them. Then a Dispatch child of it that is still open, one that runs as a tree of its own included
-// (childrenOpen, SIGNOFF_CHILD_OPEN). A root that rests on the issue's approval and is a Dispatch
-// child of it is named by the second, as it holds there first. It is the engine's statement of the
-// rule for the close of a root (closeRoot) and the retro of a parent that no sign-off accepts,
-// which it holds (retroHeld) and releases (StartHeldRetro); the workflow core reads the same holds
-// from the issue's Beneath, Resting and OpenChildren for the sign-off (its acceptanceHoldOf).
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
@@ -206,9 +119,6 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.acceptanceHeldOver(ctx, tx, issue, members)
 }
 
-// acceptanceHeldOver is acceptanceHeld over the members of issue's tree its caller already read
-// (treeMembers), so a caller that reads them for a rule of its own, as closeRootRefusal does for
-// the issues beneath a root (record.OpenBeneath), reads the tree once.
 func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
 	if open := record.WorkBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
@@ -227,14 +137,6 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 	return acceptanceHold{code: signOffChildOpen, names: openChildNames(children)}, nil
 }
 
-// childrenOpen is each Dispatch child of issue that is still open (record.ChildOpen), with the
-// status Dispatch shows it in, whether the daemon released it, and the issue above it its own
-// blocked_by link names, in key order: what the daemon's mirror of Dispatch's issues shows under
-// issue (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
-// that runs as a tree of its own is open while it is in the workflow there, and a child filed and
-// never released is open until it is closed or in icebox. The judgement is the admission pass's
-// own of every started parent (record.OpenChildWaits). members is issue's tree if the caller
-// already read it for acceptance; otherwise the tree is read only if Dispatch has a child here.
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -253,49 +155,6 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
-// signOff is the architect's acceptance of the step before it, which the workflow core judges and
-// applies (CoreEvents.SignOff, the core's sign_off event): refused by the core's judgement, or
-// else the acceptance's sign-off written, which the core reads as the acceptance's completed row,
-// and the task moved from accepting to its next step, or to merging, with the retro beside it,
-// where the acceptance is the task's last step (the default steps), its role told the report of
-// the step the owner accepted (the core's settleSignOffs, on every plan). A task whose first step
-// is the acceptance accepts no step's report and tells none (the core's acceptedReport). Outside
-// accepting it changes nothing and says so.
-//
-// The core refuses it while any issue beneath the one being accepted whose work has still to
-// happen is in the workflow (record.WorkBeneath, the core's Beneath), with
-// SIGNOFF_CHILD_IN_WORKFLOW naming them, since a parent is accepted only once the work of every
-// issue beneath it has happened (dispatch://INFRA-980): a child that waits in verifying has merged
-// its work and holds no sign-off (D10), though the issue's own close waits for it. It is accepted
-// on a head that need not carry its children's merges, once each check a role runs has a pass at
-// that head whose observed line names a base commit that carries every needed child's merge, and no
-// base carries that merge before the child merges: accepted first, the parent would reach retro and
-// the merge with no check of it run on its children's work, which is what dispatch://INFRA-980
-// forbids. The acceptance was held this way once before (dispatch://INFRA-229) and the hold was
-// taken off because a parent's approved pull request then waited outside the merge queue and went
-// stale against its base. Now no phase of a parent starts while an open child stands under it, and
-// the admission pass that sees one moves a parent in accepting to awaiting_children, where it holds
-// no slot and from which it comes back as the first step of its walk after the implementer's,
-// testing on today's line, whose round runs on its head merged with the base's tip once that tip
-// carries the children's merges (dispatch://INFRA-3320 R9, R12). So the refusal is the backstop
-// for a sign-off that comes before that pass, and the hold itself for a parent whose pull request
-// has merged, which the wait leaves where it stands.
-//
-// Past that, the core refuses it while a root whose step rests on the issue's approval is still in
-// the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is
-// open (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (dispatch://INFRA-3320 R8):
-// the issue's requirements are proved by the checks of the issues under it together, so it is
-// accepted after them, before the admission pass that would move it. A parent that the wait has
-// already moved stands in awaiting_children, no phase that sign_off acts on, and is refused with the
-// wait's own code, naming its open children (R11). The wait is the issue's own and is read first,
-// before any task; then the task: an issue no task of which stands at accepting is refused
-// SIGNOFF_OUTSIDE_ACCEPTING, naming the issue's phase; a call naming no task while two or more
-// stand there is refused TASK_REQUIRED, and one naming a task not at accepting, or any task of a
-// run with no plan rows, TASK_NOT_AT_PHASE, each changing nothing. A task at accepting whose step
-// waits for the join of its needs is refused SIGNOFF_JOIN_WAITING, before the holds, changing
-// nothing, and is signed off once the join lands (LEGION, 2026-12-19 11:10:53Z). The judgement is
-// the core's (signOffScope), which the sign_off route asks first in a read-only transaction of its
-// own, before it writes anything in Dispatch (SignOffRefusal), and the core's event applies again.
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -309,11 +168,6 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// A sign-off that accepts the issue is taken, so the acceptance its route sent is recorded: the
-	// set-back of retro the route queued before its write, and any session's set-back of a retro,
-	// which the acceptance now stands for, are dropped in this transaction (the API's queueSetBack),
-	// so no release, an earlier one after a rollback included, writes them. A sign-off its plan moves
-	// to a later step accepts nothing and keeps them: a session's retro is still set back.
 	if signOffAccepts(s, pr) {
 		if err := e.store.DropSetBacksOver(ctx, tx, s.issue.Key, PhaseStatus(phase.Retro)); err != nil {
 			return intake.Result{}, err
@@ -368,12 +222,6 @@ func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return report, true, err
 }
 
-// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
-// the step before that place, by place and never by type, so the step after the sign-off reads the
-// report the owner read. An issue with no plan rows walks today's line on today's steps
-// (todaysWalk), where the review stands before accepting. It is false where the acceptance is the
-// task's first step, as on the line of a task that implements nothing whose one step is the owner's
-// acceptance: the sign-off then accepts no step's report.
 func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
 	if place.Position < 2 {
 		return "", false
@@ -381,19 +229,6 @@ func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
 	return claim.Role(w.Steps[place.Position-2].Role), true
 }
 
-// SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
-// issue now, nil where the sign-off is taken: the fences every architect's request meets
-// (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
-// then the hold of an issue for its plan's unrecorded needs (sinksHeldCallOn, on the plan it reads
-// for the hold), as the fact meets them in the same order (Engine.apply), then the workflow core's
-// judgement of the sign-off (signOffScope), read and never written, so the
-// sign_off route judges a sign-off in a read-only transaction before it writes anything in
-// Dispatch, and the fact's sign_off event judges it again in its own. It judges the sign-off on the
-// scope, walk and pull-request row (scopePullRequestRow) of the task the core accepts, as signOff
-// moves it. accepts says whether the sign-off accepts the issue (signOffAccepts): only such a
-// sign-off writes retro in Dispatch ahead of its fact, and one its plan moves to a later step writes
-// nothing ahead, since its move's status row writes that step's status. An issue the daemon does not
-// record is refused nothing and answers accepts, for the fact's handler to decide.
 func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -420,35 +255,12 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	return nil, signOffAccepts(s, pr), nil
 }
 
-// signOffAccepts says whether the sign-off of s's task, the task the sign-off accepts, moves it
-// into a phase that shows retro, the acceptance's status (PhaseStatus), by the row of its walk
-// that transition takes from where the task stands (TaskScope.at), read with the snapshot
-// transition reads it with (transitionSnapshot) and pr, that task's pull-request row the caller
-// read (scopePullRequestRow). A plan can put the owner's acceptance before a tester's or a
-// reviewer's step (plan's validate), and the sign-off then moves the issue to that step, which the
-// daemon records as no acceptance.
 func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
 }
 
-// holdBeforeRetro is the move of a parent into to, its retro, by the pass of its task's last step
-// or by a move back out of merging (TriggerBackward), on a task whose last step is not the owner's
-// acceptance while held, the first of the three holds on its acceptance, holds it (retroHeld): the
-// task moves to its retro's place and the issue stands in held for its children
-// (record.HoldForChildren) instead. The hold writes no status, since held has none, starts no
-// retro, which starts once none of the three holds it (StartHeldRetro), and keeps the last step's
-// handoff for the retro's task, which no clear of a handoff takes. The architect is told the move,
-// for the move of a join the end of each of its steps (reports, endNotices), and the hold, naming
-// what holds the parent and the move that entered the hold (tellRetroHeld, trigger). The hold asks
-// nothing of the merge forward: the retro is where the merge comes next
-// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
-// implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
-// again, and the move into merging asks the merger. On the line of the retro beside the merge, to
-// is merging, which the pass of the last step moves into: the task moves to its merge's place, the
-// hold is from merging, and the parent is held before its merge and its retro, which its release
-// starts together (StartHeldRetro).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role, reports []record.PhaseRow) error {
 	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)

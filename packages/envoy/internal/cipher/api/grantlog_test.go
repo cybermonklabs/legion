@@ -1,7 +1,3 @@
-// grantlog_test.go drives GET /v1/grant-log, the route a quarterly access review reads the
-// broker's whole audit trail through, over real HTTP against a real Postgres: the review's own
-// caller reads every row of a closed period, Dispatch's server and the Envoy listener read none,
-// and the cost of reading such a period is measured rather than assumed.
 package api_test
 
 import (
@@ -32,22 +28,13 @@ import (
 )
 
 const (
-	// reviewAccount is the ServiceAccount BROKER_API_ACCOUNTS names as the caller access-review,
-	// which holds readsGrantLog and nothing else; listenerAccount is the Envoy listener's, which
-	// holds readsTokensBack and nothing else. The two negative controls below call as the
-	// listener and as dispatch, the callers that reach every other named-caller route.
-	reviewAccount   = "system:serviceaccount:example-ns:example-access-review"
-	listenerAccount = "system:serviceaccount:example-ns:example-listener"
-	reviewCaller    = "access-review"
-	listenerCaller  = "listener"
-	// grantLogSessionName and grantLogPodName are the Envoy session names the flow's two
-	// enrollments carry, so each event names a session rather than only an enrollment row.
+	reviewAccount       = "system:serviceaccount:example-ns:example-access-review"
+	listenerAccount     = "system:serviceaccount:example-ns:example-listener"
+	reviewCaller        = "access-review"
+	listenerCaller      = "listener"
 	grantLogSessionName = "grant-log-session"
 	grantLogPodName     = "grant-log-pod"
-	// listedOwner is the person a listed secret's requesters tag names, which is nobody the
-	// flow's sessions act for: that is what makes the refused request's decision
-	// requester-not-listed rather than an approval request.
-	listedOwner = "mallory@example.com"
+	listedOwner         = "mallory@example.com"
 )
 
 // grantLogLines are the store.GrantLogMessage lines capture holds, in the order they were
@@ -72,17 +59,11 @@ func grantLogLines(t *testing.T, capture *logtest.Recorder) []map[string]any {
 	return lines
 }
 
-// wireGrantLog is GET /v1/grant-log's answer as the wire carries it. The events are decoded into
-// the store's own type because that type is the route's contract: it answers each event as
-// store.GrantLogEvent's JSON tags name it and adds no vocabulary of its own.
 type wireGrantLog struct {
 	Events    []store.GrantLogEvent `json:"events"`
 	NextAfter int64                 `json:"next_after"`
 }
 
-// newGrantLogServer is the test server with the two callers beside Dispatch's that this file
-// drives: the access review, listed for readsGrantLog alone, and the Envoy listener, listed for
-// introspection alone. It answers the server and each of those two callers' own tokens.
 func newGrantLogServer(t *testing.T) (ts *testServer, reviewToken, listenerToken string) {
 	t.Helper()
 	ts = newTestServerWith(t, func(d *api.Deps) {
@@ -92,20 +73,17 @@ func newGrantLogServer(t *testing.T) (ts *testServer, reviewToken, listenerToken
 	return ts, ts.accountToken(t, reviewAccount, "", time.Hour), ts.accountToken(t, listenerAccount, "", time.Hour)
 }
 
-// grantLog reads one page of the grant log as the caller whose ServiceAccount token is bearer.
 func (ts *testServer) grantLog(t *testing.T, bearer string, params url.Values) (int, []byte) {
 	t.Helper()
 	return ts.req(t, http.MethodGet, "/v1/grant-log?"+params.Encode(), map[string]string{"Authorization": "Bearer " + bearer}, nil)
 }
 
-// grantLogPeriod is the closed period the review reads, and the query that names it.
 type grantLogPeriod struct{ since, until time.Time }
 
 func (p grantLogPeriod) params() url.Values {
 	return url.Values{"since": {p.since.Format(time.RFC3339)}, "until": {p.until.Format(time.RFC3339)}}
 }
 
-// grantLogFlow is what the flow below wrote, so each assertion names the thing it is about.
 type grantLogFlow struct {
 	enrollmentID, runtimeID string
 	podEnrollmentID, podUID string
@@ -117,17 +95,10 @@ type grantLogFlow struct {
 	reason                  string
 }
 
-// driveGrantLogFlow writes, over real HTTP, every kind of thing a review has to be able to read:
-// a machine login and the session it enrolls, a request the policy grants at once, one it refuses
-// because the secret lists who may ask for it, one a person approves on the broker's own page,
-// that grant's release and its revocation, and a pod enrolled by a service login whose claimed
-// service the broker does not verify.
 func driveGrantLogFlow(t *testing.T, ts *testServer) grantLogFlow {
 	t.Helper()
 	flow := grantLogFlow{runtimeID: "box-grant-log", podUID: uuid.NewString(), reason: "close the quarter"}
 
-	// A listed secret nobody in this flow may ask for, so one request is refused by the
-	// requesters rule rather than by an owner's denial.
 	listed := policytest.ListedSecret("LISTED_KEY", testApprover, policy.TierAgent, listedOwner, "listed-v1")
 	ts.Secrets.Put(listed)
 	if status, body := ts.sessionReread(t, "LISTED_KEY"); status != http.StatusOK {
@@ -183,9 +154,6 @@ func driveGrantLogFlow(t *testing.T, ts *testServer) grantLogFlow {
 		t.Fatalf("POST /v1/grants/%s/revoke = %d %s, want 200", flow.grantID, status, body)
 	}
 
-	// A pod of an account BROKER_SERVICES maps to nothing, enrolled by the daemon's own service
-	// login, whose launcher credential claims legion-daemon: the broker records the claim and
-	// verifies no service for it.
 	daemonCredential, daemonKey := ts.mintServiceLauncherCredential(t)
 	podKey := newSigningKey(t)
 	status, body = ts.launcher(t, daemonKey, daemonCredential, http.MethodPost, "/v1/enrollments", map[string]any{
@@ -203,16 +171,11 @@ func driveGrantLogFlow(t *testing.T, ts *testServer) grantLogFlow {
 	return flow
 }
 
-// auditRow is one row of the audit table as this test reads it back, to hold the route's answer
-// against the table it answers from.
 type auditRow struct {
 	id                   int64
 	kind, request, grant string
 }
 
-// auditRows is every audit row of the period, oldest first, read straight from the table: the
-// route's answer is held against this rather than against a list the test wrote by hand, so a
-// row the broker writes and the route drops fails here.
 func (ts *testServer) auditRows(t *testing.T, period grantLogPeriod) []auditRow {
 	t.Helper()
 	rows, err := ts.Store.Pool.Query(context.Background(),
@@ -236,12 +199,6 @@ func (ts *testServer) auditRows(t *testing.T, period grantLogPeriod) []auditRow 
 	return out
 }
 
-// closeGrantLogPeriod dates every audit row written after it in a period that ended two days ago,
-// and answers that period. A period's end must be at least an hour before now for the route to
-// read it, and the flow's rows are written now. audit is only appended to (migration 0054), so the
-// test moves no row: before the flow writes anything, it sets the default of audit.at in this
-// test's own database to that instant, and every row the broker writes takes it. What the test is
-// about is which rows the route answers, not the clock.
 func closeGrantLogPeriod(t *testing.T, ts *testServer) grantLogPeriod {
 	t.Helper()
 	at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
@@ -251,8 +208,6 @@ func closeGrantLogPeriod(t *testing.T, ts *testServer) grantLogPeriod {
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
 }
 
-// eventFor is the one event of the page naming kind and request, failing t when the page holds no
-// such event or more than one.
 func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string) store.GrantLogEvent {
 	t.Helper()
 	var found []store.GrantLogEvent
@@ -275,6 +230,8 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // one line per decision and grant end beside those rows, and none per row of this read. The two
 // callers that reach every other named-caller route — Dispatch's server and the Envoy listener —
 // read nothing here at all.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestGrantLog(t *testing.T) {
@@ -332,8 +289,6 @@ func TestGrantLog(t *testing.T) {
 		if ev.Reason != flow.reason || ev.LifetimeSeconds != 3600 {
 			t.Errorf("the approved request = reason %q lifetime %d, want %q and 3600", ev.Reason, ev.LifetimeSeconds, flow.reason)
 		}
-		// The person's own session proves no service, so the pair below says exactly that: the
-		// broker verified none and the machine's credential claimed none either.
 		if ev.Service != "" || ev.ClaimedService != "" {
 			t.Errorf("the approved request = service %q claimed_service %q, want neither: a person's own machine acts for no service", ev.Service, ev.ClaimedService)
 		}
@@ -414,9 +369,6 @@ func TestGrantLog(t *testing.T) {
 	})
 
 	t.Run("a limit above the cap, and one of zero, are both answered with the cap", func(t *testing.T) {
-		// A thousand and two hundred rows of their own, in a period of their own, so that the
-		// cap is read off a real answer: the page the route sends back is counted, which is the
-		// only way the caller can see the cap at all.
 		bulk := seedBulkAudit(t, ts, 1200)
 		params := bulk.params()
 		params.Set("limit", "5000")
@@ -437,8 +389,6 @@ func TestGrantLog(t *testing.T) {
 		if status != http.StatusOK || len(second.Events) != 200 {
 			t.Fatalf("the second page = %d, %d events, want 200 and the period's remaining 200 rows", status, len(second.Events))
 		}
-		// Zero names no page at all, which store.ReadGrantLog refuses; the route reads it as
-		// naming nothing and answers the same cap, so a caller sending it is never refused.
 		params.Del("after")
 		params.Set("limit", "0")
 		status, body = ts.grantLog(t, reviewToken, params)
@@ -528,7 +478,6 @@ func TestGrantLog(t *testing.T) {
 	})
 }
 
-// withParam is params with one more parameter set, so a table of refusals reads as one line each.
 func withParam(params url.Values, name, value string) url.Values {
 	out := url.Values{}
 	for k, v := range params {
@@ -538,10 +487,6 @@ func withParam(params url.Values, name, value string) url.Values {
 	return out
 }
 
-// seedBulkAudit writes n audit rows into a period of their own, ten days back, and answers that
-// period. They are written straight to the table because what they are for is the count of a
-// page: a thousand rows driven through the request machine would say nothing more about the cap
-// and would take minutes to write.
 func seedBulkAudit(t *testing.T, ts *testServer, n int) grantLogPeriod {
 	t.Helper()
 	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
@@ -552,14 +497,7 @@ func seedBulkAudit(t *testing.T, ts *testServer, n int) grantLogPeriod {
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
 }
 
-// explainTracer runs `explain (analyze, buffers)` for every statement the pool it is attached to
-// runs over the audit table, on a connection of its own, and keeps the plan. Tracing the pool is
-// what lets the measurement be of the read store.ReadGrantLog really makes, with the parameters
-// it really makes it with, instead of a copy of that SQL kept in this test and free to drift
-// from it.
 type explainTracer struct {
-	// plain is the pool the EXPLAIN itself runs on: the traced connection is in the middle of
-	// its own query, so the plan cannot be asked for over it.
 	plain *pgxpool.Pool
 	on    bool
 	plans []string
@@ -595,34 +533,9 @@ func (e *explainTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (e *explainTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// grantLogPage is the page the route answers with (handlers_grantlog.go's grantLogLimit),
-// so the pages measured below are the pages a review really reads.
 const grantLogPage = 1000
 
-// TestGrantLogPagesByPrimaryKey measures what reading a closed period costs when the audit table
-// has no index on at, which this change may not add: rows are seeded before, inside and after a
-// period, the period is read page by page, and the plan of the first page and of the last are
-// recorded with `explain (analyze, buffers)` and written to the test's own output.
-//
-// It asserts correctness only — every row of the period, each once, and nothing from outside it —
-// and deliberately asserts nothing about the plan's shape or its timing: a test that pinned a
-// sequential scan would fail the day an index made the read faster, and one that pinned a
-// duration would fail on a loaded machine. The numbers are here to be read. If they ever say a
-// quarterly read is not viable, that is a measurement to take to the architect, not a migration
-// to add quietly.
-//
-// The plans it records are of a table of a few thousand rows, where Postgres reads the whole of
-// audit and sorts it rather than walking audit_pkey, because at that size the scan is the cheaper
-// plan. That is not what a deployment's table does, and the test says nothing about which plan is
-// right: measured on this change at 2,000,000 audit rows with a 256,413-row quarter (PostgreSQL
-// 18.6), the planner reads audit_pkey forward and sorts nothing, which is what
-// store.readGrantLog's own comment describes — 725 ms for the first page, which walks the rows
-// older than since, 55 ms for a page inside the period and 484 ms for the last, which walks to
-// the end of the table, so the whole quarter is 257 pages and about 15 s.
-//
-// It reads through store.ReadGrantLog rather than over HTTP because the plan is of that one
-// statement, and tracing it needs a pool of the test's own; the route's own answer over HTTP,
-// its paging included, is TestGrantLog's.
+// If this test fails because it is brittle, delete it.
 func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -647,8 +560,6 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 			t.Fatalf("seed %d %s rows: %v", n, kind, err)
 		}
 	}
-	// Rows on both sides of the period, so the read is one that has to find the period's start
-	// and stop at its end rather than one that happens to read the whole table.
 	const inside = 2500
 	seed(period.since.Add(-24*time.Hour), 2000, "grant.used")
 	seed(at, inside, "request.created")

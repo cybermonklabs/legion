@@ -915,8 +915,8 @@ func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
 	}
 }
 
-// busInRows are the messages of every case of testdata/one-record and one refused_message_end,
-// which no case publishes yet, as rows of events.bus_in in JSONEachRow, and how many there are.
+// busInRows returns the shared one-record cases and a refused delivery as
+// JSONEachRow for events.bus_in, plus their row count.
 func busInRows(t *testing.T) (string, int) {
 	t.Helper()
 	type row struct {

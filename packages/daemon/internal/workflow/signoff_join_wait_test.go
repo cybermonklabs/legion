@@ -17,18 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The owner's sign-off of an acceptance-first task X before the join of its needs ends. Before
-// signoff-joined-head the engine's move cleared every wait (line.go's moveTask), so a sign-off taken
-// there on a plan that does not attest would move X out of its join wait into merging, its joined
-// head empty: the join's task_branch row would then finish without acting
-// (daemon/outbox_task_branch.go), and the merger and the retro would start on a branch that never
-// took X's needs' work. The workflow core's sign-off judgement (core/workflow's signOffJudged)
-// refuses a sign-off while the task waits for the join of its needs, 409 SIGNOFF_JOIN_WAITING with
-// that reason, and writes no sign-off mark; the owner signs off once the join lands (LEGION,
-// 2026-12-19 11:10:53Z).
-
-// joinWaitHeld fails the test unless task id of key still waits for its join at place, at the
-// attempt before, and the last task_branch row queued for it would act.
 func joinWaitHeld(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string, place record.TaskPlace, before record.PlanTask, what string) {
 	t.Helper()
 	after := tasksOf(t, pool, engine, key)[id]
@@ -50,8 +38,6 @@ func joinWaitHeld(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id stri
 	}
 }
 
-// signOffMarks counts the sign-off marks the record holds of task of key (record.Postgres's
-// MarkSignedOff, step_sign_offs).
 func signOffMarks(t *testing.T, pool *pgxpool.Pool, key, task string) int {
 	t.Helper()
 	var n int
@@ -61,13 +47,6 @@ func signOffMarks(t *testing.T, pool *pgxpool.Pool, key, task string) int {
 	return n
 }
 
-// acceptanceFirstWaiting gives X, whose one step is the owner's acceptance, at its acceptance,
-// running and waiting for the join of its need A, with no joined head, on a plan that attests or
-// not, as ClassifyJoinWait's test does. On a plan that does not attest, A is seeded done and X
-// waiting, and startReady is called as A's pass calls it (TestEachStartOfATaskWaitsForItsJoin's
-// setup). On a plan that attests, A's implementer completes through the engine; the fixture's joined
-// head of the waiting X (newAttestationFixture writes one for every task) is cleared first, since no
-// path writes a joined head before a task's first join.
 func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine, string) {
 	t.Helper()
 	if attests {
@@ -97,12 +76,6 @@ func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine,
 	return pool, engine, root.Key
 }
 
-// The sign-off before X's join is refused SIGNOFF_JOIN_WAITING, naming the reason, changes nothing
-// (X waits for its join, its row acts, nothing of X starts), writes no sign-off mark, and writes one
-// log line naming the issue and the task: the fact's refusal one, and the route's read-only
-// judgement of the same sign-off one more. The control, the sign-off once X's join landed, is taken
-// and moves X past its acceptance: on a plan that does not attest into merging, and on a plan that
-// attests with its joined head as its passed head.
 func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, attests := range []bool{false, true} {
@@ -190,8 +163,6 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 			if attests && (after.PassedHead == "" || after.PassedHead != joined.JoinedHead) {
 				t.Errorf("X's passed head after the sign-off = %q, want its joined head %q", after.PassedHead, joined.JoinedHead)
 			}
-			// The count the refusal case reads sees a mark: where the merge's gate holds X at its
-			// acceptance, waiting for its attestation, the taken sign-off's mark stands.
 			if after.StepWait == record.StepWaitAttestation && marks != 1 {
 				t.Errorf("the sign-off after X's join, X held at its gate, left %d sign-off marks of X, want 1", marks)
 			}
