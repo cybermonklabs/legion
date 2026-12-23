@@ -121,9 +121,15 @@ theorem committedWorkerSourceUnique (r : Runner Original) (boot : Boots r) {limi
     have exactRequest := Option.some.inj (requestA.symm.trans requestB)
     obtain ⟨id, decision⟩ := DispatchDuty.commit.inj exactRequest
     rw [id] at debtA nudgeA
+    have clock := Option.some.inj (debtA.symm.trans debtB)
+    have sample := nudgeA.symm.trans nudgeB
     cases a
     cases b
-    simp_all
+    cases id
+    cases decision
+    cases clock
+    cases sample
+    rfl
   · exact (freeA.2.2 _ _ _ (R9A.committedWorkerClaimPersists r (j+1) _ _ _ workB i (by omega)) sameWorker.symm).elim
 
 #print axioms unusedObligationHasNoNudge

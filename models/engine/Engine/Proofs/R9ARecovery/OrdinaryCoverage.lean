@@ -6,6 +6,35 @@ namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
 open Engine.V6 TimedFleet
 
+/-- Use the durable receipt selected by the actual send. Its stable stamp
+means the shared settlement result applies to all later observations. -/
+theorem queuedStartGetsStableCompletionGuard (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits) (fence issue id : Nat) (effect : OpaqueModeDrain.Effect)
+    (queued : ((r.state fence).native.drain.rows issue).effects (.start, id) = some effect)
+    (complete : ∀ begin stamp,
+      ((r.state begin).native.drain.rows issue).receipts (.start, effect.id) = some stamp →
+      ((r.state begin).native.drain.rows issue).effects (.start, effect.id) = some effect →
+      ∃ fromCut ≥ begin, ∀ m ≥ fromCut, (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue effect stamp) :
+    ∃ ready ≥ fence+1, ∀ m ≥ ready, ∀ stamp,
+      ((r.state m).native.drain.rows issue).receipts (.start, id) = some stamp →
+      (r.state m).native.drain.mayCompleteStart (timed (r.state m)) issue effect stamp := by
+  by_cases sent : ∃ begin ≥ fence+1, ∃ stamp, ((r.state begin).native.drain.rows issue).receipts (.start, id) = some stamp
+  · obtain ⟨begin, later, stamp, receipt⟩ := sent
+    have typed := (Outbox.nativeQueueEpochBound r boot limits configured fence issue (.start, id) effect queued).1
+    have exactId : effect.id = id := congrArg Prod.snd typed.address
+    have saved := R9.queuedEffectPersists r fence issue (.start, id) effect queued begin (by omega)
+    obtain ⟨cut, after, guard⟩ := complete begin stamp (by simpa only [exactId] using receipt)
+      (by simpa only [exactId] using saved)
+    refine ⟨cut, Nat.le_trans later after, fun m since observed next => ?_⟩
+    have kept := (R9A.nativeAddressPersists r begin m issue (.start, id)
+      (Nat.le_trans after since) (by intro gen impossible; cases impossible)).2.1 effect stamp saved receipt
+    have equal := Option.some.inj (next.symm.trans kept)
+    subst observed
+    exact guard m since
+  · exact ⟨fence+1, Nat.le_refl _, fun m after stamp recorded => (sent ⟨m, after, stamp, recorded⟩).elim⟩
+
+#print axioms queuedStartGetsStableCompletionGuard
+
 /-- Apply the shared finite ordinary drain proof using this same fence's
 exact grant results and its own recurring frozen-worker cancellation. -/
 theorem admittedOrdinaryCoverageOfSentService (r : Runner Original) (input : InputTrace) (boot : Boots r)

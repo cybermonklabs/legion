@@ -19,8 +19,8 @@ private theorem frozenSourceFilter {d : NativeDrain.State} {f : TimedFleet.State
     cases member
   · simp only [put, ite_eq_left rfl, Option.getD_some] at member
     have matched := (List.mem_filter.mp member).2
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at matched
-    obtain ⟨⟨⟨⟨⟨scope, epoch⟩, found⟩, unissued⟩, _⟩, absent⟩ := matched
+    simp only [Bool.and_eq_true, decide_eq_true_eq, and_assoc] at matched
+    obtain ⟨scope, epoch, found, unissued, _, absent⟩ := matched
     have blankStart : f.starts worker.decision.work.worker = none := by
       cases h : f.starts worker.decision.work.worker <;> simp [h] at unissued ⊢
     have blankCancel : d.workerCancellations worker.decision.work.worker = none := by
