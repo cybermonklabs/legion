@@ -2162,6 +2162,7 @@ run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment.
 `end-sessions` writes through that login, and `revoke-dispatch-signins` writes through the broker itself.
+`policy-addresses --retire <address>` deletes the recorded address from the broker database.
 `versions`, `policy-head`, and the policy gate write nothing to the broker database or store.
 Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now.
 Run `versions` with the image you mean to roll out.
