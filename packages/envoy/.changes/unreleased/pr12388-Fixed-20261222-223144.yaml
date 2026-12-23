@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge window retries a changed-file list below GitHub’s 3,000-entry cap when the number of distinct file names differs from GitHub’s changed-file count. It no longer uses that partial list to decide which code owners must approve.
+time: 2026-12-22T22:31:44.616348544Z
+custom:
+    Issue: pr12388
