@@ -28,24 +28,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The live test's environment. TestControllerPodMemoryGuardLiveSandbox runs only where
-// memoryGuardLiveEnv is 1, the switch of the issue pod's live test (internal/memoryguard's
-// TestMemoryGuardLiveSandbox), which the measurement Jobs of INFRA-3531 set and CI does not, and
-// controllerLiveScenarioEnv names its scenario. TestMain's guard would take both out of the test
-// process, as it takes every LEGION_ variable, so this file has it keep them (guardKeep).
-//
-// controllerLiveEnv is the marker of the test's two helpers: the test binary run as the
-// controller's shim ("shim") and as its agent ("agent"). Each takes the arguments of the process
-// it stands for, with which no test can be re-entered, so TestMain runs them itself
-// (mainHelpers). The others carry what the agent needs: the directory it writes its pids and its
-// command's wait status in, its executable, the bytes it holds, and its command's argv as JSON.
-//
-// controllerLiveSizesEnv set to 1 has the test log the sum of each process's smaps `Anonymous:`
-// lines, which leaves out what the guard's own size adds (controllerLiveProcSizes), at each of the
-// guard's readings at or above the band's start (logSizes), as the traced scenarios always do: a
-// Job that runs a probe of its own in place of a scenario sets it. startGeneration starts the log,
-// except in the band scenario, which logs none whatever it says; finish stops it at its end, or
-// the test's cleanup where finish never ran.
 const (
 	memoryGuardLiveEnv        = "LEGION_MEMORY_GUARD_LIVE"
 	controllerLiveScenarioEnv = "LEGION_CONTROLLER_LIVE_SCENARIO"
@@ -63,23 +45,6 @@ func init() {
 	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv, issueLiveScenarioEnv)
 }
 
-// The environment of TestIssuePodMemoryGuardLiveSandbox, which runs where memoryGuardLiveEnv is 1,
-// as the controller pod's live test does. issueLiveAgentKillsEnv set to 0 has the daemon end answer
-// each hello without agentKills, the head's own control; empty or 1 answers with it.
-// issueLiveGrowCapEnv caps the tester's agent's growth at that share of the limit, in percent,
-// where it then holds, so a run whose guard ends no agent writes its verdict; empty, the agent
-// grows until something ends it. TestMain's guard would take both out of the test process, so init
-// has it keep them (guardKeep).
-//
-// issueLiveEnv marks the test's two helpers, the test binary run as a role's shim ("shim") and as
-// its agent ("agent"), which TestMain runs (mainHelpers). Role-init, the test binary re-entered
-// (useRoleLayout), which the launcher starts with the generation's environment, must not carry it,
-// or TestMain would run role-init as the shim; so the start's argv sets it for the shim alone,
-// through env(1), which execs the test binary as `worker-shim` in its own process, the role-init's
-// direct child the pod's classifier knows as the shim (issueLiveRun.start). The others carry what
-// the agent needs, in the start's environment: its role's directory, where it writes its word that
-// it holds its memory and its word that it stopped at the cap, and reads the test's word to grow;
-// the bytes it holds; and the cap, in bytes of AnonPages, 0 for none.
 const (
 	issueLiveAgentKillsEnv = "LEGION_ISSUE_LIVE_AGENT_KILLS"
 	issueLiveGrowCapEnv    = "LEGION_ISSUE_LIVE_GROW_CAP_PERCENT"
@@ -91,137 +56,39 @@ const (
 )
 
 const (
-	controllerLiveProc   = "/proc"
-	controllerLiveCgroup = "/sys/fs/cgroup/memory"
-	// controllerLiveNoLimit is the smallest limit that is no limit at all, memoryguard's noLimit:
-	// cgroup v1 writes an unlimited container's limit as the largest page-aligned int64.
-	controllerLiveNoLimit = 1 << 62
-	// controllerLiveSampleEvery is how often the test reads AnonPages and the cgroup's counter
-	// itself, and controllerLivePrintEvery how many of those readings make one printed sample: one
-	// line a second.
-	controllerLiveSampleEvery = 100 * time.Millisecond
-	controllerLivePrintEvery  = 10
-	// controllerLiveStartBound bounds the agent's start: it writes a quarter of the limit, a few
-	// GiB, before it starts its command.
-	controllerLiveStartBound = 2 * time.Minute
-	// controllerLiveKillBound bounds the wait for the guard's kill of the grower, which reaches
-	// the mark from a quarter of the limit in about 20 seconds at 8 GiB.
-	controllerLiveKillBound = 5 * time.Minute
-	// controllerLiveExitBound bounds how long a process sent SIGKILL takes to exit.
-	controllerLiveExitBound = time.Minute
-	// controllerLiveFallBound bounds the wait for AnonPages to fall after a kill: the longest wait
-	// the settings allow, so a fall slower than the guard's own wait is still measured.
-	controllerLiveFallBound = shimwire.MemoryGuardWaitMax * time.Second
-	// controllerLiveSettle is how long after its kill the daemon end keeps reading before it counts
-	// the reports: twice the controller pod's guard's wait after a kill, in which it ends nothing
-	// more where nothing it may end grows.
-	controllerLiveSettle = 2 * shimwire.MemoryGuardControllerWaitDefault * time.Second
-	// controllerLiveReportGrace is how long the test waits for a report once its command has
-	// exited: the guard reads the cgroup's counter between its kill and its report.
-	controllerLiveReportGrace = 5 * time.Second
-	// controllerLiveMappedBound bounds the mapped file's reader, which writes and reads about
-	// 10 GiB at 8 GiB before its 60 seconds.
-	controllerLiveMappedBound = 30 * time.Minute
-	// controllerLivePoolBound bounds the wait for the exit of every grower of the pool and of each
-	// of the tester's other probes of six growers, and of the probe itself (awaitGrowers): their
-	// growers reach the mark in a few seconds, and the guard ends one at a reading, or at a reading
-	// at or above the urgent share every one that grew over its window and, where the decision holds
-	// a process that is not new to the stay, every one new to it with memory of its own (R1 of spec
-	// versions 39, 41 and 42), or after its wait of 1 second, until none is left.
-	controllerLivePoolBound = 5 * time.Minute
-	// controllerLivePoolGrowers is how many growers the pool starts at once: six of `grow`'s rise
-	// about 1.5 GiB a second together, the fastest rise INFRA-3531's tester measured.
-	controllerLivePoolGrowers = 6
-	// controllerLiveGrowerStep is the rise in the guard's reading that the traced scenarios' verdict
-	// reads as a grower's growth (judgeTrace): a grower adds 64 MiB a step, where the protected
-	// processes and the Go runtimes of the launcher, the shim and the agent move a few MiB, so a
-	// reading 16 MiB or more above the reading at a kill means a grower grew since that kill, and a
-	// smaller rise may be no one's growth at all.
-	controllerLiveGrowerStep = 16 << 20
-	// controllerLiveBandPercent is memoryguard's bandPercent: an armed guard reads the sizes of
-	// what it may end at each reading from this share of the limit below the mark up to the mark.
-	controllerLiveBandPercent = 10
-	// controllerLiveBandBelowMark is the share of the limit below the mark at which the band
-	// scenario holds the reading: the middle of the band.
-	controllerLiveBandBelowMark = 5
-	// controllerLiveBandWindow is how long the band scenario measures the guard: a minute, as
-	// TestMemoryGuardLiveSandbox measures its own CPU time by default.
-	controllerLiveBandWindow = time.Minute
-	// controllerLiveBandHold is how long the band's holder holds once it has said it holds: the
-	// window, and ten seconds for the test to start the window after the holder's word and to end
-	// it before the holder lets go.
-	controllerLiveBandHold = controllerLiveBandWindow + 10*time.Second
-	// controllerLiveExitSlice is how long one poll of a killed process's pidfd waits while a traced
-	// scenario measures the process's exit (controllerLiveWatch.timeExit). The poll is taken again
-	// until the process has exited, so its exit is seen within one slice whether or not the sandbox
-	// wakes a poll that waits on a pidfd, which the guard itself never does: it asks without
-	// waiting (Handle.Exited).
-	controllerLiveExitSlice = 5 * time.Millisecond
-	// controllerLiveStopGrace is the launcher's stop grace, and controllerLiveStopBound bounds its
-	// return once its context has ended.
-	controllerLiveStopGrace = 5 * time.Second
-	controllerLiveStopBound = 30 * time.Second
-	// controllerLiveDeadlineMargin is what the test leaves of the test binary's deadline for its
-	// own end, so a -test.timeout shorter than the run ends in a verdict line.
-	controllerLiveDeadlineMargin = 15 * time.Second
-	// controllerLiveLineBytes bounds one relayed line of the launcher's output, which a writer
-	// that never ends its line cannot grow past.
-	controllerLiveLineBytes = 64 << 10
-	// controllerLiveStamp is RFC 3339 with milliseconds, the time every line carries.
-	controllerLiveStamp = "2006-01-02T15:04:05.000Z07:00"
-	// controllerLiveOffPrefix starts each line of the guard that says it has turned off,
-	// controllerLiveStartedPrefix the line that says it started, and controllerLiveEndedPrefix each
-	// line that says it ended a process (memoryguard's endedLine).
-	controllerLiveOffPrefix     = "launcher: memory guard: off"
-	controllerLiveStartedPrefix = "launcher: memory guard: started "
-	controllerLiveEndedPrefix   = "launcher: memory guard: ended "
-	// controllerLiveFirstKillIntervals is how many of the guard's intervals c-gvisor-real (its
-	// verification version 20) allows in each run from the guard's first reading at or above the
-	// mark to its first kill (markToKill): two. R1's one interval it counts across a wave, in 6 of
-	// the 7 runs of each pool at 4 GiB, from each run's `live: first kill` line (printFirstKill), so
-	// a run past one interval and within two is printed and not failed.
+	controllerLiveProc               = "/proc"
+	controllerLiveCgroup             = "/sys/fs/cgroup/memory"
+	controllerLiveNoLimit            = 1 << 62
+	controllerLiveSampleEvery        = 100 * time.Millisecond
+	controllerLivePrintEvery         = 10
+	controllerLiveStartBound         = 2 * time.Minute
+	controllerLiveKillBound          = 5 * time.Minute
+	controllerLiveExitBound          = time.Minute
+	controllerLiveFallBound          = shimwire.MemoryGuardWaitMax * time.Second
+	controllerLiveSettle             = 2 * shimwire.MemoryGuardControllerWaitDefault * time.Second
+	controllerLiveReportGrace        = 5 * time.Second
+	controllerLiveMappedBound        = 30 * time.Minute
+	controllerLivePoolBound          = 5 * time.Minute
+	controllerLivePoolGrowers        = 6
+	controllerLiveGrowerStep         = 16 << 20
+	controllerLiveBandPercent        = 10
+	controllerLiveBandBelowMark      = 5
+	controllerLiveBandWindow         = time.Minute
+	controllerLiveBandHold           = controllerLiveBandWindow + 10*time.Second
+	controllerLiveExitSlice          = 5 * time.Millisecond
+	controllerLiveStopGrace          = 5 * time.Second
+	controllerLiveStopBound          = 30 * time.Second
+	controllerLiveDeadlineMargin     = 15 * time.Second
+	controllerLiveLineBytes          = 64 << 10
+	controllerLiveStamp              = "2006-01-02T15:04:05.000Z07:00"
+	controllerLiveOffPrefix          = "launcher: memory guard: off"
+	controllerLiveStartedPrefix      = "launcher: memory guard: started "
+	controllerLiveEndedPrefix        = "launcher: memory guard: ended "
 	controllerLiveFirstKillIntervals = 2
 
 	controllerLiveDeadlineReason = "the test binary's deadline came first: run it with a longer -test.timeout"
 )
 
-// The scenarios' commands, each run by python3 as the agent's child. controllerLiveGrowScript adds
-// 64 MiB every quarter second until it is killed, INFRA-3557's grow-64. controllerLiveMappedScript
-// writes a file of the bytes its second argument names at the path its first names, maps it
-// shared and read-only, reads one byte of every page so each is resident, keeps it mapped for 60
-// seconds and exits 0: its pages are the file's, which the cgroup's counter counts and AnonPages
-// does not.
-//
-// controllerLiveSharedScript is the shared-page probe of INFRA-3531's tester (2026-11-17): it
-// writes every page of a block of the bytes its first argument names and forks three children
-// that only sleep, which share the block's pages and under gVisor each read them as their own,
-// then starts the grower its third argument holds (controllerLiveGrowScript), writes its own pid,
-// the sleepers' and the grower's to the path its second argument names, and waits on the grower;
-// once the grower has ended it ends the sleepers and exits 0. controllerLivePoolScript is the
-// tester's pool probe: it starts as many growers as its first argument names at once, writes its
-// own pid and theirs to the path its second names, and exits 0 once every grower has ended.
-// controllerLiveBandScript allocates, 64 MiB at a time with every page written, until the pod's
-// AnonPages is within 1 MiB of the bytes its first argument names, writes the AnonPages it then
-// reads to the path its second names, holds it for the seconds its third names with nothing
-// growing, and exits 0. Each writes its file whole, so the test reads it only once it is there.
-//
-// controllerLiveSharedPoolScript and controllerLiveLatePoolScript are the tester's probes of a
-// fast rise over a high baseline, of the same day, their text as the tester wrote it
-// (dispatch://INFRA-3531/artifact/tester-evidence-a97e6a44-2026-11-17-tar-gz), so a run measures
-// what the tester measured. Each starts six growers at once, each the grow one-liner it holds
-// itself (controllerLiveGrowScript's). controllerLiveSharedPoolScript runs protpool and
-// sharedpool: where its second argument names a block of bytes, it writes every page of one and
-// forks three children that only sleep, as controllerLiveSharedScript does, and protpool names 0,
-// so it forks none. It then starts its growers, writes its own pid, the sleepers' and the
-// growers' to the path its first argument names, waits on every grower, ends the sleepers and
-// exits 0. controllerLiveLatePoolScript runs latepool. It takes the paths of its pids, of its word
-// that it holds and of the test's word to go, then four numbers: a block's bytes, which it writes
-// and shares with three sleeping forks as above, how many idle children of how many bytes each it
-// starts, and an AnonPages it fills the pod to; latepool names the block alone and 0 for the
-// other three, as the tester did. Once it holds, it writes the AnonPages it reads to the path of
-// its word, waits for the path to go, starts its growers, writes its pids by kind (parent,
-// sleeper, idle, grower), waits on every grower, ends the sleepers and the idle children and
-// exits 0.
 const (
 	controllerLiveGrowScript   = "import time; b=[]; [(b.append(bytearray(64<<20)), time.sleep(0.25)) for _ in iter(int, 1)]"
 	controllerLiveMappedScript = `import mmap, os, sys, time
@@ -391,123 +258,12 @@ for p in idle:
     p.kill()
 print("probe: done", flush=True)
 `
-	// controllerLiveCommandPIDs is the file in the run's directory where the shared and the pool
-	// probes and the tester's protpool, sharedpool and latepool write their own pids by what each
-	// process is, controllerLiveBandHeld the one where the band's holder writes the AnonPages it
-	// holds the pod at, and controllerLiveLateHeld and controllerLiveLateGo latepool's word that its
-	// block holds the pod and the test's word that its growers may start.
 	controllerLiveCommandPIDs = "command-pids"
 	controllerLiveBandHeld    = "band-held"
 	controllerLiveLateHeld    = "late-held"
 	controllerLiveLateGo      = "late-go"
 )
 
-// TestControllerPodMemoryGuardLiveSandbox runs the controller pod's memory guard for real, in the
-// launcher that is this container's first process, on the container's own /proc and memory
-// cgroup, against one scenario (controllerLiveScenarioEnv). INFRA-3531's Jobs run it in gVisor
-// pods of 4 GiB and 8 GiB, whose script builds the test binary with `go test -c` and execs it, so
-// the binary is PID 1 and firstProcess holds of it as it holds of a deployed launcher: nothing
-// here fakes the guard's /proc, cgroup, clock, kill or classifier.
-//
-// The test runs launcher.Run's single-role form against a daemon end of its own on a TCP
-// listener, which answers the hello with the controller pod's default settings
-// (memoryguard.ControllerDefaults), reads the launcher's state, and starts one generation: the
-// test binary run as `worker-shim`, the shim, whose child is the agent, the test binary copied to
-// a path of its own and run as Oh My Pi is. The agent holds a quarter of the limit in anonymous
-// memory, every page written, and starts the scenario's command as its own child, as Oh My Pi
-// starts a command it runs, and waits on it. The daemon end reads every launcher_memory_kill frame
-// the launcher sends. The guard the launcher builds also hands the test each reading it takes and
-// each kill, on its own loop (controllerLiveWatch): every scenario prints the time from the
-// guard's first reading at or above the mark to its first kill, or that none came, and one that
-// kills passes only where that time is within two intervals, the settings' Interval twice, and
-// prints whether it came within one; beside it the line prints the kill's own processing, from the
-// reading it acted on to the kill (markToKill).
-//
-// `grow` is a python3 that adds 64 MiB every quarter second. It passes where the command ends by
-// SIGKILL (the agent's wait reads the status), the shim and the agent live, and exactly one
-// launcher_memory_kill reaches the daemon, naming the grower. `mapped` is a python3 that writes,
-// maps and reads a file on the pod's disk (TMPDIR) of 1.5 times the act share of the limit and
-// keeps it mapped for 60 seconds. It passes where the guard said it started and nothing ends: no
-// report, and the reader exits 0 on its own.
-//
-// `shared` is the shared-page probe of INFRA-3531's tester: a python3 parent writes a block of 3/8
-// of the limit and forks three children that only sleep, each of which, as the parent does, reads
-// under gVisor larger than the grower it starts next, `grow`'s. It passes where the first process
-// the guard ends is the grower, the one that grew the most and not the largest, the pod lived to
-// the verdict line, and the shim and the agent live, and it prints every kill by what the probe
-// says the process is.
-//
-// `pool`, `protpool`, `sharedpool` and `latepool` are the tester's probes of a fast rise, six of
-// `grow`'s growers started at once, about 1.5 GiB a second together. In `pool` a python3 starts
-// them beside the agent's usual quarter of the limit. In `protpool` the agent holds 60% of the
-// limit, protected as Oh My Pi is. In `sharedpool` a python3 parent writes a block of 3/8 of the
-// limit and forks three children that only sleep, then starts the growers, beside the agent's
-// usual quarter. In `latepool` such a block holds the pod's AnonPages at about 83% of the limit,
-// in the band and below the mark, and once the test has read that it holds there, six fresh
-// growers start, whose first reads come at or near the mark. Each passes where all of these hold,
-// and fails naming the first that does not (awaitTraced): every grower the probe started exited
-// within controllerLivePoolBound, a grower still alive there failing the run by its pid, so the pod
-// lived through the guard's end of the last of them, also where the guard ended the probe's parent
-// first (awaitGrowers); the pod lived to the verdict line and the shim and the agent live; the
-// guard's first kill came within two intervals of its first reading at or above the mark
-// (markToKill); the guard went on as R1 says (judgeTrace): for the kills of each reading, one, or
-// at a reading at or above the urgent share every process the guard may end that grew over its
-// window and, where the decision holds one that is not new to the stay, every one new to it with
-// memory of its own (R1 of spec versions 39, 41 and 42), whose processes had all exited before a
-// later reading of the
-// guard's at or above the mark and controllerLiveGrowerStep or more above the reading at those
-// kills, while a grower lived, the guard's next kill acted on the first such reading; and the first
-// kill of each reading that followed a kill of the same rise (no reading of the guard's below the
-// mark between them), at a reading controllerLiveGrowerStep or more above that kill's while a
-// grower lived, ended a grower. What the first kill of a run ended fails no run, latepool's
-// included: c-gvisor-real counts across a wave the latepool runs at 4 GiB whose first kill ended a
-// grower within one interval (6 of 7), and asks the rule of each other's, so each traced scenario
-// prints its first kill, whether it came within one interval, what it ended and the rule and the
-// sizes the guard's ended line names (`live: first kill …`, printFirstKill). The guard ranks the
-// processes new to this stay in the band, those it has read at most once since the band's
-// second-to-last reading, right after growth over its window, the largest first, and at the mark
-// takes as new those its reads there reached, the band's processes it read once and those started
-// since the band's last reading (R1 of spec version 32), so latepool's new growers go before its
-// sleeping forks and its parent, which read larger. Otherwise the first kill of a rise may end a
-// sleeping fork or the parent: the guard orders by growth over its window, then by being new to the
-// stay, then by growth since the first kill of its stay in the band, which a dip below the mark that
-// stays in the band does not end (R1 of spec version 37), then by size, and a stay's first kill has
-// no kill before it, so where no grower grew over the window and none is new, the largest goes
-// first. Each prints every kill by what the probe says the process is and, beside the verdict, the
-// kills by kind, with each that ended no grower while a grower lived marked first-of-rise,
-// after-a-kill or same-reading (`live: kinds …`, printKinds), the first kill (`live: first kill
-// …`) and the run's highest readings (`live: highest …`, printHighest).
-//
-// `band` is a python3 that allocates until the pod's AnonPages is 5% of the limit below the mark,
-// in the middle of the band where the guard reads the sizes of what it may end at each reading,
-// and holds it there with nothing growing. The test measures a minute of it: the test process's
-// CPU time over the minute, as TestMemoryGuardLiveSandbox measures its own, which is the guard's
-// with the launcher's and the idle rest of the test process (its own readings are held for the
-// minute), the same per reading of the guard's, and the longest time between two of the guard's
-// readings in a row in the band. It passes where every reading of the minute was in the band, the
-// guard ended nothing, and the holder exited 0 on its own.
-//
-// Every line goes straight to stdout, one write each, starts `live: ` and ends with its time
-// (`at=`), so a pod the kernel ends keeps every line written before the end: the launcher's own
-// lines (the guard's `launcher: memory guard: …` among them) and its generation's output,
-// relayed; each frame the daemon end reads but the generation's states; AnonPages and the
-// cgroup's counter once a second from the test's own readings, which it takes every 100 ms; for
-// `grow`, the reading at the kill and the time AnonPages took to fall below it from the kill; for
-// `shared` and the tester's four, each kill; for the tester's four, the guard's trace as it goes
-// (`live: trace …`, printTrace): each of the guard's readings at or above the band's start, each
-// kill marked first of its rise or after a kill of it, each killed process's exit with the time to
-// it from the kill (`live: trace exit pid=… after=…`), and at the end the longest of those times
-// beside the settings' wait, the kills by kind (`live: kinds …`) and the run's highest readings of
-// the guard's and of the test's own (`live: highest …`); for `latepool`, the AnonPages its block
-// holds the pod at (`live: late held …`); for the tester's four, and for `grow`, `mapped` and
-// `shared` where LEGION_CONTROLLER_LIVE_SIZES=1, the sum of each process's smaps `Anonymous:`
-// lines at each of the guard's readings at or above the band's start, and at the end how many
-// readings it logged and how many it dropped (`live: sizes …`, logSizes); for `band`, its measure
-// (`live: band …`); and for each, the time from the mark to the first kill (`live: mark_to_kill
-// …`). The last is `live: verdict PASS <reason>` or `live: verdict FAIL <reason>`. Once
-// LEGION_MEMORY_GUARD_LIVE=1 the test fails, and never skips, where it is not PID 1, finds no
-// python3, or cannot read the cgroup's files or meminfo.
-//
 //nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
@@ -515,7 +271,6 @@ func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
 	}
 	out := &controllerLiveLog{}
 	judged := false
-	// A helper's t.Fatal ends the test before run returns; its verdict line is still written.
 	defer func() {
 		if !judged {
 			out.printf("verdict FAIL the test stopped before its verdict: the test's own failure above says why")
@@ -531,55 +286,37 @@ func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
 	out.printf("verdict PASS %s", pass)
 }
 
-// controllerLiveRun is one run of the live test, its steps in the order run takes them.
 type controllerLiveRun struct {
 	t   *testing.T
 	out *controllerLiveLog
 	ctx context.Context
 
-	scenario string
-	// settings are what the controller pod's guard runs by, its defaults, which the daemon end's
-	// acknowledgement carries too.
-	settings memoryguard.Settings
-	limit    uint64
-	mark     uint64
-	// hold is what the agent holds, mappedBytes the mapped file's size, sharedBytes the block the
-	// parent of shared, sharedpool or latepool writes, bandTarget the AnonPages the band's holder
-	// holds the pod at, and commandArgv the command the agent runs, the scenario's python3.
+	scenario    string
+	settings    memoryguard.Settings
+	limit       uint64
+	mark        uint64
 	hold        int
 	mappedBytes int
 	sharedBytes int
 	bandTarget  uint64
 	commandArgv []string
-	// dir holds the agent's executable, the files it writes for the test, and the mapped file.
-	dir      string
-	launcher string
-	agentExe string
+	dir         string
+	launcher    string
+	agentExe    string
 
-	frames  *controllerLiveFrames
-	sampler *controllerLiveSampler
-	watch   *controllerLiveWatch
-	// stopSizes stops the log of sizes where startGeneration started it (logSizes), and is nil
-	// where it did not. Its calls after the first do nothing: finish calls it at its end, and the
-	// test's cleanup calls it too, for a run that never reached finish.
+	frames    *controllerLiveFrames
+	sampler   *controllerLiveSampler
+	watch     *controllerLiveWatch
 	stopSizes func()
 
-	mu sync.Mutex
-	// guardOff is the guard's first line that says it turned off, "" while it has not, and
-	// guardStarted whether the guard has said it started.
+	mu           sync.Mutex
 	guardOff     string
 	guardStarted bool
-	// ended holds, by pid, the rule and the sizes of the guard's first ended line of that pid
-	// (noteLine), which the first kill's line reads (printFirstKill).
-	ended map[int]controllerLiveEnded
+	ended        map[int]controllerLiveEnded
 
 	shim, agent, command int
 }
 
-// run takes the run's steps and answers why it passes, or why it fails. Its deferred finish stops
-// the log of sizes after the end line, so the log's last lines come before the verdict line. The
-// launcher, and with it every process of the generation, is ended by the test's cleanup, after the
-// verdict line.
 func (r *controllerLiveRun) run() (pass, fail string) {
 	ctx, cancel := controllerLiveDeadline(r.t)
 	defer cancel()
@@ -612,8 +349,6 @@ func (r *controllerLiveRun) run() (pass, fail string) {
 	return r.awaitBand()
 }
 
-// controllerLiveDeadline is a context that ends controllerLiveDeadlineMargin before the test
-// binary's own deadline.
 func controllerLiveDeadline(t *testing.T) (context.Context, context.CancelFunc) {
 	if deadline, ok := t.Deadline(); ok {
 		return context.WithDeadline(context.Background(), deadline.Add(-controllerLiveDeadlineMargin))
@@ -621,10 +356,6 @@ func controllerLiveDeadline(t *testing.T) (context.Context, context.CancelFunc) 
 	return context.WithCancel(context.Background())
 }
 
-// prepare reads what the run needs before it starts anything, and prints the start line: the
-// scenario, the controller pod's default settings, the limit, its mark and its band's start, the
-// cgroup's counter and AnonPages read once, what the agent holds, the scenario's sizes, the
-// command, the test's pid and the kernel's version (gVisor's own under gVisor).
 func (r *controllerLiveRun) prepare() string {
 	switch r.scenario = os.Getenv(controllerLiveScenarioEnv); r.scenario {
 	case "grow", "mapped", "shared", "pool", "protpool", "sharedpool", "latepool", "band":
@@ -671,23 +402,17 @@ func (r *controllerLiveRun) prepare() string {
 		r.mappedBytes = int(r.mark * 3 / 2 / page * page)
 		r.commandArgv = []string{python, "-c", controllerLiveMappedScript, filepath.Join(r.dir, "mapped.bin"), strconv.Itoa(r.mappedBytes)}
 	case "shared":
-		// 3/8 of the limit: beside the agent's quarter, the grower reaches the mark at about a
-		// fifth of the limit, so the parent and each sleeper read larger than it.
 		r.sharedBytes = int(limit * 3 / 8 / page * page)
 		r.commandArgv = []string{python, "-c", controllerLiveSharedScript, strconv.Itoa(r.sharedBytes), pids, controllerLiveGrowScript}
 	case "pool":
 		r.commandArgv = []string{python, "-c", controllerLivePoolScript, strconv.Itoa(controllerLivePoolGrowers), pids, controllerLiveGrowScript}
 	case "protpool":
-		// The tester's protpool: the agent, protected as Oh My Pi is, holds 60% of the limit, and
-		// the probe forks no sleeper.
 		r.hold = int(controllerLiveShare(limit, 60) / page * page)
 		r.commandArgv = []string{python, "-c", controllerLiveSharedPoolScript, pids, "0"}
 	case "sharedpool":
 		r.sharedBytes = int(limit * 3 / 8)
 		r.commandArgv = []string{python, "-c", controllerLiveSharedPoolScript, pids, strconv.Itoa(r.sharedBytes)}
 	case "latepool":
-		// The tester's reckoning: beside the agent's quarter and 2% of the limit more, the block
-		// brings the pod's AnonPages to about 83% of the limit, in the band and below the mark.
 		r.sharedBytes = int(controllerLiveShare(limit, 83) - uint64(r.hold) - controllerLiveShare(limit, 2))
 		r.commandArgv = []string{python, "-c", controllerLiveLatePoolScript, pids, filepath.Join(r.dir, controllerLiveLateHeld),
 			filepath.Join(r.dir, controllerLiveLateGo), strconv.Itoa(r.sharedBytes), "0", "0", "0"}
@@ -703,15 +428,11 @@ func (r *controllerLiveRun) prepare() string {
 	return ""
 }
 
-// controllerLiveShare is percent of limit, as the guard reckons its mark (memoryguard's share).
 func controllerLiveShare(limit uint64, percent int) uint64 {
 	p := uint64(percent)
 	return limit/100*p + limit%100*p/100
 }
 
-// controllerLiveBandStart is where the band below the mark at act percent of limit starts, as
-// the guard reckons it (memoryguard's bandStart): controllerLiveBandPercent of limit below the
-// mark, or 0 for a mark below it.
 func controllerLiveBandStart(limit uint64, act int) uint64 {
 	mark, band := controllerLiveShare(limit, act), controllerLiveShare(limit, controllerLiveBandPercent)
 	if band > mark {
@@ -720,8 +441,6 @@ func controllerLiveBandStart(limit uint64, act int) uint64 {
 	return mark - band
 }
 
-// Initialize the watch and size log here because probe Jobs can call prepare and startGeneration
-// without calling run.
 func (r *controllerLiveRun) startGeneration() string {
 	if err := helperCopyRefusal(); err != nil {
 		return err.Error()
@@ -736,11 +455,6 @@ func (r *controllerLiveRun) startGeneration() string {
 		return fmt.Sprintf("copy the test binary for the agent: %v", err)
 	}
 	r.watch = &controllerLiveWatch{act: r.settings.ActPercent, traced: controllerLiveTraced(r.scenario)}
-	// The band scenario logs no sizes, whatever controllerLiveSizesEnv says: awaitBand measures the
-	// guard's CPU time over a minute as the test process's, and holds the test's own readings for
-	// it, and a read of every process's smaps at each of the guard's readings would count in it.
-	// finish stops the log at its end, after its end line; the test's cleanup stops it where finish
-	// never ran, and the second stop does nothing.
 	if r.scenario != "band" && (r.watch.traced || os.Getenv(controllerLiveSizesEnv) == "1") {
 		r.watch.sizes = make(chan controllerLiveSizesAsk, controllerLiveSizesQueue)
 		r.stopSizes = sync.OnceFunc(r.logSizes())
@@ -810,8 +524,6 @@ func (r *controllerLiveRun) startGeneration() string {
 	return ""
 }
 
-// noteLine keeps the guard's first line that says it turned off, which ends every wait of the run,
-// whether the guard said it started, and the rule and the sizes of each of its ended lines.
 func (r *controllerLiveRun) noteLine(line string) {
 	started, off := strings.HasPrefix(line, controllerLiveStartedPrefix), strings.HasPrefix(line, controllerLiveOffPrefix)
 	pid, ended, isEnded := controllerLiveEndedOf(line)
@@ -834,20 +546,11 @@ func (r *controllerLiveRun) noteLine(line string) {
 	}
 }
 
-// controllerLiveEnded is what the guard's ended line says of why it ended a process: rule, the
-// tier of its order of ends that put the process first (grew, new, grew-since-kill or largest),
-// warm-up for a process of the CodeGraph warm-up set a decision ended first, or urgent for a
-// process ended beside the first at a reading at or above the urgent share, and sizes, where the
-// sizes it chose the process by came from (band, reread, search or reading), as memoryguard's
-// lines.go names them. warmUp and first are empty on the main control, which predates them.
 type controllerLiveEnded struct {
 	rule, sizes, warmUp, first string
 	reading                    uint64
 }
 
-// controllerLiveEndedOf is the pid, the rule and the sizes the guard's ended line names, and false
-// for any other line. It reads only the fields before `executable="`: the executable comes last and
-// quoted, and its name may hold any text, a `rule=` among it.
 func controllerLiveEndedOf(line string) (int, controllerLiveEnded, bool) {
 	rest, ok := strings.CutPrefix(line, controllerLiveEndedPrefix)
 	if !ok {
@@ -876,9 +579,6 @@ func controllerLiveEndedOf(line string) (int, controllerLiveEnded, bool) {
 	return pid, e, pid != 0
 }
 
-// awaitAgent waits for the pids the agent writes once it holds its memory and has started its
-// command, and checks that the agent runs an executable apart from the launcher's, as Oh My Pi
-// does.
 func (r *controllerLiveRun) awaitAgent() string {
 	var body []byte
 	if reason := r.await(controllerLiveStartBound, "the agent's word that it holds its memory and runs its command", func() bool {
@@ -913,11 +613,6 @@ func (r *controllerLiveRun) awaitAgent() string {
 	return ""
 }
 
-// awaitGrow waits for the guard to end the grower, and passes where the grower ended by SIGKILL,
-// exactly one report reached the daemon and named it, the time from the guard's first reading at
-// or above the mark to the kill is within its bound (markToKill), and the shim and the agent live.
-// It prints the reading at the kill and the time AnonPages took to fall below it from the kill, by
-// the test's own readings, whenever the guard reported a kill.
 func (r *controllerLiveRun) awaitGrow() (pass, fail string) {
 	if reason := r.await(controllerLiveKillBound, "the guard's kill of the grower", func() bool {
 		_, exited := r.commandStatus()
@@ -989,10 +684,6 @@ func (r *controllerLiveRun) awaitGrow() (pass, fail string) {
 		k.PID, k.Executable, k.ReadingBytes, controllerLivePercent(k.ReadingBytes, k.LimitBytes), took, r.shim, r.agent), ""
 }
 
-// awaitMapped waits for the mapped file's reader to exit, and passes where the guard said it
-// started, the reader exited 0 on its own, no report reached the daemon, and the shim and the agent
-// live. A report fails the run at once: what it ended held the file's pages, which are no
-// anonymous memory.
 func (r *controllerLiveRun) awaitMapped() (pass, fail string) {
 	if reason := r.await(controllerLiveMappedBound, "the reader's exit", func() bool {
 		_, exited := r.commandStatus()
@@ -1025,12 +716,6 @@ func (r *controllerLiveRun) awaitMapped() (pass, fail string) {
 		r.command, r.mappedBytes), ""
 }
 
-// awaitShared waits for the guard's first kill in the shared-page probe and, where it ended the
-// grower, for the probe's exit, which comes once the grower is gone. It passes where the first
-// process the guard ended is the grower, which grew the most where the parent and each sleeper
-// read larger, the time from the guard's first reading at or above the mark to that kill is within
-// its bound (markToKill), and the shim and the agent live. It prints every kill, each by what the
-// probe says the process is.
 func (r *controllerLiveRun) awaitShared() (pass, fail string) {
 	if reason := r.awaitFirstKill("the guard's first kill in the shared-page probe"); reason != "" {
 		return "", reason
@@ -1071,18 +756,6 @@ func (r *controllerLiveRun) awaitShared() (pass, fail string) {
 		controllerLivePIDOf(names, "parent"), r.sharedBytes, len(kills), r.shim, r.agent), ""
 }
 
-// awaitTraced runs the tester's probes of a fast rise, pool, protpool, sharedpool and latepool,
-// which the guard's trace judges. For latepool it first waits for the probe's block to hold the pod
-// in the band and starts the probe's growers (awaitLateHold). It waits for the guard's first kill,
-// then for the exit of every grower the probe started and of the probe itself (awaitGrowers), and
-// prints every kill, each by what the probe says the process is, and, beside the verdict, the
-// kills by kind (printKinds) and, whatever the verdict, the run's first kill (printFirstKill) and
-// highest readings (printHighest). It passes where all of these hold, and fails naming the first
-// that does not: every grower exited within controllerLivePoolBound, so the pod lived through the
-// guard's end of the last of them, and lived to the verdict line, and the shim and the agent live;
-// the guard's first kill came within two intervals of its first reading at or above the mark
-// (markToKill); and the guard's trace holds, its go-on and its order after a kill of the same rise
-// (judgeTrace). What the first kill ended fails no run, latepool's included.
 func (r *controllerLiveRun) awaitTraced() (pass, fail string) {
 	defer func() {
 		r.printFirstKill()
@@ -1143,16 +816,6 @@ func (r *controllerLiveRun) awaitTraced() (pass, fail string) {
 		took, wentOn, controllerLiveGrowerStep>>20, controllerLiveGrowerStep>>20, measured, longest, r.settings.Wait, r.shim, r.agent), ""
 }
 
-// awaitGrowers waits, within controllerLivePoolBound, for every grower the probe's pids name
-// (names) to have exited and for the probe itself to have exited, and answers why not, naming each
-// grower that still lived. The probe's exit alone does not do: where the guard ends the probe's
-// parent before its last grower, as it did in three sharedpool runs of INFRA-3531 T17, the
-// parent's exit comes while that grower still grows, and the run has still to show the guard
-// ending it and the pod living through that. Each grower is held by a pidfd opened here, right
-// after the guard's first kill, and has exited once that pidfd reads readable, or once the pidfd
-// the watch's sink opened at its kill did (its exit in the trace), which holds the grower itself
-// even where its pid has since passed to another process; a grower whose pid names no process at
-// the open has exited and been reaped already.
 func (r *controllerLiveRun) awaitGrowers(names map[int]string) string {
 	var growers []int
 	for pid, name := range names {
@@ -1204,18 +867,12 @@ func (r *controllerLiveRun) awaitGrowers(names map[int]string) string {
 	return reason
 }
 
-// controllerLivePidfdExited asks without waiting whether the pidfd fd reads readable, which is its
-// process having exited, as the guard's own Handle.Exited asks.
 func controllerLivePidfdExited(fd int) bool {
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	n, err := unix.Poll(fds, 0)
 	return err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0
 }
 
-// awaitLateHold waits for latepool's word that its block holds the pod's AnonPages in the band,
-// prints what it holds (`live: late held …`), and tells the probe to start its growers, by its go
-// file. The growers must start from below the mark with nothing ended, so it fails where the guard
-// ended a process, or the probe ended, before the hold.
 func (r *controllerLiveRun) awaitLateHold() string {
 	var held []byte
 	if reason := r.await(controllerLiveStartBound, "the probe's word that its block holds the pod in the band", func() bool {
@@ -1242,17 +899,6 @@ func (r *controllerLiveRun) awaitLateHold() string {
 	return ""
 }
 
-// awaitBand waits for the holder's word that it holds the pod's AnonPages in the band, measures
-// the guard over controllerLiveBandWindow from there, and waits for the holder's exit. It prints
-// the measure, `live: band cpu=… per_tick=… longest_gap=… ticks=…`: the CPU time the test process
-// used over the window, read as TestMemoryGuardLiveSandbox reads its own (getrusage of the whole
-// process: the guard's loop and its hourly scans, with the rest of the launcher and the idle rest
-// of the test, which one process cannot tell apart; the test's own readings are held for the
-// window, since one read of the cgroup's counter costs about 18 ms under gVisor), that time over
-// the guard's readings in the window, the longest time between two of the guard's readings in a
-// row that were both in the band, each of which read the sizes of what it may end, and the
-// readings' count. It passes where the guard took readings in the window, every one of them in the
-// band, ended nothing, the holder exited 0 on its own, and the shim and the agent live.
 func (r *controllerLiveRun) awaitBand() (pass, fail string) {
 	var held []byte
 	if reason := r.await(controllerLiveStartBound, "the holder's word that it holds the pod in the band", func() bool {
@@ -1334,10 +980,6 @@ func (r *controllerLiveRun) awaitBand() (pass, fail string) {
 		r.command, band.low, band.high, bandStart, r.mark, controllerLiveBandWindow, band.ticks, cpu, perTick, band.longest), ""
 }
 
-// awaitFirstKill waits for the first report of a kill the daemon end reads, or for the command's
-// exit. A command that exited first is given controllerLiveReportGrace for a report, since its
-// exit can reach the test before the report of the kill that ended it or its child: the guard
-// reads the cgroup's counter between its kill and its report.
 func (r *controllerLiveRun) awaitFirstKill(what string) string {
 	if reason := r.await(controllerLiveKillBound, what, func() bool {
 		_, exited := r.commandStatus()
@@ -1357,23 +999,6 @@ func (r *controllerLiveRun) awaitFirstKill(what string) string {
 	return ""
 }
 
-// markToKill prints the time from the guard's first reading at or above the mark to its first
-// kill (`live: mark_to_kill …`), from the guard's own readings and the kill's At as its sink took
-// them (controllerLiveWatch), or that no kill came, and answers that time and why it fails the
-// run, "" where it does not.
-//
-// The bound is controllerLiveFirstKillIntervals of the guard's intervals (its settings' Interval,
-// 100 ms), from that first reading to the first kill's At, as c-gvisor-real bounds each run. The
-// line says too whether the kill came within one interval (`within_one=`), R1's bound, which the
-// check counts across a wave rather than failing a run on. The kill's own processing, the time
-// from the reading it acted on to its At, in which the guard took that reading, scanned the
-// processes, read the sizes of those it may end, and opened, checked and signalled the one it
-// ended, counts within the bound, and the line prints it beside the bound, measured and not
-// assumed, since under gVisor and six growers the guard's work can take longer than at rest. The
-// guard waits one interval after a reading's work before it takes its next reading, so two of its
-// readings are always more than one interval apart: a first kill within one interval is one on the
-// first reading at or above the mark whose processing took less than one interval, and one within
-// two acted on that reading or on the next.
 func (r *controllerLiveRun) markToKill() (took time.Duration, fail string) {
 	seen := r.watch.snapshot()
 	k := seen.firstKill
@@ -1405,15 +1030,6 @@ func (r *controllerLiveRun) markToKill() (took time.Duration, fail string) {
 	return took, ""
 }
 
-// printFirstKill prints the run's first kill in one line, before a traced scenario's verdict:
-// `live: first kill +<ms>ms within_one=<true|false> kind=<kind> rule=<rule> sizes=<sizes>
-// pid=<pid>`, its time as the trace counts it (printTrace), whether it came within one interval of
-// the guard's first reading at or above the mark (markToKill), what the probe says the process is
-// (grower, sleeper, parent, or other where the probe's pids name it not), and the rule and the
-// sizes of the guard's ended line of it (noteLine), `-` where none came; or `live: first kill
-// none`. c-gvisor-real counts across a wave the runs whose first kill came within one interval,
-// the latepool runs at 4 GiB whose first kill ended a grower within one, and the rule of each that
-// did not, from these lines, so no run fails on them.
 func (r *controllerLiveRun) printFirstKill() {
 	seen := r.watch.snapshot()
 	k := seen.firstKill
@@ -1433,8 +1049,6 @@ func (r *controllerLiveRun) printFirstKill() {
 		k.At.Sub(r.watch.traceCopy().first).Milliseconds(), within, controllerLiveName(names, k.PID), ended.rule, ended.sizes, k.PID)
 }
 
-// printKills prints each report the daemon end read, the process it names by what the scenario's
-// probe wrote of its own pids (names), `other` where it wrote nothing of that pid.
 func (r *controllerLiveRun) printKills(kills []shimwire.LauncherMemoryKill, names map[int]string) {
 	for i, k := range kills {
 		r.out.printf("kill %d/%d pid=%d is=%s executable=%q size=%d reading=%d share_of_limit=%.2f%% counter=%d sequence=%d kill_at=%s",
@@ -1443,8 +1057,6 @@ func (r *controllerLiveRun) printKills(kills []shimwire.LauncherMemoryKill, name
 	}
 }
 
-// controllerLiveTraced is whether scenario prints the guard's trace (printTrace): the tester's four
-// probes of a fast rise (awaitTraced), each of which ends process after process in one rise.
 func controllerLiveTraced(scenario string) bool {
 	switch scenario {
 	case "pool", "protpool", "sharedpool", "latepool":
@@ -1453,19 +1065,6 @@ func controllerLiveTraced(scenario string) bool {
 	return false
 }
 
-// printTrace prints the guard's trace (controllerLiveTrace) as it grows, at each of the test's own
-// readings: one `live: trace reading …` line for each of the guard's readings at or above the
-// band's start, with its time since the first of them and its share of the limit; one `live: trace
-// kill …` for each kill, with its time, the pid, what the probe says the process is, its size, the
-// reading it acted on, and whether it was the first kill of its rise, followed a kill of it at an
-// earlier reading, or was sent beside the kill before it at the same reading, at or above the
-// urgent share (`rise=first-of-rise`, `rise=after-a-kill` or `rise=same-reading`,
-// controllerLiveRise); and one `live: trace exit pid=… after=…` for each killed process's exit,
-// with the time from the kill to the exit. A kill's line names the process by the probe's pids,
-// which the probe writes once its growers have started, so the lines from the first kill on wait
-// for them. It answers the stop that prints the rest, the probe's pids written or not, and then
-// the longest time from a kill to its process's exit beside the settings' wait, which
-// c-gvisor-real asks be longer than every such time (`live: trace longest_exit=…`).
 func (r *controllerLiveRun) printTrace() (stop func()) {
 	path := filepath.Join(r.dir, controllerLiveCommandPIDs)
 	var names map[int]string
@@ -1509,37 +1108,6 @@ func (r *controllerLiveRun) printTrace() (stop func()) {
 	}
 }
 
-// judgeTrace judges the guard's trace by the probe's pids (names), and answers how many times its
-// go-on rule applied and held, and why the trace fails, "" where it holds.
-//
-// First the go-on rule of R1 (spec version 26): once a killed process has exited, where the
-// reading has not fallen below the reading at its kill and a process the guard may end has grown
-// since that kill, the guard ends the next in its order at once. It is judged for the kills of
-// each reading together (controllerLiveReadingKills): one kill, or at a reading at or above the
-// urgent share every process the guard may end that grew over its window and, where the decision
-// holds one that is not new to the stay, every one new to it with memory of its own, each a kill
-// of its own at that same reading (spec versions 39, 41 and 42), after which the guard waits until
-// every one of them has
-// exited. For the kills of a reading whose processes its pidfds showed all exited before a later
-// reading of the guard's, the first such reading after the last exit, at or above the mark and
-// controllerLiveGrowerStep or more above the reading at those kills while a grower lived
-// (controllerLiveGoOnReading), is one at which a grower has grown since them, since the killed
-// processes' memory is gone and the reading is higher by more than anything but a grower moves, so
-// the guard's next kill must have acted on that reading.
-//
-// Then the order after a kill: the first kill of each reading that follows a kill of the same rise
-// at an earlier reading (controllerLiveRise, `after-a-kill`), made at a reading
-// controllerLiveGrowerStep or more above that kill's while a grower lived (controllerLiveGrowerAt,
-// at the kill), ended a grower, since a grower has grown since the previous kill, and so since the
-// stay's first kill, by which the guard's order ranks before size. A first kill of a rise is not
-// judged here by what it ended: where no grower grew over the guard's window, none is new to the
-// stay with memory of its own and none grew since the stay's first kill, its order puts the
-// largest first, a sleeping fork or the parent under gVisor; what a run's first kill ended fails
-// no run (printFirstKill). A kill after one, at a reading less than that above the kill's, is not
-// judged either, since the reading may have fallen and no grower need have grown; nor is a kill
-// sent beside the first of its reading (`same-reading`), which shares that kill's reading and ended
-// a process that grew over the window or, where the decision held one that is not new to the stay,
-// one new to it with memory of its own.
 func (r *controllerLiveRun) judgeTrace(names map[int]string) (wentOn int, fail string) {
 	t := r.watch.traceCopy()
 	for i := 0; i < len(t.kills); {
@@ -1584,18 +1152,6 @@ func (r *controllerLiveRun) judgeTrace(names map[int]string) (wentOn int, fail s
 	return wentOn, ""
 }
 
-// printKinds prints, beside the verdict, the trace's kills by what the probe says each process is
-// (names): one `live: kinds non_grower …` line for each kill that ended a process other than a
-// grower while a grower lived (controllerLiveGrowerAt, at the kill), marked first-of-rise,
-// after-a-kill or same-reading (controllerLiveRise), and then `live: kinds …`, the count of each
-// kind and of those kills, all and by their place in the rise. It answers the counts in words, for
-// the pass reason. Such a kill fails a run only where judgeTrace says so: a first kill of a rise
-// may end a sleeping fork or the parent, and so may a kill after one at a reading less than
-// controllerLiveGrowerStep above that kill's; a kill sent beside another at the same reading ended
-// a process that grew over the guard's window or, where the decision held one that is not new to
-// the stay, one new to it with memory of its own (INFRA-3531 R1 of spec versions 39, 41 and 42),
-// and is counted apart, since it is neither the first of its rise nor the guard's answer to a
-// later reading.
 func (r *controllerLiveRun) printKinds(names map[int]string) string {
 	t := r.watch.traceCopy()
 	counts := map[string]int{}
@@ -1637,11 +1193,6 @@ func (r *controllerLiveRun) printKinds(names map[int]string) string {
 		byKind, nonGrower, firstOfRise, afterAKill, sameReading)
 }
 
-// controllerLiveRise is where k stands in its rise, as its trace line and printKinds mark it:
-// `same-reading` for a kill sent beside the one before it at the same reading, at or above the
-// urgent share (INFRA-3531 R1 of spec version 39); else `first-of-rise` for the trace's first kill
-// and a kill after a reading of the guard's below the mark, and `after-a-kill` for one that
-// follows a kill of the same rise at a later reading.
 func controllerLiveRise(k controllerLiveTraceKill) string {
 	switch {
 	case k.sameReading:
@@ -1652,14 +1203,6 @@ func controllerLiveRise(k controllerLiveTraceKill) string {
 	return "after-a-kill"
 }
 
-// controllerLiveReadingKills is, for the trace's kill i, the first of the kills the guard sent at
-// one reading, end, the index after the last of them (each after the first marked sameReading),
-// and last, the one of them whose process exited last, -1 where the exit of one of them was not
-// measured. At a reading at or above the urgent share the guard ends every process it may end that
-// grew over its window and, where the decision holds one that is not new to the stay, every one
-// new to it with memory of its own, and it waits after them until every one has exited (INFRA-3531
-// R1 of spec versions 39, 41 and 42), so its go-on is judged from the last of those exits; below
-// that share a reading's kills are one, and end is i+1.
 func controllerLiveReadingKills(kills []controllerLiveTraceKill, i int) (end, last int) {
 	last = i
 	for end = i; end < len(kills) && (end == i || kills[end].sameReading); end++ {
@@ -1674,14 +1217,6 @@ func controllerLiveReadingKills(kills []controllerLiveTraceKill, i int) (end, la
 	return end, last
 }
 
-// controllerLiveGoOnReading is, for the kills the guard sent at one reading, kills i to end of the
-// trace (controllerLiveReadingKills), the first of the guard's readings after the one they acted
-// on, and up to the one the next kill acted on, that was taken after the exit of every process
-// they killed, the last of which is kill last's, is at or above the mark of act percent and
-// controllerLiveGrowerStep or more above the reading at those kills, and at which a grower of names
-// lived, with that grower, and false where none is. A reading after the next kill's is the next
-// kill's to answer for, so a next kill that came earlier, on a reading that had fallen or risen
-// less, holds the rule; and kills of which one's exit was not measured (last -1) have none.
 func controllerLiveGoOnReading(t controllerLiveTrace, i, end, last int, names map[int]string, act int) (controllerLiveReading, int, bool) {
 	if last < 0 {
 		return controllerLiveReading{}, 0, false
@@ -1703,10 +1238,6 @@ func controllerLiveGoOnReading(t controllerLiveTrace, i, end, last int, names ma
 	return controllerLiveReading{}, 0, false
 }
 
-// controllerLiveGrowerAt is the lowest pid of a grower of names that lived at at, 0 where none
-// did. A grower grows until it is ended, and in the probes only the guard ends one, so it lived at
-// at unless the guard had ended it and the pidfd its sink opened had shown it exited by then; an
-// exit that was not measured counts as none.
 func controllerLiveGrowerAt(names map[int]string, kills []controllerLiveTraceKill, at time.Time) int {
 	found := 0
 	for pid, name := range names {
@@ -1726,8 +1257,6 @@ func controllerLiveGrowerAt(names map[int]string, kills []controllerLiveTraceKil
 	return found
 }
 
-// controllerLiveLongestExit is the longest time from a kill of kills to its process's exit, the
-// pid it was of, and how many of the exits were measured.
 func controllerLiveLongestExit(kills []controllerLiveTraceKill) (longest time.Duration, pid, measured int) {
 	for _, k := range kills {
 		if k.exitAt.IsZero() {
@@ -1741,16 +1270,12 @@ func controllerLiveLongestExit(kills []controllerLiveTraceKill) (longest time.Du
 	return longest, pid, measured
 }
 
-// guardHasStarted is whether the guard has said it started.
 func (r *controllerLiveRun) guardHasStarted() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.guardStarted
 }
 
-// await waits until done holds, asking it at each of the test's readings and at each frame the
-// daemon end reads, and answers why it stopped where done never held: bound passed, the run can
-// no longer go on (stopped), or the test's deadline came.
 func (r *controllerLiveRun) await(bound time.Duration, what string, done func() bool) string {
 	timer := time.NewTimer(bound)
 	defer timer.Stop()
@@ -1777,7 +1302,6 @@ func (r *controllerLiveRun) await(bound time.Duration, what string, done func() 
 	}
 }
 
-// pause waits d, or answers that the test's deadline came first.
 func (r *controllerLiveRun) pause(d time.Duration) string {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -1789,8 +1313,6 @@ func (r *controllerLiveRun) pause(d time.Duration) string {
 	}
 }
 
-// stopped is why the run cannot go on, "" while it can: the generation or the launcher's
-// connection ended, the guard turned off, or one of the test's readings failed.
 func (r *controllerLiveRun) stopped() string {
 	if reason := r.frames.stopped(); reason != "" {
 		return reason
@@ -1807,7 +1329,6 @@ func (r *controllerLiveRun) stopped() string {
 	return ""
 }
 
-// commandStatus is the wait status the agent read of its command, once it has exited.
 func (r *controllerLiveRun) commandStatus() (syscall.WaitStatus, bool) {
 	body, err := os.ReadFile(filepath.Join(r.dir, "exit"))
 	if err != nil {
@@ -1820,9 +1341,6 @@ func (r *controllerLiveRun) commandStatus() (syscall.WaitStatus, bool) {
 	return syscall.WaitStatus(raw), true
 }
 
-// finish stops the test's readings and prints the end line: how many it took, and the highest
-// AnonPages and counter among them. Then it stops the log of sizes where startGeneration started
-// it (stopSizes), which writes the readings still queued and its count before finish returns.
 func (r *controllerLiveRun) finish() {
 	samples := r.sampler.end()
 	highest, counter := controllerLiveHighest(samples)
@@ -1834,13 +1352,6 @@ func (r *controllerLiveRun) finish() {
 	}
 }
 
-// printHighest prints the run's highest readings in one line (`live: highest …`), each in bytes,
-// as a share of the limit and with its time: the guard's own highest reading (controllerLiveWatch),
-// and the highest AnonPages and the highest counter of the test's own readings, which it takes
-// every 100 ms beside the guard's (controllerLiveSampler). c-gvisor-real asks that no run's highest
-// reading come within 50 MiB of the kill point, the last AnonPages before the host's kill that the
-// guard-off grow-64 Job of the same limit measures and this test cannot read, so the line carries
-// what that margin is judged from, offline. The traced scenarios print it before the verdict.
 func (r *controllerLiveRun) printHighest() {
 	seen := r.watch.snapshot()
 	anon, counter, samples := r.sampler.highest()
@@ -1850,17 +1361,14 @@ func (r *controllerLiveRun) printHighest() {
 		counter.counter, controllerLivePercent(counter.counter, r.limit), controllerLiveTime(counter.at), samples, r.limit)
 }
 
-// controllerLiveAlive is whether pid runs: it takes a signal and is no zombie.
 func controllerLiveAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil && !zombie(pid)
 }
 
-// controllerLiveSIGKILL is whether status is a process's end by SIGKILL.
 func controllerLiveSIGKILL(status syscall.WaitStatus) bool {
 	return status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
-// controllerLiveStatus is status as os.ProcessState words it.
 func controllerLiveStatus(status syscall.WaitStatus) string {
 	switch {
 	case status.Exited():
@@ -1871,7 +1379,6 @@ func controllerLiveStatus(status syscall.WaitStatus) string {
 	return fmt.Sprintf("wait status %#x", uint32(status))
 }
 
-// controllerLiveKills is each report as a failure names it.
 func controllerLiveKills(kills []shimwire.LauncherMemoryKill) string {
 	parts := make([]string, 0, len(kills))
 	for _, k := range kills {
@@ -1884,7 +1391,6 @@ func controllerLivePercent(n, limit uint64) float64 { return 100 * float64(n) / 
 
 func controllerLiveTime(t time.Time) string { return t.UTC().Format(controllerLiveStamp) }
 
-// controllerLiveCount is the one number the cgroup's file name holds: its limit or its counter.
 func controllerLiveCount(name string) (uint64, error) {
 	path := filepath.Join(controllerLiveCgroup, name)
 	data, err := os.ReadFile(path)
@@ -1898,8 +1404,6 @@ func controllerLiveCount(name string) (uint64, error) {
 	return n, nil
 }
 
-// controllerLiveAnonPages is the pod's AnonPages from /proc/meminfo, in bytes, the reading the
-// guard acts on.
 func controllerLiveAnonPages() (uint64, error) {
 	path := filepath.Join(controllerLiveProc, "meminfo")
 	data, err := os.ReadFile(path)
@@ -1921,41 +1425,17 @@ func controllerLiveAnonPages() (uint64, error) {
 	return 0, errors.New("no AnonPages line in " + path)
 }
 
-// controllerLiveSizesAsk is one of the guard's readings at which the log of sizes reads every
-// process (logSizes): the time the guard took it, and the reading, by which the log's line is
-// matched to the trace's line of the same reading.
 type controllerLiveSizesAsk struct {
 	at      time.Time
 	reading uint64
 }
 
-// controllerLiveSizesQueue is how many readings the watch holds for the log of sizes while the log
-// reads (controllerLiveWatch.sizes): at 100 ms an interval, 25 seconds at or above the band's start.
 const controllerLiveSizesQueue = 256
 
-// logSizes starts the log of sizes, which writes one `live: sizes` line for each reading the watch
-// queues (controllerLiveWatch.sizes): the reading, the guard's time of it, how long after it the
-// read began, how long the read took, and the sum of each process's smaps `Anonymous:` lines,
-// which leaves out what the guard's own size adds (controllerLiveProcSizes). It reads on a
-// goroutine of its own, so the guard's loop waits for none of it, and it begins a few milliseconds
-// after the reading, as the guard's own reads of that reading do: the line says what the guard
-// could read there, so a run where the guard went on with nothing after a kill shows whether a
-// grower had grown since it (INFRA-3531, verification version 37).
-//
-// It answers the stop, which closes the watch's queue and so runs once: startGeneration keeps it
-// on the run as stopSizes, whose calls after the first do nothing, and finish calls that at its
-// end, or the test's cleanup where finish never ran. The stop closes the queue and sets it nil
-// under the watch's lock, so the guard's later readings ask for no line: the guard reads on until
-// the test's cleanup ends the launcher, after the verdict line. The log then writes a line for
-// each reading still queued, then how many readings it read and how many the watch dropped
-// because the log was too far behind (`live: sizes readings=… dropped=…`), and the stop returns
-// once it has.
 func (r *controllerLiveRun) logSizes() (stop func()) {
 	asks, done := r.watch.sizes, make(chan struct{})
 	go func() {
 		defer close(done)
-		// One buffer for every smaps read, grown to the largest smaps read so far: under gVisor the
-		// log's own heap counts in the AnonPages the guard reads.
 		buf := make([]byte, 0, 64<<10)
 		read := 0
 		for a := range asks {
@@ -1981,13 +1461,6 @@ func (r *controllerLiveRun) logSizes() (stop func()) {
 	}
 }
 
-// controllerLiveProcSizes is the sum of the smaps `Anonymous:` lines of every process but the
-// test's own, the launcher, as `pid=bytes` fields in pid order, or `pid=-` where its smaps cannot
-// be read, as for a process that exited between the list and the read. That sum is not the size
-// the guard measures a process by (memoryguard's smapsSize and heldMemfdBytes): it leaves out the
-// `Rss:` of the process's shared mappings of memory-backed files and the memfds it holds open by
-// a descriptor and has not mapped. It reads each smaps into buf's storage, grown as it needs, and
-// answers that storage for the next call to read into.
 func controllerLiveProcSizes(buf []byte) (string, []byte) {
 	entries, err := os.ReadDir(controllerLiveProc)
 	if err != nil {
@@ -2016,8 +1489,6 @@ func controllerLiveProcSizes(buf []byte) (string, []byte) {
 	return b.String(), buf
 }
 
-// controllerLiveReadAll is the whole file at path, read into buf's storage, grown as it needs, as
-// memoryguard's readAll reads it.
 func controllerLiveReadAll(path string, buf []byte) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -2040,9 +1511,6 @@ func controllerLiveReadAll(path string, buf []byte) ([]byte, error) {
 	}
 }
 
-// controllerLiveAnonymous is the sum of a smaps's `Anonymous:` lines, in bytes, read in place: the
-// first field after the key counts where it is a decimal number that fits in 64 bits, as
-// strconv.ParseUint reads it, and the line adds nothing where it is not.
 func controllerLiveAnonymous(smaps []byte) uint64 {
 	var kb uint64
 	for len(smaps) > 0 {
@@ -2057,9 +1525,6 @@ func controllerLiveAnonymous(smaps []byte) uint64 {
 	return kb << 10
 }
 
-// controllerLiveLeadingUint is the decimal number field starts with, where its digits run to the
-// field's end or to a space or a tab, and false where they do not, where there are none, or where
-// the number does not fit in 64 bits.
 func controllerLiveLeadingUint(field []byte) (uint64, bool) {
 	var n uint64
 	i := 0
@@ -2073,8 +1538,6 @@ func controllerLiveLeadingUint(field []byte) (uint64, bool) {
 	return n, i > 0 && (i == len(field) || field[i] == ' ' || field[i] == '\t')
 }
 
-// controllerLiveCPU is the user and system CPU time the test process has used so far, every
-// thread of it, as TestMemoryGuardLiveSandbox's liveCPU reads its own.
 func controllerLiveCPU() (user, sys time.Duration, err error) {
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
@@ -2083,10 +1546,6 @@ func controllerLiveCPU() (user, sys time.Duration, err error) {
 	return time.Duration(usage.Utime.Nano()), time.Duration(usage.Stime.Nano()), nil
 }
 
-// controllerLivePIDs reads the pids a probe wrote at path, one line for each kind of process it
-// starts, the kind's name and then its pids, none where it started none of that kind (the tester's
-// probes write `sleeper` alone where they fork no sleeper), and answers each pid by its kind's
-// name.
 func controllerLivePIDs(path string) (map[int]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -2109,7 +1568,6 @@ func controllerLivePIDs(path string) (map[int]string, error) {
 	return names, nil
 }
 
-// controllerLiveName is what names says pid is, `other` where it says nothing of it.
 func controllerLiveName(names map[int]string, pid int) string {
 	if name, ok := names[pid]; ok {
 		return name
@@ -2117,7 +1575,6 @@ func controllerLiveName(names map[int]string, pid int) string {
 	return "other"
 }
 
-// controllerLivePIDOf is the lowest pid names calls name, 0 where it calls none so.
 func controllerLivePIDOf(names map[int]string, name string) int {
 	found := 0
 	for pid, n := range names {
@@ -2128,27 +1585,18 @@ func controllerLivePIDOf(names map[int]string, name string) int {
 	return found
 }
 
-// controllerLiveLog writes the live test's lines to stdout, each whole line in one write and none
-// buffered, so a pod the kernel ends keeps every line written before the end. A line starts
-// `live: ` and ends with its time.
 type controllerLiveLog struct{ mu sync.Mutex }
 
-// printf writes one line, stamped with the time it is written.
 func (l *controllerLiveLog) printf(format string, args ...any) {
 	l.write(fmt.Sprintf(format, args...) + " at=" + controllerLiveTime(time.Now()))
 }
 
-// write writes text, which carries its own time, as one line.
 func (l *controllerLiveLog) write(text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	_, _ = os.Stdout.WriteString("live: " + text + "\n")
 }
 
-// controllerLiveLines is one of the launcher's writers, Config.Stdout or Config.Stderr: each line
-// written to it is printed as the test's own, behind name, and handed to onLine where that is
-// set. The launcher writes its own lines to Stderr, the guard's among them, and its generation
-// writes to both, so the Job's log carries every one in the order it was written.
 type controllerLiveLines struct {
 	out    *controllerLiveLog
 	name   string
@@ -2184,10 +1632,6 @@ func (w *controllerLiveLines) emit(line string) {
 	}
 }
 
-// controllerLiveFrames is the daemon end of the launcher's connection once its generation has
-// started: it reads every frame the launcher sends until the connection ends, prints each but
-// the generation's running states, keeps each launcher_memory_kill, and notes the generation's
-// end, a state that names no child. notify wakes the test's wait at each frame.
 type controllerLiveFrames struct {
 	out    *controllerLiveLog
 	notify chan struct{}
@@ -2199,7 +1643,6 @@ type controllerLiveFrames struct {
 	err     error
 }
 
-// read reads conn, whose earlier frames the test read itself, with no deadline from here.
 func (f *controllerLiveFrames) read(conn *roleConn) {
 	err := conn.conn.SetReadDeadline(time.Time{})
 	for err == nil {
@@ -2241,15 +1684,12 @@ func (f *controllerLiveFrames) poke() {
 	}
 }
 
-// kills are the reports read so far, in the order the launcher sent them.
 func (f *controllerLiveFrames) kills() []shimwire.LauncherMemoryKill {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]shimwire.LauncherMemoryKill(nil), f.reports...)
 }
 
-// stopped is why the daemon end can no longer stand for the run, "" while it can: the generation
-// ended, or the connection did.
 func (f *controllerLiveFrames) stopped() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2264,16 +1704,6 @@ func (f *controllerLiveFrames) stopped() string {
 	return ""
 }
 
-// controllerLiveWatch is what the test learns from the guard's own loop: each reading through
-// Config.Observe and each kill through the guard's sink, both called on that loop and read by the
-// test under mu (startGeneration hands both to the guard the launcher builds). act is the guard's
-// act share, by which the watch reckons the mark and the band's start from each reading's limit,
-// and traced whether it keeps the guard's trace (controllerLiveTrace) and holds each process the
-// guard ends by a pidfd until it exits. sizes, where it is not nil, takes each reading at or above
-// the band's start for the test's log of the sum of every process's smaps `Anonymous:` lines at
-// that reading, which leaves out what the guard's own size adds (logSizes), without waiting: a
-// reading the log is too far behind to take is counted in sizesDropped. The log's stop closes it
-// and sets it nil.
 type controllerLiveWatch struct {
 	act    int
 	traced bool
@@ -2286,32 +1716,17 @@ type controllerLiveWatch struct {
 	sizesDropped int
 }
 
-// controllerLiveSeen is what the watch has taken of the guard's readings and kills so far.
 type controllerLiveSeen struct {
-	// highest is the guard's highest reading, and highestAt its time; lastAt is the time of its
-	// latest reading.
-	highest   uint64
-	highestAt time.Time
-	lastAt    time.Time
-	// firstAtMark is the time of the guard's first reading at or above the mark, zero while none
-	// has been, firstAtMarkReading that reading, and atMark how many of its readings were at or
-	// above the mark until its first kill, the one that kill acted at included.
+	highest            uint64
+	highestAt          time.Time
+	lastAt             time.Time
 	firstAtMark        time.Time
 	firstAtMarkReading uint64
 	atMark             int
-	// firstKill is the guard's first kill as its sink took it, nil while it has ended nothing,
-	// and killReadingAt the time of the reading it acted at: the guard's latest reading when its
-	// sink took the kill, since the guard ends a process on the loop that took that reading,
-	// after Observe and before its next reading.
-	firstKill     *shimwire.LauncherMemoryKill
-	killReadingAt time.Time
+	firstKill          *shimwire.LauncherMemoryKill
+	killReadingAt      time.Time
 }
 
-// controllerLiveBand is the band scenario's count of the guard's readings while it is on
-// (startBand to endBand): how many the guard took, how many were outside the band (below its
-// start, or at or above the mark), the lowest and the highest, and the longest time between two
-// readings in a row that were both in the band, each of which read the sizes of what the guard
-// may end.
 type controllerLiveBand struct {
 	on             bool
 	ticks, outside int
@@ -2321,13 +1736,6 @@ type controllerLiveBand struct {
 	prevIn         bool
 }
 
-// controllerLiveTrace is the guard's trace in a traced scenario, from which the test prints one
-// line for each entry (printTrace) and judges the guard (judgeTrace): each of its readings at or
-// above the band's start, each kill as its sink took it with the exit of the process it ended, and
-// events, every one of those in the order it came. first is the time of the first reading at or
-// above the band's start, from which each line counts its time, and belowMark whether a reading of
-// the guard's, of any height, was below the mark since its latest kill: the kill after such a
-// reading is the first of a new rise.
 type controllerLiveTrace struct {
 	first     time.Time
 	readings  []controllerLiveReading
@@ -2336,24 +1744,11 @@ type controllerLiveTrace struct {
 	belowMark bool
 }
 
-// controllerLiveReading is one of the guard's readings as Observe handed it: the time its clock
-// read as it took the reading, AnonPages and the limit.
 type controllerLiveReading struct {
 	at             time.Time
 	reading, limit uint64
 }
 
-// controllerLiveTraceKill is one kill as the guard's sink took it. readingAt is the time of the
-// reading it acted on, the guard's latest when its sink took the kill; firstOfRise whether it is
-// the first kill of its rise, the trace's first or one after a reading below the mark, and not one
-// that follows a kill of the same rise; sameReading whether the kill before it acted on the same
-// reading, a process the guard ended beside the first of that reading at a reading at or above
-// the urgent share, where it ends every process it may end that grew over its window and, where
-// the decision holds one that is not new to the stay, every one new to it with memory of its own
-// (INFRA-3531 R1 of spec versions 39, 41 and 42), which keeps the first's firstOfRise; and exitAt
-// the time the pidfd the sink opened on the process it ended first read readable, the process's
-// exit, zero while it has not or where it was not measured; exitNote says why it was not, or how
-// it was where that was not the pidfd's own word (sink).
 type controllerLiveTraceKill struct {
 	shimwire.LauncherMemoryKill
 	readingAt   time.Time
@@ -2363,14 +1758,11 @@ type controllerLiveTraceKill struct {
 	exitNote    string
 }
 
-// controllerLiveEvent is one entry of a trace, in the order it came: a reading, a kill or a
-// killed process's exit, by its index in the trace's readings or kills.
 type controllerLiveEvent struct {
 	kind  controllerLiveEventKind
 	index int
 }
 
-// controllerLiveEventKind is what one entry of a trace is.
 type controllerLiveEventKind int
 
 const (
@@ -2379,7 +1771,6 @@ const (
 	controllerLiveEventExit
 )
 
-// observe is the guard's Config.Observe.
 func (w *controllerLiveWatch) observe(now time.Time, reading, limit uint64) {
 	mark, bandStart := controllerLiveShare(limit, w.act), controllerLiveBandStart(limit, w.act)
 	w.mu.Lock()
@@ -2432,14 +1823,6 @@ func (w *controllerLiveWatch) observe(now time.Time, reading, limit uint64) {
 	b.prevAt, b.prevIn = now, in
 }
 
-// sink takes the guard's kills before the launcher's own sink does, and keeps the first. A traced
-// watch keeps each in its trace, marked the first of its rise where it is the trace's first or a
-// reading below the mark came since the kill before, and marked sent at the same reading where the
-// kill before acted on the guard's same latest reading, and holds the process it ended by a pidfd,
-// opened here on the guard's loop right after the kill, before the process's parent can reap it
-// and its pid pass to another, and waited on off that loop (timeExit). A process its parent reaped
-// before the open is gone by then, and the open's time is taken as its exit: later than the real
-// one, never earlier.
 func (w *controllerLiveWatch) sink(k memoryguard.Kill) {
 	var fd int
 	var err error
@@ -2473,14 +1856,12 @@ func (w *controllerLiveWatch) sink(k memoryguard.Kill) {
 	}
 }
 
-// snapshot is what the watch has seen so far.
 func (w *controllerLiveWatch) snapshot() controllerLiveSeen {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.seen
 }
 
-// traceCopy is the trace so far, its readings and its kills copied, without its events.
 func (w *controllerLiveWatch) traceCopy() controllerLiveTrace {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -2491,10 +1872,6 @@ func (w *controllerLiveWatch) traceCopy() controllerLiveTrace {
 	return t
 }
 
-// traceLines is the trace's lines from its event from on, one for each reading, kill and exit
-// (printTrace), and the event the next call starts at. A kill's line names the process by names,
-// `other` where it names nothing of the pid; held is whether the lines from a kill on wait while
-// names is nil, the probe's pids not yet written.
 func (w *controllerLiveWatch) traceLines(from int, names map[int]string, held bool) ([]string, int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -2530,8 +1907,6 @@ func (w *controllerLiveWatch) traceLines(from int, names map[int]string, held bo
 	return lines, from
 }
 
-// noteExit keeps the exit of the process the trace's kill i ended, at at, zero where it was not
-// measured, with note, and adds it to the trace's events.
 func (w *controllerLiveWatch) noteExit(i int, at time.Time, note string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -2540,10 +1915,6 @@ func (w *controllerLiveWatch) noteExit(i int, at time.Time, note string) {
 	t.events = append(t.events, controllerLiveEvent{kind: controllerLiveEventExit, index: i})
 }
 
-// timeExit waits, off the guard's loop, for the process the trace's kill i ended to exit, which
-// its pidfd fd shows by reading readable, as the guard's own Handle.Exited reads it, and keeps the
-// time it first read so, or why it did not within controllerLiveExitBound (noteExit). It polls in
-// slices of controllerLiveExitSlice, and closes fd.
 func (w *controllerLiveWatch) timeExit(i, fd int) {
 	defer func() { _ = unix.Close(fd) }()
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
@@ -2565,7 +1936,6 @@ func (w *controllerLiveWatch) timeExit(i, fd int) {
 	w.noteExit(i, time.Time{}, fmt.Sprintf("it had not exited %s after the kill", controllerLiveExitBound))
 }
 
-// startBand starts the band's count afresh, and endBand ends it and answers it.
 func (w *controllerLiveWatch) startBand() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -2579,15 +1949,11 @@ func (w *controllerLiveWatch) endBand() controllerLiveBand {
 	return w.band
 }
 
-// controllerLiveSample is one of the test's own readings: AnonPages and the cgroup's counter.
 type controllerLiveSample struct {
 	at            time.Time
 	anon, counter uint64
 }
 
-// controllerLiveSampler takes one reading every controllerLiveSampleEvery until end, keeps each,
-// and prints one sample line every controllerLivePrintEvery readings: once a second. It takes none
-// while it is held (hold).
 type controllerLiveSampler struct {
 	out   *controllerLiveLog
 	limit uint64
@@ -2622,8 +1988,6 @@ func (s *controllerLiveSampler) run() {
 	}
 }
 
-// take takes reading n and keeps it, prints it where it is a printed one, and answers false where
-// it failed, which ends the readings.
 func (s *controllerLiveSampler) take(n int) bool {
 	sample, err := takeControllerLiveSample()
 	s.mu.Lock()
@@ -2645,10 +2009,6 @@ func (s *controllerLiveSampler) take(n int) bool {
 	return true
 }
 
-// hold stops the readings while held is true, and takes them again once it is false: the band
-// scenario measures the test process's CPU time with none of the test's own readings in it,
-// since one read of the cgroup's counter costs about 18 ms under gVisor (memoryguard's package
-// doc), far more than the guard's own reading.
 func (s *controllerLiveSampler) hold(held bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2674,7 +2034,6 @@ func takeControllerLiveSample() (controllerLiveSample, error) {
 	return controllerLiveSample{at: at, anon: anon, counter: counter}, nil
 }
 
-// end stops the readings and answers every one taken. It is called once.
 func (s *controllerLiveSampler) end() []controllerLiveSample {
 	close(s.stop)
 	<-s.done
@@ -2689,8 +2048,6 @@ func (s *controllerLiveSampler) failed() error {
 	return s.err
 }
 
-// highest is the test's reading with the highest AnonPages so far and the one with the highest
-// counter (controllerLiveHighest), and how many it has taken.
 func (s *controllerLiveSampler) highest() (anon, counter controllerLiveSample, n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2698,8 +2055,6 @@ func (s *controllerLiveSampler) highest() (anon, counter controllerLiveSample, n
 	return anon, counter, len(s.samples)
 }
 
-// controllerLiveHighest is the sample of samples with the highest AnonPages and the one with the
-// highest counter, the earliest of each where several are equal, and zero ones for none.
 func controllerLiveHighest(samples []controllerLiveSample) (anon, counter controllerLiveSample) {
 	for _, s := range samples {
 		if s.anon > anon.anon {
@@ -2712,7 +2067,6 @@ func controllerLiveHighest(samples []controllerLiveSample) (anon, counter contro
 	return anon, counter
 }
 
-// fallAfter is the first reading taken after at whose AnonPages is below reading.
 func (s *controllerLiveSampler) fallAfter(at time.Time, reading uint64) (controllerLiveSample, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2724,8 +2078,6 @@ func (s *controllerLiveSampler) fallAfter(at time.Time, reading uint64) (control
 	return controllerLiveSample{}, false
 }
 
-// controllerLiveHelper is the part of TestControllerPodMemoryGuardLiveSandbox that
-// controllerLiveEnv names, which TestMain runs in the test binary's place.
 func controllerLiveHelper() {
 	part := os.Getenv(controllerLiveEnv)
 	var err error
@@ -2743,9 +2095,6 @@ func controllerLiveHelper() {
 	}
 }
 
-// controllerLiveShim is the shim, the launcher's own child run as `worker-shim`: it starts the
-// agent, Oh My Pi at a path of its own run as `--mode rpc`, and lives as long as the agent does.
-// The agent reads its stdin, the shim's pipe, until the shim is gone.
 func controllerLiveShim() error {
 	agent := exec.Command(os.Getenv(controllerLiveAgentEnv), "--mode", "rpc")
 	agent.Env = append(os.Environ(), controllerLiveEnv+"=agent")
@@ -2760,11 +2109,6 @@ func controllerLiveShim() error {
 	return nil
 }
 
-// controllerLiveAgent is the agent: it holds the bytes controllerLiveHoldEnv names in anonymous
-// memory, every page written, starts the command controllerLiveRunEnv names as its own child,
-// writes its own pid and the command's for the test, and lives until the shim is gone. It waits
-// on its command and writes the wait status it read for the test, as Oh My Pi reads the end of a
-// command it ran.
 func controllerLiveAgent() error {
 	hold, err := strconv.Atoi(os.Getenv(controllerLiveHoldEnv))
 	if err != nil {
@@ -2803,7 +2147,6 @@ func controllerLiveAgent() error {
 	return nil
 }
 
-// controllerLiveWrite writes content to path whole: the test reads the file only once it is there.
 func controllerLiveWrite(path, content string) error {
 	if err := os.WriteFile(path+".tmp", []byte(content), 0o644); err != nil {
 		return err
@@ -2811,96 +2154,31 @@ func controllerLiveWrite(path, content string) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// issueLiveRoles are the issue pod's two roles in TestIssuePodMemoryGuardLiveSandbox, in the
-// launcher's --role order, and issueLiveGrower the one whose agent grows.
 var issueLiveRoles = []string{"tester", "reviewer"}
 
 const (
-	issueLiveGrower = "tester"
-	// issueLiveAgentHold is what each role's agent holds before the tester's grows: 1 GiB.
-	issueLiveAgentHold = 1 << 30
-	// issueLiveGrowStep is what the tester's agent adds every issueLiveGrowEvery, every page
-	// written, once the test says so.
-	issueLiveGrowStep  = 64 << 20
-	issueLiveGrowEvery = 250 * time.Millisecond
-	// issueLiveHoldFor is how long the run without agentKills holds the tester's agent at the cap
-	// once the guard has given the rise up, and must end no agent in.
-	issueLiveHoldFor = 30 * time.Second
-	// issueLiveAgentName is each role's agent executable, a copy of the test binary in the role's
-	// directory, which the role's start names as its AgentExecutable.
-	issueLiveAgentName = "omp"
-	// The files of a role's directory: the agent's word that it holds its memory, the test's word
-	// that it grows, and its word that it stopped at the cap.
-	issueLiveHeldFile   = "held"
-	issueLiveGrowFile   = "grow"
-	issueLiveCappedFile = "capped"
-	// issueLiveGuardAgentCause is the cause of the report of a role's agent the guard ended, the
-	// head's shimwire.MemoryKillCauseGuardAgent, and issueLiveAgentRule its ended line's rule,
-	// memoryguard's ruleAgent. Neither is in main's package, which the negative control builds this
-	// file in, so the file writes both: TestIssuePodLiveWordsAreTheHeadsOwn holds the cause to the
-	// head's, and TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills
-	// reads the rule in the guard's own ended line.
-	issueLiveGuardAgentCause = "guard-agent"
-	issueLiveAgentRule       = "agent"
-	// issueLiveStoppedNothingToEnd starts the guard's line where it gives a rise up with nothing to
-	// end (memoryguard's stoppedLine and reasonNothingToEnd).
+	issueLiveGrower              = "tester"
+	issueLiveAgentHold           = 1 << 30
+	issueLiveGrowStep            = 64 << 20
+	issueLiveGrowEvery           = 250 * time.Millisecond
+	issueLiveHoldFor             = 30 * time.Second
+	issueLiveAgentName           = "omp"
+	issueLiveHeldFile            = "held"
+	issueLiveGrowFile            = "grow"
+	issueLiveCappedFile          = "capped"
+	issueLiveGuardAgentCause     = "guard-agent"
+	issueLiveAgentRule           = "agent"
 	issueLiveStoppedNothingToEnd = "launcher: memory guard: stopped for this rise reason=nothing to end "
-	// issueLiveSandbox is the sandbox an issue pod's launcher names in its hellos.
-	issueLiveSandbox = "legion-legion-legion-208"
+	issueLiveSandbox             = "legion-legion-legion-208"
 )
 
-// TestIssuePodMemoryGuardLiveSandbox runs an issue pod's memory guard for real, in the launcher
-// that is this container's first process, on the container's own /proc and memory cgroup. A
-// builds Job runs it under gVisor at 8 GiB: its script builds the test binary with `go test -c`,
-// outside every directory a role's namespace covers with its own, and execs it, so the binary is
-// PID 1 and firstProcess holds of it as it holds of a deployed launcher. Its negative control runs
-// the head's file in main's package, which is why the file names nothing main's package lacks: the
-// acknowledgement's agentKills is written into the frame's JSON by its name (issueLiveAck), and the
-// new cause and rule by their text.
-//
-// The test runs launcher.Run's roles-dir form, an issue pod's, with two roles, tester and
-// reviewer, against a daemon end of its own on a TCP listener. Each role-init is the test binary
-// re-entered (useRoleLayout), in namespaces of the role's own, as the package's role tests run it.
-// The daemon end answers each role's hello with the issue pods' default settings (defaultsAck) and
-// agentKills, or without it where issueLiveAgentKillsEnv is 0, and starts each role's generation:
-// the test binary as `worker-shim`, the shim, the role-init's direct child, whose child is the
-// agent, a copy of the test binary in the role's directory run as Oh My Pi is, which the start
-// names as its AgentExecutable. Each agent holds 1 GiB in anonymous memory, every page written, and
-// runs no command. Once both hold, the tester's agent grows by 64 MiB every 250 ms, up to the cap
-// where issueLiveGrowCapEnv sets one.
-//
-// With agentKills it passes where the guard ends the tester's agent by the agent rule, the tester's
-// connection reads a report of that agent with the guard-agent cause, the reviewer's agent lives
-// and is neither ended nor reported, and PID 1 lives to its verdict. Without agentKills, with the
-// cap set, it passes where the guard gives the rise up with nothing to end and ends no agent over
-// a hold of 30 s at the cap, and both agents live. At main the guard gives the rise up and the
-// agent grows on until the kernel ends the container, which is the control's outcome and writes no
-// verdict.
-//
-// With LEGION_ISSUE_LIVE_SCENARIO=warm-up, the tester's shim also starts a classifier-recognized
-// node/codegraph.js stand-in holding 2.9 GiB and a small child. The agents' measured holds bring
-// AnonPages into the band, about three 90 MiB commands below the mark. After stable band history,
-// the tester starts such a command each second, stopping at the first guard crossing or ended
-// line. Each command holds for 30 seconds and exits 0. The verdict requires the whole warm-up set
-// first, no command kills or warm-up reports, the very next reading below the mark, and surviving
-// agents, shims and PID 1. The same file on main must write a failing verdict, not exhaust memory.
-//
-// Every line goes straight to stdout, one write each, starts `live: ` and ends with its time, as
-// TestControllerPodMemoryGuardLiveSandbox's do: the launcher's own (the guard's among them), each
-// role's generation's, each frame the daemon end reads but the generations' running states, a
-// sample of AnonPages and the counter once a second, each check of the verdict (`live: check …`),
-// and last `live: verdict PASS checks=…` or `live: verdict FAIL …`. Once LEGION_MEMORY_GUARD_LIVE=1
-// the test fails, and never skips, where it is not PID 1, its binary is under a directory a role's
-// namespace covers, or role-init cannot make a role's namespaces here.
-//
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process, and it changes the process's working directory (t.Chdir).
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
 	}
 	out := &controllerLiveLog{}
 	judged := false
-	// A helper's t.Fatal ends the test before run returns; its verdict line is still written.
 	defer func() {
 		if !judged {
 			out.printf("verdict FAIL the test stopped before its verdict: the test's own failure above says why")
@@ -2916,57 +2194,38 @@ func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	out.printf("verdict PASS %s", pass)
 }
 
-// issueLiveRun is one run of TestIssuePodMemoryGuardLiveSandbox, its steps in the order run takes
-// them.
 type issueLiveRun struct {
 	t   *testing.T
 	out *controllerLiveLog
 	ctx context.Context
 
-	// settings are the issue pods' default settings, which the guard starts at and each
-	// acknowledgement carries; agentKills whether the acknowledgements carry agentKills; limit the
-	// container's, mark the guard's mark in it, and capPercent and growCap where the tester's agent
-	// stops growing, in percent of the limit and in bytes of AnonPages, 0 for nowhere.
-	settings   memoryguard.Settings
-	agentKills bool
-	limit      uint64
-	mark       uint64
-	capPercent int
-	growCap    uint64
-	scenario   string
-	// self is the test binary as /proc/self/exe reads it, which runs the launcher and each role's
-	// shim, env env(1)'s path, and dir the directory of each role's own directory.
+	settings       memoryguard.Settings
+	agentKills     bool
+	limit          uint64
+	mark           uint64
+	capPercent     int
+	growCap        uint64
+	scenario       string
 	self, env, dir string
 
-	// notify wakes the test's waits at each frame either connection reads and each guard line the
-	// test notes.
-	notify chan struct{}
-	conns  map[string]*roleConn
-	frames map[string]*controllerLiveFrames
-	watch  *controllerLiveWatch
-	// sampler takes the test's own readings; inits, by role, the pid of each role's role-init as
-	// its state names it, and agents each role's agent's pid in the container's /proc.
+	notify  chan struct{}
+	conns   map[string]*roleConn
+	frames  map[string]*controllerLiveFrames
+	watch   *controllerLiveWatch
 	sampler *controllerLiveSampler
 	inits   map[string]int
 	agents  map[string]int
 	shims   map[string]int
 
-	mu sync.Mutex
-	// guardOff is the guard's first line that says it turned off, "" while it has not; stopped
-	// whether it gave a rise up with nothing to end; ended the rule of the guard's first ended line
-	// of each pid it ended (noteLine).
-	guardOff string
-	stopped  bool
-	ended    map[int]string
-	// Warm-up observations come from Observe and ended lines, not the sink: a successful warm-up
-	// kill deliberately sends no report to the sink.
+	mu           sync.Mutex
+	guardOff     string
+	stopped      bool
+	ended        map[int]string
 	guardStarted bool
 	ends         []issueLiveEnd
 	nextReading  controllerLiveReading
 }
 
-// run takes the run's steps and answers why it passes, or why it fails. The launcher, and with it
-// every role's generation, is ended by the test's cleanup, after the verdict line.
 func (r *issueLiveRun) run() (pass, fail string) {
 	ctx, cancel := controllerLiveDeadline(r.t)
 	defer cancel()
@@ -2997,8 +2256,6 @@ func (r *issueLiveRun) run() (pass, fail string) {
 		}, func() string { return r.halted(true) }); reason != "" {
 			return "", reason
 		}
-		// The report goes out once the guard's loop has written the kill's line, and the guard goes
-		// on deciding: a reviewer's agent it ended next would show by then.
 		if reason := r.pause(controllerLiveReportGrace, func() bool { return false }); reason != "" {
 			return "", reason
 		}
@@ -3032,11 +2289,6 @@ func (r *issueLiveRun) run() (pass, fail string) {
 	return issueLiveVerdict(checks)
 }
 
-// prepare reads what the run needs before it starts anything, checks that this machine can run an
-// issue pod's roles (probeRoleNamespaces), and prints the start line: the roles, whether the
-// acknowledgements carry agentKills, the issue pods' default settings, the limit, its mark and its
-// band's start, the cgroup's counter and AnonPages read once, what each agent holds, the tester's
-// growth and its cap, the test binary, the test's pid and the kernel's version.
 func (r *issueLiveRun) prepare() string {
 	switch r.scenario = os.Getenv(issueLiveScenarioEnv); r.scenario {
 	case "", "warm-up":
@@ -3115,9 +2367,6 @@ func (r *issueLiveRun) prepare() string {
 	return ""
 }
 
-// probeRoleNamespaces answers why this machine cannot make a role's namespaces or mount in them,
-// "" where it can, by the probe requireRoleNamespaces runs (TestRoleNamespaceProbeHelper). Here a
-// refusal fails the run rather than skip it, and its text says why.
 func (r *issueLiveRun) probeRoleNamespaces() string {
 	if err := helperCopyRefusal(); err != nil {
 		return err.Error()
@@ -3256,10 +2505,6 @@ func (r *issueLiveRun) startPod() string {
 	return ""
 }
 
-// outsideRoleCover answers why a role could not run its shim or reach its files, "" where it can:
-// each path a role's namespace replaces with one of its own (eachReplaced), the role's /tmp among
-// them, must hold neither the test binary, which runs each role's shim, nor scratch, which holds
-// the roles' own directories and their workspace.
 func (r *issueLiveRun) outsideRoleCover(cover RoleCover, scratch string) string {
 	var paths []string
 	for _, p := range []string{r.self, scratch} {
@@ -3282,11 +2527,6 @@ func (r *issueLiveRun) outsideRoleCover(cover RoleCover, scratch string) string 
 	return ""
 }
 
-// start is role's generation: the test binary as `worker-shim`, the role's shim, started through
-// env(1) with issueLiveEnv set for the shim alone, which then runs as the role-init's direct child
-// (issueLiveEnv says why), and the role's agent executable, its copy of the test binary; its
-// environment names the role's directory, what the agent holds, the cap, and a workspace of the
-// test's own for the pod's git lock sweep.
 func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 	dir := filepath.Join(r.dir, role)
 	start := shimwire.LauncherStart{
@@ -3304,12 +2544,6 @@ func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 	return start
 }
 
-// issueLiveAck is the daemon end's answer to each role's hello, as one frame's line: the issue pods'
-// default settings (defaultsAck, memoryguard.Defaults in either build) and, where agentKills is
-// set, the member agentKills, written into the frame's JSON by its name, since main's
-// shimwire.LauncherHelloAck has no such field and the negative control builds this file in main's
-// package. Without it the line is the bytes a daemon built before agentKills writes; main's
-// launcher ignores the member, as Decode refuses no member it does not know.
 func issueLiveAck(agentKills bool) ([]byte, error) {
 	line, err := json.Marshal(defaultsAck())
 	if err != nil || !agentKills {
@@ -3323,9 +2557,6 @@ func issueLiveAck(agentKills bool) ([]byte, error) {
 	return json.Marshal(members)
 }
 
-// noteLine keeps the guard's first line that says it turned off, which ends every wait of the run,
-// whether it gave a rise up with nothing to end, and the rule of its first ended line of each pid,
-// and wakes the test's waits.
 func (r *issueLiveRun) noteLine(line string) {
 	off, stopped := strings.HasPrefix(line, controllerLiveOffPrefix), strings.HasPrefix(line, issueLiveStoppedNothingToEnd)
 	started := strings.HasPrefix(line, controllerLiveStartedPrefix)
@@ -3355,10 +2586,6 @@ func (r *issueLiveRun) noteLine(line string) {
 	}
 }
 
-// awaitAgents waits for each role's agent's word that it holds its memory, then finds each agent
-// in the container's /proc by its executable, the role's own copy of the test binary, and checks
-// that it is the pod's classifier's agent: the direct child of the role's shim, the test binary
-// run as `worker-shim`, which is the direct child of the role's role-init.
 func (r *issueLiveRun) awaitAgents() string {
 	if reason := r.await(controllerLiveStartBound, "each agent's word that it holds its memory", func() bool {
 		for _, role := range issueLiveRoles {
@@ -3400,9 +2627,6 @@ func (r *issueLiveRun) awaitAgents() string {
 	return ""
 }
 
-// await waits until done holds, asking it at each of the test's readings, at each frame either
-// connection reads and at each guard line the test notes, and answers why it stopped where done
-// never held: bound passed, the run cannot go on (stopped), or the test's deadline came.
 func (r *issueLiveRun) await(bound time.Duration, what string, done func() bool, stopped func() string) string {
 	timer := time.NewTimer(bound)
 	defer timer.Stop()
@@ -3429,8 +2653,6 @@ func (r *issueLiveRun) await(bound time.Duration, what string, done func() bool,
 	}
 }
 
-// pause waits d, or until early holds, asking it at each of the test's readings, and answers that
-// the test's deadline came first where it did.
 func (r *issueLiveRun) pause(d time.Duration, early func() bool) string {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -3449,9 +2671,6 @@ func (r *issueLiveRun) pause(d time.Duration, early func() bool) string {
 	return ""
 }
 
-// halted is why the run cannot go on, "" while it can: the guard turned off, a role's connection or
-// generation ended, the grower's generation aside where growerMayEnd, since the guard's end of its
-// agent ends it, or one of the test's readings failed.
 func (r *issueLiveRun) halted(growerMayEnd bool) string {
 	r.mu.Lock()
 	off := r.guardOff
@@ -3470,14 +2689,12 @@ func (r *issueLiveRun) halted(growerMayEnd bool) string {
 	return ""
 }
 
-// hasStopped is whether the guard has given a rise up with nothing to end.
 func (r *issueLiveRun) hasStopped() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.stopped
 }
 
-// agentEnded is whether the guard's ended line or a report on either connection names pid.
 func (r *issueLiveRun) agentEnded(pid int) bool {
 	r.mu.Lock()
 	_, ended := r.ended[pid]
@@ -3490,13 +2707,10 @@ func (r *issueLiveRun) agentEnded(pid int) bool {
 	return ended
 }
 
-// anyAgentEnded is whether the guard has ended either role's agent (agentEnded).
 func (r *issueLiveRun) anyAgentEnded() bool {
 	return slices.ContainsFunc(issueLiveRoles, func(role string) bool { return r.agentEnded(r.agents[role]) })
 }
 
-// printKill prints the guard's first kill as its sink took it, with its reading as a share of the
-// limit and the time from the guard's first reading at or above the mark, or that it ended nothing.
 func (r *issueLiveRun) printKill() {
 	seen := r.watch.snapshot()
 	if seen.firstKill == nil {
@@ -3509,7 +2723,6 @@ func (r *issueLiveRun) printKill() {
 		k.At.Sub(seen.firstAtMark), controllerLiveTime(k.At))
 }
 
-// facts is what the verdict reads (issueLiveJudge), as the run stands now.
 func (r *issueLiveRun) facts(held time.Duration) issueLiveFacts {
 	f := issueLiveFacts{
 		agentKills: r.agentKills, tester: r.agents[issueLiveGrower], reviewer: r.agents["reviewer"], held: held,
@@ -3525,8 +2738,6 @@ func (r *issueLiveRun) facts(held time.Duration) issueLiveFacts {
 	return f
 }
 
-// finish stops the test's readings and prints the end line: how many it took, and the highest
-// AnonPages and counter among them.
 func (r *issueLiveRun) finish() {
 	samples := r.sampler.end()
 	highest, counter := controllerLiveHighest(samples)
@@ -3535,12 +2746,6 @@ func (r *issueLiveRun) finish() {
 		controllerLivePercent(counter.counter, r.limit))
 }
 
-// issueLiveFacts is what the verdict of TestIssuePodMemoryGuardLiveSandbox reads (issueLiveJudge):
-// whether the daemon end answered with agentKills; the tester's and the reviewer's agents' pids; the
-// rule of the guard's first ended line of each pid it ended; the reports each role's connection
-// read; which agents live at the verdict; whether the guard gave a rise up with nothing to end, and
-// its line that says it turned off, "" where it did not; and, for a run without agentKills, how long
-// it held the tester's agent at the cap after the give-up.
 type issueLiveFacts struct {
 	agentKills       bool
 	tester, reviewer int
@@ -3552,21 +2757,12 @@ type issueLiveFacts struct {
 	held             time.Duration
 }
 
-// issueLiveCheck is one part of the verdict: its name, whether it held, and what it read.
 type issueLiveCheck struct {
 	name   string
 	ok     bool
 	detail string
 }
 
-// issueLiveJudge is the verdict, one check for each part the run must show. With agentKills:
-// agent_rule, the guard ended the tester's agent by the agent rule; report_cause, the tester's
-// connection read that agent's report with the guard-agent cause; reviewer_alive, the reviewer's
-// agent lives, and no line or report names it. Without agentKills: stopped_nothing_to_end, the
-// guard gave the rise up with nothing to end; no_agent_ended, no line or report names either agent
-// over a hold of issueLiveHoldFor; agents_alive, both agents live. And pid1_alive, the container
-// did not restart, since the test, its first process, is alive to judge; and guard_on, the guard
-// never turned off, so what it ended or spared was its rules' doing.
 func issueLiveJudge(f issueLiveFacts) []issueLiveCheck {
 	var checks []issueLiveCheck
 	check := func(name string, ok bool, format string, args ...any) {
@@ -3603,9 +2799,6 @@ func issueLiveJudge(f issueLiveFacts) []issueLiveCheck {
 	return checks
 }
 
-// issueLiveVerdict is the verdict from its checks: where each held, pass is `checks=` and their
-// names and fail is ""; else fail is every check that did not hold, each with what it read, then
-// the names of the ones that held.
 func issueLiveVerdict(checks []issueLiveCheck) (pass, fail string) {
 	var passed, failed []string
 	for _, c := range checks {
@@ -3624,7 +2817,6 @@ func issueLiveVerdict(checks []issueLiveCheck) (pass, fail string) {
 	return "", "failed checks: " + strings.Join(failed, "; ") + "; passed checks: " + strings.Join(passed, ",")
 }
 
-// issueLiveReports is each report as a line names it, or none.
 func issueLiveReports(kills []shimwire.LauncherMemoryKill) string {
 	if len(kills) == 0 {
 		return "none"
@@ -3636,8 +2828,6 @@ func issueLiveReports(kills []shimwire.LauncherMemoryKill) string {
 	return strings.Join(words, " ")
 }
 
-// issueLiveHelper is the part of TestIssuePodMemoryGuardLiveSandbox that issueLiveEnv names, which
-// TestMain runs in the test binary's place.
 func issueLiveHelper() {
 	part := os.Getenv(issueLiveEnv)
 	var err error
@@ -3661,8 +2851,6 @@ func issueLiveHelper() {
 	}
 }
 
-// issueLiveShim starts the agent as the shim's first child and lives as long as it does. In the
-// warm-up scenario the tester's shim also starts node directly, beside the protected agent.
 func issueLiveShim() error {
 	dir := os.Getenv(issueLiveDirEnv)
 	warmUp := os.Getenv(issueLiveScenarioEnv) == "warm-up"
@@ -3693,11 +2881,6 @@ func issueLiveShim() error {
 	return nil
 }
 
-// issueLiveAgent is a role's agent: it holds the bytes issueLiveHoldEnv names in anonymous memory,
-// every page written, says so in its role's directory, and, once the test's word to grow is there,
-// adds issueLiveGrowStep every issueLiveGrowEvery, every page written, until the pod's AnonPages is
-// at the cap (issueLiveCapEnv), where it says so and holds. It runs no command, and lives until the
-// shim is gone or something ends it.
 func issueLiveAgent() error {
 	if os.Getenv(issueLiveScenarioEnv) == "warm-up" {
 		return issueLiveWarmUpAgent()
@@ -3760,8 +2943,6 @@ func issueLiveAgent() error {
 }
 
 const (
-	// Page-aligned 2.9 GiB, beside a 4 MiB child. The mark's remaining memory belongs to the
-	// protected agents, not another endable process that could change the control's first end.
 	issueLiveWarmUpBytes  = (29 * (1 << 30) / 10) / 4096 * 4096
 	issueLiveChildBytes   = 4 << 20
 	issueLiveCommandBytes = 90 << 20
@@ -3770,8 +2951,6 @@ const (
 	issueLiveGrowthWindow = 300 * time.Millisecond
 )
 
-// issueLiveEnd retains line order and the identity of the guard reading, not just its byte
-// value: two different decisions can act on identical readings. at times the line, not the signal.
 type issueLiveEnd struct {
 	pid       int
 	fields    controllerLiveEnded
@@ -3779,8 +2958,6 @@ type issueLiveEnd struct {
 	readingAt time.Time
 }
 
-// observe keeps using the existing watch's latched first crossing. The first reading after the
-// first ended line is retained even when it falls below the band, where traced readings stop.
 func (r *issueLiveRun) observe(now time.Time, reading, limit uint64) {
 	r.mu.Lock()
 	r.watch.observe(now, reading, limit)
@@ -3812,14 +2989,6 @@ func (r *issueLiveRun) warmUpSetupHalted() string {
 	return ""
 }
 
-// issueLiveChild reconciles a helper's own namespace PID with its container PID by walking only
-// its known parent's tasks' children and matching its executable and unique argument. The file
-// must exist first. Each entry a children file lists is resolved to its thread group by its own
-// status's Tgid (issueLiveThreadGroup), and the helper is the one group that matches: gVisor lists
-// there every thread of a child, not its leader alone as Linux does. Where the leader's status
-// maps its PID through each PID namespace (NStgid, which that gVisor does not write), the last, its
-// own namespace's, must be the helper's own PID. The namespace PID is never read as a container
-// PID, in a /proc path or a kill.
 func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string) (int, error) {
 	body, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -3891,9 +3060,6 @@ func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string)
 	return pid, nil
 }
 
-// issueLiveThreadGroup is the thread group of the task id of the container's /proc, by the Tgid
-// line of its status, and that group's PID in each PID namespace from the container's down to its
-// own, by the NStgid line: nil where the status holds none, as gVisor's does not.
 func issueLiveThreadGroup(id int) (int, []int, error) {
 	path := filepath.Join(controllerLiveProc, strconv.Itoa(id), "status")
 	status, err := os.ReadFile(path)
@@ -3943,9 +3109,6 @@ func (r *issueLiveRun) warmUpFixture(pid int) error {
 	return nil
 }
 
-// runWarmUp's agents wait for measured holds, and each command waits for its PID to be reconciled
-// before it allocates, so even a command the control kills immediately remains named in the
-// verdict. No new command is requested after either latch.
 func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	dir := filepath.Join(r.dir, issueLiveGrower)
 	if reason := r.await(controllerLiveStartBound, "the warm-up and its child's holds and both idle agents", func() bool {
@@ -3987,8 +3150,6 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	if err != nil {
 		return "", err.Error()
 	}
-	// Keep the measured processes' identities through exit and reap; no later PID reuse can make
-	// a killed warm-up or protected helper appear to survive.
 	pidfds := map[int]int{}
 	defer func() {
 		for _, fd := range pidfds {
@@ -4037,8 +3198,6 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	}, r.warmUpSetupHalted); reason != "" {
 		return "", reason
 	}
-	// The fixed mmap is complete before warmup.held. Measure its smaps over an entire growth
-	// window as well as requiring at least two in-band Observe readings after both agents hold.
 	smaps := func() (uint64, error) {
 		var total uint64
 		for _, pid := range []int{leader, child} {
@@ -4090,8 +3249,6 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 		}
 		launchAt := time.Now()
 		name := fmt.Sprintf("command-%03d", len(commands)+1)
-		// Serialize the request with Observe and noteLine. The helpers acknowledge the request
-		// before memory is touched, and cannot run a second request of their own.
 		r.mu.Lock()
 		stop := len(r.ends) > 0 || !r.watch.snapshot().firstAtMark.IsZero()
 		if !stop {
@@ -4155,8 +3312,6 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 	first := r.ends[0]
 	r.mu.Unlock()
 	exits := map[int]time.Time{}
-	// Keep reading both daemon connections through every command's wait status and at least
-	// twice the configured wait after the first end, including all stray ended lines.
 	if reason := r.await(controllerLiveStartBound+issueLiveCommandFor+2*r.settings.Wait, "every command status and the post-kill observation window", func() bool {
 		for _, pid := range []int{leader, child} {
 			if exits[pid].IsZero() && controllerLivePidfdExited(pidfds[pid]) {
@@ -4231,8 +3386,6 @@ type issueLiveCommand struct {
 	exited bool
 }
 
-// issueLiveWarmUpFacts contains only measured facts. The judge needs no process, log parser,
-// clock or new guard identifier, so this live file also builds alone in the main control.
 type issueLiveWarmUpFacts struct {
 	leader             int
 	children           []int
@@ -4298,9 +3451,6 @@ func issueLiveWarmUpJudge(f issueLiveWarmUpFacts) []issueLiveCheck {
 	return checks
 }
 
-// These helpers can only be entered through TestMain. startPod checks helperCopyRefusal before
-// any copy is started or any marker is passed to role-init; calling that refusal inside a helper
-// would reject its legitimate marker. Every helper writes its own namespace PID as its first act.
 func issueLiveOwnPID(dir, name string) error {
 	return controllerLiveWrite(filepath.Join(dir, name+".pid"), strconv.Itoa(os.Getpid())+"\n")
 }
@@ -4353,7 +3503,6 @@ func issueLiveWarmUpAgent() error {
 	if err := issueLiveOwnPID(dir, "agent"); err != nil {
 		return err
 	}
-	// EOF is the shim's lifetime, as in the original scenario.
 	gone := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -4395,8 +3544,6 @@ func issueLiveWarmUpAgent() error {
 			if err := command.Start(); err != nil {
 				return err
 			}
-			// The command's own PID file precedes its hold. The agent also records the PID it
-			// started, and records every wait status, including a guard kill on main.
 			if err := controllerLiveWrite(filepath.Join(dir, name+".started"), strconv.Itoa(command.Process.Pid)+"\n"); err != nil {
 				return err
 			}

@@ -22,13 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A broker migration whose lock another transaction holds gives up once the lock timeout runs
-// out, naming itself, the lock and its holder, rather than waiting for as long as the holder lives
-// with every broker request on that table queued behind it. The Store migrates under a 2 s
-// lock_timeout of its Locking, on the real clock, so the lock watch, which dials its own
-// connection first, reads every 80 ms (a 25th of the Timeout) and names the lock before Postgres
-// gives up, also when the whole tree loads the pod (at 200 ms it missed, in one such run, every
-// reading); the error's Timeout says the bound was the Store's.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -79,29 +72,11 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	}
 }
 
-// The runner pins each of its transactions (Locking.Pin) right after its advisory lock, so the
-// statements it runs on broker_schema_migrations before the first migration's own pin are bounded
-// by the Store's lock_timeout too. Here another connection holds ACCESS EXCLUSIVE on an existing
-// broker_schema_migrations in an open transaction. On PostgreSQL 18.6, create table if not exists
-// takes no lock on a table that exists, and neither does the read of its columns from
-// information_schema, so the statement that waits is the first that touches the table:
-//
-//   - on a table an earlier runner created, the ALTER TABLE that adds the identity columns, in the
-//     runner's first transaction, under ACCESS EXCLUSIVE. That transaction is tried again on a
-//     timeout (Locking.RetryVersionTableLockTimeouts), so a holder that stays fails the boot
-//     once the Locking's RetryBudget has run out, here after three waits, and one
-//     that ends after the first, as a pg_dump does, lets the boot go on and apply its migration;
-//   - on a table this runner created, the read of every recorded row, in its second transaction,
-//     under ACCESS SHARE, which is not tried again: that transaction applies every migration.
-//
-// A boot that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
-// long as the holder lives, and the error does not read as a refusal of the recorded rows.
 func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 	const threeAttempts = 6 * time.Second
 	earlier := "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())"
 	for name, tc := range map[string]struct {
-		table string
-		// timeout is the Timeout of the row's Locking, the lock_timeout the runner sets.
+		table    string
 		timeout  time.Duration
 		attempts int
 		release  bool
@@ -210,18 +185,6 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 	}
 }
 
-// A broker run's step on broker_schema_migrations spends the run's retry budget only in its
-// attempts that time out and the pauses between them, a pause that wakes past the end of the
-// budget ends that step with its last error, so migrate begins no migration transaction, and the
-// migration transaction, which no retry begins, is cut at what is left of the budget when it
-// begins (pgmigrate.Locking.BeforeStep).
-// Controls: let the retry start one more attempt after a pause that woke past the end of the
-// budget, and the first row fails: the third attempt, the holder gone, adds the identity columns
-// and commits, and the migration transaction then runs, so migrate returns nil and the set's
-// table exists. Remove the BeforeStep call from migrate, and the third row fails: the transaction
-// then runs under the cut of the version-table step's attempt, ten minutes behind, and the
-// watch's reading cancels the ALTER's wait, so migrate returns the *pgmigrate.LockTimeoutError of
-// that cut.
 func TestMigrateBeginsNoMigrationTransactionAfterAPausePastTheRunsBudget(t *testing.T) {
 	const budget = 6 * time.Second
 	set := fstest.MapFS{"migrations/0001_past_budget.up.sql": {Data: []byte("create table past_budget (id integer)")}}
@@ -395,14 +358,6 @@ func holdMigrationLock(t *testing.T, config *pgx.ConnConfig) pgx.Tx {
 	return held
 }
 
-// On a broker_schema_migrations an earlier runner created, the ALTER TABLE that adds the identity
-// columns takes ACCESS EXCLUSIVE on the table, and every read of the table queues behind that
-// lock, a request's of an earlier release among them (its rollout bridge for migration 0013 read
-// the table on each ask beside a live grant). The runner commits the ALTER in a short
-// transaction of its own, so the lock is gone before any pending migration runs: here the
-// pending migration records, while it runs, how many ACCESS EXCLUSIVE locks on the table are
-// granted, and finds none. The control is a table this runner created, which needs no ALTER and
-// reads none either; with the ALTER back in the run's one transaction, the first row reads 1.
 func TestMigrateReleasesTheVersionTablesAlterLockBeforeItsMigrations(t *testing.T) {
 	for name, table := range map[string]string{
 		"an earlier runner's table":    "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())",
@@ -430,21 +385,6 @@ func TestMigrateReleasesTheVersionTablesAlterLockBeforeItsMigrations(t *testing.
 	}
 }
 
-// A migration whose own text runs a session SET, one without LOCAL, leaves that setting on its
-// connection past the commit. The runner resets that connection's session before it goes back to
-// the pool (releaseMigrationConn, pgmigrate.ResetSession), so after migrate returns no connection
-// the pool can give carries the migration's statement_timeout or search_path. The test holds as
-// many connections as the pool can give at once (its MaxConns) and reads each, because the
-// migration ran on one of them. The pool is capped at 4, which is what pgxpool's default
-// (max(4, NumCPU)) gives on CI's 4-CPU runner: left at that default on a many-CPU machine, the
-// pool asks for more connections than a Postgres at its default max_connections (100) has, as it
-// did for 288 on a 288-CPU box. The store's search_path is a connection option (emptySchemaStore),
-// so the reset gives back the test's schema, which a new connection reads too. The control runs
-// the same SETs in a committed transaction on a connection of its own and reads them back: the SETs
-// survive a commit, so the row shows that the reset clears them.
-//
-// Control: remove the pgmigrate.ResetSession call from releaseMigrationConn, so the connection
-// goes back as it is, and this fails: a pooled connection reads 77s and the row's schema.
 func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t, "pool_max_conns=4")
@@ -513,18 +453,6 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 	}
 }
 
-// emptySchemaStore opens a store on a schema created empty in a database of the test's own on the
-// BROKER_TEST_DATABASE_URL server (testdb.DatabaseOn, which drops the database when t ends), with
-// params, extra connection parameters as raw query pairs, key=value (e.g. "pool_max_conns=4"),
-// each replacing any pair of its key the server's URL holds. A test that migrates a set of its own
-// needs an empty schema: a broker test's database, a copy of the migrated template
-// (storetest.URL), already records the broker's real versions, which would pass over the test
-// set's numbers as applied. The schema is the URL's search_path, a connection option, as
-// storetest.URL sets it for every broker test. The database is the test's own because migrate
-// holds the broker's migration lock (lockAndPin's pg_advisory_xact_lock(8330001)) to the end of
-// each of its transactions, and an advisory lock's key is database-wide: in a database other tests
-// migrated in, a row that makes migrate wait out a lock timeout would hold every other migration
-// there behind it for that long.
 func emptySchemaStore(t *testing.T, params ...string) *Store {
 	t.Helper()
 	const schema = "broker_migrate_test"
@@ -541,8 +469,6 @@ func emptySchemaStore(t *testing.T, params ...string) *Store {
 	return s
 }
 
-// randomSuffix is 16 random hex digits, for a name of the test's own on a server that other tests
-// share.
 func randomSuffix(t *testing.T) string {
 	t.Helper()
 	var suffix [8]byte
@@ -565,7 +491,6 @@ func adminExec(t *testing.T, databaseURL, statement string) {
 	}
 }
 
-// existingTables reports which of names exist on the store's search path.
 func existingTables(t *testing.T, s *Store, names ...string) []string {
 	t.Helper()
 	rows, err := s.Pool.Query(context.Background(),

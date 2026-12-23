@@ -22,11 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// emptyTree is the id of Git's empty tree, which every Git knows without the object.
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-// allHeadsDisk is an issue pod's disk as layIssueDisk lays it out, and a launcher whose workspace
-// is its issue's jj workspace.
 type allHeadsDisk struct {
 	t               *testing.T
 	run             fixturegit.Runner
@@ -34,7 +31,6 @@ type allHeadsDisk struct {
 	launcher        *rig
 }
 
-// An all-head read must not fetch objects that are absent from the disk.
 func requireAllHeadsGit(t *testing.T) {
 	t.Helper()
 	allHeadsGit.once.Do(func() {
@@ -63,8 +59,6 @@ func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
 	return &allHeadsDisk{t: t, run: run, root: root, clone: clone, ws: ws, launcher: newSessionRig(t, Config{Workspace: ws})}
 }
 
-// answer is the launcher's answer to one all-head read, a refusal included, given mergedHeads, the
-// final heads of the issue's merged pull requests the read leaves out.
 func (d *allHeadsDisk) answer(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	d.t.Helper()
 	var request shimwire.WorkspaceWork
@@ -79,8 +73,6 @@ func (d *allHeadsDisk) answer(mergedHeads ...string) shimwire.WorkspaceWorkResul
 	return got
 }
 
-// read is the launcher's answer to an all-head read that must succeed and affirm its scope, given
-// mergedHeads.
 func (d *allHeadsDisk) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	d.t.Helper()
 	got := d.answer(mergedHeads...)
@@ -93,15 +85,11 @@ func (d *allHeadsDisk) read(mergedHeads ...string) shimwire.WorkspaceWorkResult 
 	return got
 }
 
-// rev is the object rev names in the clone.
 func (d *allHeadsDisk) rev(rev string) string {
 	d.t.Helper()
 	return d.run.Run(d.clone, "git", "rev-parse", "--verify", rev)
 }
 
-// treeWith is origin main's tree with one file more, name holding content, written to the
-// clone's object store through an index of its own, so neither the clone's index nor its working
-// tree changes.
 func (d *allHeadsDisk) treeWith(name, content string) string {
 	d.t.Helper()
 	file := filepath.Join(d.root, name)
@@ -115,9 +103,6 @@ func (d *allHeadsDisk) treeWith(name, content string) string {
 	return index.Run(d.clone, "git", "write-tree")
 }
 
-// writeCommit writes object, the text of a commit object, to the clone's object store as it is
-// (git hash-object, which keeps every header, a signature's too), with no ref at it, and answers
-// the commit's id.
 func (d *allHeadsDisk) writeCommit(object string) string {
 	d.t.Helper()
 	file := filepath.Join(d.root, "commit-object")
@@ -127,8 +112,6 @@ func (d *allHeadsDisk) writeCommit(object string) string {
 	return d.run.Run(d.clone, "git", "hash-object", "-t", "commit", "-w", file)
 }
 
-// gitOnlyCommit writes object as writeCommit does and points ref, a ref jj never imports, at it.
-// It answers the commit's id.
 func (d *allHeadsDisk) gitOnlyCommit(ref, object string) string {
 	d.t.Helper()
 	id := d.writeCommit(object)
@@ -136,13 +119,6 @@ func (d *allHeadsDisk) gitOnlyCommit(ref, object string) string {
 	return id
 }
 
-// forgeCommitGraph writes the clone's commit-graph file of every commit a ref reaches, then
-// rewrites in it the first parent of child as parent, and the file's checksum after that, as a
-// role that writes the clone's .git can. Git reads a commit's parents from that file, where one
-// stands, in place of the commit's own object. The file is the format's: a header of eight bytes
-// whose seventh is the count of chunks, a table of chunk ids and offsets, the fan-out (OIDF), the
-// sorted ids (OIDL), and per commit, in that order, its tree and its first parent's place in the
-// ids (CDAT).
 func (d *allHeadsDisk) forgeCommitGraph(child, parent string) {
 	d.t.Helper()
 	d.run.Run(d.clone, "git", "commit-graph", "write", "--reachable", "--no-progress")
@@ -177,9 +153,6 @@ func (d *allHeadsDisk) forgeCommitGraph(child, parent string) {
 	}
 }
 
-// commitObject is the text of a commit object over tree with parents and message. Where armor is
-// not empty it carries a gpgsig header: a signature block of that armor, whose second line is the
-// blank continuation line (a single space) that an armored PGP signature holds after its headers.
 func commitObject(tree string, parents []string, armor, message string) string {
 	var object strings.Builder
 	object.WriteString("tree " + tree + "\n")
@@ -195,9 +168,6 @@ func commitObject(tree string, parents []string, armor, message string) string {
 	return object.String()
 }
 
-// markerProgram writes a program under root that leaves the file left and fails, as a program a
-// role names in the clone's configuration, which the read must never run. It reads no standard
-// input: git keeps a transport program's input open until the remote answers.
 func markerProgram(t *testing.T, root, name string) (program, left string) {
 	t.Helper()
 	left = filepath.Join(root, name+"-ran")
@@ -208,8 +178,6 @@ func markerProgram(t *testing.T, root, name string) (program, left string) {
 	return program, left
 }
 
-// markerRan is whether the marker program that leaves left has run since the last call, which
-// removes the file.
 func markerRan(t *testing.T, left string) bool {
 	t.Helper()
 	if _, err := os.Stat(left); err != nil {
@@ -221,8 +189,6 @@ func markerRan(t *testing.T, left string) bool {
 	return true
 }
 
-// A pause's clean-disk proof must include a side head that no working copy or
-// bookmark reaches, and a commit reachable only through a nonstandard Git ref.
 func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 	t.Parallel()
 	d := newAllHeadsDisk(t)
@@ -249,7 +215,6 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 	if got := read(); got.Count == 0 || !slices.Contains(got.Commits, side) {
 		t.Fatalf("unbookmarked side head = %+v, want unpublished commit %s kept", got, side)
 	}
-	// Git can retain a commit that jj's visible heads do not name at all.
 	run.Run(ws, "git", "update-ref", "refs/archive/pause-work", side)
 	run.Run(ws, "jj", "abandon", side)
 	if got := read(); got.Count == 0 || !slices.Contains(got.Commits, side) {
@@ -260,8 +225,6 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 	if got := read(); got.Count != 0 || got.Changed {
 		t.Fatalf("disk after every head was pushed = %+v, want no work", got)
 	}
-	// These commits never enter jj's index. A revset that silently resolves no
-	// commit_id for them is not evidence that the Git refs contain no work.
 	tree := run.Run(clone, "git", "rev-parse", "refs/remotes/origin/main^{tree}")
 	for _, ref := range []string{"refs/archive/raw", "refs/stash", "refs/notes/paused"} {
 		raw := run.Run(clone, "git", "commit-tree", tree, "-p", side, "-m", "raw work at "+ref)
@@ -292,11 +255,6 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 	}
 }
 
-// After GitHub squash-merged the issue's last pull request and deleted its branch, its final head H
-// is the one commit of the disk origin does not hold, under the empty working copy a role left on
-// it (squashMergedHead). The single-role launcher's all-head read, made in its own process
-// (readWith), leaves H out given H, as the daemon sends the merged heads it recorded: no work.
-// Given no head it counts H.
 func TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames(t *testing.T) {
 	t.Parallel()
 	d := newAllHeadsDisk(t)
@@ -309,14 +267,6 @@ func TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames(t *testing.T) {
 	}
 }
 
-// The all-head read decides a commit only Git holds as the launcher, which holds every role's
-// launcher token, over the shared clone, whose .git/config every role can write. A role that sets
-// log.showSignature there and names a signature program for each format Git verifies
-// (gpg.program for an OpenPGP block, gpg.ssh.program with an allowed-signers file for an SSH one,
-// gpg.x509.program for an X.509 one), and points refs jj never imports at signed commits, gets no
-// program run: the read reads such a commit with plumbing alone, which verifies no signature. It
-// still decides each one: a described commit is work, an undescribed one with a change is work, and
-// an undescribed one with no change is not, though its signature holds a blank continuation line.
 func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *testing.T) {
 	t.Parallel()
 	d := newAllHeadsDisk(t)
@@ -356,12 +306,6 @@ func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *test
 	}
 }
 
-// The all-head read decides whether a commit only Git holds is work as WorkRevset decides a jj
-// commit: a described commit is work, and an undescribed one is work only where it holds a change.
-// A root commit's change is its whole tree, so a root commit over origin main's tree is work and
-// one over the empty tree is not. A merge holds a change where its tree differs from any parent's,
-// so a merge that keeps main's tree over a parent that adds a file is work, and a merge whose tree
-// and parents' trees are one tree is not.
 func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testing.T) {
 	t.Parallel()
 	d := newAllHeadsDisk(t)
@@ -385,11 +329,6 @@ func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testi
 	}
 }
 
-// `git stash` keeps each stash as an entry of refs/stash's reflog: refs/stash names only the
-// newest, and stash@{1} and older are in the reflog alone. The all-head read counts the commits of
-// every entry, so after two stashes the first one's work commit and index commit count beside the
-// second one's. Each stash's change is staged, so each index commit is a commit of its own: two
-// index commits of one tree, parent and message made in one second are one commit.
 func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
 	t.Parallel()
 	d := newAllHeadsDisk(t)
@@ -415,16 +354,6 @@ func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
 	}
 }
 
-// A partial clone fetches an object it lacks from its promisor remote when a command needs it, and
-// the fetch runs the program the clone's configuration names for that remote's transport:
-// core.sshCommand for an ssh:// remote. A role can write that configuration and point a ref jj
-// never imports at an undescribed commit whose tree the clone lacks, which the read must diff to
-// decide. Every git of the read runs with --no-lazy-fetch (workspace's gitReadOptions), so Git
-// fetches nothing: the program never runs, and the read fails closed, naming the commit it could
-// not decide; the daemon keeps the pod of a read that could not be made.
-//
-// The row first shows that a diff of that commit under the read's own environment runs the
-// program, so a read that fetches would be seen.
 func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames(t *testing.T) {
 	t.Parallel()
 	d := newAllHeadsDisk(t)
@@ -441,7 +370,7 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 	}
 	diff := exec.Command("git", "--git-dir="+filepath.Join(d.clone, ".git"), "diff-tree", "-r", lazy)
 	diff.Dir, diff.Env = d.clone, launcherReadEnv(t.TempDir())
-	_ = diff.Run() // it fails either way: the tree is missing whether Git tried to fetch it or not
+	_ = diff.Run()
 	if !markerRan(t, left) {
 		t.Fatalf("a diff of %s under the read's environment ran no %s, so this row cannot tell a read that fetches from one that does not", lazy, program)
 	}
@@ -455,18 +384,6 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 	}
 }
 
-// Four things in a clone's .git, each a role's to write, change which parents Git reads a commit
-// as having: a ref under refs/replace, which puts another commit in the commit's place; an entry
-// of info/grafts; an entry of shallow, which cuts the commit's parents; and the commit-graph file,
-// from which Git reads the parents in place of the commit's own object. Each can hide a work
-// commit behind a child that is no work. Here a described commit, work, is reached only through
-// its undescribed child at a ref jj never imports, and each row makes the child's parent origin's
-// main, or none, so that a walk of the clone's refs that guards against none of the four lists no
-// work commit; where a row cuts the child's parents, the child's tree is the empty tree, so that a
-// root child holds no change. The all-head read guards against all four: its git runs with
-// --no-replace-objects, --shallow-file "" and core.commitGraph=false (workspace's
-// gitReadOptions), under a graft file that does not exist (launcherReadEnv). So it reads the
-// parents the child's own object names, and counts the work.
 func TestTheAllHeadReadCountsACommitTheClonesGitFilesHide(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -507,7 +424,6 @@ func TestTheAllHeadReadCountsACommitTheClonesGitFilesHide(t *testing.T) {
 	}
 }
 
-// writeGitFile writes content to the file name of the clone's .git, as a role can.
 func (d *allHeadsDisk) writeGitFile(name, content string) {
 	d.t.Helper()
 	file := filepath.Join(d.clone, ".git", name)
@@ -519,12 +435,6 @@ func (d *allHeadsDisk) writeGitFile(name, content string) {
 	}
 }
 
-// layIssueDisk lays an issue pod's disk out under root where provisioning lays it out
-// (workspace.Location), since the read's guards derive the shared clone from the workspace's place
-// in that layout: a bare origin whose main holds one commit, which adds base.txt; the shared clone
-// of it, colocated with jj; and the issue's jj workspace beside it, on main. run runs each command.
-// It lives in this file, which no build constraint holds back, since the launcher's other read
-// rows are linux's alone (workspaceread_test.go's readFixture reads it from here).
 func layIssueDisk(t *testing.T, run fixturegit.Runner, root string) (clone, ws string) {
 	t.Helper()
 	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "legion-208")
@@ -552,12 +462,6 @@ func layIssueDisk(t *testing.T, run fixturegit.Runner, root string) (clone, ws s
 	return clone, ws
 }
 
-// squashMergedHead leaves the disk layIssueDisk laid out under root holding one commit origin does
-// not: H, the final head of the issue's last pull request, after GitHub squash-merged it and
-// deleted its branch. The workspace ws commits H and pushes it as the issue's branch; origin's main
-// takes a new commit of H's tree, and the branch goes; and a fetch in ws, which keeps unreachable
-// commits as Legion's clones do, deletes the tracked local bookmark with it. The working copy stays
-// an empty commit on H, which is no ancestor of origin's main. It answers H.
 func squashMergedHead(t *testing.T, run fixturegit.Runner, root, ws string) string {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(ws, "feature.txt"), []byte("the pull request's change\n"), 0o644); err != nil {

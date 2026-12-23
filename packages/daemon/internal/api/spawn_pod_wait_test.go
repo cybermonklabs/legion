@@ -16,16 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An operator's spawn of the implementer into its issue's pod while the runtime refuses the
-// launch with the wait for the pod's update round, naming the pod (runtime.ErrAwaitingPodRound
-// with the pod): the pod carries no exchange identity under dispatch_token_broker with no
-// transition token (the Sandbox runtime's dispatchCredential). The machine charges nothing and
-// tries the launch again every minute. The route answers that wait as a start that waits, 201
-// with the claim launching on the pod it waits on, and queues the spawn's task on that claim. A
-// second spawn of it finds the claim launching. Once the pod can run the role, the minute's retry
-// launches the claim, and its agent, at its ready, is sent the task the spawn carried. The control
-// is the route as it stood: it answered the wait 500, as a launch that failed, and returned before
-// the task, so the claim waited with no task and its agent was sent nothing.
 func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *testing.T) {
 	t.Parallel()
 	const (

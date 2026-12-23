@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// packRefsEnv carries what the init of one pack is given to the test binary re-entered as `legion
-// launcher pack-refs` (TestPackRefsHelper), as JSON, as roleInitEnv carries role-init's flags to
-// its helper. It registers its marker so TestMain runs no fixtureenv.Guard in such a child
-// (helperChildVariables, main_test.go).
 const packRefsEnv = "LEGION_LAUNCHER_PACK_REFS"
 
 func init() {
@@ -23,11 +19,6 @@ type packRefsHelperPlan struct {
 	SystemRoot string         `json:"systemRoot"`
 }
 
-// packHelperLaunch is packLaunch for a test binary: it re-enters the binary as TestPackRefsHelper,
-// with what the launcher would pass on the command line carried in packRefsEnv, and the image's
-// own paths rooted where the pack's cover roots them (RoleCover.systemRoot). Each init it starts
-// is a child of t, which ends before t's own deadline (reentry), and exits without the race
-// runtime's sleep (childRaceOptions).
 func packHelperLaunch(t *testing.T) packLauncher {
 	t.Helper()
 	self, err := os.Executable()
@@ -49,12 +40,6 @@ func usePackHelper(t *testing.T) {
 	withLauncher(t, func(cfg *Config) { cfg.gitLock.launch = launch })
 }
 
-// TestPackRefsHelper is the pack's init itself, as `legion launcher pack-refs` runs it: the sweep
-// clones it into namespaces of its own with the status pipe as its one extra file, and it reads
-// what it would have been given on the command line from its environment. Its standard output
-// and error are git's, which it hands git as they are. It exits rather than returning, so nothing
-// of the test framework is written on the output the pack's line quotes.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestPackRefsHelper(t *testing.T) {
 	body := os.Getenv(packRefsEnv)

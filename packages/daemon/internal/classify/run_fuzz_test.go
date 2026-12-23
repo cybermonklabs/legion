@@ -11,23 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Random histories, delivered in random orders, give the judgement the pushes arriving first give,
-// remember the same fences of the heads they settled, and leave no head run open. A history moves
-// a red h2 along h3..h(2+n), each push the implementer's code or the review App's; some heads are
-// skipped (followHead past them); red and green settlements of the current or an earlier head
-// arrive between the heads, with a reopen at a head; and half the histories reset the branch to a
-// commit it held before, then push once more. A settlement reports one to three checks, each
-// check's run numbered by GitHub apart from the generation and run again at times; each head's
-// listener record numbers its settlements, and at times numbers them afresh, lower, reporting its
-// last runs again (a record the bucket's TTL removed and the reconcile wrote again). Settlements
-// arrive before the head they settle and again after it, and the listener redelivers some. A push
-// webhook is sometimes lost for good, in both orders; the run it leaves open then stays open, its
-// judgement the same. Each push arrives at a random position in a random order, sometimes twice,
-// and the record goes through the store's round trip after every fact.
-// LEGION_RUN_FUZZ_ITERS sets the number of histories, LEGION_RUN_FUZZ_SEED the seed. CI leaves the
-// first empty, which is the full count in the source below, and a developer may set a reduced
-// count by hand; a value neither empty nor a positive number fails the test rather than running
-// none of it.
 func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
 	t.Parallel()
 	iters, seed := 20000, uint64(1)
@@ -50,8 +33,6 @@ func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
 	failures := 0
 	for it := 0; it < iters && failures < 3; it++ {
 		pushes, facts := randomHistory(rng)
-		// A push webhook lost for good: neither order delivers it, and the run it leaves waiting
-		// stays open in both, its judgement the same.
 		lost := rng.IntN(5) == 0
 		if lost {
 			drop := rng.IntN(len(pushes))
@@ -95,8 +76,6 @@ func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
 	}
 }
 
-// randomHistory is one history for the order fuzz: its pushes, and its other facts in the order
-// they happen.
 func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 	n := 2 + rng.IntN(4)
 	var pushes []record.ClassifiedPush
@@ -105,9 +84,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		pushes = append(pushes, p)
 	}
 	var facts []runFact
-	// GitHub numbers every check run, next the last number it gave; a check's run on a head is
-	// reported until it runs again. Each head's listener record numbers its settlements from the
-	// generation gens holds for it, and lastRuns holds the runs of its last report.
 	checks := []string{"ci", "lint", "e2e"}
 	next, current := int64(1), map[string]int64{}
 	run := func(head, name string) record.AttemptRun {
@@ -123,8 +99,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		generation := gens[head] + 1 + int64(rng.IntN(2))
 		var reported []record.AttemptRun
 		if prior := lastRuns[head]; len(prior) > 0 && rng.IntN(3) == 0 {
-			// The record written again numbers afresh, no higher than before, and reports the
-			// runs it reported last, with another check's at times.
 			generation = 1 + int64(rng.IntN(int(gens[head])))
 			reported = append(reported, prior...)
 			if name := checks[rng.IntN(len(checks))]; !slices.ContainsFunc(reported, func(r record.AttemptRun) bool { return r.Name == name }) {
@@ -176,7 +150,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		at := heads[rng.IntN(len(heads))]
 		facts[at] = runFact{reopen: facts[at].head}
 	}
-	// A settlement of a head delivered before that head arrives, and redelivered after it.
 	var heads []int
 	for i, f := range facts {
 		if f.head != "" {
@@ -190,7 +163,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 		facts = append(facts[:after], append([]runFact{early}, facts[after:]...)...)
 		facts = append(facts[:before], append([]runFact{early}, facts[before:]...)...)
 	}
-	// The listener's redelivery of a settlement, later in the history.
 	for k := rng.IntN(3); k > 0; k-- {
 		var settled []int
 		for i, f := range facts {
@@ -208,10 +180,6 @@ func randomHistory(rng *rand.Rand) ([]record.ClassifiedPush, []runFact) {
 	return pushes, facts
 }
 
-// deliver applies f as the daemon does (workflow's pullRequestSynchronized): a synchronize is late,
-// and only names its move while a head run is open, when GitHub's clock puts it before the newest
-// applied (LateLifecycle, the workflow's rule) or it moves no head (MovesBy) - whatever the history
-// that drew it marked.
 func deliver(f runFact, pr record.PullRequest) record.PullRequest {
 	if f.head != "" {
 		f.late = LateLifecycle(f.at, pr.HeadUpdatedAt) || !MovesBy(pr, f.head)
@@ -219,9 +187,6 @@ func deliver(f runFact, pr record.PullRequest) record.PullRequest {
 	return f.apply(pr)
 }
 
-// A branch that returns to a commit it held before is judged the same in every order: the push
-// that returns it, h4 to h3, is a different push from the one that first reached h3, and is not
-// spent by h3's first arrival.
 func TestABranchThatReturnsToACommitIsJudgedTheSameInEveryOrder(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -248,9 +213,6 @@ func TestABranchThatReturnsToACommitIsJudgedTheSameInEveryOrder(t *testing.T) {
 	}
 }
 
-// A settlement of h4 delivered before h4 arrives stands nowhere; its redelivery after h4 arrives
-// stands for h4. The redelivery is a step of its own while the run is open, so h4 is red in both
-// orders. A redelivery that changes nothing takes no step.
 func TestARedeliveredSettlementAfterItsHeadArrivesStandsInEveryOrder(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -277,9 +239,6 @@ func TestARedeliveredSettlementAfterItsHeadArrivesStandsInEveryOrder(t *testing.
 	}
 }
 
-// A reopen at the same head starts its settlement afresh, so a settlement redelivered after the
-// reopen is a step of its own, as it is after a head's arrival: h3's settlement, a reopen at h3 and
-// the listener's redelivery leave h3 red whether h3's push came first or last.
 func TestASettlementRedeliveredAfterAReopenStandsInEveryOrder(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
@@ -298,14 +257,6 @@ func TestASettlementRedeliveredAfterAReopenStandsInEveryOrder(t *testing.T) {
 	}
 }
 
-// A settlement delivered again after a settlement of the same head that a renumbered listener
-// record sent - a record the bucket's TTL removed and the reconcile wrote again numbers its
-// settlements afresh, so its first one reports A's run and B's at generation 3 - is newer than that
-// one: it reports A's same run, B counting for nothing as a check only the fence holds
-// (CompareAttemptSets), at generation 5 (ClassifySettlement). So it stands wherever h2's push falls
-// among the three, as it stands with the push first: h2's fence ends at generation 5 with the first
-// settlement's snapshot, holding A's and B's runs. A copy is no step only when it changes nothing
-// (redundantSettlement).
 func TestASettlementDeliveredAgainAfterARenumberedOneStandsInEveryOrder(t *testing.T) {
 	first := reports("h2", 5, []record.AttemptRun{ran("A", 1)})
 	renumbered := reports("h2", 3, []record.AttemptRun{ran("A", 1), ran("B", 1)})
@@ -327,10 +278,6 @@ func TestASettlementDeliveredAgainAfterARenumberedOneStandsInEveryOrder(t *testi
 	}
 }
 
-// A reopen that names no head moves none (MovesBy), as a close or a merge that names none leaves
-// the recorded head (workflow's closed and merged): it empties the fence of the head the record
-// holds. So a push that names no head either changes nothing wherever it falls: h2 stays the head,
-// its fence emptied, whether the push from h2 came before the reopen or after it.
 func TestAReopenThatNamesNoHeadMovesNoneInEveryOrder(t *testing.T) {
 	reach, nowhere := record.ClassifiedPush{SHA: "h2", Before: "h1"}, record.ClassifiedPush{SHA: "", Before: "h2"}
 	at := delivered(t, record.PullRequest{HeadSHA: "h1"}, pushed(reach), arrives("h2"), settles("h2", 2, "ci"))
@@ -350,10 +297,6 @@ func TestAReopenThatNamesNoHeadMovesNoneInEveryOrder(t *testing.T) {
 	}
 }
 
-// A push redelivered while a head run is open, whose move was judged before the run opened, is
-// spent at the run's anchor as it is spent when it arrives with no run open: h2..h3 (the review
-// App's code) and h3..h4 bring the branch to h4; it returns to h3 by a push never delivered, which
-// opens a run; then h2..h3 is delivered again. It left h3 long ago and settles nothing there.
 func TestAPushRedeliveredIntoARunAfterItsMoveIsSpent(t *testing.T) {
 	red := record.PullRequest{HeadSHA: "h2", CheckedHead: "h2", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}

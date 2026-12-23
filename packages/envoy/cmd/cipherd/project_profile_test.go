@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// A session naming PRIV can mint an account-wide role token for acme/other, which PRIV does not
-// name, and can mint the whole installation even when the repositories route is down. A fixed
-// profile still refuses acme/other and releases acme/widgets.
 func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)

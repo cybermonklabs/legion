@@ -23,17 +23,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The two re-entrant helpers of this file: the stage, which builds a role layout in a mount
-// namespace of its own and runs one generation over it through role-init, as runRoleDrain does,
-// and the stand-in shim that role-init starts, which does what its case names and prints
-// `group <key>=<value>` lines. The stand-in's own children (a member that stops itself, the
-// session and the group leader of the orphaned-by-exit control) are this binary again, with
-// roleGroupShimEnv naming what each one is.
 const (
-	roleGroupStageEnv = "LEGION_ROLE_INIT_TEST_GROUP_STAGE"
-	roleGroupShimEnv  = "LEGION_ROLE_INIT_TEST_GROUP_SHIM"
-	// roleGroupControlEnv names the file the orphaned-by-exit control's group leader writes the
-	// pid of its stopped member to, in the role's own /tmp.
+	roleGroupStageEnv   = "LEGION_ROLE_INIT_TEST_GROUP_STAGE"
+	roleGroupShimEnv    = "LEGION_ROLE_INIT_TEST_GROUP_SHIM"
 	roleGroupControlEnv = "LEGION_ROLE_INIT_TEST_GROUP_CONTROL"
 )
 
@@ -41,20 +33,6 @@ func init() {
 	helperChildVariables = append(helperChildVariables, roleGroupStageEnv, roleGroupShimEnv)
 }
 
-// roleGroupPlan is what the stage builds and runs: a role layout under Dir, which it covers with a
-// memory filesystem of its own, and one generation whose stand-in shim runs Case. Deadline is when
-// a wait of the stage's gives up: the case's waitBound, read once in the case (roleGroupReport
-// reads it for the rows it runs), which ends before the stage's own -test.timeout (reentry), so a
-// wait spent to it still leaves the stage its time to print what it read. The stand-in shim is
-// re-entered under a -test.timeout that ends reentryMargin before the stage's own, and its waits
-// give up at its own waitBound, before Deadline where the test binary's deadline, not
-// testwait.DefaultSpan, sets Deadline, so what a stand-in that gave up says comes while the stage
-// still waits for it. Stop says the stage stops the generation as the launcher does (signalChild:
-// SIGTERM to role-init alone), once the stand-in says it is ready, and kills role-init as
-// endGeneration does at the end of the stop grace only at Deadline: how long the grace is is no
-// part of the stop row's claim, which is that role-init ends with no kill at all. Hang says the
-// stage prints `group hanging=yes` once the stand-in says it is ready, and then waits for
-// role-init, which never ends on its own.
 type roleGroupPlan struct {
 	Dir      string
 	Case     string
@@ -63,12 +41,6 @@ type roleGroupPlan struct {
 	Deadline time.Time
 }
 
-// roleStageAttr is how a test starts a stage that runs role-init, or a probe of a role's
-// namespaces: in user, mount and PID namespaces of its own, with uid and gid 0 there mapped to the
-// test's own. The stage is the init of its PID namespace, so the stage's end, at its own deadline
-// or at a kill, ends role-init and every process the stage started with it, where a stage in the
-// test's PID namespace would leave role-init and its role running behind the failed test
-// (TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind).
 func roleStageAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID,
@@ -78,10 +50,6 @@ func roleStageAttr() *syscall.SysProcAttr {
 	}
 }
 
-// stageOwnProc mounts, in a stage that roleStageAttr started and that has made its mounts private,
-// its PID namespace's own /proc: /proc/self, through which the stage starts role-init and role-init
-// its shim, names the stage only there. A stage that is not its namespace's init, as one started
-// without CLONE_NEWPID is, keeps the /proc it has, which a user namespace could not mount over.
 func stageOwnProc() error {
 	if os.Getpid() != 1 {
 		return nil
@@ -92,13 +60,6 @@ func stageOwnProc() error {
 	return nil
 }
 
-// A stage whose hang guard fires leaves no role-init behind. The stage runs a role whose stand-in
-// shim never ends, says so, and the test then kills the stage as a hang guard does (the context of
-// exec.CommandContext). Before the kill the test records the stage's one child, role-init, by its
-// pid in the test's own PID namespace; after the stage is reaped, that process must be gone, since
-// the stage was the init of its PID namespace (roleStageAttr). Started without CLONE_NEWPID, the
-// stage dies alone, and role-init and its stand-in shim run on: the plant that drops it from
-// roleStageAttr fails here, and the test kills the leftover by that recorded pid.
 func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -164,7 +125,6 @@ func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 			t.Fatalf("the stage never said its role hung by the case's deadline, %s\n%s", plan.Deadline.UTC().Format(time.RFC3339Nano), strings.Join(seen, "\n"))
 		}
 	}
-	// The stage's later lines are read and dropped, so the reader never blocks on a full channel.
 	go func() {
 		for range lines {
 		}
@@ -179,16 +139,12 @@ func TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind(t *testing.T) {
 	_ = stage.Wait()
 	if state := awaitReaped(roleInit, plan.Deadline, procGroupStat); state != "reaped" {
 		_ = syscall.Kill(roleInit, syscall.SIGKILL)
-		// The row's own wait has given up at the case's waitBound, so this one waits under
-		// cleanupBound, which never fails t as waitBound does past its margin: the row's own line
-		// stands.
 		gone := awaitReaped(roleInit, time.Now().Add(cleanupBound(t)), procGroupStat)
 		t.Fatalf("role-init (pid %d) is %q at the case's deadline, %s, after the hang guard killed its stage, want gone with the stage's PID namespace; killed it by that pid: %s",
 			roleInit, state, plan.Deadline.UTC().Format(time.RFC3339Nano), gone)
 	}
 }
 
-// onlyChildOf is the pid, in the caller's PID namespace, of the one process whose parent is parent.
 func onlyChildOf(parent int) (int, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -210,15 +166,6 @@ func onlyChildOf(parent int) (int, error) {
 	return children[0], nil
 }
 
-// A role's shim runs in role-init's own process group, so an orphan the role leaves in that group
-// (a background sleep whose shell exits) is reparented to role-init and reaped by it inside the
-// group: under the cluster's gVisor a member reaped by a parent in another group lowers the count
-// that keeps the group from reading as orphaned, and reparenting never raises it again
-// (runRoleShim). The stand-in reports, from inside the role's namespaces, its own process group
-// and role-init's, and the orphan's parent and group while it still runs, then whether it was
-// reaped once it ended (gone from /proc, not a zombie). Before the shim shared role-init's group
-// (Setpgid in runRoleShim) the shim led a group of its own, and the orphan, in that group, had
-// role-init for its parent from outside it: both comparisons below fail there.
 func TestARolesOrphanIsReapedByRoleInitInsideItsOwnProcessGroup(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -245,17 +192,6 @@ func TestARolesOrphanIsReapedByRoleInitInsideItsOwnProcessGroup(t *testing.T) {
 	}
 }
 
-// The role's process group never reads as orphaned while role-init lives, read through the signal
-// the kernel sends a group that becomes orphaned with a stopped member: a member of the shim's
-// group stops itself, an orphan of the group is reaped by role-init, and the stopped member must
-// still be stopped, with no SIGHUP to it or to the stand-in. With the shim in a group of its own
-// (Setpgid in runRoleShim) this row fails on the cluster's gVisor, which is the fault itself: in a
-// builds Job on gVisor the member ended by hangup and the stand-in got SIGHUP. On Linux it passes
-// either way, since Linux counts the parents the members have now, so there it guards the group's
-// state. The positive control in the same role shows the probe sees a hangup where one comes: a
-// group whose leader's exit really orphans it with a member stopped (a leader in a session of its
-// own, whose member then has role-init, in another session, for its parent), whose member must be
-// ended by the kernel's SIGHUP.
 func TestARolesProcessGroupIsNotHungUpWhileRoleInitLives(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -275,15 +211,6 @@ func TestARolesProcessGroupIsNotHungUpWhileRoleInitLives(t *testing.T) {
 	}
 }
 
-// A normal stop of a role is what it was with the shim in a group of its own: the launcher sends
-// SIGTERM to role-init alone (signalChild), role-init forwards one SIGTERM to every process of the
-// role, the shim has the stop grace for its session save and exits with its own status, and the
-// git-like descendant it leaves gets its SIGTERM before the namespace's SIGKILL. The stand-in
-// counts the SIGTERMs it receives: one, as before, though it now shares role-init's group. It
-// saves for 300 ms after the signal, a span of the row's claim, and the stage kills role-init as
-// endGeneration does at the end of the stop grace only at the case's deadline (roleGroupPlan), so a
-// save that is cut short or a role that needs the kill fails here.
-// The drain after a shim that exits on its own is TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills's.
 func TestARoleStopKeepsItsGraceAndItsSaveWithTheShimInRoleInitsGroup(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -306,15 +233,6 @@ func TestARoleStopKeepsItsGraceAndItsSaveWithTheShimInRoleInitsGroup(t *testing.
 	}
 }
 
-// A signal a process of the role sends to its own process group, which role-init shares with the
-// shim (runRoleShim), ends only the processes that take it as theirs when the Go runtime would
-// end role-init on it: role-init catches it and drops it (roleInitDropped), and once the stand-in
-// shim has taken it as its stop and exited 0, role-init reports that status and drains the role,
-// as it does for any shim that exits on its own. A role-init that kept the Go runtime's own
-// handler died of the signal at once, as the init of the role's PID namespace, with no report
-// and no drain: the role's status then reads `none` and the stage reads role-init's end. SIGHUP
-// is the one `legion worker-shim` takes as its stop, SIGQUIT ends a Go program with a dump, and
-// SIGABRT stands for the signals of a fault, which a process can send too.
 func TestARolesGroupSignalEndsTheShimAndRoleInitReportsAndDrains(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -342,15 +260,6 @@ func TestARolesGroupSignalEndsTheShimAndRoleInitReportsAndDrains(t *testing.T) {
 	}
 }
 
-// roleGroupReport runs the stage of plan in user, mount and PID namespaces of its own
-// (roleStageAttr), and answers every `group <key>=<value>` line it and its role printed, with its
-// whole output for a failure's message. It waits for the stage to end with no bound of its own
-// (reentry): the stage's own -test.timeout ends it, and its role-init's ends role-init before
-// that, so a stage or a role-init that never ends fails here with its own alarm and goroutine
-// dump. The stage is the init of its PID namespace, so its end ends role-init and every process
-// the role started with it: a role that hangs leaves nothing running behind the failed test. It
-// reads the case's waitBound once, here on the case's goroutine, and hands it to the stage as
-// the plan's Deadline (roleGroupPlan).
 func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, string) {
 	t.Helper()
 	self, err := os.Executable()
@@ -363,8 +272,6 @@ func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, strin
 		t.Fatal(err)
 	}
 	stage := exec.Command(self, reentry(t, "TestRoleGroupStageHelper")...)
-	// Once the stage has exited, its output is read for a second more at most: a process of the
-	// role's that still held the pipe would otherwise hold this wait.
 	stage.WaitDelay = time.Second
 	stage.Env = append(os.Environ(), roleGroupStageEnv+"="+string(encoded))
 	stage.SysProcAttr = roleStageAttr()
@@ -385,11 +292,6 @@ func roleGroupReport(t *testing.T, plan roleGroupPlan) (map[string]string, strin
 	return report, string(output)
 }
 
-// TestRoleGroupStageHelper is the stage: it builds a role layout of its own on a memory filesystem
-// under the plan's directory, runs one generation over it whose shim is the stand-in, stops it
-// where the plan says so, and reports the shim's status and the files the stand-in leaves in the
-// role's own /tmp once the role's namespace is gone.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleGroupStageHelper(t *testing.T) {
 	encoded := os.Getenv(roleGroupStageEnv)
@@ -419,11 +321,6 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 		return err
 	}
 	const role = "group"
-	// The stand-in is re-entered as role-init is (roleInitHelperLaunch), under a -test.timeout that
-	// ends reentryMargin before the stage's own (reentry): its waits give up at its own waitBound,
-	// before the plan's Deadline where the test binary's deadline, not testwait.DefaultSpan, sets
-	// that Deadline, and the hang stand-in, which waits for nothing, ends at that timeout at the
-	// latest, after every wait of the case has given up.
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
@@ -452,9 +349,6 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 		if !awaitPath(filepath.Join(tmp, "ready"), staged.ended, plan.Deadline) {
 			return errors.New("the stand-in shim never said it was ready to be stopped")
 		}
-		// The launcher's stop of a generation in an issue pod: SIGTERM to role-init alone, then
-		// SIGKILL at the end of the stop grace (endGeneration, signalChild), which is the plan's
-		// Deadline here.
 		if err := process.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			return fmt.Errorf("stop role-init: %w", err)
 		}
@@ -480,7 +374,6 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	return nil
 }
 
-// awaitPath waits for path to exist, giving up at deadline or once ended is closed.
 func awaitPath(path string, ended <-chan struct{}, deadline time.Time) bool {
 	exists := false
 	testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
@@ -496,11 +389,6 @@ func awaitPath(path string, ended <-chan struct{}, deadline time.Time) bool {
 	return exists
 }
 
-// TestRoleGroupShimHelper is the stand-in shim role-init starts, and its own children, by
-// roleGroupShimEnv. Each stand-in that waits for a fact of the role gives up at its own
-// waitBound, read once as it starts, under the -test.timeout the stage gives it
-// (runRoleGroupStage).
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleGroupShimHelper(t *testing.T) {
 	var code int
@@ -532,13 +420,6 @@ func TestRoleGroupShimHelper(t *testing.T) {
 	os.Exit(code)
 }
 
-// groupShimSignal is a shim that sends sig to its own process group, which is role-init's
-// (kill(0, sig)), and takes it as its stop, as `legion worker-shim` takes SIGHUP: it catches sig,
-// says it got it, and exits 0. It first reports whether it started with sig ignored, before its
-// own Notify installs a handler over an inherited SIG_IGN and hides it: the Go runtime keeps an
-// inherited SIG_IGN for SIGHUP and SIGINT and records it, which signal.Ignored reads, so a
-// role-init that ignored SIGHUP rather than catching it shows here. It waits for its signal until
-// deadline.
 func groupShimSignal(sig syscall.Signal, deadline time.Time) int {
 	ignored := "no"
 	if signal.Ignored(sig) {
@@ -561,9 +442,6 @@ func groupShimSignal(sig syscall.Signal, deadline time.Time) int {
 	return 0
 }
 
-// groupShimOrphan reports the stand-in's process group and role-init's, leaves an orphan in its
-// group, and reports the orphan's parent and group while it runs and whether role-init reaped it
-// by deadline.
 func groupShimOrphan(deadline time.Time) int {
 	fmt.Printf("group shim-group=%d\n", syscall.Getpgrp())
 	initGroup, err := syscall.Getpgid(1)
@@ -588,10 +466,6 @@ func groupShimOrphan(deadline time.Time) int {
 	return 0
 }
 
-// groupShimHup runs the orphaned-by-exit control, then stops a member of its own group, leaves an
-// orphan in the group for role-init to reap, and reports whether the member is still stopped
-// afterwards and whether the stand-in itself received SIGHUP. Its waits for the control's member
-// and for the orphan's reap give up at deadline.
 func groupShimHup(deadline time.Time) int {
 	hups := make(chan os.Signal, 4)
 	signal.Notify(hups, syscall.SIGHUP)
@@ -624,7 +498,6 @@ func groupShimHup(deadline time.Time) int {
 		return 1
 	}
 	fmt.Printf("group orphan=%s\n", awaitReaped(orphan, deadline, procGroupStat))
-	// Long enough for a SIGHUP and SIGCONT the reap brought to have arrived.
 	time.Sleep(500 * time.Millisecond)
 	switch got, err := syscall.Wait4(pid, &status, syscall.WNOHANG|syscall.WUNTRACED|syscall.WCONTINUED, nil); {
 	case err != nil:
@@ -647,11 +520,6 @@ func groupShimHup(deadline time.Time) int {
 	return 0
 }
 
-// groupShimStop is a shim that a stop reaches: it leaves a descendant that removes a file of its
-// own when it is signalled, says it is ready once that descendant's trap is in place, and on its
-// first SIGTERM saves for 300 ms (writes /tmp/saved), counts every SIGTERM it got by then and a
-// little after, and exits 0. Its waits for the descendant's trap and for the SIGTERM give up at
-// deadline; the save and the count after it are spans of the stop row's claim.
 func groupShimStop(deadline time.Time) int {
 	terms := make(chan os.Signal, 8)
 	signal.Notify(terms, syscall.SIGTERM)
@@ -698,15 +566,6 @@ wait $sleeper`)
 	return 0
 }
 
-// groupShimHang is a shim that never ends on its own: it says it is ready (writes /tmp/ready) and
-// then catches and drops SIGTERM, SIGINT and SIGHUP, so only the end of its PID namespace ends it,
-// or, for a stand-in a broken test leaves behind, its own -test.timeout (runRoleGroupStage), which
-// ends after every wait of the case has given up. It waits for no fact, so it has no bound of its
-// own: one at or before the case's deadline would end role-init, in the plant that drops
-// CLONE_NEWPID from roleStageAttr, before TestAStageWhoseHangGuardFiresLeavesNoRoleInitBehind gave
-// up on it, and pass that plant. The goroutine signal.Notify starts keeps the Go runtime from
-// taking the endless receive for a deadlock under -timeout 0, which a bare select {} would be
-// taken for at once.
 func groupShimHang() int {
 	caught := make(chan os.Signal, 1)
 	signal.Notify(caught, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
@@ -719,11 +578,6 @@ func groupShimHang() int {
 	return 0
 }
 
-// orphanedByExit is the positive control: a process in a session of its own starts a group leader,
-// whose member stops itself; the leader then exits, so the member's parent becomes role-init, in
-// another session, and the leader's exit orphans the group with a stopped member, which every
-// kernel answers with SIGHUP and SIGCONT to the group. It answers "yes" when the member then ends
-// (its SIGHUP's default action) and "no" when it is still stopped at deadline (awaitHungUp).
 func orphanedByExit(deadline time.Time) (string, error) {
 	file := "/tmp/control-member"
 	session := exec.Command(stageSelf, "-test.run=^TestRoleGroupShimHelper$")
@@ -743,10 +597,6 @@ func orphanedByExit(deadline time.Time) (string, error) {
 	return awaitHungUp(member, deadline, procGroupStat)
 }
 
-// awaitHungUp waits, until deadline, for the control's stopped member to end, reading its stat
-// through stat as awaitReaped does: "yes" once it is gone from /proc (procGone) or a zombie, ended
-// by its SIGHUP's default action, "no, still <state>" when it is still there at deadline, at which
-// it kills the member, and the read's own error when the read fails otherwise.
 func awaitHungUp(member int, deadline time.Time, stat procStatRead) (string, error) {
 	var state string
 	var err error
@@ -764,8 +614,6 @@ func awaitHungUp(member int, deadline time.Time, stat procStatRead) (string, err
 	return "no, still " + state, nil
 }
 
-// groupControlSession is the control's session process: it starts the group leader and waits
-// for it.
 func groupControlSession() int {
 	leader := exec.Command(stageSelf, "-test.run=^TestRoleGroupShimHelper$")
 	leader.Env = append(os.Environ(), roleGroupShimEnv+"=leader")
@@ -778,8 +626,6 @@ func groupControlSession() int {
 	return 0
 }
 
-// groupControlLeader is the control's group leader: it starts a member that stops itself, waits
-// until it has, writes its pid to the control's file and exits, which orphans the group.
 func groupControlLeader() int {
 	member := exec.Command("/bin/sh", "-c", "kill -STOP $$; exec /bin/sleep 600")
 	if err := member.Start(); err != nil {
@@ -798,8 +644,6 @@ func groupControlLeader() int {
 	return 0
 }
 
-// leaveOrphan starts a shell that starts `sleep <seconds>` in the background and exits, so the
-// sleep is orphaned while it runs, and answers the sleep's pid once the shell is gone.
 func leaveOrphan(seconds string) (int, error) {
 	var out bytes.Buffer
 	shell := exec.Command("/bin/sh", "-c", "/bin/sleep "+seconds+" </dev/null >/dev/null 2>&1 & echo $!")
@@ -814,19 +658,8 @@ func leaveOrphan(seconds string) (int, error) {
 	return pid, nil
 }
 
-// A process whose stat read answers ESRCH is gone, as one whose /proc entry is not there is: its
-// parent reaped it between the open of /proc/<pid>/stat and the read, which the kernel answers
-// with ESRCH for a task that has left (proc_single_show). Run 46196800765 read just that for the
-// orphan role-init had reaped (`read /proc/21/stat: no such process`), and awaitReaped answered
-// the error in place of "reaped". Each wait of this file that judges a process gone reads both as
-// gone, awaitReaped as reaped and the orphaned-by-exit control's as hung up, and any other error
-// as itself. The reads stand in for os.ReadFile's errors, so no process has to be reaped at that
-// moment for the row to see it.
 func TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone(t *testing.T) {
 	t.Parallel()
-	// Past PID_MAX_LIMIT (1<<22), so no process has it: the reads below never reach /proc, and the
-	// kill awaitHungUp sends a member still there at its deadline, which no read here reaches,
-	// could reach no process either.
 	const pid = 1<<22 + 1
 	stat := "/proc/" + strconv.Itoa(pid) + "/stat"
 	refused := &fs.PathError{Op: "open", Path: stat, Err: syscall.EACCES}
@@ -853,16 +686,8 @@ func TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone(t *testing.T) {
 	}
 }
 
-// procStatRead is how a wait of this file reads a process's parent, group and state:
-// procGroupStat, but in TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone, whose reads
-// answer what the kernel answers for a process that is gone.
 type procStatRead func(pid int) (parent, group int, state string, err error)
 
-// awaitReaped waits, until deadline, for pid to leave /proc, reading its stat through stat:
-// "reaped" once it has (procGone), "zombie" when it is still there at deadline, exited and
-// unreaped, "running" when it has not ended by then, and the read's own error when the read fails
-// otherwise. It polls because nothing tells a process that a parent other than itself reaped
-// another process: a pidfd reports the exit, not the reap, so the absence from /proc is read.
 func awaitReaped(pid int, deadline time.Time, stat procStatRead) string {
 	var state string
 	var err error
@@ -881,14 +706,10 @@ func awaitReaped(pid int, deadline time.Time, stat procStatRead) string {
 	return "running"
 }
 
-// procGone says whether err, from a read of /proc/<pid>/stat, says pid is gone: ENOENT when there
-// is no /proc/<pid> to open, and ESRCH when its parent reaped it between the open and the read,
-// which the kernel answers for a task that has left (proc_single_show).
 func procGone(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
-// procGroupStat reads pid's parent, process group and state from the /proc the caller sees.
 func procGroupStat(pid int) (parent, group int, state string, err error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {

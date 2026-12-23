@@ -56,26 +56,10 @@ func requireTraceScope(path string) error {
 	return nil
 }
 
-// PiLegionRoot is the packed pi-legion the worker image carries, this launcher's own release,
-// whose package.json names its extension, skills and the daemon API contract it speaks: the root
-// every pod loads Legion's extension from (internal/runtime/sandbox's legionPlugin).
 const PiLegionRoot = "/opt/legion/pi-legion"
 
-// AgentPreloadModule is pi-legion's preload module, which makes a microVM role's agent not
-// dumpable (packages/pi-legion/preload/not-dumpable.ts), at the path the worker image carries it
-// under PiLegionRoot.
 const AgentPreloadModule = PiLegionRoot + "/preload/not-dumpable.ts"
 
-// agentPreloadEnv is what a generation of this launcher is told of the agent's preload. Where the
-// generation runs under role-init in a microVM pod (preloads), shimwire.AgentPreloadVariable names
-// AgentPreloadModule, over whatever the start command carried, and the role's shim hands the module
-// to the agent's exec alone (shimwire.PreloadedAgentEnv), so the agent is not dumpable before its
-// first connection to the session socket: a microVM guest has no Yama, and the session peer check
-// refuses an agent that is still dumpable in its place (sessionPeer.requireNotDumpable). Anywhere
-// else, a gVisor pod and the controller's single-role form, the variable is taken out of the
-// environment, so a value the daemon's start command or the launcher's own environment carried
-// preloads nothing. shimwire.NotDumpableParentVariable is the shim's to set, and is taken out in
-// both.
 func agentPreloadEnv(env []string, preloads bool) []string {
 	env = shimwire.WithoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)
 	if !preloads {
@@ -84,56 +68,19 @@ func agentPreloadEnv(env []string, preloads bool) []string {
 	return append(env, shimwire.AgentPreloadVariable+"="+AgentPreloadModule)
 }
 
-// sessionPeer is the Admit of one generation's session proxy when the session database names a
-// writer audience (sessionproxy.Config.Admit): it decides which process may use the socket.
-// It admits the launcher's own process, because the resume lookups (resumable, and sessionByID for
-// a start that names its session by its id alone) and a Claude Code keeper (claudeKeeper) connect
-// from it. A Claude Code generation has no agent that connects, so for it the check admits nothing
-// else. For an Oh My Pi generation it admits the agent alone.
-//
-// The check finds the agent in the process table, never from the process that connects: the
-// generation's role-init (the manager's active child), its shim (roleShim), and the oldest direct
-// child of the shim that runs the agent's executable. A command the agent runs is a descendant of
-// the agent and never a direct child of the shim, because a shim under role-init never makes
-// itself a subreaper, so an orphan goes to role-init: only the controller pod's single-role shim
-// is told to (reapingShim), and that form runs no session peer check. An orphan that runs `legion
-// worker-shim` is younger than the real shim, and roleShim takes the oldest: a task's working
-// copy's detached CodeGraph build, which the role-init takes over once the role's `legion
-// working-copy` that started it exits, is one. The shim's other children (the secrets renewer,
-// the jj of a workspace read, the CodeGraph warm-up) run other executables, and Oh My Pi's own
-// helpers are the agent's children. While a start wrapper (`/bin/sh -c … legion-start`) runs, the
-// shim's child runs another executable, so nothing is the agent until the wrapper's exec.
-//
-// The first connection whose check finds the agent pins it, by its pid and its start time, under
-// the check's own lock. Every later connection must come from that pid, and the pid must still
-// have that start time, so a process that takes the pid after the agent ends is refused. In a
-// microVM pod the agent must also not be dumpable, at each of its connections
-// (requireNotDumpable). A table that cannot be read, a missing role-init, shim or agent, and a
-// peer that is not the pin each refuse the connection, with an error that says why: the proxy logs
-// it as the refusal's reason. The check never admits on an error.
 type sessionPeer struct {
-	m          *manager
-	generation uint64
-	// launcher is this process's pid.
-	launcher int
-	// claude is whether the generation is a Claude Code one.
+	m                 *manager
+	generation        uint64
+	launcher          int
 	claude            bool
 	proc, shim, agent string
 
-	// mu holds the pin: found is whether a check found the agent, and pid and start are its pid
-	// and start time.
 	mu    sync.Mutex
 	found bool
 	pid   int
 	start uint64
 }
 
-// newSessionPeer is the session peer check of command's generation, whose environment is env. A
-// Claude Code start is one whose environment names claudelaunch.SessionVariable, as newClaudeKeeper
-// reads it: it needs no agent executable. Any other start must name the agent's executable as an
-// absolute path (shimwire.LauncherStart.AgentExecutable), which is resolved once, here, and the
-// launcher's own executable must be readable: without either no process could be the agent, so the
-// start is refused rather than every connection of the generation.
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
 	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: cmp.Or(m.cfg.peerProc, peerProc)}
 	agent, err := resolveAgentExecutable(command, env)
@@ -152,9 +99,6 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 	return p, nil
 }
 
-// resolveAgentExecutable returns the executable the start's Oh My Pi process runs after exec.
-// A Claude Code start, identified by claudelaunch.SessionVariable, returns "", nil.
-// An Oh My Pi start must name an absolute path in shimwire.LauncherStart.AgentExecutable.
 func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		return "", nil
@@ -172,7 +116,6 @@ func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (strin
 	return agent, nil
 }
 
-// admit is the check itself (sessionproxy.Config.Admit).
 func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	if peer.PID == p.launcher {
 		return nil
@@ -215,18 +158,6 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	return nil
 }
 
-// requireNotDumpable refuses the pinned agent of a microVM pod's generation while it is still
-// dumpable. A microVM guest has no Yama (requireTraceScope), so a process of the role, which runs
-// as the agent's uid in the agent's user namespace, could act as the agent through ptrace access to
-// it: take its admitted connection (pidfd_getfd), read or write its memory or trace it. A process
-// that is not dumpable refuses that access to every caller without CAP_SYS_PTRACE in its user
-// namespace, which the role's processes lack (roleUID) and the launcher, which owns that
-// namespace, holds, so the launcher still reads every file findAgent reads of it. pi-legion's
-// preload makes the agent not dumpable (agentPreloadEnv). Such a process has its per-process
-// files, status among them, owned by root, while its /proc/<pid> directory keeps the process's
-// owner (task_dump_owner, fs/proc/base.c), so the agent is not dumpable where the owners of the
-// two differ. Both are read at each connection: an exec makes a process dumpable again and keeps
-// its pid and its start time. The error names both paths and what each is owned by.
 func (p *sessionPeer) requireNotDumpable() error {
 	dir := filepath.Join(p.proc, strconv.Itoa(p.pid))
 	status := filepath.Join(dir, "status")
@@ -246,8 +177,6 @@ func (p *sessionPeer) requireNotDumpable() error {
 	return nil
 }
 
-// ownerOf is the uid that owns path, a link followed. On every Unix build os.Stat answers a
-// *syscall.Stat_t; anything else is refused, naming what it answered, rather than read as uid 0.
 func ownerOf(path string) (uint32, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -259,8 +188,6 @@ func ownerOf(path string) (uint32, error) {
 	return 0, fmt.Errorf("stat %s answered %T, not the *syscall.Stat_t of a Unix build", path, info.Sys())
 }
 
-// findAgent is the generation's agent in the process table: the oldest direct child of the shim
-// of roleInit that runs the agent's executable.
 func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 	t, err := memoryguard.Scan(p.proc)
 	if err != nil {
