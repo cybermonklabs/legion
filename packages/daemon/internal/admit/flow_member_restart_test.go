@@ -105,7 +105,8 @@ func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.
 	if _, err := db.Exec(t.Context(), `insert into flow_unseeded(project,issue) values ($1,$2),($1,$3)`, testProject, rmRoot, rmActive); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(t.Context(), `delete from flow_runs where project=$1 and issue=$2`, testProject, rmActive); err != nil {
+	if _, err := db.Exec(t.Context(), `update flow_runs set ended_at=$3, ended_by='park' where project=$1 and issue=$2`,
+		testProject, rmActive, fixedNow); err != nil {
 		t.Fatal(err)
 	}
 	flowQueue(t, db, testProject, higher, flowRepoA, "0")
