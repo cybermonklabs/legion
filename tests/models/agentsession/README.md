@@ -182,6 +182,8 @@ Random simulation did not find this trace, before or after the fix's fault was p
 
 The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 
+The patches in [`proof-controls/`](proof-controls/) refute one preservation obligation each and one implication group. `//tests/models:agentsession_proof_controls_apply` checks that each mutation applies and leaves every registered fault patch applicable; the model command validates all fault patches before it runs an obligation.
+
 | Patch | Change | Refutes |
 | --- | --- | --- |
 | `start-without-fenced-write` | The executor writes `tool_started` without the lease fence. | `NoStartAfterNewerReconcile` |
