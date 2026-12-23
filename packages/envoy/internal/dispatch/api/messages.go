@@ -1400,17 +1400,16 @@ var agentConversationPage = agentConversationRootsCTE + `
 	order by moved desc, id desc
 	limit $6 offset $7`
 
-// conversationVisibility uses the credential saved by the person-scope gate, not the actor
-// actingPerson builds for posts, which no longer carries the credential's project list.
+// conversationVisibility is the visibility of the caller the route's caller gate admitted, whose
+// credential keeps its project list, not the actor actingPerson builds for posts, which carries no
+// credential; a context that carries no admitted caller is the server's own fault
+// (errNoAdmittedCaller).
 func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	caller, _, ok := admittedCallerIn(ctx)
 	if !ok {
-		return nil, errNoRequestViewer
+		return nil, errNoAdmittedCaller
 	}
-	if caller.err != nil {
-		return nil, caller.err
-	}
-	viewer, err := access.Resolve(ctx, q, caller.actor)
+	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return nil, err
 	}

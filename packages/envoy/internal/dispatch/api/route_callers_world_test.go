@@ -242,7 +242,8 @@ type callerWorld struct {
 	// iapAssertion is the assertion the proxy signed for alice.
 	iapAssertion string
 	// serviceListed is a verified service-account token whose subject
-	// Deps.ProjectRepositoryReaders lists, and serviceUnlisted one whose subject it does not.
+	// Deps.ProjectRepositoryReaders and Deps.AccessAccounts list, and serviceUnlisted one whose
+	// subject they do not.
 	serviceListed, serviceUnlisted string
 	// cut is the database's clock once the world was made, which the read-only token with a cut
 	// carries.
@@ -268,9 +269,14 @@ type callerWorld struct {
 // depends on how long ago a request before it stored one (routeRosterTTL).
 var callerQuiet = slog.New(slog.DiscardHandler)
 
-// callerProjectRepositoryReaders is Deps.ProjectRepositoryReaders of every world: the subject of
-// the secrets broker's workload, which reads a project's repositories.
+// callerProjectRepositoryReaders is Deps.ProjectRepositoryReaders and Deps.AccessAccounts of every
+// world: the subject of the secrets broker's workload, which reads a project's repositories and the
+// access answers.
 var callerProjectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
+
+// callerAdmins is Deps.Admins of every world: alice, the person every world's callers act for,
+// whom the members' routes admit through her own sign-in alone.
+var callerAdmins = []string{"alice"}
 
 // callerRosterService is the read-only broker service callerExclusionRosterReaders, the
 // Deps.ExclusionRosterReaders of every world, lists as the reader of the exclusion roster of the
@@ -314,6 +320,8 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		ciStamps:                 stampedCIStamps{},
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
+		accessAccounts:           callerProjectRepositoryReaders,
+		admins:                   callerAdmins,
 		exclusionRosterReaders:   callerExclusionRosterReaders,
 		agentStream:              stream,
 		agentSecretsURL:          newTourSecretsBroker(t).server.URL,
@@ -340,9 +348,10 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		t.Fatalf("seed alice's definition: %v", err)
 	}
 	drive.values["definition"] = definition
-	// A command-bar run of alice's own, stopped, as the seed's is P's (stoppedGoingRun): a run is
-	// read by its person alone.
-	drive.values["goingRun"] = callerStoppedGoingRun(t, drive.rig.handler, personalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
+	// A command-bar run of alice's own, stopped, as the seed's is P's: a run is read by its person
+	// alone.
+	drive.values["goingRun"] = stoppedGoingRun(t, drive.rig.handler, personalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
+	seedGoingPlan(t, raw, drive.values["goingRun"], drive.values["issue"])
 	if server.hooks {
 		// The read of a live write's pause waits for a write to park at a pause armed on the spec,
 		// which only the world's hooks read, and answers that none did once its wait is out.
@@ -359,20 +368,23 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	return world
 }
 
-// callerStoppedGoingRun starts a command-bar run with token, a personal token holding person, and
-// stops it, as stoppedGoingRun does P's, and answers the run's id.
-func callerStoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
+// stoppedGoingRun starts a command-bar run through handler with token, a personal token holding
+// person, and stops it, and answers the run's id. A run's grant is its person's own sign-in or
+// personal token (goingGrantOf), and no rig's sign-in is an identity a grant names. The run is
+// stopped so that a read of its frames sends the run's ending and closes, as no worker of a rig
+// takes a queued run.
+func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
 	t.Helper()
 	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+token, ""))
 		if response.Code != want {
-			t.Fatalf("seed %s %s as alice's personal token: status=%d body=%s, want %d", method, target, response.Code, cutBody(response.Body.String()), want)
+			t.Fatalf("seed %s %s with the personal token: status=%d body=%s, want %d", method, target, response.Code, cutBody(response.Body.String()), want)
 		}
 		return response
 	}
-	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the caller read?"}, http.StatusCreated))
+	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
 	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
 	return run
 }
@@ -413,6 +425,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
+		accessAccounts:           callerProjectRepositoryReaders,
+		admins:                   callerAdmins,
 		exclusionRosterReaders:   callerExclusionRosterReaders,
 		listenerRosterUncached:   true,
 		logger:                   callerQuiet,
@@ -725,4 +739,26 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 		return nil
 	}
 	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
+}
+
+// seedGoingPlan stores a plan of the command-bar run run, of one row that retitles issue, which no
+// worker of a test server proposes, so the read of a run's plan has one to answer. Its proposed
+// title is never applied.
+func seedGoingPlan(t *testing.T, database *store.Store, run, issue string) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(), `
+		with saved as (
+			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+			values ($1::uuid, 1, 1, 'waiting', 'A seeded plan', 'seeded', '{}')
+			returning run_id, plan
+		)
+		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+		select run_id, plan, 0,
+			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
+				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
+			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
+		from saved`, run, issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed a plan of the run %s: %v (%v)", run, tag, err)
+	}
 }

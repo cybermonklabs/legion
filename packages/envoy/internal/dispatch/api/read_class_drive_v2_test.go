@@ -113,7 +113,7 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
-	// P's command-bar run, which the seed stopped (driveWorld.stoppedGoingRun): its owner's read of
+	// P's command-bar run, which the seed stopped (stoppedGoingRun): its owner's read of
 	// the run, and of its frames, whose stream sends the stopped run's ending and closes.
 	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)

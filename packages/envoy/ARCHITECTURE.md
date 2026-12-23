@@ -50,6 +50,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
+  Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry, and the code rule `internal/lint/callerreads` holds that: it names each function that may resolve the caller, the gate, a layer before or around it, or the one read of what the admitted caller does not carry, and the functions that may call it.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 

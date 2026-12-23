@@ -274,7 +274,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 		}
 	}
 	switch route.Caller.Kind {
-	case callerBrowser, callerProjectRepositoryReader, callerExclusionRosterReader:
+	case callerBrowser, callerProjectRepositoryReader, callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove:
 		return readWalkRuleRefusal
 	case callerServiceAlone:
 		if !token.servesCoveredRepositories {
@@ -367,8 +367,8 @@ func (tally *readOnlyTally) count(want string) {
 // answers 403 READ_ONLY_TOKEN without a challenge and never runs its handler. A read runs its
 // handler once for a token without a cut, unless its caller rule refuses it first: by the scopes
 // the rule implies (OAUTH_SCOPE_REQUIRED, which the read-only gate never answers), or with the
-// rule's own code on a row that admits a person at a browser alone or a listed service account's
-// token alone (readWalkRuleRefusal). With a cut, GET /api/v1/whoami,
+// rule's own code on a row that admits a person at a browser alone, a listed service account's
+// token alone or an administrator's own sign-in alone (readWalkRuleRefusal). With a cut, GET /api/v1/whoami,
 // GET /api/v2/me, the reads of several records and rows of kind answers do so; other reads answer
 // 403 AS_OF_TOKEN_NOT_SERVED naming the cut and run nothing. The walk replaces the socket in GET /ws/live's
 // own chain (liveSocketHandler); it answers the cut token 403 AS_OF_TOKEN_NOT_SERVED and

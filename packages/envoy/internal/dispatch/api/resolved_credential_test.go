@@ -65,7 +65,10 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // (gateDaemonWriter) or a
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
 // broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
-// to the caller the gate admitted (admittedCredential, brokerCredentialActor, delegatedCaller):
+// or that builds a command-bar run's grant (gateRunGrant), names a document's writer
+// (withDocumentWriter) or reads the visibility of a session's conversations
+// (conversationVisibility), to the caller the gate admitted (admittedCredential,
+// brokerCredentialActor, delegatedCaller, admittedCaller):
 // sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
 // carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
 // behind it, never the refusal or the admission that decided caller would earn. The as_of gate of
@@ -97,6 +100,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		return withDecodedV2(request, &v2Request{bodyRead: true, members: map[string]json.RawMessage{"state": json.RawMessage(`"` + state + `"`)}})
 	}
 	approveOnly := &model.Credential{ApproveOnly: true, Scopes: []string{model.ScopePerson, model.ScopeApprove}}
+	personalCaller := model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}}
 	readOnlyAtCut := &model.Credential{ReadOnly: true, Cut: cut}
 	read := readEntry{Writes: readWritesNothing, AsOf: asOfAnswers}
 	layers := []struct {
@@ -235,6 +239,34 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			func() *http.Request {
 				return decided(&model.Credential{PersonPod: true, Scopes: []string{model.ScopePerson}}, http.MethodPost, "/api/v1/asks/a1/answer")
 			}},
+		{"the document writer's read, for a personal token's document upload",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if r, ok := served.withDocumentWriter(w, r); ok {
+						next(w, r)
+					}
+				}
+			},
+			func() *http.Request {
+				return decidedAs(personalCaller, http.MethodPost, "/api/v1/agents/s-1/artifacts")
+			}},
+		{"the command-bar run's grant gate, for a personal token that holds person",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.gateCallerRuleLate(apiRoute{routeRow: routeRow{Method: http.MethodPost, Pattern: "/api/v2/going-runs",
+					Caller: callerRule{Kind: callerPersonalCredential}}}, next)
+			},
+			func() *http.Request { return decidedAs(personalCaller, http.MethodPost, "/api/v2/going-runs") }},
+		{"the visibility of a session's conversations, for a personal token that holds person",
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if _, err := conversationVisibility(r.Context(), nil); err != nil {
+						served.writeHandlerError(w, r, err)
+						return
+					}
+					next(w, r)
+				}
+			},
+			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/messages") }},
 	}
 	for _, layer := range layers {
 		t.Run(layer.why, func(t *testing.T) {

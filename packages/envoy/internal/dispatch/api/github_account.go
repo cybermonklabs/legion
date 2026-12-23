@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -52,6 +53,19 @@ func (s *server) disconnectGitHubAccount(w http.ResponseWriter, r *http.Request)
 	s.githubAccount(w, r, true)
 }
 
+// browserPrincipal is the verified principal that r's own browser credential names for person
+// (identity.PrincipalIdentity's Principal), read without signing the person in again: the one read
+// of the identity resolver behind the caller gate, for a value the admitted caller does not carry.
+// served is false on a deployment whose sign-in verifies no principal.
+func (s *server) browserPrincipal(r *http.Request, person string) (principal auth.Principal, verified, served bool, err error) {
+	principals, served := s.deps.Identity.(identity.PrincipalIdentity)
+	if !served {
+		return auth.Principal{}, false, false, nil
+	}
+	principal, verified, err = principals.Principal(r, person)
+	return principal, verified, true, err
+}
+
 // githubAccount reads, or with disconnect ends, the connection of the request's verified browser
 // principal. The caller is the person at a browser the route's caller gate admitted (callerBrowser,
 // admittedCaller), and the principal is what that browser's own credential verifies for that
@@ -62,13 +76,12 @@ func (s *server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 	if !ok {
 		return
 	}
-	principals, browser := s.deps.Identity.(identity.PrincipalIdentity)
-	if !browser {
+	principal, verified, served, err := s.browserPrincipal(r, caller.ID)
+	if !served {
 		writeError(w, r, apicode.BrowserSignInRequired,
 			"a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in")
 		return
 	}
-	principal, verified, err := principals.Principal(r, caller.ID)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

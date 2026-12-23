@@ -244,13 +244,14 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 // project it reaches. It fails closed, and the read path is the gate's, which still admits a
 // public project every full member's credential sees. key "" is the deployment's members
 // (members.go), which reach every project, more than any list names, so only the person's own
-// sign-in reaches them.
+// sign-in reaches them. It reads the caller the route's caller gate admitted, which each of its
+// callers has read before it, and a request that carries none reaches nothing.
 func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
 	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
 		return false
 	}
-	caller, ownSignIn, err := s.optionalActor(r)
-	if err != nil {
+	caller, ownSignIn, ok := admittedCallerOf(r)
+	if !ok {
 		return false
 	}
 	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)

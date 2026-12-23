@@ -742,8 +742,8 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 // it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
 // service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
 // an entry (servesServiceToken). On a server whose settings list no entry, a token of the one bare
-// issuer is a caller on every route, and the answers' own check (isAccessAccount) refuses it 403
-// ACCESS_ACCOUNT_REQUIRED, the account's own subject included.
+// issuer is a caller on every route, and the answers' caller rule (listedServiceAccount) refuses it
+// 403 ACCESS_ACCOUNT_REQUIRED, the account's own subject included.
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

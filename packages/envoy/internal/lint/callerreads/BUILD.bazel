@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "callerreads",
+    srcs = ["callerreads.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/callerreads",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/routes",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "callerreads_test",
+    size = "small",
+    srcs = ["callerreads_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":callerreads"],
+    deps = [
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

@@ -70,9 +70,10 @@ type approveRoute struct {
 // The list is the routes whose caller rule is callerPersonApprove, the routes that settle what a
 // person settles, less the mint and the change of a personal token, since a token they made or
 // widened would be an approve credential written to the box the session runs on, which is what the
-// proxy exists to keep off it, and less the writes of a project's access record, of its list and of
-// a person's member kind, since an approval grant's token changes neither who sees a project nor
-// anyone's member kind; none of their files states ApproveOnly. The revoke of a personal token
+// proxy exists to keep off it, and less the writes of a project's access record and of its list,
+// since an approval grant's token changes nobody's sight of a project; none of their files states
+// ApproveOnly. The change of a person's member kind is callerAdminApprove's, which admits an
+// administrator's own sign-in alone, so no token reaches it. The revoke of a personal token
 // stays. Beside them is the answer of an ask, which checks approve in its handler for an approval
 // request and refuses an approve-only token the answer of every other ask. The answer's entry names
 // the state answered: the other states of the ask's /api/v2 route are no answer, so the token is
@@ -413,9 +414,16 @@ func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request,
 	if !credential.PersonPod {
 		return false
 	}
-	writeError(w, r, apicode.PersonPodToken, "this request's credential is a person's pod's token, which acts for its person but is not that person, and "+
-		decision+" is the person's own decision: nothing was recorded")
+	writeError(w, r, apicode.PersonPodToken, personPodDecisionRefusal(decision+" is the person's own decision"))
 	return true
+}
+
+// personPodDecisionRefusal is the words of the refusal of a person's pod's token about to make its
+// person's decision, which why says, on either route of that decision (callerThePerson,
+// refusePersonPodDecision).
+func personPodDecisionRefusal(why string) string {
+	return "this request's credential is a person's pod's token, which acts for its person but is not that person, and " +
+		why + ": nothing was recorded"
 }
 
 // approveOnlyAnswerRefusal is the refusal of an answer to an ask of kind sent under an approve-only

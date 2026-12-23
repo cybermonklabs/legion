@@ -13,15 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// gateCallerRuleLate is the late part of the route's caller rule: the part of the three Legion
-// daemon rules (callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter) and of
-// callerOwnSession that judges the writer a body names, which runs once the body is read and before
-// the handler, and the results token's rule, the follower rule, the subscription remover's rule,
-// the project controller's rule, the project daemon's rule and the exclusion roster's reader's
-// rule, which wait for the body, the project check or the sight gate. routeHandler wraps every row
-// in it after the body is read where the decoder reads it (readV2Body, gateV2Authorities), inside
-// the project check (withinProjectScope) and the sight gate (holdToSight), and outside the keyed
-// layer and the upload's spool, so a writer it refuses claims no idempotency key. It gates the rule
+// gateCallerRuleLate is the late part of the route's caller rule: the part of each rule whose
+// refusal waits for the body, the project check or the sight gate, as its kind states it in
+// callerKind.facts, among them the part of the three Legion daemon rules and of callerOwnSession
+// that judges the writer a body names, which runs once the body is read and before the handler.
+// routeHandler wraps every row in it after the body is read where the decoder reads it
+// (readV2Body, gateV2Authorities), inside the project check (withinProjectScope) and the sight
+// gate (holdToSight), and outside the keyed layer and the upload's spool, so a writer it refuses
+// claims no idempotency key. It gates the rule
 // of every kind that states a late test (callerKindFacts.lateRefuses) with refusingGate, of every
 // kind that states a late gate (lateGate) with that gate, and of the kind that holds a write to the
 // caller's own session (callerKindFacts.ownSession) on a route the decoder does not read; every
@@ -77,6 +76,17 @@ import (
 //   - callerExclusionRosterReader refuses every caller but the read-only broker service
 //     Deps.ExclusionRosterReaders names for the path's project, on its own token
 //     (readsExclusionRoster), 403 SERVICE_CALLER_REQUIRED, reading no body (lateRefuses).
+//   - callerAccessAccount refuses every credential but a verified service-account token that acts
+//     for no person and whose subject and issuer an entry of Deps.AccessAccounts names
+//     (listedServiceAccount), 403 ACCESS_ACCOUNT_REQUIRED, once the query decoder and the sight gate
+//     have answered, reading no body (lateRefuses).
+//   - callerPersonalCredential builds the grant of a command-bar run from the caller (goingGrantOf)
+//     and hands it to the run's create, refusing a credential no grant names 403
+//     RUN_NEEDS_PERSON_CREDENTIAL, then one that holds no person 403 OAUTH_SCOPE_REQUIRED, reading
+//     no body (gateRunGrant).
+//   - callerAdmin and callerAdminApprove refuse every caller but an administrator who is a full
+//     member on their own sign-in, as the viewer the sight gate read names them
+//     (refusesAllButAnAdmin), 403 ADMIN_REQUIRED, reading no body (lateRefuses).
 //   - callerOwnSession, on any other /api/v1 route, refuses a credential that proved a session and
 //     a JSON body whose actor names another writer, 403 ACTOR_SESSION_MISMATCH
 //     (bearerSessionActor), reading the actor within maxJSONRequestBytes (uploadActor). The

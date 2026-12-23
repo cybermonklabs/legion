@@ -254,7 +254,10 @@ type callerCase struct {
 	decode bool
 	// hidden marks the request's path {id} as the hidden-target check marks an object its
 	// caller does not see (markPathIDHidden).
-	hidden    bool
+	hidden bool
+	// viewer is the caller's viewer as the sight gate read it, carried on the request as that gate
+	// carries it to the late part; nil carries none.
+	viewer    *model.Viewer
 	admitted  bool
 	refusal   apicode.Code
 	challenge string
@@ -308,6 +311,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 	daemonBody := `{"actor":{"kind":"session","id":"legion-daemon:ACME"}}`
 	const listedReader = "system:serviceaccount:broker:broker"
+	const listedAccessAccount = "system:serviceaccount:broker:access"
 	strangerBody := `{"actor":{"kind":"session","id":"someone-else"}}`
 	pathSessionBody := `{"actor":{"kind":"session","id":"s-1"}}`
 	longStrangerUpload := `{"actor":{"kind":"session","id":"someone-else"},"name":"notes.md","content":"` +
@@ -316,6 +320,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		Credential: &model.Credential{Session: "s-account", ProjectScope: ciphertoken.ProjectScopeNamed}}}
 	personChallenge := insufficientScopeChallenge(model.ScopePerson)
 	issueCreateChallenge := insufficientScopeChallenge(model.ScopeIssueCreate)
+	approveChallenge := insufficientScopeChallenge(model.ScopeApprove)
+	outsider := resolvedCaller{actor: model.Actor{Kind: "user", ID: "outsider@example.com", Credential: personCredential, Proven: true}, human: true}
+	alice, restricted, outside := &model.Viewer{Person: "alice@example.com"}, &model.Viewer{Person: "alice@example.com", Restricted: true},
+		&model.Viewer{Person: "outsider@example.com"}
+	memberKind := `{"member_kind":"full"}`
+	email := map[string]string{"email": "bob@example.com"}
 	issueCreateToken := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopeIssueCreate}, TokenID: "t"}}}
 	controllerToken := resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-controller", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
 		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}}
@@ -496,6 +506,30 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the readers do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.ProjectRepositoryReaderRequired},
 			{why: "a service account the readers list", caller: serviceAccount(listedReader), admitted: true},
 		}},
+		{"GET /api/v2/access/person", []callerCase{
+			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
+			{why: "the shared token", caller: shared, refusal: apicode.AccessAccountRequired},
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
+		}},
+		{"GET /api/v2/members", []callerCase{
+			{why: "an administrator at a browser", caller: person, viewer: alice, admitted: true},
+			{why: "an administrator at a browser whose viewer the sight gate did not carry", caller: person, refusal: apicode.AdminRequired},
+			{why: "an administrator at a browser who is a restricted member", caller: person, viewer: restricted, refusal: apicode.AdminRequired},
+			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, refusal: apicode.AdminRequired},
+			{why: "an administrator's personal token that holds person", caller: personToken, viewer: alice, refusal: apicode.AdminRequired},
+			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+		}},
+		{"PUT /api/v2/members/{email}", []callerCase{
+			{why: "an administrator at a browser", caller: person, viewer: alice, path: email, body: memberKind, admitted: true},
+			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, path: email, body: memberKind,
+				refusal: apicode.AdminRequired},
+			{why: "an administrator's personal token that holds person and approve", caller: approveToken, viewer: alice, path: email, body: memberKind,
+				refusal: apicode.AdminRequired},
+			{why: "an administrator's personal token that holds person alone", caller: personToken, viewer: alice, path: email, body: memberKind,
+				refusal: apicode.OAuthScopeRequired, challenge: approveChallenge},
+		}},
 	}
 	issueCreatorRules := []struct {
 		// on is Deps.IssueCreateScope on the server the route's gate is mounted on.
@@ -537,13 +571,35 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		cases  []callerCase
 	}
 	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
-		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}}}
+		AccessAccounts:         []ServiceSubject{{Subject: listedAccessAccount}},
+		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}, Admins: []string{"alice@example.com"}}}
 	var gated []gatedRoute
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
 	}
 	for _, rule := range issueCreatorRules {
 		gated = append(gated, gatedRoute{&server{deps: Deps{IssueCreateScope: rule.on}}, rule.route, rule.cases})
+	}
+	// A run's grant names a person's sign-in only through an identity it reads (goingGrantOf): the
+	// header sign-in is one, and a server with no identity names none.
+	scopelessToken := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{TokenID: "t"}}}
+	runGrantRules := []struct {
+		identity identity.Identity
+		cases    []callerCase
+	}{
+		{identity.HeaderIdentity{}, []callerCase{
+			{why: "a person at a browser whose sign-in a run's grant names", caller: person, admitted: true},
+			{why: "a personal token that holds person", caller: personToken, admitted: true},
+			{why: "a personal token that holds no scope", caller: scopelessToken, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "a person's pod's token, which no run's grant names", caller: podToken, dpop: true, refusal: apicode.RunNeedsPersonCredential},
+			{why: "the shared token, which no run's grant names", caller: shared, refusal: apicode.RunNeedsPersonCredential},
+		}},
+		{nil, []callerCase{
+			{why: "a person at a browser whose sign-in no run's grant names", caller: person, refusal: apicode.RunNeedsPersonCredential},
+		}},
+	}
+	for _, rule := range runGrantRules {
+		gated = append(gated, gatedRoute{&server{deps: Deps{Identity: rule.identity}}, "POST /api/v2/going-runs", rule.cases})
 	}
 	for _, rule := range gated {
 		route, ok := routes[rule.route]
@@ -581,6 +637,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					}
 					if c.hidden {
 						request, _ = markPathIDHidden(request)
+					}
+					if c.viewer != nil {
+						request = request.WithContext(withHeldViewer(request.Context(), *c.viewer))
 					}
 					return request
 				}
@@ -656,10 +715,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 // gate admitted, and whether it is a person at a browser (human), on r, a request as the route's
 // mux hands it: its path values set and its body unread. It sends r through the rule's own early
 // and late parts (gateCallerRule, gateCallerRuleLate), each mounted from the facts of the rule's
-// kind; a socket's kind that states a gate of its own (callerKindFacts.socketGate) is asked that
-// gate alone, which reads r's credential itself. Where the rule refuses the caller, late is
-// whether its late part refused it. It reads r's body, and a late part may read the server's
-// store (requireSeenIssue, isIssueDaemon's callers).
+// kind, with the caller's viewer carried between them as the sight gate carries it, read where
+// the server has a store and r carries none (refusesAllButAnAdmin reads it); a socket's kind that
+// states a gate of its own (callerKindFacts.socketGate) is asked that gate alone, which reads r's
+// credential itself. Where the rule refuses the caller, late is whether its late part refused it.
+// It reads r's body, and a late part may read the server's store (requireSeenIssue,
+// isIssueDaemon's callers).
 func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.Actor, human bool) (admits, late bool) {
 	admitted := resolvedCaller{actor: actor, human: human}
 	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), resolvedCallerKey{}, admitted), admittedCallerKey{}, admitted))
@@ -671,6 +732,10 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 	lateParts := s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true })
 	s.gateCallerRule(route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
+		if _, read := viewerFrom(r.Context()); !read && s.deps.Store != nil {
+			r = requestWithViewer(r, actor)
+			_, _ = s.requestViewer(r.Context())
+		}
 		lateParts(w, r)
 	})(httptest.NewRecorder(), r)
 	return admits, early && !admits
@@ -681,9 +746,10 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 // whose credential holds person or not, as its kind's facts mount the two parts
 // (callerKindFacts.refuses, lateRefuses, lateGate): the late part for a kind that states a late
 // test or a late gate and no early test, the results token's rule, the follower rule, the
-// subscription remover's rule, the project controller's rule and the project daemon's rule, since
-// the project check, and for an issue's removal the check of the issue the caller sees, answers
-// first, the exclusion roster's reader's rule, since the sight gate answers first, and the step
+// subscription remover's rule, the project controller's rule, the project daemon's rule and the
+// command-bar run's credential rule, since the project check, and for an issue's removal the check
+// of the issue the caller sees, answers first, the exclusion roster's reader's rule, the access
+// answers' account rule and the members' rules, since the sight gate answers first, and the step
 // writer's rule, which judges every writer but a person by the writer its body names; for the two
 // Legion daemon rules, which state both, the early part for a credential that holds person and the
 // late part for every other, which is judged by the writer its body names; and the early part for

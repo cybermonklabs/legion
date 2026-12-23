@@ -33,7 +33,9 @@ import (
 //     and approve, and refuse the shared token, which holds no scope, 403 OAUTH_SCOPE_REQUIRED.
 //     callerPersonApprove refuses a token of that person holding person alone the same. That
 //     last probe is what holds the gate to the table: without it a row whose rule implies approve
-//     and whose gate asked only for person would pass every test here.
+//     and whose gate asked only for person would pass every test here. callerThePerson is held as
+//     callerPerson is: no probe is a person's pod's token, which the caller gate test and the
+//     router test hold it to refuse.
 //   - callerBearer refuses the cookie with its route's code and admits the shared token.
 //   - callerLegionDaemon and callerRoleHolderDaemon refuse the cookie and each of the person's
 //     tokens with their code, since each holds person, and admit the shared token, which acts for
@@ -63,10 +65,11 @@ import (
 //     of the cookie is the router test's to show (TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit):
 //     this walk's sign-in verifies no principal, and the one handler behind the rule refuses such a
 //     deployment with the rule's own code.
-//   - callerProjectRepositoryReader, callerServiceAlone and callerExclusionRosterReader refuse the
-//     cookie, the shared token and the person's tokens with their code: none is a listed service
-//     account's token, none is the service-account token or the account entry's broker token the
-//     covered repositories admit, and the walk's server lists no reader of an exclusion roster.
+//   - callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone and
+//     callerExclusionRosterReader refuse the cookie, the shared token and the person's tokens with
+//     their code: none is a listed service account's token, none is the service-account token or
+//     the account entry's broker token the covered repositories admit, and the walk's server lists
+//     no reader of an exclusion roster.
 //   - callerUnscoped admits the cookie, the shared token and the person's tokens: none names one
 //     project.
 //   - callerProjectController admits the cookie and the person's tokens, each holding person, and
@@ -75,6 +78,12 @@ import (
 //   - callerIssueCreator admits the cookie, the shared token and the person's tokens: the walk's
 //     server has Deps.IssueCreateScope off, under which it admits every signed-in caller. The
 //     router test holds it with the setting on too.
+//   - callerPersonalCredential admits the cookie, a header sign-in that a run's grant names, and
+//     the person's tokens, and refuses the shared token with its code: no run's grant names it.
+//   - callerAdmin and callerAdminApprove refuse the shared token 403 OAUTH_SCOPE_REQUIRED, as
+//     callerPerson and callerPersonApprove do, and the cookie and the person's tokens with their
+//     code: the walk's server lists no administrator. The admission of an administrator's own
+//     sign-in is the router test's to show, whose worlds list alice.
 //
 // A token holding `person`, `approve` and `p0`, the widest set a person's token may hold, keeps
 // every route the others reach: it is admitted on every row that admits the token holding
@@ -223,13 +232,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 			case callerPersonalCredential:
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 			case callerBrowser:
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
-			case callerProjectRepositoryReader, callerServiceAlone, callerExclusionRosterReader:
+			case callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
@@ -247,6 +257,14 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case callerIssueCreator:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectAdmitted(t, route, caller)
+				}
+			case callerAdmin, callerAdminApprove:
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
+				if rule.Kind == callerAdminApprove {
+					expectRefusedWith(t, route, personOnly, http.StatusForbidden, apicode.OAuthScopeRequired)
+				}
+				for _, caller := range []authProbe{cookie, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			default:
 				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, rule.Kind)

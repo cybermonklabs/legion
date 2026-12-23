@@ -4,14 +4,18 @@ body: |-
   enforces the rule once, before the handler: no credential, any signed-in caller, a bearer token,
   a person at a browser (the GitHub-account routes), a sign-in or a broker-issued token under DPoP
   (the document socket), a credential that holds `person`, one that holds `person` and `approve`,
-  the caller's own session, the Legion daemon of the issue, a CI job's results token, a credential
-  that names an author, an ask's or a comment thread's follower, a service account that
-  `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service credential alone (the covered
+  the person themself, never a person's pod's token (an ask's answer, decline and hand-on at
+  `/api/v1`), the caller's own session, the Legion daemon of the issue, a CI job's results token,
+  a credential that names an author, an ask's or a comment thread's follower, a service account
+  that `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service account that
+  `DISPATCH_ACCESS_ACCOUNTS` lists (the access answers), a service credential alone (the covered
   repositories), a credential held to no project (Legion's admission blocks), the session a
   subscription names or a person (a subscriber's removal), the project's Legion daemon or a
   person (a project's controller), the read-only broker service that
-  `DISPATCH_EXCLUSION_ROSTER_READERS` names for the project (a project's exclusion roster), or,
-  where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential
+  `DISPATCH_EXCLUSION_ROSTER_READERS` names for the project (a project's exclusion roster), a
+  person's own sign-in or personal token that a command-bar run's grant names (a run's create),
+  an administrator that `DISPATCH_ADMINS` lists on their own sign-in (the members), or, where
+  `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential
   that holds `person` or `issue-create` (an issue's create, which still holds a credential that
   holds `issue-create` alone and names one project to that project). The server refuses to start
   with a route or socket that declares no rule. The route indexes and the OpenAPI documents
@@ -20,8 +24,9 @@ body: |-
   sight check, so a restricted member or a reader who does not see the row a path names gets the
   rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first. The late part
   preserves the checks that must answer first: the results-token, follower, subscription-remover,
-  project-controller and project-daemon rules run after the sight check and the project check, and
-  the exclusion-roster rule after the query decoder and the sight check; the
+  project-controller, project-daemon and command-bar run rules run after the sight check and the
+  project check, and the exclusion-roster, access-answer and members' administrator rules after
+  the query decoder and the sight check; the
   Legion daemon's rules, and the rule of the step and commit writes, which also admits a credential
   that holds `person` for the assignee's acceptance, judge a credential that does not hold `person`
   once the body names its writer. On a
@@ -46,7 +51,10 @@ body: |-
   whether or not the ask exists, where Dispatch answered `404 ASK_NOT_FOUND` first for an ask it
   does not see. A project's delivery rank (`POST /api/v1` and `/api/v2/projects/{key}/delivery-rank`)
   refuses a token scoped to another project in the project check, a public project's included,
-  with the same `403 PROJECT_SCOPE`. On a keyed write, the router's refusal of a caller its rule
+  with the same `403 PROJECT_SCOPE`. On `POST /api/v1/asks/{id}/answer`,
+  `POST /api/v1/asks/{id}/decline` and `PUT /api/v1/asks/{id}/asked-of`, a person's pod's token
+  gets `403 PERSON_POD_TOKEN` before the body is read; the `/api/v2` routes of those decisions
+  still refuse it in the handler. On a keyed write, the router's refusal of a caller its rule
   refuses is made before the key is claimed: it names no Idempotency-Key and stores nothing under
   it, so a repeat under that key is judged again, where Dispatch's handler refused such a caller
   inside the keyed layer, naming the key and keeping the refusal. A client reads such an answer as

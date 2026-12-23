@@ -585,7 +585,10 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 // whether its text was lost (acceptedComment), or the refusal.
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	if action == "accept" {
-		r = s.withDocumentWriter(r)
+		var ok bool
+		if r, ok = s.withDocumentWriter(w, r); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {

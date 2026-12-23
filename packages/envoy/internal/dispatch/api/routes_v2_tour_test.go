@@ -309,6 +309,12 @@ func TestV2RouteTour(t *testing.T) {
 				var ownersBefore map[string]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					// A personal token's use stamps its last use at most once a minute (agentTokenUse),
+					// a write of its authentication and not of the refused request, so the stamp is
+					// made fresh here, where a slow tour would otherwise see it written.
+					if _, err := tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
+						t.Fatalf("stamp the personal tokens' last use: %v", err)
+					}
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)

@@ -24,31 +24,20 @@ type memberInput struct {
 // names no limit reads.
 const maxMemberPage = 100
 
-// requireAdmin reports whether the person r acts for (actingPerson) acts as an administrator over
-// the members (adminReaches with no project: only their own sign-in does), and writes the refusal
-// where they do not: 403 ADMIN_REQUIRED.
-func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return false
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if !s.adminReaches(r, viewer, "") {
-		writeError(w, r, apicode.AdminRequired,
-			"only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members")
-		return false
-	}
-	return true
+// adminRequiredText is the words of the members' caller rules' refusal (callerAdmin).
+const adminRequiredText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
+
+// refusesAllButAnAdmin is the late test of callerAdmin and callerAdminApprove: it refuses every
+// caller but an administrator over the members (adminReaches with no project: only their own
+// sign-in is one), on the viewer the sight gate read for the caller, and fails closed on a request
+// that carries none.
+func refusesAllButAnAdmin(s *server, r *http.Request, _ model.Actor, _ bool) bool {
+	viewer, read := viewerFrom(r.Context())
+	return !read || !s.adminReaches(r, viewer, "")
 }
 
 // listMembers answers GET /members: one page of the people Dispatch holds, in email order.
 func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	query := v2Query[pageQuery](r)
 	pool, err := s.readyPool()
 	if err != nil {
@@ -70,9 +59,6 @@ func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
 // project or a group is not made restricted: 409 MEMBER_OWNS names each project the administrator
 // sees and counts the others (writeMemberOwns).
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	kind, err := access.ParseMemberKind(v2Body[memberInput](r).MemberKind)
 	if err != nil {
 		writeError(w, r, apicode.MemberInput, err.Error())

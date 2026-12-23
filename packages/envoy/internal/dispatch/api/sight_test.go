@@ -75,11 +75,25 @@ func refusesEveryBrowser(rule callerRule) bool {
 	return false
 }
 
+// answersEveryBrowserItsRule is whether a person at a browser meets the route's caller rule's own
+// refusal whatever row its path names: the early part refuses every browser
+// (refusesEveryBrowser), or the rule refuses a browser in its late part on a sightPath row, whose
+// gate passes a browser on to it (callerKindFacts.browserLate).
+func answersEveryBrowserItsRule(route apiRoute) bool {
+	return refusesEveryBrowser(route.Caller) || route.Sight == sightPath && route.Caller.Kind.facts().browserLate
+}
+
 // refusesEveryBrowserLate is whether the late part of a caller rule refuses every person at a
-// browser with the rule's own code once the sight gate has passed it (gateCallerRuleLate): the
-// exclusion roster's reader's. A viewer the sight gate refuses gets the gate's answer first.
+// browser the sight fixture signs in with the rule's own code once the sight gate has passed it
+// (gateCallerRuleLate): the exclusion roster's reader's, the access answers' account's and the
+// members' rules, since the fixture names no administrator. A viewer the sight gate refuses gets
+// the gate's answer first.
 func refusesEveryBrowserLate(rule callerRule) bool {
-	return rule.Kind == callerExclusionRosterReader
+	switch rule.Kind {
+	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove:
+		return true
+	}
+	return false
 }
 
 // TestEveryRowHoldsAHiddenViewerByItsClass builds every row's own chain as register does
@@ -91,10 +105,10 @@ func refusesEveryBrowserLate(rule callerRule) bool {
 // (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
 // of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
-// meeting no refusal of the gate. A row whose caller rule refuses every person at a browser answers
-// each viewer that refusal, and no handler, before the sight gate reads its row
-// (refusesEveryBrowser), or, where its late part refuses them, to each viewer the sight gate passes
-// (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
+// meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
+// refusal whatever row its path names answers each viewer that refusal, and no handler
+// (answersEveryBrowserItsRule), or, where its late part refuses them, to each viewer the sight
+// gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -132,7 +146,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
-					if refusesEveryBrowser(route.Caller) {
+					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
 								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
@@ -435,7 +449,7 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return mountRow(routeRow{Method: method, Pattern: pattern, Caller: callerRule{Kind: caller}, Scope: scope, Sight: sight, Versions: onlyV2})[0]
 	}
 	reach := func(pattern string, admins bool) apiRoute {
-		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, Sight: sightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
 	}
 	for _, rule := range []struct {

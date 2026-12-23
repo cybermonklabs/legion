@@ -337,6 +337,26 @@ var callerHandlerChecks = []callerHandlerCheck{
 			send.body, send.raw = acceptance, nil
 			return v.send(t, send, v.built.target)
 		}},
+	{code: apicode.ProjectOwnerRequired, check: "the access writes' hold of the caller to the project's owner or an administrator (mayChangeAccess)",
+		why: "the access writes admit every credential that holds person and approve, and only the write's transaction reads the project's owner, under the locks an access write takes (writeProjectAccess)",
+		mounts: []string{"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
+			"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
+			"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			person := v.credentialActor(t, v.built)
+			login := person.ID
+			if person.Owner != nil {
+				login = *person.Owner
+			}
+			key := v.mount.pathValue(v.built.send.target, "{key}")
+			var owner *string
+			if err := v.w.database.Pool.QueryRow(context.Background(), `select owner from projects where key = $1`, key).Scan(&owner); err != nil {
+				t.Fatalf("read %s's owner: %v", key, err)
+			}
+			v.exec(t, `update projects set owner = $2 where key = $1`, key, login)
+			defer v.exec(t, `update projects set owner = $2 where key = $1`, key, owner)
+			return v.send(t, v.built.send.rekeyed(), v.built.target)
+		}},
 }
 
 // handlerCheck is the check of callerHandlerChecks that gave reply on the mount.

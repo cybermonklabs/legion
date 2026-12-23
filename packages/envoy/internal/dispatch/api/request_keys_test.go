@@ -1056,13 +1056,14 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds.
 // Each row is sent as a caller its own caller rule admits, since the caller gate answers before
-// the keyed layer: alice or the shared agent token (asTheRuleAdmits), the shared token with a
+// the keyed layer: alice, whom the rig names an administrator for the members' change, or the
+// shared agent token (asTheRuleAdmits), the shared token with a
 // body naming the daemon of the path's issue on a Legion daemon's row, and, each answered by the
 // rig's broker for the project the token names, a CI job's results token on the results write and
 // that project's Legion daemon's own token on its outage.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	rig := newBrokerTokenRigOn(t, testServerOptions{admins: []string{"alice"}})
 	handler := rig.handler
 	const resultsToken, daemonToken = "results-token", "daemon-token"
 	results, daemon := newBrokerCaller(t), newBrokerCaller(t)

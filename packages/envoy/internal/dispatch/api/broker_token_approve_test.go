@@ -116,11 +116,13 @@ func unionArmBody(t *testing.T, route apiRoute, arm string) json.RawMessage {
 }
 
 // newCredentialRelayRig is newBrokerTokenRig with the credential routes relaying to a fake secrets
-// broker, which records every call Dispatch relays to it.
+// broker, which records every call Dispatch relays to it, and with the person of its tokens and
+// browser sessions (brokerTestPerson) an administrator, whose own sign-in the members' change
+// admits.
 func newCredentialRelayRig(t *testing.T) (*fakeBrokerRig, *brokerTokenRig) {
 	t.Helper()
 	credentials := newFakeBrokerRig(t)
-	return credentials, newBrokerTokenRigOn(t, testServerOptions{agentSecretsURL: credentials.server.URL})
+	return credentials, newBrokerTokenRigOn(t, testServerOptions{agentSecretsURL: credentials.server.URL, admins: []string{brokerTestPerson}})
 }
 
 // TestNoBrokerTokenGetsApprove: each row of the route table that needs approve, by its own scopes
@@ -365,14 +367,35 @@ func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(
 			t.Errorf("dismissed reached the broker %d times, want 1", broker.calls-before)
 		}
 	})
+	const member = "member@example.com"
+	seedMember(t, rig.database, rig.deps, member, "full", "")
 	for _, route := range approveRows(rig.served) {
 		name := route.Method + " " + route.Pattern
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
-		t.Run("allowed "+name, func(t *testing.T) {
-			response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
-			assertPastBoxApproveGate(t, route, response)
+		if route.Caller.Kind != callerAdminApprove {
+			t.Run("allowed "+name, func(t *testing.T) {
+				response := rig.serve(caller.presenting(t, route.Method, routeProbePath(route.Pattern), token, approveProbeBody(t, route)))
+				assertPastBoxApproveGate(t, route, response)
+			})
+			continue
+		}
+		// The box token holds person and approve, so it passes the scope part of the rule, and it
+		// is no administrator's own sign-in, which the rule alone admits, though its person is an
+		// administrator of the rig. The same change from that person's browser is answered, so
+		// the request is refused for its caller alone.
+		t.Run("refused "+name, func(t *testing.T) {
+			target := strings.ReplaceAll(routeProbePath(route.Pattern), "{email}", member)
+			body := map[string]string{"member_kind": "full"}
+			response := rig.serve(caller.presenting(t, route.Method, target, token, body))
+			if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.AdminRequired.Name() {
+				t.Fatalf("%s under the confirmed box token answered %d %s, want 403 ADMIN_REQUIRED", name, response.Code, response.Body.String())
+			}
+			browser := rig.serve(withPerson(brokerRequest(t, route.Method, target, body, "", ""), brokerTestPerson))
+			if browser.Code != http.StatusOK {
+				t.Fatalf("%s from %s's browser answered %d %s, want 200", name, brokerTestPerson, browser.Code, browser.Body.String())
+			}
 		})
 	}
 }

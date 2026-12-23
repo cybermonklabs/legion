@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/access", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/projects/{key}/access", Caller: callerRule{Kind: callerPerson},
 		Sight: sightPath, AdminsReach: true,
 		Description: "Read who may see the project and who changes that: its owner, its visibility (public or private), " +
 			"the people and groups its list names, the people it names who have not signed in, and its Slack channels. " +
@@ -18,11 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"reads the record of a project its own list names, and of any public project, as every full member's " +
 			"credential does. The record is not the content: an administrator reads none of a private project's issues, " +
 			"documents or sessions unless its list names them.",
-		Handler:     s.getProjectAccess,
-		Read:        readNoHistory,
-		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		OAuthScopes: v2PersonScope,
-		Resource:    "access", Kind: kindSingleton,
+		Handler:  s.getProjectAccess,
+		Read:     readNoHistory,
+		Shape:    routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Resource: "access", Kind: kindSingleton,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
 	}
 })

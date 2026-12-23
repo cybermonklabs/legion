@@ -237,9 +237,8 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
 	// An agent in the person's own pod acts for them, and an answer or an approval is the person's
 	// own decision, so it is refused (refusePersonPodDecision), as recordDecline refuses a decline
-	// and recordResolution the close of another session's approval request: here on /api/v2, where
-	// the body's state decides the answer, and on /api/v1 by the route's caller rule
-	// (callerThePerson) before the body is read. Everything else such a token writes stands.
+	// and recordResolution the close of another session's approval request. Everything else such a
+	// token writes stands.
 	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
@@ -598,8 +597,7 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
 	// A decline is the person's own word that they will not answer, as an answer is their own
 	// decision, so an agent in the person's pod is refused it, as recordAnswer refuses it an answer
-	// (refusePersonPodDecision): here on /api/v2, and on /api/v1 by the route's caller rule
-	// (callerThePerson).
+	// (refusePersonPodDecision).
 	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}

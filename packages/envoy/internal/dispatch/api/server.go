@@ -244,7 +244,7 @@ type Deps struct {
 	IssueCreateScope bool
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
-	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
+	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listedServiceAccount). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
 	ExclusionRosterReaders   map[string]string
@@ -3003,8 +3003,10 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				cut, cutText(now)))
 			return
 		}
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
+		if !gated {
+			if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+				r = s.withResolvedCaller(r)
+			}
 		}
 		serveAtCut(w, r, name, cut, accesslog.CutFromAsOf, next)
 	}
@@ -3034,10 +3036,11 @@ func queryNamesAsOf(raw string) bool {
 
 // actingPerson answers the person a request acts for, for a caller whose credential holds the
 // `person` scope: the caller the route's caller gate admitted (admittedCaller). On a route whose
-// caller rule implies the scope (callerPerson, callerPersonApprove), the caller gate has held the
-// request to it before any layer of the route ran (gateCallerRule); on a route whose rule does
-// not, the handler holds it to the scope itself for the value of the request that needs it, by
-// calling requireActingPerson, or by its own read of the scope, as askFollowerActor and
+// caller rule implies the scope (callerRule.scopes), the caller gate has held the request to it
+// before any layer of the route ran (gateCallerScopes); on a command-bar run's create, the rule's
+// late part has (callerPersonalCredential, gateRunGrant); on a route whose rule does neither, the
+// handler holds it to the scope itself for the value of the request that needs it, by calling
+// requireActingPerson, or by its own read of the scope, as askFollowerActor and
 // subscriptionRemover read it. It refuses nothing for the route's rule, which the table states and
 // the gate enforces, so no handler restates it.
 //
@@ -3089,11 +3092,7 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
 	// The caller holds the person scope, so the credential is not nil: Credential.Holds answers
 	// false for nothing at all.
-	person := actor.ID
-	if actor.Owner != nil {
-		person = *actor.Owner
-	}
-	person = model.CanonicalLogin(person)
+	person, _ := personLogin(actor)
 	credential := actor.Credential
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {

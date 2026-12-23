@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -34,11 +35,23 @@ func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *ht
 }
 
 // callOf is what callerRuleTable reads of kind's request send to target on the mount, and false
-// where its credential resolves to nobody (optionalActor).
+// where its credential resolves to nobody (optionalActor). A row's request is resolved under the
+// row's mount, as the server resolves it, so a service-account token a list holds to its routes
+// resolves there (servesServiceToken); a socket's is at no route, as the server's is.
 func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
 	t.Helper()
 	presented := kind.present(t, w, send.rekeyed(), target)
-	actor, human, err := w.served.optionalActor(presented)
+	var (
+		actor model.Actor
+		human bool
+		err   error
+	)
+	resolve := func(_ http.ResponseWriter, r *http.Request) { actor, human, err = w.served.optionalActor(r) }
+	if mount.socket {
+		resolve(nil, presented)
+	} else {
+		withMountedRoute(mount.route, loneCRWarner{}, resolve)(httptest.NewRecorder(), presented)
+	}
 	if err != nil {
 		return callerCall{}, false
 	}
@@ -123,6 +136,14 @@ func (call callerCall) credential() model.Credential {
 
 // holds is whether the caller's credential holds scope.
 func (call callerCall) holds(scope string) bool { return call.actor.Credential.Holds(scope) }
+
+// listedServiceAccount is whether the caller is a verified service-account token whose issuer and
+// subject every world lists (callerProjectRepositoryReaders).
+func (call callerCall) listedServiceAccount() bool {
+	credential := call.credential()
+	return call.actor.Service != nil && call.actor.Owner == nil && credential.ServiceAccount &&
+		slices.Contains(callerProjectRepositoryReaders, ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service})
+}
 
 // project is the one project the caller's broker token names, "" for none.
 func (call callerCall) project() string {
@@ -210,10 +231,12 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerSubscriptionRemover: callerPathSessionRule,
 	// A verified service-account token whose issuer and subject the world's readers list.
 	callerProjectRepositoryReader: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		credential := call.credential()
-		listed := call.actor.Service != nil && call.actor.Owner == nil && credential.ServiceAccount &&
-			slices.Contains(callerProjectRepositoryReaders, ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service})
-		return callerExpect(listed, false)
+		return callerExpect(call.listedServiceAccount(), false)
+	},
+	// The same listed service account, as every world lists one subject for both
+	// (callerProjectRepositoryReaders); the rest is refused once the sight gate has answered.
+	callerAccessAccount: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.listedServiceAccount(), true)
 	},
 	// A credential that names a service and no person: a verified service-account token, or an
 	// account entry's broker token that names no project.
@@ -277,6 +300,15 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 			credential.Session == reader
 		return callerExpect(listed, true)
 	},
+	callerAdmin:        callerAdminRule,
+	callerAdminApprove: callerAdminRule,
+}
+
+// callerAdminRule is the members' rule: an administrator every world names (callerAdmins) who is
+// a full member, on their own sign-in. Every other caller is refused once the sight gate has
+// answered.
+func callerAdminRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	return callerExpect(call.human && !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person), true)
 }
 
 // callerExpect is the rule admitting the caller, or refusing it in its late part where late, else

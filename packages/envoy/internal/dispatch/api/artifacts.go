@@ -866,15 +866,15 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
-func (s *server) withDocumentWriter(r *http.Request) *http.Request {
-	if _, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !ok {
-		r = s.withResolvedCaller(r)
+// withDocumentWriter is r carrying the caller the route's caller gate admitted as the writer whose
+// sight decides which targets a document's block pointers name (docs.WithPointerCaller). ok is
+// false once it has answered 500 for a request that never passed the gate (admittedCaller).
+func (s *server) withDocumentWriter(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return r, false
 	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return r
-	}
-	return r.WithContext(docs.WithPointerCaller(r.Context(), caller))
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller)), true
 }
 
 func (s *server) storeArtifact(
@@ -894,7 +894,10 @@ func (s *server) storeArtifact(
 		return
 	}
 	if kind == "doc" {
-		r = s.withDocumentWriter(r)
+		var ok bool
+		if r, ok = s.withDocumentWriter(w, r); !ok {
+			return
+		}
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
@@ -2372,7 +2375,10 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	r = s.withDocumentWriter(r)
+	r, ok := s.withDocumentWriter(w, r)
+	if !ok {
+		return
+	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return

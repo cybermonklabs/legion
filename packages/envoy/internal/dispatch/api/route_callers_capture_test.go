@@ -273,9 +273,9 @@ var capturedCallers = []capturedCaller{
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.sessionToken(legionDaemonSessionPrefix+callerOtherProject, ciphertoken.ScopeLegionStatus, []string{callerOtherProject})
 		})},
-	{id: "service-account-listed", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders lists, which names a service and no person",
+	{id: "service-account-listed", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders and Deps.AccessAccounts list, which names a service and no person",
 		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceListed })},
-	{id: "service-account-unlisted", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders does not list",
+	{id: "service-account-unlisted", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders and Deps.AccessAccounts do not list",
 		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceUnlisted })},
 	{id: "roster-reader", what: "the read-only broker token of " + callerRosterService + ", the service Deps.ExclusionRosterReaders lists for " +
 		driveProject + ": it names that service as its session and its service, no person, under the project scope none",

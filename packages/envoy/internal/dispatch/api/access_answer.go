@@ -5,11 +5,10 @@ package api
 // project, and GET /access/person, a person's member kind, each a row served at /api/v1 and /api/v2.
 // They name a private project's owner and Slack channels and any person's member kind, whatever the
 // broker's account sees, so they answer the verified service accounts DISPATCH_ACCESS_ACCOUNTS
-// names and no other caller (accessAccount).
+// names and no other caller (callerAccessAccount).
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -38,43 +37,11 @@ var accessAnswerRoutes = []string{
 	http.MethodGet + " /api/v2/access/person",
 }
 
-// isAccessAccount reports whether r's caller is a verified service-account token whose subject and
-// issuer (model.Credential.ServiceAccountIssuer) an entry of DISPATCH_ACCESS_ACCOUNTS names: the
-// caller the access answers admit, and the one the sight gate lets reach any project on a row that
-// marks AccessAccountsReach. A caller that does not authenticate is none, and so is the token of a
-// listed subject that another trusted issuer signed.
-func (s *server) isAccessAccount(r *http.Request) bool {
-	caller, _, err := s.optionalActor(r)
-	return err == nil && caller.Service != nil && caller.Owner == nil && caller.Credential != nil &&
-		caller.Credential.ServiceAccount &&
-		slices.Contains(s.deps.AccessAccounts, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
-}
-
-// accessAccount reports whether r's caller is an access account (isAccessAccount), and writes the
-// refusal where it is not: a caller that does not authenticate as every route refuses one
-// (writeAuthenticationError), and any other, a broker token naming a service among them, 403
-// ACCESS_ACCOUNT_REQUIRED, before the answer is read.
-func (s *server) accessAccount(w http.ResponseWriter, r *http.Request) bool {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return false
-	}
-	if !s.isAccessAccount(r) {
-		writeError(w, r, apicode.AccessAccountRequired,
-			"only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers")
-		return false
-	}
-	return true
-}
-
 // getProjectAccessAnswer answers GET /projects/{key}/membership (access.Answer): the project's
 // owner and visibility, the person's member kind and whether they see the project, and the
 // project's Slack channels; with no person, whether the project is public. A key no project holds
 // is 404 PROJECT_NOT_FOUND, the one 404 the broker reads as an answer about a project.
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	if !s.accessAccount(w, r) {
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -94,9 +61,6 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 // person's credentials, which the broker's hold gate reads (projectaccess.Client.Person). A query
 // that names no person is 400 INVALID_QUERY.
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	if !s.accessAccount(w, r) {
-		return
-	}
 	person := strings.TrimSpace(v2Query[personAccessAnswerQuery](r).Person)
 	if person == "" {
 		writeError(w, r, apicode.InvalidQuery, "person is required: the email of the person whose member kind is asked")

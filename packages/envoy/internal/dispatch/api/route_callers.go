@@ -9,14 +9,12 @@ package api
 // write the login and sign-in checks (refuseChangedLogin, writeNeedsASignedInPerson), then the rest
 // of the early part, which reads the caller's credential alone (gateCallerRule, and each socket's
 // gate, socketGate); and the late part, of the rules whose refusal waits for the body, for the
-// sight gate or for the project check: those that judge a writer a body names, once the body is
-// read, and the results token's, a follower's, a subscription remover's, a project controller's, a
-// project's own daemon's and the exclusion roster's reader's (gateCallerRuleLate). A handler still
-// builds the actor it records (actingPerson, requireActor, bearerSessionActor,
-// subscriptionRemover), and still makes each check that reads a value of the request or a row it
-// loaded: a scope that one value of a request needs (an authority rule of gateV2Authorities,
-// refuseP0WithoutScope), the project an issue create or a going request names in its body, an ask's
-// kind, a delivery attempt's session, a controller binding's null session.
+// sight gate or for the project check, each as its kind states it in callerKind.facts
+// (gateCallerRuleLate). A handler still builds the actor it records (actingPerson, requireActor,
+// bearerSessionActor, subscriptionRemover), and still makes each check that reads a value of the
+// request or a row it loaded: a scope that one value of a request needs (an authority rule of
+// gateV2Authorities, refuseP0WithoutScope), the project an issue create or a going request names
+// in its body, an ask's kind, a delivery attempt's session, a controller binding's null session.
 
 import (
 	"context"
@@ -87,10 +85,18 @@ const (
 	callerFollower
 	// callerProjectRepositoryReader admits a verified service-account token that acts for no
 	// person and whose subject and issuer an entry of Deps.ProjectRepositoryReaders
-	// (DISPATCH_PROJECT_REPOSITORY_READERS) names (readsProjectRepositories), refusing every other
+	// (DISPATCH_PROJECT_REPOSITORY_READERS) names (listedServiceAccount), refusing every other
 	// credential 403 PROJECT_REPOSITORY_READER_REQUIRED. It is the rule of the read of a project's
 	// repositories, which the secrets broker makes with its own workload's token.
 	callerProjectRepositoryReader
+	// callerAccessAccount admits a verified service-account token that acts for no person and whose
+	// subject and issuer an entry of Deps.AccessAccounts (DISPATCH_ACCESS_ACCOUNTS) names
+	// (listedServiceAccount), refusing every other credential 403 ACCESS_ACCOUNT_REQUIRED in the
+	// late part, once the query decoder and the sight gate have answered, as the answers' handler
+	// refused it (lateRefuses). It is the rule of the two access answers the secrets broker reads with its
+	// own account's token (access_answer.go), which name a private project's owner and any person's
+	// member kind.
+	callerAccessAccount
 	// callerServiceAlone admits the two credentials that name a service, no person and no project
 	// (provesServiceAlone): a verified service-account token, and the broker token of an account
 	// entry that names no person and no project. It refuses every other credential 403
@@ -157,16 +163,26 @@ const (
 	// callerPerson does. It is the rule of the /api/v1 routes that make a person's own decision of an
 	// ask: its answer, its decline and handing it to another person. The /api/v2 routes that make
 	// those decisions take them from a value of the body, so their handlers refuse the pod's token
-	// (refusePersonPodDecision).
+	// (refusePersonPodDecision), with the same words (personPodDecisionRefusal).
 	callerThePerson
 	// callerPersonalCredential admits a person on a credential a command-bar run's grant names
 	// (goingGrantOf): their own sign-in, under a deployment sign-in a grant names, or a personal
 	// token of theirs, holding person; never a broker-issued token or the command bar's own run. It
 	// refuses every other credential 403 RUN_NEEDS_PERSON_CREDENTIAL, and a credential a grant names
 	// that holds no person 403 OAUTH_SCOPE_REQUIRED under the person scope's challenge, in the late
-	// part, once the project check has answered (refuseRunGrant). It is the rule of a command-bar
-	// run's create.
+	// part, once the project check has answered, and hands the grant it built to the handler
+	// (gateRunGrant). It is the rule of a command-bar run's create.
 	callerPersonalCredential
+	// callerAdmin admits an administrator of the deployment (Deps.Admins) who is a full member, on
+	// their own sign-in (adminReaches with no project), whose credential holds person. It refuses
+	// every other credential that holds person 403 ADMIN_REQUIRED in the late part, once the sight
+	// gate has read the caller's viewer, reading no body (refusesAllButAnAdmin), and every
+	// credential without person as callerPerson does. It is the rule of the read of the
+	// deployment's members.
+	callerAdmin
+	// callerAdminApprove is callerAdmin on a route that needs the scopes person and approve: the
+	// change of a person's member kind.
+	callerAdminApprove
 )
 
 // callerKindFacts is everything this file states of one kind of caller rule, kept in one table
@@ -211,6 +227,10 @@ type callerKindFacts struct {
 	// socketGate is the whole gate of a socket of the kind, for a kind only a socket states: register
 	// refuses a row of the table that states it, since no part of a row's chain mounts it.
 	socketGate func(s *server, next http.HandlerFunc) http.HandlerFunc
+	// browserLate marks the kind that admits no person at a browser and refuses one in its late
+	// part, not its early one: the sight gate of a sightPath row passes such a caller on unread
+	// (holdToSightClass), so the rule's refusal answers it whatever row the path names.
+	browserLate bool
 	// ownSession marks the kind that holds a write to the caller's own session: in the early part
 	// to the session its route's path names (refusesSessionOtherThanProved), on a route that writes
 	// into one (addressesOneSession), as every route of the kind must; and in the late part to the
@@ -272,11 +292,17 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerFollower", auth: "any", code: apicode.FollowerForbidden, path: "session_id",
 			message:  "a session may follow or unfollow only itself; acting for another session needs the person scope",
 			lateGate: (*server).gatePathSession}
+	case callerAccessAccount:
+		return callerKindFacts{name: "callerAccessAccount", auth: "bearer", code: apicode.AccessAccountRequired, browserLate: true,
+			message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers",
+			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return !listedServiceAccount(actor, s.deps.AccessAccounts)
+			}}
 	case callerProjectRepositoryReader:
 		return callerKindFacts{name: "callerProjectRepositoryReader", auth: "any", code: apicode.ProjectRepositoryReaderRequired,
 			message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories",
 			refuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return !readsProjectRepositories(actor, s.deps.ProjectRepositoryReaders)
+				return !listedServiceAccount(actor, s.deps.ProjectRepositoryReaders)
 			}}
 	case callerServiceAlone:
 		return callerKindFacts{name: "callerServiceAlone", auth: "any", code: apicode.ServiceCallerRequired,
@@ -310,11 +336,17 @@ func (kind callerKind) facts() callerKindFacts {
 			message: docSocketCredentialRefusal, socketGate: (*server).refuseDocumentSocketCredential}
 	case callerThePerson:
 		return callerKindFacts{name: "callerThePerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true, code: apicode.PersonPodToken,
-			message: "this request's credential is a person's pod's token, which acts for its person but is not that person, and this route makes the person's own decision: nothing was recorded",
+			message: personPodDecisionRefusal("this route makes the person's own decision"),
 			refuses: refusesAPersonsPod}
 	case callerPersonalCredential:
 		return callerKindFacts{name: "callerPersonalCredential", auth: "any", code: apicode.RunNeedsPersonCredential,
-			lateRefuses: refusesRunGrant, refuse: refuseRunGrant}
+			message: "start a run with your own sign-in or personal agent token", lateGate: (*server).gateRunGrant}
+	case callerAdmin:
+		return callerKindFacts{name: "callerAdmin", auth: "any", scopes: v2PersonScope, code: apicode.AdminRequired,
+			message: adminRequiredText, lateRefuses: refusesAllButAnAdmin}
+	case callerAdminApprove:
+		return callerKindFacts{name: "callerAdminApprove", auth: "any", scopes: v2SettlesScope, code: apicode.AdminRequired,
+			message: adminRequiredText, lateRefuses: refusesAllButAnAdmin}
 	case callerExclusionRosterReader:
 		return callerKindFacts{name: "callerExclusionRosterReader", auth: "any", code: apicode.ServiceCallerRequired, path: exclusionRosterPath,
 			message: "only the read-only broker service configured for this project reads its exclusion roster",
@@ -327,8 +359,9 @@ func (kind callerKind) facts() callerKindFacts {
 
 // lacks is what facts, the facts of a kind this file declares, leave unstated that the router
 // needs: the auth the route indexes name; a code, or a writer of the refusal, for a kind a part of
-// whose gate refuses a caller; a part of the gate that gives a code the kind states; and the
-// message that code is written with. It is "" for facts that state each.
+// whose gate refuses a caller; a part of the gate that gives a code the kind states; the message
+// that code is written with; and the late part a kind that refuses a browser late
+// (browserLate) refuses it in. It is "" for facts that state each.
 func (facts callerKindFacts) lacks() string {
 	refuses := facts.refuses != nil || facts.lateRefuses != nil || facts.lateGate != nil || facts.socketGate != nil
 	switch {
@@ -340,6 +373,8 @@ func (facts callerKindFacts) lacks() string {
 		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (refuses, lateRefuses, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
+	case facts.browserLate && facts.lateRefuses == nil && facts.lateGate == nil:
+		return "marks browserLate and states no late part to refuse a browser in"
 	}
 	return ""
 }
@@ -349,26 +384,6 @@ func (facts callerKindFacts) lacks() string {
 // (model.Credential.IsPerson) alone.
 func refusesAPersonsPod(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
 	return actor.Credential != nil && actor.Credential.PersonPod
-}
-
-// refusesRunGrant is callerPersonalCredential's test of the caller its scope part admitted: a
-// credential no grant of a command-bar run names (goingGrantOf), or one that holds no person.
-func refusesRunGrant(s *server, r *http.Request, actor model.Actor, human bool) bool {
-	_, err := s.goingGrantOf(r, actor, human)
-	return err != nil || !actor.Credential.Holds(model.ScopePerson)
-}
-
-// refuseRunGrant is callerPersonalCredential's refusal, in the order the run's create made them: a
-// credential no grant names 403 RUN_NEEDS_PERSON_CREDENTIAL, then one that holds no person 403
-// OAUTH_SCOPE_REQUIRED under the person scope's challenge.
-func refuseRunGrant(s *server, w http.ResponseWriter, r *http.Request, _ callerRule) {
-	actor, human, _ := admittedCallerOf(r)
-	if _, err := s.goingGrantOf(r, actor, human); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-		"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 }
 
 // refusesAPerson is the early test of the two Legion daemon rules: a credential that holds person,
@@ -400,16 +415,14 @@ type callerRule struct {
 }
 
 // auth is who may call the route as the route indexes (GET /api/v1, GET /api/v2) and the OpenAPI
-// documents' x-auth name it, as its kind states it (callerKindFacts.auth): public for callerNone,
-// bearer for callerBearer, and any for every other kind.
+// documents' x-auth name it, as its kind states it in callerKind.facts (callerKindFacts.auth).
 func (rule callerRule) auth() string {
 	return rule.Kind.facts().auth
 }
 
 // scopes is the OAuth scopes every request to the route needs of the credential that calls it, as
-// its kind states them (callerKindFacts.scopes): person for callerPerson, person and approve for
-// callerPersonApprove, and none for every other kind. The scope part of the caller gate enforces
-// them (gateCallerScopes), and GET /api/v1, GET /api/v2, the OpenAPI documents and
+// its kind states them in callerKind.facts (callerKindFacts.scopes). The scope part of the caller
+// gate enforces them (gateCallerScopes), and GET /api/v1, GET /api/v2, the OpenAPI documents and
 // `envoy-dispatch routes` list them. callerSubscriptionRemover names the person scope in its
 // refusal and needs it of no request: a session removes its own subscription without it.
 //
@@ -478,9 +491,9 @@ func (rule callerRule) refusalCode() apicode.Code {
 // names one whose path does not name the value its kind's gate reads (callerKindFacts.path); a
 // write into the rows of the one session its path names (addressesOneSession) whose kind neither
 // holds that session to the one the credential proved (callerKindFacts.ownSession: callerOwnSession)
-// nor writes as a person into another session (callerKindFacts.intoAnotherSession: callerPerson and
-// callerPersonApprove); a rule of the first kind on a route that writes into no one session its
-// path names, which would hold no session; and a rule of the kind that admits no credential
+// nor writes as a person into another session (callerKindFacts.intoAnotherSession: callerPerson,
+// callerPersonApprove and callerThePerson); a rule of the first kind on a route that writes into
+// no one session its path names, which would hold no session; and a rule of the kind that admits no credential
 // (callerKindFacts.noCredential: callerNone) on a route that writes, states an authority rule, takes
 // an idempotency key or resolves an id written short (resolveIDPrefixes), each of which reads the
 // caller the gate admitted where no gate runs. register refuses to mount a table this names
@@ -571,8 +584,8 @@ func declaredSocket(pattern string) routeDecl {
 // and carries the caller it admits to every layer behind it on a key only the gate sets
 // (admittedCallerKey), which each of them reads (admittedCaller); where nothing outside the gate
 // decided the caller, it carries it as the decided caller too (resolvedCallerKey), so a layer
-// behind that resolves the caller again, as the as_of gate and each member of a read of several
-// records do, reads that one (optionalActor). The kind that admits no credential
+// behind that resolves the caller again, as each member of a read of several records does, reads
+// that one (optionalActor). The kind that admits no credential
 // (callerKindFacts.noCredential: callerNone) admits every caller, so the gate is not mounted. On
 // every other kind:
 //
@@ -580,8 +593,8 @@ func declaredSocket(pattern string) routeDecl {
 //     NO_IDENTITY for a request with no credential, the credential's own refusal for one that does
 //     not resolve (an unknown or revoked token, a broker token that names no session), and 503
 //     SIGNIN_UNAVAILABLE for a person whose confirmation could not be renewed.
-//   - A credential that does not hold a scope the rule implies (callerRule.scopes: callerPerson's
-//     and callerPersonApprove's), the first in that order, is refused 403 OAUTH_SCOPE_REQUIRED
+//   - A credential that does not hold a scope the rule implies (callerRule.scopes), the first in
+//     that order, is refused 403 OAUTH_SCOPE_REQUIRED
 //     under the challenge RFC 6750 section 3.1 gives it (refuseMissingScope).
 //
 // The part's work, the resolution it makes included, is the request's time on authentication
@@ -658,7 +671,7 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     spent on an answer that nobody could read.
 //   - callerProjectRepositoryReader refuses every credential but a verified service-account token
 //     that acts for no person and whose subject and issuer an entry of
-//     Deps.ProjectRepositoryReaders names (readsProjectRepositories), 403
+//     Deps.ProjectRepositoryReaders names (listedServiceAccount), 403
 //     PROJECT_REPOSITORY_READER_REQUIRED.
 //   - callerServiceAlone refuses every credential but the two provesServiceAlone admits, 403
 //     SERVICE_CALLER_REQUIRED, naming no project.
@@ -671,8 +684,10 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //   - callerThePerson refuses a person's pod's token, which holds person, 403 PERSON_POD_TOKEN.
 //   - callerSignedIn, callerPerson and callerPersonApprove hold nothing past the scope part, and
 //     callerResultsToken, callerFollower, callerSubscriptionRemover, callerProjectController,
-//     callerProjectDaemon, callerExclusionRosterReader and callerPersonalCredential give their
-//     refusal in the late part alone (callerKindFacts.lateRefuses, lateGate).
+//     callerProjectDaemon, callerExclusionRosterReader, callerAccessAccount,
+//     callerPersonalCredential, callerAdmin and callerAdminApprove give their refusal in the late
+//     part alone
+//     (callerKindFacts.lateRefuses, lateGate).
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	facts := rule.Kind.facts()
@@ -728,10 +743,12 @@ func (s *server) refusingGate(route apiRoute, refuses func(s *server, r *http.Re
 // admitted on a request that carries none (admittedCaller, admittedCallerOf).
 var errNoAdmittedCaller = errors.New("api: the request reached a layer behind the caller gate with no caller the gate admitted")
 
-// admittedCallerKey carries the caller the route's caller gate admitted a request as. The gate's
-// scope part alone sets it (gateCallerScopes, on a row of the table and on the live socket, which
-// socketGate mounts it on), so a request that reaches code behind the gate without passing it
-// carries none, whatever caller a layer outside the gate decided (resolvedCallerKey).
+// admittedCallerKey carries the caller the route's caller gate admitted a request as. Two gates
+// set it: the scope part (gateCallerScopes, on a row of the table and on the live socket, which
+// socketGate mounts it on), and the document socket's credential rule for a broker-issued token
+// (refuseDocumentSocketCredential), whose sign-in branch hands its caller on through
+// documentSocketReaderKey instead. So a request that reaches code behind the gate without passing
+// it carries none, whatever caller a layer outside the gate decided (resolvedCallerKey).
 type admittedCallerKey struct{}
 
 // admittedCallerOf is the caller the route's caller gate admitted r as: the actor its credential
@@ -741,7 +758,13 @@ type admittedCallerKey struct{}
 // runs ahead of it, the server's own fault. A helper that writes no answer of its own reads it
 // here and fails closed; every other reads it through admittedCaller.
 func admittedCallerOf(r *http.Request) (actor model.Actor, human, ok bool) {
-	caller, ok := r.Context().Value(admittedCallerKey{}).(resolvedCaller)
+	return admittedCallerIn(r.Context())
+}
+
+// admittedCallerIn is admittedCallerOf for a helper that holds the request's context, not the
+// request.
+func admittedCallerIn(ctx context.Context) (actor model.Actor, human, ok bool) {
+	caller, ok := ctx.Value(admittedCallerKey{}).(resolvedCaller)
 	return caller.actor, caller.human, ok
 }
 

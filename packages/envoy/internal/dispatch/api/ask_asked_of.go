@@ -17,7 +17,7 @@ import (
 // Each route writes the first step of that expression, asks.asked_of. The ask keeps everything else -
 // its question, its thread, its followers - and stays open; only whose Inbox it sits in moves.
 //
-// It is a person's act, so it needs the person scope (its route's caller rule, callerPerson, at
+// It is a person's act, so it needs the person scope (its route's caller rule, callerThePerson, at
 // /api/v1, askAskedOfAuthority at /api/v2) and nobody else may make it: a credential the deployment
 // configured holds no person to hand a question from, and handing a question to somebody is how one
 // person asks another. The row records who handed it on and when (asked_of_by, asked_of_at)
@@ -64,8 +64,7 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
 	// Handing the ask on is the person's own decision, as an answer is: a person's pod's agent
 	// acts for the person but does not hand their question to somebody else
-	// (refusePersonPodDecision), refused here on /api/v2 and on /api/v1 by the route's caller rule
-	// (callerThePerson).
+	// (refusePersonPodDecision).
 	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}

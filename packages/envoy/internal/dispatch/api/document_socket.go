@@ -164,7 +164,8 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //     (documentSocketRoute) and the empty route (apiRoute{}), so each limited broker token is
 //     answered as on GET /ws/live (refuseLimitedToken). Mounted on every request, the gate would
 //     look a personal bearer up (resolvePersonalToken), which the socket never does. The decided
-//     caller is then read through optionalActor, and a refusal is written as the API writes it
+//     caller is then read through optionalActor and handed on as the caller the gate admitted
+//     (admittedCallerKey), and a refusal is written as the API writes it
 //     (writeAuthenticationError), each code, status and Retry-After its own. A cookie beside the
 //     token is not read: the token decides, as it does on the API.
 //   - Any other Authorization header that is not blank - the shared bearer, a personal token, a
@@ -188,11 +189,12 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	rule := declaredSocket(documentSocketPattern).Caller
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
-		if _, _, err := s.optionalActor(r); err != nil {
+		caller, human, err := s.optionalActor(r)
+		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), admittedCallerKey{}, resolvedCaller{actor: caller, human: human})))
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); presented {
@@ -218,8 +220,9 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 	}
 }
 
-// decideDocumentSocketCaller hands on a broker-issued token's caller; a request that presents no
-// token passes through with the sign-in's caller refuseDocumentSocketCredential handed on.
+// decideDocumentSocketCaller hands on a broker-issued token's caller, the one the socket's gate
+// admitted, and answers 500 for a token's request that gate did not admit; a request that presents
+// no token passes through with the sign-in's caller refuseDocumentSocketCredential handed on.
 //
 // The caller is the session the token names, recorded as an API write with the same token records
 // it (bearerSessionActor): its owner, Proven, and the act naming the session the broker proved, so
@@ -230,12 +233,12 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // (accesslog.Detached), so the line keeps brokerTokenActor's note, caller_kind=broker-token
 // caller=service:<service>, as an API read with the token logs.
 //
-// The project check reads the room's project under the token's caller as optionalActor decided
-// it, with the token's credential and its list, for every token, one that names no person
-// included, and never under the browser of the token's person: the recorded actor carries no
-// credential, so it cannot stand in for it. The same caller is the one the socket's project read
-// asks again, once each roomReadInterval, whether the socket still reads its room
-// (documentSocketStillReadsRoom).
+// The project check reads the room's project under the token's caller as the socket's gate
+// admitted it (admittedCaller), with the token's credential and its list, for every token, one
+// that names no person included, and never under the browser of the token's person: the recorded
+// actor carries no credential, so it cannot stand in for it. The same caller is the one the
+// socket's project read asks again, once each roomReadInterval, whether the socket still reads its
+// room (documentSocketStillReadsRoom).
 //
 // It decides no write. The document service admits a connection writable only for a person's
 // caller (docs.SocketCaller), so a token's connection is read-only for its whole life, its token
@@ -247,9 +250,8 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 			next(w, r)
 			return
 		}
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
 		noted := r

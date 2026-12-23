@@ -5,7 +5,7 @@ package api
 // (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
 // credential to (its client is internal/cipher/projectrepos). The list names a private project's
 // repositories, so only a verified service-account token whose subject and issuer an entry of
-// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). While that setting
+// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (listedServiceAccount). While that setting
 // or DISPATCH_ACCESS_ACCOUNTS lists any entry, a verified service-account token is accepted as a
 // listed reader on this route, and as an entry DISPATCH_ACCESS_ACCOUNTS lists on the access answers
 // (accessAnswerRoutes), and nowhere else: every route of the table, and the live socket, refuses
@@ -140,7 +140,7 @@ type projectRepositories struct {
 	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one, but a pull request of a fork's parent that Dispatch read through the fork, which adds the parent by no attribution. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
 }
 
-// projectRepositoryReaderRefusal is the route's refusal of a caller that readsProjectRepositories
+// projectRepositoryReaderRefusal is the route's refusal of a caller that listedServiceAccount
 // does not admit.
 var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
 
@@ -182,17 +182,19 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
-// readsProjectRepositories is the route's caller rule: a verified service-account token, as
+// listedServiceAccount is whether caller is a verified service-account token, as
 // serviceTokenActor resolves it (a Service, no Owner and model.Credential.ServiceAccount set),
-// whose subject and issuer (model.Credential.ServiceAccountIssuer) an entry of readers names.
-// Every other caller is refused whatever service it names: a person's sign-in, a personal token,
-// the shared agent token, a session's broker token, the broker token of an account entry that
-// names no person and no project, which the covered repositories admit (provesServiceAlone) and
-// whose service is the account the entry lists, a subject readers may hold for its verified token,
-// and the token of a listed subject that another trusted issuer signed.
-func readsProjectRepositories(caller model.Actor, readers []ServiceSubject) bool {
+// whose subject and issuer (model.Credential.ServiceAccountIssuer) an entry of list names: the
+// rule of a project's repositories (Deps.ProjectRepositoryReaders, callerProjectRepositoryReader)
+// and of the access answers (Deps.AccessAccounts, callerAccessAccount), whose caller the sight
+// gate lets reach any project on a row that marks AccessAccountsReach. Every other caller is none
+// whatever service it names: a person's sign-in, a personal token, the shared agent token, a
+// session's broker token, the broker token of an account entry that names no person and no
+// project, which the covered repositories admit (provesServiceAlone) and whose service is the
+// account the entry lists, and the token of a listed subject that another trusted issuer signed.
+func listedServiceAccount(caller model.Actor, list []ServiceSubject) bool {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
 		return false
 	}
-	return slices.Contains(readers, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return slices.Contains(list, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }

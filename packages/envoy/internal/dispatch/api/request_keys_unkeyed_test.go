@@ -170,8 +170,9 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// read-only walk builds them (read_only_token_test.go): a write whose caller lookup fails runs
 	// no handler, under a key or with none, and its resend under the key, once the lookup works,
 	// runs it once. The lookup that fails is the sign-in's (flakyIdentity), so every row is sent as
-	// alice at a browser, and a row whose caller rule refuses a person at a browser (callerBearer,
-	// callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon), or a
+	// alice at a browser, whom the rig names an administrator for the members' change, and a row
+	// whose caller rule refuses a person at a browser (callerBearer, callerLegionDaemon,
+	// callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon), or a
 	// sign-in of an identity no command-bar run's grant names, as the wrapped one is
 	// (callerPersonalCredential, goingGrantOf), is walked under callerSignedIn in the walk's own
 	// chain: this walk holds the keyed layer, and TestRoutesTableAuthCellsMatchHandlers holds each
@@ -186,7 +187,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// register mounted without that layer fails here. That every write the server mounts is a row
 	// of this table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
-		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true, admins: []string{"alice"}})
 		handler, served := rig.handler, rig.served
 		// The results write admits a CI job's results token alone, and a project's outage its Legion
 		// daemon's own token alone, each of which the stub broker answers.

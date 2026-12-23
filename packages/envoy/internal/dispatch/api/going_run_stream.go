@@ -159,13 +159,7 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 }
 
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
-	// The route's caller rule (callerPersonalCredential) admitted a credential a grant names, which
-	// holds person.
-	actor, human, ok := s.admittedCaller(w, r)
-	if !ok {
-		return
-	}
-	grant, err := s.goingGrantOf(r, actor, human)
+	grant, err := grantedRun(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

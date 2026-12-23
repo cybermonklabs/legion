@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,42 +77,78 @@ type goingGrant struct {
 	token      *string
 }
 
-func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (goingGrant, error) {
+// goingGrantOf is the grant of a command-bar run that actor's credential makes on r, and false
+// where no grant names it: the command bar's own run, a broker-issued token, or a sign-in of an
+// identity the grant cannot hold.
+func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (goingGrant, bool) {
 	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
-		return goingGrant{}, errRunNeedsPersonCredential()
+		return goingGrant{}, false
 	}
 	if !human {
 		if actor.Credential == nil || actor.Credential.TokenID == "" || actor.Owner == nil {
-			return goingGrant{}, errRunNeedsPersonCredential()
+			return goingGrant{}, false
 		}
 		token := actor.Credential.TokenID
-		return goingGrant{kind: goingGrantToken, login: model.CanonicalLogin(*actor.Owner), token: &token}, nil
+		return goingGrant{kind: goingGrantToken, login: model.CanonicalLogin(*actor.Owner), token: &token}, true
 	}
 	login := model.CanonicalLogin(actor.ID)
 	switch people := s.deps.Identity.(type) {
 	case identity.CookieIdentity:
 		session, signed := auth.SessionFromRequest(r, people.SigningKey)
 		if !signed || model.CanonicalLogin(session.Login) != login {
-			return goingGrant{}, errRunNeedsPersonCredential()
+			return goingGrant{}, false
 		}
-		return goingGrant{kind: goingGrantSignIn, login: login, generation: &session.Generation, expires: &session.Expires}, nil
+		return goingGrant{kind: goingGrantSignIn, login: login, generation: &session.Generation, expires: &session.Expires}, true
 	case identity.IAPIdentity:
-		return goingGrant{kind: goingGrantIAP, login: login}, nil
+		return goingGrant{kind: goingGrantIAP, login: login}, true
 	case identity.HeaderIdentity:
-		return goingGrant{kind: goingGrantHeader, login: login}, nil
+		return goingGrant{kind: goingGrantHeader, login: login}, true
 	}
-	return goingGrant{}, errRunNeedsPersonCredential()
+	return goingGrant{}, false
 }
 
-func errRunNeedsPersonCredential() *apiError {
-	return errorf(apicode.RunNeedsPersonCredential,
-		"start a run with your own sign-in or personal agent token")
+// gateRunGrant is callerPersonalCredential's late part (gateCallerRuleLate): it builds the grant of
+// the caller the route's caller gate admitted once (goingGrantOf) and hands it to the handler
+// (grantedRun), refusing, in the order the run's create made them, a credential no grant names 403
+// RUN_NEEDS_PERSON_CREDENTIAL and then one that holds no person 403 OAUTH_SCOPE_REQUIRED under the
+// person scope's challenge. The handler reads the grant the gate built and decides it no second
+// time, so a sign-in that ends between the two cannot answer a refusal under the request's key.
+func (s *server) gateRunGrant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule := route.Caller
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		grant, named := s.goingGrantOf(r, actor, human)
+		if !named {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		if !actor.Credential.Holds(model.ScopePerson) {
+			refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), runGrantKey{}, grant)))
+	}
 }
 
-// Recheck the grant when the agent calls Dispatch, not just when a person creates
-// the run. The stored grant contains no credential that can outlive revocation.
-func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
-	return s.goingGrantCallerOn(ctx, s.deps.Store.Pool, run, budgetEnds, false)
+// runGrantKey carries the grant gateRunGrant built to the run's create.
+type runGrantKey struct{}
+
+// errNoRunGrant is the server's own fault: a run's create reached with no grant its route's caller
+// rule built, as on a route mounted without that rule.
+var errNoRunGrant = errors.New("api: a command-bar run's create was reached with no grant its caller rule built")
+
+// grantedRun is the grant r's route's caller rule built (gateRunGrant), and errNoRunGrant for a
+// request that carries none.
+func grantedRun(r *http.Request) (goingGrant, error) {
+	grant, ok := r.Context().Value(runGrantKey{}).(goingGrant)
+	if !ok {
+		return goingGrant{}, errNoRunGrant
+	}
+	return grant, nil
 }
 
 // A storing call holds the grant and token rows until its proposal commits.
