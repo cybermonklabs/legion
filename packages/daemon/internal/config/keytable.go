@@ -392,8 +392,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
-			Name: "worker_wakes_per_minute", Default: "`8`", RequiredBy: "no",
-			Description: "How many wakes a minute the daemon lets out — the role processes it starts, and the tasks and notices it queues to wake a session that already runs — so that a restart or a plugin wave does not push a provider organization over its per-minute uncached-input cap; `0` turns the pacing off, and a value below 0 is refused.",
+			Name: "worker_wakes_per_minute", Default: "`0`", RequiredBy: "no",
+			Description: "The daemon paces role starts and work that wakes running sessions only if this key sets a positive rate in wakes per minute.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerWakesPerMinute = v }),
 		},
 		{

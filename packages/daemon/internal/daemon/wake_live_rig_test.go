@@ -113,7 +113,7 @@ type pacingLive struct {
 }
 
 // newPacingLive readies a daemon over the package's broker whose clock starts at start and stands
-// still, at the shipped pace with no jitter, whose Dispatch board lists every issue it holds — the
+// still, at eight wakes a minute with no jitter, whose Dispatch board lists every issue it holds — the
 // boot lingers closed a recorded issue the listing does not name — and whose outbox sweeps its lanes
 // every second, so a catch-up row the proof makes due runs within a second (makeDue). Nothing is
 // seeded and nothing booted yet.
