@@ -140,5 +140,4 @@ After each row's result line, the driver prints `Saved Markdown attachment: mark
 The result records both commits, the driver's path at the production commit, the exact command and exit status.
 It also records where the production GET, dependency installation, client build, local Dispatch and browser rows ran.
 A completed local run alone does not prove that production contains the merge: keep the GET and ancestry evidence beside it.
-The driver joins `.github/e2e-scripts.json` under `elsewhere` because the tester must choose the production commit and provide Postgres and browser prerequisites.
-It adds no scheduled CI job.
+The tester selects the production commit and supplies PostgreSQL and the browser.

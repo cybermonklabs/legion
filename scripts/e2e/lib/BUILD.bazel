@@ -170,8 +170,6 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
-# What lib/live-daemon-proof.sh reads in a live proof's Bazel target (proofs.bzl): the lib, the
-# helpers it sources, the loopback guard's parser, and Envoy's nats-host.sh and pg-url.sh.
 filegroup(
     name = "reads_live_daemon_proof",
     srcs = [
@@ -208,15 +206,6 @@ exports_files(
     ],
 )
 
-exports_files(
-    [
-        "daemon-go-job-envoy.py",
-        "daemon-go-job-run.sh",
-        "daemon-go-skip-report.jq",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 all_files()
 
 # keep
@@ -234,10 +223,4 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["kind-sandbox.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
 )

@@ -198,6 +198,9 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		case s.SHA != land.Evidence.Run.HeadSHA:
 			weekUnknown("its staging run %d ran at %s, not at the staging's commit %s", run, land.Evidence.Run.HeadSHA, s.SHA)
 			continue
+		case land.Evidence.Run.Event != stagingEvent:
+			weekUnknown("its staging run %d has event %q, not %s", run, land.Evidence.Run.Event, stagingEvent)
+			continue
 		}
 		if !landing.partial {
 			switch {

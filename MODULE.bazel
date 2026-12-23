@@ -89,13 +89,6 @@ go_module_proxy_repository(
     ],
 )
 
-downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
-
-downloader_registry(
-    name = "downloader_config_registry",
-    bazel_version = "//:.bazelversion",
-)
-
 go_module_proxy_repository(
     name = "go_module_proxy_served",
     srcs = [
@@ -328,7 +321,7 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
@@ -372,6 +365,12 @@ deb_package(
     lock = "//bazel/deb:tmux.lock.json",
 )
 
+deb_package(
+    name = "wget",
+    executables = {"wget": "usr/bin/wget"},
+    lock = "//bazel/deb:wget.lock.json",
+)
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -388,11 +387,6 @@ change_base(
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",
     ],
-)
-
-change_base(
-    name = "ci_images_base",
-    paths = [".github/ci-images.yaml"],
 )
 
 change_base(
@@ -435,10 +429,7 @@ change_base(
 
 change_base(
     name = "sleep_rule_base",
-    paths = [
-        "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json",
-        ".github/biome/bun-sleep-allowlist.json",
-    ],
+    paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
 testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
