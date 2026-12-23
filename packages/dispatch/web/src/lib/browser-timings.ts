@@ -678,7 +678,7 @@ export function drawInboxOpenResult(
   press: NamedInboxPress,
   selector: string,
   isCurrent: () => boolean,
-  matchesResponse: boolean,
+  drawnFromAnswer: () => boolean,
   identifierPrefix: string
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
@@ -686,8 +686,6 @@ export function drawInboxOpenResult(
     diagTrace("armRefused", { p: press.started, sel: selector.slice(0, 90), marked: press.marked, current: isCurrent(), recent: recent(press) });
     return;
   }
-  const request = matchesResponse ? press.request : undefined;
-  const requestStart = matchesResponse ? press.answeredRequestStart : undefined;
   let estimated = false;
   const current = () =>
     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
@@ -703,6 +701,10 @@ export function drawInboxOpenResult(
       // A watch that took its estimate ends the open there however it stops, though the open is
       // no longer current (`waitForInboxOpen`): only a mark already sent holds it back.
       if (estimated ? !press.marked : current()) {
+        const answered = drawnFromAnswer();
+        const request = answered ? press.request : undefined;
+        const requestStart = answered ? press.answeredRequestStart : undefined;
+        diagTrace("mark", { answered, p: press.started });
         press.marked = true;
         press.cancelBound?.();
         releaseInboxPaints(press);
@@ -745,7 +747,7 @@ export function drawInboxOpenResult(
     }
   );
   // The page's drops of the press, a new visit and an identity change end the open with its watch.
-  diagTrace("arm", { p: press.started, sel: selector.slice(0, 90), matchesResponse });
+  diagTrace("arm", { p: press.started, sel: selector.slice(0, 90), matchesResponse: drawnFromAnswer() });
   const ends = () => {
     diagTrace("namedDrawEnds", { p: press.started, sel: selector.slice(0, 90), marked: press.marked });
     cancel(true);

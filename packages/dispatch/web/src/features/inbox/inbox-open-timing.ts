@@ -243,6 +243,10 @@ export function useInboxOpenResult(
 ): void {
   const hasResult = data !== undefined;
   const matchesResponse = hasResult && open?.result === response;
+  const drawnFromAnswer = useRef(matchesResponse);
+  useLayoutEffect(() => {
+    drawnFromAnswer.current = matchesResponse;
+  });
   const generation = useInboxOpenGeneration();
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;
@@ -253,8 +257,8 @@ export function useInboxOpenResult(
   }, [hasResult, open]);
   const previous = useRef<readonly unknown[] | undefined>(undefined);
   useLayoutEffect(() => {
-    const deps = [generation, hasResult, matchesResponse, open, target, threadId] as const;
-    const names = ["generation", "hasResult", "matchesResponse", "open", "target", "threadId"];
+    const deps = [generation, hasResult, open, target, threadId] as const;
+    const names = ["generation", "hasResult", "open", "target", "threadId"];
     const before = previous.current;
     previous.current = deps;
     diagTrace("hookEffect", {
@@ -270,13 +274,13 @@ export function useInboxOpenResult(
       open.press,
       inboxOpenResultSelector(threadId, target),
       open.isCurrent,
-      matchesResponse,
+      () => drawnFromAnswer.current,
       inboxOpenPrefix(generation, threadId)
     );
     return () => {
       diagTrace("hookCleanup", { p: Math.round(open.press.started * 10) / 10, site });
       stop?.();
     };
-  }, [generation, hasResult, matchesResponse, open, target, threadId]);
+  }, [generation, hasResult, open, target, threadId]);
   useLayoutEffect(() => () => diagTrace("hookUnmount", { site }), []);
 }
