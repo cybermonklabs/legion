@@ -60,9 +60,17 @@ func FirstTier(s Snapshot) []int {
 
 // Served records a pass of repo by e for s, with answers, every answer it holds at s.BaseSHA; sent,
 // the questions it sent in the order it sent them; and planned, the length of the order it had
-// (served), as the pass that sent AskSequence's questions does, for those tests.
+// (served), as the pass that sent AskSequence's questions does, for those tests. A pass that sent
+// fewer than it planned is one its send-stop cut, as the deadline cuts a pass (ask).
 func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question, planned int) {
-	e.served(repo, s.BaseSHA, newWindow(s).subjectSets(), answers, sent, planned)
+	e.served(repo, s.BaseSHA, newWindow(s).subjectSets(), answers, sent, len(sent) < planned)
+}
+
+// Ask is a pass of e asking the conflict worker (ask) every question s needs, with token and the
+// deadline by, under ctx, and answers the answers it got, for those tests.
+func Ask(ctx context.Context, e *Evaluator, s Snapshot, token string, by time.Time) Answers {
+	answers, _ := e.ask(ctx, s.Repo, token, by, newWindow(s), &passCost{})
+	return answers
 }
 
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.

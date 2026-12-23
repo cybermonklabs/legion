@@ -961,8 +961,17 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	slots := make(chan struct{}, requestsAtOnce)
 	// sent is the questions of the requests the pass sent, in the order it sent them (served).
 	var sent []conflicts.Question
+	// deadline is whether the pass's own deadline stopped it: its clock ran out before it sent
+	// every request, its send margin kept a request back, or a request ended because the pass's
+	// context ran out. Only that changes the budget (served); no worker, no token or a request that
+	// failed for another reason does not.
+	deadline := false
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
-		if e.Worker == nil || token == "" || ctx.Err() != nil {
+		if e.Worker == nil || token == "" {
+			break
+		}
+		if ctx.Err() != nil {
+			deadline = true
 			break
 		}
 		select {
@@ -973,6 +982,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		// deadline at once, working on none of it, so the pass sends no such request: its
 		// questions stay unsent.
 		if ctx.Err() != nil || !e.clock().Now().Before(by.Add(-conflicts.DeadlineMargin)) {
+			deadline = true
 			break
 		}
 		sent = append(sent, batch...)
@@ -982,6 +992,9 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+					deadline = true
+				}
 				e.log().Warn("dispatch: merge window: ask the conflict worker", "repository", repo, "questions", len(batch), "error", err)
 				return
 			}
@@ -1012,7 +1025,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			cost.failed--
 		}
 	}
-	e.served(repo, s.BaseSHA, groups, answers, sent, len(needed))
+	e.served(repo, s.BaseSHA, groups, answers, sent, deadline)
 	return answers, cost.failed == 0
 }
 
@@ -1155,17 +1168,17 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 // at base (Evaluator.memo), an error never, so a served subject's next turn sends its unanswered
 // questions only, at one base, from the place after the last question of its own the pass sent.
 // It keeps three things apart. An attempt, any answer but the deadline's, ends a turn (above). A
-// usable verdict, an answer that is no error, counts toward the pace. And evidence that the
-// deadline cut the pass, the send-stop leaving questions unsent (sent fewer than planned, the
-// length of its order) or a deadline error among the answers, is what changes the budget: on such a
-// pass, and only on one, the next budget is the number of usable verdicts the pass received, in any
-// place among those sent, at least one. The worker answers a pass's requests at once, four of them
-// and sub-batches within each, so which questions it reached says nothing of the pace; only how
-// many. A git error, an HTTP 503 or a transport error is fast and no verdict, so a pass whose only
-// missing verdicts are such errors keeps its budget. Whether a subject fits is judged against the
-// pace, so a subject larger than it is split in the second tier, and the next one that fits goes
-// whole.
-func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, planned int) {
+// usable verdict, an answer that is no error, counts toward the pace. And evidence that the pass's
+// deadline cut it is what changes the budget: deadline, the pass's own record that its clock or its
+// send margin stopped it sending or a request ended when its context ran out (ask), or an answer
+// that is the worker's deadline reply. On such a pass, and only on one, the next budget is the
+// number of usable verdicts the pass received, in any place among those sent, at least one. The
+// worker answers a pass's requests at once, four of them and sub-batches within each, so which
+// questions it reached says nothing of the pace; only how many. Every other failure keeps the
+// budget: a git error, an HTTP 503, a transport error, or a token that could not be minted, which
+// sends nothing. Whether a subject fits is judged against the pace, so a subject larger than it is
+// split in the second tier, and the next one that fits goes whole.
+func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline bool) {
 	answeredAt := func(q conflicts.Question) bool {
 		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
 		return ok && !(a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix))
@@ -1207,10 +1220,7 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 			st.offset[g.number] = (slices.Index(g.questions, lastSent) + 1) % len(g.questions)
 		}
 	}
-	// The deadline cut the pass where it sent fewer questions than it planned, the send-stop, or an
-	// answer to one it sent is the deadline's error. A pass whose missing verdicts come only from
-	// fast errors, git's, an HTTP 503 or the transport's, says nothing of the pace.
-	cut := len(sent) < planned || slices.ContainsFunc(sent, func(q conflicts.Question) bool {
+	cut := deadline || slices.ContainsFunc(sent, func(q conflicts.Question) bool {
 		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
 		return ok && a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix)
 	})
