@@ -281,4 +281,268 @@ theorem terminalCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
 
 #print axioms terminalCausalInputs
 
+private theorem badTerminalTailState (merge : OpaqueMerge.State) (n : Nat) :
+    (terminalMutantRun merge).state (37 + n) = (terminalUnansweredRunTail merge).state n :=
+  (terminalMatchedPrefix merge true).joinStateAtTail (terminalUnansweredRunTail merge) rfl
+    (terminalMatchedPrefixEnds merge true).1.symm (terminalMatchedPrefixEnds merge true).2.symm n
+
+private theorem badTerminalBefore (merge : OpaqueMerge.State) (n : Nat) (earlier : n ≤ 37) :
+    (terminalMutantRun merge).state n = (terminalMatchedPrefix merge true).state n :=
+  ((terminalBefore merge true).1 n earlier).1
+
+private theorem badNoTerminalReply (merge : OpaqueMerge.State) (n : Nat) :
+    (fleet ((terminalMutantRun merge).state n)).finalReplies 4 = none := by
+  by_cases early : n < 37
+  · rw [badTerminalBefore merge n (by omega)]
+    terminal_cases n <;> first | omega | rfl
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 37 ≤ n by omega)
+    rw [badTerminalTailState merge k]
+    exact (terminalUnansweredTailKeepsRequest merge k).2.1
+
+private theorem badKeepsWorking (merge : OpaqueMerge.State) (n : Nat) (after : 25 ≤ n) :
+    (world ((terminalMutantRun merge).state n)).dispatch.issues 0 = some RootShutdown.working := by
+  by_cases early : n < 37
+  · rw [badTerminalBefore merge n (by omega)]
+    terminal_cases n <;> first | omega | rfl
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 37 ≤ n by omega)
+    rw [badTerminalTailState merge k]
+    exact (terminalUnansweredTailKeepsRequest merge k).2.2
+
+private theorem badNeverAcceptsStop (merge : OpaqueMerge.State) (n : Nat) :
+    ¬ NewStop (terminalMutantRun merge) n RootShutdown.receipt := by
+  rintro ⟨_, before, after, _, row, owned, new, exactStop, _⟩
+  change (world ((terminalMutantRun merge).state (n + 1))).dispatch.issues 0 = some after at row
+  have absent : after.stopped = none := by
+    by_cases old : n + 1 < 25
+    · rw [badTerminalBefore merge (n + 1) (by omega)] at row
+      terminal_cases n <;> first | omega | (cases row; rfl)
+    · have working := badKeepsWorking merge (n + 1) (by omega)
+      have same : RootShutdown.working = after := Option.some.inj (working.symm.trans row)
+      subst after
+      rfl
+  cases absent.symm.trans exactStop
+
+private theorem terminalCausalArrivals (merge : OpaqueMerge.State) :
+    CausalArrivals (terminalOriginalRun merge) (terminalMutantRun merge) (terminalOutside false) (terminalOutside true) := by
+  have same (n : Nat) (noStop : n ≠ 28) (noReceipt : n ≠ 35) :
+      (terminalOutside false).at n = (terminalOutside true).at n := by simp [noStop, noReceipt]
+  and_intros
+  · intro n id ready _
+    by_cases a : n = 28
+    · subst n; cases ready
+    by_cases b : n = 35
+    · subst n; cases ready
+    exact (same n a b).symm
+  · intro n id ready _
+    by_cases a : n = 28
+    · subst n; cases ready
+    by_cases b : n = 35
+    · subst n; cases ready
+    exact same n a b
+  · intro n req received available
+    by_cases a : n = 28
+    · subst n; cases received
+    by_cases b : n = 35
+    · subst n
+      have isStop : req = stop := by cases received; rfl
+      subst req
+      obtain ⟨m, _, existsReply⟩ := available
+      have absent : RuleRunner.DurableReply ((terminalMutantRun merge).state m) stop = none := by
+        change ((fleet ((terminalMutantRun merge).state m)).finalReplies 4).map RuleRunner.ReplyPayload.terminal = none
+        rw [badNoTerminalReply]
+        rfl
+      exact (existsReply absent).elim
+    exact (same n a b).symm
+  · intro n req received _
+    by_cases a : n = 28
+    · subst n; cases received
+    by_cases b : n = 35
+    · subst n; cases received
+    exact same n a b
+  · intro n receipt received available
+    by_cases b : n = 35
+    · subst n; cases received
+    by_cases a : n = 28
+    · subst n
+      have isStop : receipt = RootShutdown.receipt := by cases received; rfl
+      subst receipt
+      obtain ⟨m, _, committed⟩ := available
+      exact (badNeverAcceptsStop merge m committed).elim
+    exact (same n a b).symm
+  · intro n receipt received _
+    by_cases a : n = 28
+    · subst n; cases received
+    by_cases b : n = 35
+    · subst n; cases received
+    exact same n a b
+  · intro n duty id received _
+    by_cases a : n = 28
+    · subst n; cases received
+    by_cases b : n = 35
+    · subst n; cases received
+    exact (same n a b).symm
+  · intro n duty id received _
+    by_cases a : n = 28
+    · subst n; cases received
+    by_cases b : n = 35
+    · subst n; cases received
+    exact same n a b
+
+private theorem badNeverDrains (merge : OpaqueMerge.State) (n : Nat) (action : NativeDrain.Event) :
+    (terminalMutantRun merge).event n ≠ .drain action := by
+  have atEvent : (terminalMutantRun merge).event n = event true n := (labels merge true n).2.1
+  rw [atEvent]
+  terminal_cases n <;> try (intro impossible; cases impossible)
+  split <;> intro impossible <;> cases impossible
+
+private theorem badTerminalNoDisposition (merge : OpaqueMerge.State) (n : Nat) (after : 25 ≤ n)
+    (d : ActionDisposition) :
+    ¬ DispositionAt (terminalMutantRun merge) (project (terminalMutantRun merge) (terminalOutside true))
+      26 n 0 (.terminal 4) d := by
+  let r := terminalMutantRun merge
+  cases d with
+  | committed =>
+    change ¬ ActualCommit r n 0 (.terminal 4)
+    rintro ⟨_, _, _, _, _, committed, _⟩
+    cases (badNoTerminalReply merge (n + 1)).symm.trans committed
+  | refused =>
+    rintro ⟨_, _, same, _, _, _, _, _, refused, _⟩
+    cases same
+    cases (badNoTerminalReply merge (n + 1)).symm.trans refused
+  | failed => rintro ⟨_, _, different, _⟩; cases different
+  | cancelled =>
+    rintro (⟨_, _, different, _⟩ | ⟨_, different, _⟩ | ⟨_, different, _⟩) <;> cases different
+  | obsolete =>
+    rintro ⟨key, scope, row, found, obsolete⟩
+    obtain ⟨req, exactReq, keyEq, _⟩ := scope
+    have actual : (fleet (r.state 26)).finalRequests 4 = some RootShutdown.request := rfl
+    have same := Option.some.inj (actual.symm.trans exactReq)
+    subst req
+    subst key
+    have issue : row = RootShutdown.working := Option.some.inj (found.symm.trans (badKeepsWorking merge n after))
+    subst row
+    rcases obsolete with closed | ⟨_, stopped, _⟩ | stale
+    · cases closed
+    · cases stopped
+    · exact stale rfl
+  | drained =>
+    rintro ⟨write, key, stamp, result, _, _, _, _, chosen, _⟩
+    have selected := chosen.1
+    cases result
+    · exact badNeverDrains merge write _ selected.2
+    · rcases selected with ordinary | start
+      · exact badNeverDrains merge write _ ordinary.2
+      · exact badNeverDrains merge write _ start.2.2
+    · obtain ⟨_, _, moved, _⟩ := selected
+      exact badNeverDrains merge write _ moved
+    · exact selected
+
+#print axioms terminalCausalArrivals
+#print axioms badTerminalNoDisposition
+
+private theorem exactTerminalOrigin (merge : OpaqueMerge.State) (faulty : Bool) :
+    ActionIntentAt (terminalRun merge faulty) 25 0 (.terminal 4) := by
+  cases faulty <;> exact ⟨rfl, _, rfl, rfl⟩
+
+private theorem terminalOriginUnique (merge : OpaqueMerge.State) (n : Nat) (early : n < 26)
+    (intent : ActionIntentAt (terminalMutantRun merge) n 0 (.terminal 4)) : n = 25 := by
+  by_cases atOrigin : n = 25
+  · exact atOrigin
+  · obtain ⟨_, req, recorded, _⟩ := intent
+    rw [badTerminalBefore merge (n + 1) (by omega)] at recorded
+    terminal_cases n <;> first | omega | cases recorded
+
+private theorem noDispositionAtSubmit (merge : OpaqueMerge.State) (faulty : Bool) (d : ActionDisposition) :
+    ¬ DispositionAt (terminalRun merge faulty) (project (terminalRun merge faulty) (terminalOutside faulty))
+      26 25 0 (.terminal 4) d := by
+  cases d with
+  | committed =>
+    change ¬ ActualCommit (terminalRun merge faulty) 25 0 (.terminal 4)
+    rintro ⟨_, found, _⟩
+    cases faulty <;> cases found
+  | refused =>
+    rintro ⟨_, _, law, _, _, found, _⟩
+    cases law
+    cases faulty <;> cases found
+  | failed => rintro ⟨_, _, law, _⟩; cases law
+  | cancelled =>
+    rintro (⟨_, _, law, _⟩ | ⟨_, law, _⟩ | ⟨_, law, _⟩) <;> cases law
+  | obsolete =>
+    rintro ⟨key, scope, row, found, obsolete⟩
+    obtain ⟨req, present, exactKey, _⟩ := scope
+    have actual : (fleet ((terminalRun merge faulty).state 26)).finalRequests 4 = some RootShutdown.request := by
+      cases faulty <;> rfl
+    have exactReq := Option.some.inj (actual.symm.trans present)
+    subst req
+    subst key
+    have issue : row = RootShutdown.working := by cases faulty <;> exact (Option.some.inj found).symm
+    subst row
+    rcases obsolete with closed | ⟨_, stopped, _⟩ | stale
+    · cases closed
+    · cases stopped
+    · exact stale rfl
+  | drained => rintro ⟨n, _, _, _, later, earlier, _⟩; omega
+
+private theorem terminalOnlyFault : SingleFault (terminalRules true) := by
+  unfold SingleFault
+  refine Or.inl ⟨by decide, ?_⟩
+  intro q member
+  simp [terminalRules] at member
+  exact member
+
+/-- The terminal comparison uses one exact authoring cut. Its bad side can
+handle the same ready reply forever without recording any disposition. -/
+theorem terminalReceiptOfMatchedTemporal (original : CertifiedOriginal Temporal DurableLife)
+    (merge : OpaqueMerge.State) (goodFair : Temporal (terminalOriginalRun merge))
+    (badFair : Temporal (terminalMutantRun merge)) :
+    r12_19_intentReceipt (terminalRules true) := by
+  let good := terminalOriginalRun merge
+  let bad := terminalMutantRun merge
+  let owed : OwedRecord := ⟨root, 0, 1⟩
+  let probe : OwedRecord × Nat × ActionId := (owed, 4, .terminal 4)
+  have goodBoot : Boots good :=
+    ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+  have badBoot : Boots bad :=
+    ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
+  have goodInput := terminalCausalInputs merge false
+  have badInput := terminalCausalInputs merge true
+  have triggered (faulty : Bool) :
+      let r := terminalRun merge faulty
+      let b := project r (terminalOutside faulty)
+      AtReboot r 26 ∧ (world (r.state 26)).dispatch.obligations 4 = some owed ∧
+        ∃ m < 26, ActionScope (r.state (m + 1)) 0 root (.terminal 4) ∧ b.actionIntent m 0 (.terminal 4) ∧
+          ∀ h, m ≤ h → h < 26 → ∀ outcome, ¬ DispositionAt r b (m + 1) h 0 (.terminal 4) outcome := by
+    have reboot : AtReboot (terminalRun merge faulty) 26 := by
+      unfold AtReboot Seen
+      rw [(labels merge faulty 26).2.1]
+      rfl
+    refine ⟨reboot, by cases faulty <;> rfl, 25, by decide, ?_, exactTerminalOrigin merge faulty, ?_⟩
+    · cases faulty <;> exact ⟨RootShutdown.request, rfl, rfl, rfl⟩
+    · intro h after before outcome
+      have same : h = 25 := by omega
+      subst h
+      exact noDispositionAtSubmit merge faulty outcome
+  refine ⟨terminalOnlyFault, original, good, bad, terminalOutside false, terminalOutside true, 26, probe,
+    goodBoot, badBoot, goodInput, badInput, rfl, terminalScriptMatches, terminalCausalArrivals merge,
+    ?_, ?_, goodFair, badFair, triggered false, triggered true, ?_, ?_,
+    original good (terminalOutside false) goodBoot goodInput goodFair, ?_⟩
+  · intro n earlier
+    terminal_cases n <;> first | omega | exact ⟨rfl, rfl⟩
+  · intro n earlier
+    terminal_cases n <;> first | omega | exact ⟨rfl, rfl, rfl⟩
+  · refine ⟨25, by decide, exactTerminalOrigin merge false, 27, by decide, .committed, ?_⟩
+    change ActualCommit good 27 0 (.terminal 4)
+    exact ⟨RootShutdown.request, rfl, rfl, rfl, rfl, rfl, RootShutdown.parked, rfl, rfl, rfl⟩
+  · intro m earlier intent h after outcome
+    have same := terminalOriginUnique merge m earlier intent
+    subst m
+    exact badTerminalNoDisposition merge h (by omega) outcome
+  · intro claims
+    have intent := exactTerminalOrigin merge true
+    obtain ⟨_, _, _, _, reachesReceipt, _⟩ := claims.2
+    obtain ⟨m, later, outcome, done⟩ := reachesReceipt 25 0 (.terminal 4) intent trivial
+    exact badTerminalNoDisposition merge m later outcome done
+
+#print axioms terminalReceiptOfMatchedTemporal
+
 end Engine.V7.Proofs.R12b.RecoveredDecision
