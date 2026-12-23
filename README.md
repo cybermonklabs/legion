@@ -65,6 +65,13 @@ whose context was that comment, was remade there with the same change, and `l4j-
 deletes the same block, with that comment as it now reads. The three were seen red at 3a0ba95e
 (run `20261222T200811Z-7090e9035604-bd4a`). Every patch applies alone to 7f30c92a.
 
+The implementer's commits on 7f30c92a (`579df94267ec481a31e2b3f52ed6d5fe74c49da8`) rewrite the
+comment above `deliverNotice`'s hold-back and give its guard the `lingers` that the check above it
+already read, so `l4j-exit-skipped` and `l4j-suspended-owner`, whose context was that comment and
+that guard, were remade there with `git diff`: the same inserted lines, on the new guard, and the
+same deleted block, with that comment as it now reads. No row's named line moved. Every patch
+applies alone to 579df942.
+
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
 on a run branch that is the commit it names plus this directory, `rows.tsv` and `run.sh`:
