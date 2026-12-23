@@ -823,6 +823,7 @@ private theorem personWaitingReadsParent (merge : OpaqueMerge.State) :
   exact RuleRunner.Step.dutyInput (rules := Original) s
     (.deliver edge) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader)
 
+set_option maxHeartbeats 1000000 in
 private theorem personWaitingIgnoresMissingParent (merge : OpaqueMerge.State) :
     RuleRunner.Step (rules .dropsOverdueChildDuty) (personWaitClock merge 0) .daemon (.dutyInput parentInput 3)
       (personWaitClock merge 0) := by
@@ -1052,7 +1053,9 @@ theorem parentOriginalTailRetainsPaidDuty (merge : OpaqueMerge.State) (n : Nat) 
 theorem parentMutantTailRecurrentlyAttemptsEnqueue (merge : OpaqueMerge.State) :
     ∀ n, ∃ m ≥ n, (parentWaitMutantTail merge).owner m = .daemon ∧
       (parentWaitMutantTail merge).event m = .fleet enqueueLabel :=
-  pulseTailScheduled _ _ 1 _ _ _
+  pulseTailScheduled (parentPersonWaiting merge) (parentTailMail true) 1 (.fleet enqueueLabel)
+    (fun k => ⟨personWaitMutantEnqueueStutters merge k, rfl, Or.inr (Or.inl trivial)⟩)
+    (fun k => ⟨personWaitClockStep merge .dropsOverdueChildDuty k, rfl, Or.inr (Or.inl trivial)⟩)
 
 #print axioms parentWaitMutantTail
 #print axioms parentWaitOriginalTail
@@ -1172,10 +1175,10 @@ private theorem mutantRunBefore (merge : OpaqueMerge.State) :
 
 theorem parentPairBoots (merge : OpaqueMerge.State) : Boots (parentOriginalRun merge) ∧ Boots (parentMutantRun merge) := by
   constructor
-  · unfold Boots parentOriginalRun
+  · unfold Boots
     rw [((originalRunBefore merge).1 0 (by decide)).1, ((originalRunBefore merge).1 0 (by decide)).2]
     exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
-  · unfold Boots parentMutantRun
+  · unfold Boots
     rw [((mutantRunBefore merge).1 0 (by decide)).1, ((mutantRunBefore merge).1 0 (by decide)).2]
     exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
 
@@ -1193,11 +1196,11 @@ theorem parentPairAtCapacity (merge : OpaqueMerge.State) (input : InputTrace) :
     AtCapacity (parentMutantRun merge) (project (parentMutantRun merge) input) 18 duty := by
   constructor
   · have due := personWaitingDue merge (project (parentOriginalRun merge) input) rfl
-    unfold AtCapacity parentOriginalRun
+    unfold AtCapacity
     rw [((originalRunBefore merge).1 18 (by decide)).1]
     exact ⟨rfl, rfl, rfl, due, rfl⟩
   · have due := personWaitingDue merge (project (parentMutantRun merge) input) rfl
-    unfold AtCapacity parentMutantRun
+    unfold AtCapacity
     rw [((mutantRunBefore merge).1 18 (by decide)).1]
     exact ⟨rfl, rfl, rfl, due, rfl⟩
 
@@ -1206,13 +1209,11 @@ theorem parentPairDistinguishesDuty (merge : OpaqueMerge.State) :
     ∀ n ≥ 18, duty.current (world ((parentMutantRun merge).state n)) ∧
       (fleet ((parentMutantRun merge).state n)).engine.owed duty = none := by
   constructor
-  · unfold parentOriginalRun
-    rw [((originalRunBefore merge).1 20 (by decide)).1]
+  · rw [((originalRunBefore merge).1 20 (by decide)).1]
     rfl
   · intro n later
     by_cases earlier : n < 27
     · have observed := ((mutantRunBefore merge).1 n (by omega)).1
-      unfold parentMutantRun
       rw [observed]
       have cases : n = 18 ∨ n = 19 ∨ n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 ∨ n = 25 ∨ n = 26 := by omega
       rcases cases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
@@ -1429,9 +1430,10 @@ private theorem parentOwnsTimedOffer {merge faulty n event t e}
     subst e
     exact False.elim selected
   case duties =>
-    cases ‹NativeDuties.Event› <;> try simp at timed
-    all_goals try (cases ‹NativeDuties.Duty› <;> try simp at timed)
-    all_goals subst e
+    cases ‹NativeDuties.Event› <;> try simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed
+    all_goals try (cases ‹NativeDuties.Duty› <;>
+      simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed)
+    all_goals try subst e
     all_goals first | exact False.elim selected |
       exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h))
 
@@ -1463,10 +1465,15 @@ theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     (parentRun merge faulty).owner (27 + n) = .daemon ∧
     (parentRun merge faulty).event (27 + n) = parentAfterPrefixEvent faulty n ∧
     (parentRun merge faulty).senderEvent (27 + n) = none := by
-  cases faulty <;> simp only [parentRun, parentOriginalRun, parentMutantRun, Prefix.joinOwnerAtTail,
-    Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
-  · exact ⟨by simp [parentWaitOriginalTail, pulseTailWithOwner], rfl, rfl⟩
-  · exact ⟨by simp [parentWaitMutantTail, pulseTailWithOwner], rfl, rfl⟩
+  cases faulty
+  · change (parentOriginalRun merge).owner (27 + n) = _ ∧ _ ∧ _
+    unfold parentOriginalRun
+    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
+    exact ⟨by simp [parentWaitOriginalTail, pulseTail, pulseTailWithOwner], rfl, rfl⟩
+  · change (parentMutantRun merge).owner (27 + n) = _ ∧ _ ∧ _
+    unfold parentMutantRun
+    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
+    exact ⟨by simp [parentWaitMutantTail, pulseTail, pulseTailWithOwner], rfl, rfl⟩
 
 #print axioms parentRun
 #print axioms parentRunBefore
@@ -1593,9 +1600,9 @@ private theorem parentTailActiveLedger (merge : OpaqueMerge.State) (faulty : Boo
   rw [noControl]
   cases (NativeDrain.world s.fleet).dispatch.issues i <;> exact ⟨_, rfl⟩
 
-private theorem parentTailNoDrain {merge faulty n i from into}
+private theorem parentTailNoDrain {merge faulty n i old target}
     (draining : ((parentTailPoint merge faulty n).native.drain.ledger
-      (parentTailPoint merge faulty n).fleet i).phase = .draining from into) : False := by
+      (parentTailPoint merge faulty n).fleet i).phase = .draining old target) : False := by
   obtain ⟨mode, active⟩ := parentTailActiveLedger merge faulty n i
   cases active.symm.trans draining
 
@@ -1648,7 +1655,8 @@ private theorem parentTailSenderQuiet (merge : OpaqueMerge.State) (faulty : Bool
   case arrive =>
     expose_names
     have empty : (parentTailMail faulty).offered req = none := by
-      cases faulty <;> simp [parentTailMail, parentReceived, CloseMail.received, put, CloseMail.arrived, CloseMail.offered]
+      cases faulty <;> simp [parentTailMail, parentReceived, CloseMail.received, put, CloseMail.arrived,
+        CloseMail.offered, RuleRunner.SenderState.mk]
     cases empty.symm.trans offered
 
 #print axioms parentTailScopedQuiet
