@@ -1,9 +1,6 @@
 package main
 
 import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -16,16 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-func (startup *startupState) configureWakes() {
-	database, documentService := startup.database, startup.documentService
-	embedder, natsClient, appCtx := startup.embedder, startup.natsClient, startup.appCtx
-	appCfg, mergeWindow := startup.appCfg, startup.mergeWindow
-	// This process's one shared LISTEN connection. Its name is what makes this process a member:
+func (state *startupState) configureWakes() {
+	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
+	appCfg, mergeWindow := state.appCfg, state.mergeWindow
+	// This is the shared LISTEN connection built by buildAppContext, where the server also
+	// registers the relay's settle notices. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
@@ -36,12 +34,7 @@ func (startup *startupState) configureWakes() {
 	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
 	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
 	// GitHub reads' record (startGitHubLoops), so none of those channels is LISTENed on.
-	listenerHub := &pglisten.Hub{
-		Owner: "dispatch",
-		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
-		},
-	}
+	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
 	if embedder != nil {
@@ -81,6 +74,7 @@ func (startup *startupState) configureWakes() {
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
+		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
 		listenerHub.OnConnected(goingRunEvents.Wake)
 	}
 	var windowRefreshWake <-chan struct{}
@@ -97,7 +91,7 @@ func (startup *startupState) configureWakes() {
 	// where DISPATCH_MERGE_GROUP_CANCELS names an entry and the App's key is present, the one case
 	// the worker runs.
 	var mergeGroupCancelWake <-chan struct{}
-	if len(startup.boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
+	if len(state.boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
 		mergeGroupCancelWake = listenerHub.Wake(mergecancel.Channel)
 	}
 	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
@@ -109,32 +103,50 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The search items worker drains its queue on each commit that notifies api.EventsChannel, which
+	// a statement that queued a row does (api.RunSearchItemsWorker); it takes a wake of its own on
+	// that channel, as the keyword fill does above.
+	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
+	// The task progress reconciliation's two wakes: a commit that owed an issue its count
+	// (docs.TaskProgressOwedChannel), and a change of the registry's members, after which it owes the
+	// stamps of another build's rule (docs.Service.RunTaskProgressReconciliation).
+	taskProgressOwedWake := listenerHub.Wake(docs.TaskProgressOwedChannel)
+	taskProgressMembershipWake := listenerHub.Wake(processes.MembershipChannel)
+	// The build announcer's two wakes (startup.Announcer): a change of the registry's members, and
+	// an announcement's insert. It registers a membership wake of its own beside task progress's,
+	// since a wake has one reader.
+	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
+	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
 	// The kept backlink counts' worker (refs.KeptCounts): the marking triggers notify at each
 	// writer's commit that wrote a mark or a pending row.
 	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
-	startup.listenerHub = listenerHub
-	startup.wakes = startupWakes{
-		embeddings:           embeddingsWake,
-		settings:             settingsWake,
-		legionSettings:       legionSettingsWake,
-		gitHubReads:          gitHubReadsWake,
-		gitHubAuthority:      gitHubAuthorityWake,
-		excerpts:             excerptsWake,
-		editNotices:          editNoticesWake,
-		events:               eventsWake,
-		checkStates:          checkStatesWake,
-		factsEvents:          factsEventsWake,
-		factsState:           factsStateWake,
-		factsChanges:         factsChangesWake,
-		factsWorkflow:        factsWorkflow,
-		schema:               schemaWake,
-		windowRefresh:        windowRefreshWake,
-		mergeWindow:          mergeWindowWakes,
-		mergeGroupCancel:     mergeGroupCancelWake,
-		deployFanOut:         deployFanOutWake,
-		textVersionsEvents:   textVersionsEventsWake,
-		textVersionsReleased: textVersionsReleasedWake,
-		privateProjects:      privateProjectsWake,
-		keptCounts:           keptCountsWake,
+	state.wakes = startupWakes{
+		embeddings:             embeddingsWake,
+		settings:               settingsWake,
+		legionSettings:         legionSettingsWake,
+		gitHubReads:            gitHubReadsWake,
+		gitHubAuthority:        gitHubAuthorityWake,
+		excerpts:               excerptsWake,
+		editNotices:            editNoticesWake,
+		events:                 eventsWake,
+		checkStates:            checkStatesWake,
+		factsEvents:            factsEventsWake,
+		factsState:             factsStateWake,
+		factsChanges:           factsChangesWake,
+		factsWorkflow:          factsWorkflow,
+		schema:                 schemaWake,
+		windowRefresh:          windowRefreshWake,
+		mergeWindow:            mergeWindowWakes,
+		mergeGroupCancel:       mergeGroupCancelWake,
+		deployFanOut:           deployFanOutWake,
+		textVersionsEvents:     textVersionsEventsWake,
+		textVersionsReleased:   textVersionsReleasedWake,
+		searchItemsEvents:      searchItemsEventsWake,
+		taskProgressOwed:       taskProgressOwedWake,
+		taskProgressMembership: taskProgressMembershipWake,
+		announcerMembership:    announcerMembershipWake,
+		announcerAnnounced:     announcerAnnouncedWake,
+		privateProjects:        privateProjectsWake,
+		keptCounts:             keptCountsWake,
 	}
 }

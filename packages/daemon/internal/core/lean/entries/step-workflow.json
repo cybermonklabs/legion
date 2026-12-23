@@ -2946,11 +2946,6 @@
       "test": "TestLean_SettleDetermined_free_lastEffect"
     },
     {
-      "name": "Workflow.SettleDetermined.free_planRoles",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_planRoles"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_ownArchitect",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_ownArchitect"
@@ -9708,6 +9703,26 @@
       "test": "TestLean_Faults_AttestNamesOnly_refutes",
       "valid": "Workflow.Faults.AttestNamesOnly.controls",
       "valid_test": "TestLean_Faults_AttestNamesOnly_controls"
+    },
+    {
+      "id": "report-read-at-standing",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReportReadAtStanding",
+      "refutes": "Workflow.CaseRules.reportPlace_rule",
+      "witness": "Workflow.Faults.ReportReadAtStanding.refutes",
+      "test": "TestLean_Faults_ReportReadAtStanding_refutes",
+      "valid": "Workflow.Faults.ReportReadAtStanding.controls",
+      "valid_test": "TestLean_Faults_ReportReadAtStanding_controls"
+    },
+    {
+      "id": "report-read-without-route",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReportReadAtStanding",
+      "refutes": "Workflow.CaseRules.reportPlace_rule",
+      "witness": "Workflow.Faults.ReportReadAtStanding.refutes_without_route",
+      "test": "TestLean_Faults_ReportReadAtStanding_refutes_without_route",
+      "valid": "Workflow.Faults.ReportReadAtStanding.controls",
+      "valid_test": "TestLean_Faults_ReportReadAtStanding_controls"
     },
     {
       "id": "stale-read-other-step",

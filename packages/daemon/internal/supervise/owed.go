@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
@@ -121,25 +122,15 @@ const claimWriteAgainLine = "supervise: a claim write the bound cut short; makin
 // It is split out of claimWriteFailed for callers that put the failure to the rule and keep an
 // owed failure in their own way (repair, retirePending, suspendOverADeadProcess).
 //
-// A write the daemon's own stop cut short is logged at Info instead. The stop cancels the context
-// the machine was built with (supervision.halt in internal/daemon), and the context of each
-// decision a route still runs when the API's drain ends, so such a write ended because the daemon
-// is going, not because the database refused it or did not answer. That is the stop ending a
-// decision by design, which the daemon logs at Info too (supervisor.decisionFailed); at Warn the
-// line would send whoever reads it to a database that refused nothing. The write is owed all the
-// same: a route's decision on the claim during the drain makes it at its head (repair), and
-// otherwise the mark goes with the process and the next boot takes the claim up from its row, as
-// it takes up every decision the stop ends. A write that ran out its own deadline while the daemon
-// stopped waited on the database, and stays at Warn.
+// A write the daemon's own stop cut short (cutByStop) is logged at Info instead, under the same
+// line (logStoreFailure). The write is owed all the same: a route's decision on the claim during
+// the drain makes it at its head (repair), and otherwise the mark goes with the process and the
+// next boot takes the claim up from its row, as it takes up every decision the stop ends.
 func (m *Machine) oweWrite(method string, err error) {
 	if m.owedWrite == nil {
 		m.owedWrite = &owedClaimWrite{}
 	}
-	if errors.Is(err, context.Canceled) && m.ctx.Err() != nil {
-		m.log.Info(owedWriteLine, "store", method, "error", err, "owed", true)
-		return
-	}
-	m.log.Warn(owedWriteLine, "store", method, "error", err, "owed", true)
+	m.logStoreFailure(m.ctx, err, slog.LevelWarn, storeFailureLines{owedWriteLine, owedWriteLine}, "store", method, "owed", true)
 }
 
 // claimWriteFailed puts err, the failure of the claim write method, to the rule
