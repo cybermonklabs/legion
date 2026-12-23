@@ -12,7 +12,7 @@ var tool_dispatch_edit_message = dispatchToolEntry{
 		Description: "Correct an issue message you wrote, even on a closed issue. Use dispatch message --in-reply-to for a new point. The edit keeps the message's ID and thread but can remove blocks earlier replies reference. Dispatch refuses edits to deleted messages. Use dispatch read --ref dispatch://KEY/message/<id> --history for earlier bodies, who replaced them, and when.",
 		Arguments: []ToolField{
 			{Name: "message", Kind: ToolFieldString, Required: true, Description: "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
-			{Name: "body", Kind: ToolFieldString, Required: true, Description: "Supply the entire replacement body. Each block (a paragraph, list, quote, table or code block) holds at most 32000 characters and a body at most 32768 blocks; Dispatch refuses a longer one and names it, and `dispatch limits` prints the bounds. A body holding an ask block (`:::ask`) is refused however short it is, since nobody can answer a question put in a comment or a message: ask the question in the issue's own document, as an ask block there, or open an ask with `dispatch ask`."},
+			{Name: "body", Kind: ToolFieldString, Required: true, Description: "Supply the entire replacement body. Use at most 32000 UTF-16 units per block and 32768 blocks per body. Dispatch refuses larger bodies. Run dispatch limits for the bounds. For an ask, add a :::ask block to the issue's document or use dispatch ask. Comments and messages reject ask blocks."},
 		},
 		Example: json.RawMessage("{\"message\":\"01234567-0000-4000-8000-000000000001\",\"body\":\"Corrected: the export runs at 02:00 UTC, not 02:00 local.\"}"),
 	},

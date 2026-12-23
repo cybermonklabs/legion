@@ -9,9 +9,9 @@ var tool_dispatch_constraint = dispatchToolEntry{
 	next: &tool_dispatch_constraints,
 	tool: DispatchTool{
 		Name:        "dispatch_constraint",
-		Description: "Record an external standard or measurement that constrains a requirement. Pass --standard and --reference, or --measurement, --value and --taken-where. Use one complete set. The response gives the address, dispatch://constraint/<uuid>. Link a spec requirement to it with dispatch pointer --kind constrained_by. Read the issue's constraints with dispatch constraints. The write appends no event and notifies nobody: a reader finds what it wrote by reading it. A refused write stores nothing.",
+		Description: "Record an external standard or measurement that constrains a requirement. Pass --standard and --reference, or --measurement, --value and --taken-where. Use one complete set. The response gives the address, dispatch://constraint/<uuid>. Link a spec requirement to it with dispatch pointer --kind constrained_by. Read the issue's constraints with dispatch constraints. The write adds no event and sends no notification. Readers see the change when they read the node. A refusal stores nothing.",
 		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
+			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 			{Name: "standard", Kind: ToolFieldString, Description: "The standard, with reference.", Min: new(float64(1))},
 			{Name: "reference", Kind: ToolFieldString, Description: "Where in the standard the requirement comes from.", Min: new(float64(1))},
 			{Name: "measurement", Kind: ToolFieldString, Description: "What was measured, with value and taken_where.", Min: new(float64(1))},

@@ -11,7 +11,7 @@ var tool_dispatch_handoff_write = dispatchToolEntry{
 		Name:        "dispatch_handoff_write",
 		Description: "Record a handoff for one phase of an open issue. Each write creates the next version for that phase under your session and keeps older versions. Use dispatch handoff-read to retrieve any version. For ISSUE_CLOSED, use handoff-read to check for a saved handoff. For CAP_EXCEEDED, shorten the body.",
 		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
+			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 			{Name: "phase", Kind: ToolFieldString, Required: true, Description: "Phase this handoff ends, such as implement. Use a lowercase letter followed by up to 31 lowercase letters, digits or hyphens."},
 			{Name: "body", Kind: ToolFieldString, Required: true, Description: "One JSON object, up to 262144 bytes. Keep the body file outside your workspace and pass --body-file <path>. Use --body-file - for standard input. Dispatch converts CRLF and lone CR in whitespace to line feeds and keeps the other bytes.", Min: new(float64(1))},
 		},

@@ -11,7 +11,7 @@ var tool_dispatch_spec_form = dispatchToolEntry{
 		Name:        "dispatch_spec_form",
 		Description: "Check whether the spec text meets the form required for approval. This check writes nothing. Findings name the affected text and the rule. If no text breaks the form, the result counts the texts it checked. The approval check covers each configured root's terms document and the spec and Verification document of its descendants. A nested root sets its own scope. If the document is outside that scope, the result explains why its findings do not block approval.",
 		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
+			{Name: "issue", Kind: ToolFieldString, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 			{Name: "project", Kind: ToolFieldString, Description: "Project key owning the document."},
 			{Name: "artifact", Kind: ToolFieldString, Description: "Check this document by ID, slug or filename. Omit on an issue to check its spec and Verification document."},
 			{Name: "version", Kind: ToolFieldNumber, Description: "Check this version of one document. Name it with --artifact or a document --ref. Omit the version to check the latest settled text.", Min: new(float64(1))},
