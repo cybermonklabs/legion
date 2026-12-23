@@ -415,7 +415,7 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
 		skippedSaid
 	if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+		t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
 	}
 	if said := strings.Count(told[0].Reason, skippedSaid); said != 1 {
 		t.Fatalf("the notice says %q %d times, want once: %q", skippedSaid, said, told[0].Reason)
