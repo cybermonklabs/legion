@@ -1392,7 +1392,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 
 				famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/fresh-key",
-					identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, req.Path, entry.Status, entry.Code, entry.Field), req, req.SideTokens, ans, window, logLines)
+					identifierExpectedHeadRefusalOn(t, target, req, entry.Method, entry.Pattern, entry.Branch, req.Path, entry.Status, entry.Code, entry.Field), req, req.SideTokens, ans, window, logLines)
 				if keys, steps, msgKeys := famKeyedKeyCount(t, target.Pool, key); keys != 0 || steps != 0 || msgKeys != 0 {
 					t.Errorf("keyed/%s/fresh-key: refused write left key rows (request_keys=%d steps=%d message_send_request_keys=%d)",
 						entry.ID, keys, steps, msgKeys)
@@ -1443,9 +1443,10 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						afterSnap := captureEffectSnapshot(t, context.Background(), held.Pool, held.Probes, seed.ExtraTables)
 						afterRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key)
 
+						sent := identifierBuiltRequest{Method: seed.Method, Path: seed.Path, Body: seed.Body, Headers: seed.Headers}
 						famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/warning-key-finished",
-							identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, seed.Path, entry.Status, entry.Code, entry.Field),
-							identifierBuiltRequest{Method: seed.Method, Path: seed.Path, Body: seed.Body, Headers: seed.Headers}, seed.SideTokens, ans, observed.Window, logLines)
+							identifierExpectedHeadRefusalOn(t, held, sent, entry.Method, entry.Pattern, entry.Branch, seed.Path, entry.Status, entry.Code, entry.Field),
+							sent, seed.SideTokens, ans, observed.Window, logLines)
 						if seed.StoredCode != "" {
 							t.Logf("keyed/%s/warning-key-finished held W's stored %d %s refusal, not an accepted control", entry.ID, seed.StoredStatus, seed.StoredCode)
 						}
@@ -1493,7 +1494,8 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key)
 
 					famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/warning-key-finished",
-						identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, req.Path, entry.Status, entry.Code, entry.Field), req, req.SideTokens, ans, observed.Window, logLines)
+						identifierExpectedHeadRefusalOn(t, head, identifierBuiltRequest{Method: req.Method, Path: req.Path, Headers: replayHeaders}, entry.Method, entry.Pattern, entry.Branch, req.Path, entry.Status, entry.Code, entry.Field),
+						req, req.SideTokens, ans, observed.Window, logLines)
 					if afterRow != beforeRow {
 						t.Errorf("keyed/%s/warning-key-finished: held B request_keys row changed", entry.ID)
 					}
@@ -1780,9 +1782,10 @@ func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgrad
 			afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
 			afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key)
 
+			sent := identifierBuiltRequest{Method: seed.Method, Path: seed.Path, Body: seed.Body, Headers: seed.Headers}
 			famKeyedAssertHeadRefusal(t, "keyed/recovery-bearing/"+seed.Name,
-				identifierExpectedHeadRefusalOn(t, seed.Method, seed.Pattern, "", seed.Path, seed.WantStatus, seed.WantCode, seed.WantField),
-				identifierBuiltRequest{Method: seed.Method, Path: seed.Path, Body: seed.Body, Headers: seed.Headers}, seed.SideTokens, ans, observed.Window, logLines)
+				identifierExpectedHeadRefusalOn(t, upgraded, sent, seed.Method, seed.Pattern, "", seed.Path, seed.WantStatus, seed.WantCode, seed.WantField),
+				sent, seed.SideTokens, ans, observed.Window, logLines)
 			if afterRow != beforeRow {
 				t.Errorf("keyed/recovery-bearing/%s: held key or recovery point changed", seed.Name)
 			}
@@ -2484,9 +2487,10 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 	before := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, tables)
 	guard, guardObserved, guardLogs := famKeyedSendObserved(t, head, http.MethodPost, uploadPath, guardHeaders, string(seedWire.RawBody), h.nextUserAgent("keyed-sdk-guard"))
 	after := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, tables)
+	guardSent := identifierBuiltRequest{Method: http.MethodPost, Path: uploadPath, Body: string(seedWire.RawBody), Headers: guardHeaders}
 	famKeyedAssertHeadRefusal(t, label+"/guard",
-		identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, uploadPath, entry.Status, entry.Code, entry.Field),
-		identifierBuiltRequest{Method: http.MethodPost, Path: uploadPath, Body: string(seedWire.RawBody), Headers: guardHeaders}, tokens, guard, guardObserved.Window, guardLogs)
+		identifierExpectedHeadRefusalOn(t, head, guardSent, entry.Method, entry.Pattern, entry.Branch, uploadPath, entry.Status, entry.Code, entry.Field),
+		guardSent, tokens, guard, guardObserved.Window, guardLogs)
 	if keys, steps, msgKeys := famKeyedKeyCount(t, head.Pool, guardKey); keys != 0 || steps != 0 || msgKeys != 0 {
 		t.Errorf("%s/guard: refused write left key rows (request_keys=%d steps=%d message_send_request_keys=%d)", label, keys, steps, msgKeys)
 	}

@@ -4648,6 +4648,54 @@ func identifierMintedTokenExpiry(ctx context.Context, db r4FactReader, name stri
 	return expiries[0], nil
 }
 
+// identifierGateTokenExpiry is the Dispatch-Token-Expires that the limited-token gate names on
+// each answer to a request presenting authorization, read from db, the database of the server the
+// request is sent to: the expires_at of the personal token its bearer is, where that token's row in
+// agent_tokens or agent_read_tokens is neither revoked nor expired, written as nameTokenExpiry
+// writes it, in RFC 3339 in UTC with every fractional digit (api/agent_tokens.go:579-583 at B
+// ccd91893 and H). The bearer is read as auth.BearerToken reads it (auth/agent_token.go:40-50 at
+// H). It is empty for every other request, which the gate resolves to no personal token: one that
+// presents no bearer (a cookie, a broker token's DPoP, no credential), and one whose bearer no such
+// row holds (the shared agent token, a revoked, expired or unknown token).
+func identifierGateTokenExpiry(ctx context.Context, db r4FactReader, authorization string) (string, error) {
+	bearer, ok := strings.CutPrefix(strings.TrimSpace(authorization), "Bearer ")
+	if !ok || bearer == "" {
+		return "", nil
+	}
+	hash := sha256.Sum256([]byte(bearer))
+	rows, err := db.Query(ctx, `
+		SELECT expires_at FROM agent_tokens WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
+		UNION ALL
+		SELECT expires_at FROM agent_read_tokens WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`, hash[:])
+	if err != nil {
+		return "", err
+	}
+	expiries, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return "", err
+	}
+	switch len(expiries) {
+	case 0:
+		return "", nil
+	case 1:
+		return expiries[0].UTC().Format(time.RFC3339Nano), nil
+	}
+	return "", fmt.Errorf("%d live token rows hold the bearer's hash; want at most one", len(expiries))
+}
+
+// gateTokenExpiry is identifierGateTokenExpiry on s's database, failing t by name where the read
+// fails.
+func (s *identifierRoleStack) gateTokenExpiry(t *testing.T, authorization string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	expires, err := identifierGateTokenExpiry(ctx, s.Pool, authorization)
+	if err != nil {
+		t.Fatalf("%s: read the expiry of the personal token a request presents: %v", s.Role, err)
+	}
+	return expires
+}
+
 // TestIdentifierFixtureTokenExpiryReadsTheStacksOwnMint holds the expiry a stack notes to the row
 // of the token it minted (identifierMintedTokenExpiry) on a database W seeded before H upgraded
 // it, where each fixture name has W's row and H's in agent_tokens and in agent_read_tokens: H's
@@ -4699,6 +4747,49 @@ func TestIdentifierFixtureTokenExpiryReadsTheStacksOwnMint(t *testing.T) {
 			t.Fatalf("%s must fail naming %q: %v", c.name, c.want, err)
 		}
 		t.Logf("must-fail control %s: %v", c.name, err)
+	}
+}
+
+// TestIdentifierGateTokenExpiryReadsThePresentedTokensOwnRow holds the expiry the head's refusal is
+// predicted to name (identifierGateTokenExpiry) to the row of the token the request presents: a
+// live personal or read token's expires_at, with every fractional digit and none past the last
+// that is not zero, and nothing for a revoked, expired or unknown bearer, a DPoP token or no
+// Authorization at all.
+func TestIdentifierGateTokenExpiryReadsThePresentedTokensOwnRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	future := time.Date(2099, 1, 2, 3, 4, 5, 123450000, time.UTC)
+	for _, row := range []struct {
+		table, secret, scope string
+		expires              any
+		revoked              bool
+	}{
+		{"agent_tokens", "dsp_live-person", "person", future, false},
+		{"agent_read_tokens", "dsp_live-read", "read", future.Add(time.Second), false},
+		{"agent_tokens", "dsp_revoked", "person", future, true},
+		{"agent_tokens", "dsp_expired", "person", time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC), false},
+	} {
+		hash := sha256.Sum256([]byte(row.secret))
+		if _, err := database.Pool.Exec(ctx, `insert into `+row.table+` (owner, name, token_hash, prefix, scopes, expires_at, revoked_at)
+			values ($1, $2, $3, $2, array[$4::text], $5::timestamptz, case when $6::boolean then now() end)`,
+			idRefPersonEmail, row.secret, hash[:], row.scope, row.expires, row.revoked); err != nil {
+			t.Fatalf("seed %s's %s row: %v", row.secret, row.table, err)
+		}
+	}
+	for _, c := range []struct{ name, authorization, want string }{
+		{"a-live-personal-token", "Bearer dsp_live-person", "2099-01-02T03:04:05.12345Z"},
+		{"a-live-read-token", "Bearer dsp_live-read", "2099-01-02T03:04:06.12345Z"},
+		{"a-revoked-token", "Bearer dsp_revoked", ""},
+		{"an-expired-token", "Bearer dsp_expired", ""},
+		{"an-unknown-bearer", "Bearer dsp_never-minted", ""},
+		{"a-dpop-token", "DPoP dsp_live-person", ""},
+		{"no-authorization", "", ""},
+	} {
+		got, err := identifierGateTokenExpiry(ctx, database.Pool, c.authorization)
+		if err != nil || got != c.want {
+			t.Errorf("%s: expiry %q, want %q: %v", c.name, got, c.want, err)
+		}
 	}
 }
 
@@ -12777,7 +12868,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
-								headWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, req.Path, spec.HeadStatus, spec.HeadCode, spec.RefusalField)
+								headWant := identifierExpectedHeadRefusalOn(t, targetHead, req, entry.Method, entry.Pattern, entry.Branch, req.Path, spec.HeadStatus, spec.HeadCode, spec.RefusalField)
 								assertIdentifierHeadRefusal(t, id+" ("+form+", class="+string(spec.Class)+")", headWant, req.Method, ans, headWindow)
 								identifierLeakScan(t, id+"/"+form, req, ans, logLines, req.SideTokens)
 								assertEffectSnapshotEqual(t, id+"/"+form, before, after)
@@ -13307,8 +13398,12 @@ var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v
 // before the Vary on Dispatch-Trees (api/server.go:1412,1596), nosniff
 // (api/response_compression.go:56), and the version's: /api/v2's service-desc Link
 // (routes/service_desc.go), or /api/v1's Deprecation (routes/router.go:1700 at B, :1708 at H) and
-// the Link of the successor routes declares for the route (identifierV1RefusalLink).
-func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
+// the Link of the successor routes declares for the route (identifierV1RefusalLink). Where the
+// request's personal token resolved, tokenExpires is that token's expiry, which the limited-token
+// gate names before any layer behind it answers (nameTokenExpiry, api/server.go:2688 at B ccd91893,
+// :2690 at H, outside every layer that refuses a lone CR, :1590 at both), so the refusal carries it
+// as Dispatch-Token-Expires; it is empty for every other request, whose refusal carries none.
+func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field, tokenExpires string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
 	if !renamed {
 		name = inventoryFieldWord(field)
@@ -13335,6 +13430,9 @@ func identifierExpectedHeadRefusal(method, pattern, branch, path string, status 
 		"Vary":                   slices.Clone(wtobVaryLines),
 		"X-Content-Type-Options": {"nosniff"},
 	}}
+	if tokenExpires != "" {
+		want.Header.Set(identifierTokenExpiresHeader, tokenExpires)
+	}
 	if strings.HasPrefix(pattern, "/api/v1/") {
 		want.Header.Set("Deprecation", wtobDeprecation)
 		want.Header.Del("Link")
@@ -13351,14 +13449,16 @@ func identifierExpectedHeadRefusal(method, pattern, branch, path string, status 
 }
 
 // identifierExpectedHeadRefusalOn is identifierExpectedHeadRefusal under the successors the route
-// files of the tree the harness runs declare.
-func identifierExpectedHeadRefusalOn(t *testing.T, method, pattern, branch, path string, status int, code, field string) identifierHeadRefusal {
+// files of the tree the harness runs declare, for sent as stack is sent it: the expiry the gate
+// names is that of the personal token sent presents there (famKeyedBuiltAuthorization), as
+// stack's own database holds its row (identifierGateTokenExpiry).
+func identifierExpectedHeadRefusalOn(t *testing.T, stack *identifierRoleStack, sent identifierBuiltRequest, method, pattern, branch, path string, status int, code, field string) identifierHeadRefusal {
 	t.Helper()
 	routes, err := identifierTreeV1Routes()
 	if err != nil {
 		t.Fatalf("read the /api/v1 routes' successors from %s: %v", identifierAPIDir, err)
 	}
-	return identifierExpectedHeadRefusal(method, pattern, branch, path, status, code, field, routes)
+	return identifierExpectedHeadRefusal(method, pattern, branch, path, status, code, field, stack.gateTokenExpiry(t, famKeyedBuiltAuthorization(stack, sent)), routes)
 }
 
 // identifierV1Route is one /api/v1 route and the successor its declaration names, read as data
@@ -14028,7 +14128,7 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			v1 := strings.HasPrefix(c.pattern, "/api/v1/")
-			want := identifierExpectedHeadRefusal(c.method, c.pattern, c.branch, c.path, http.StatusBadRequest, c.code, c.field, routes)
+			want := identifierExpectedHeadRefusal(c.method, c.pattern, c.branch, c.path, http.StatusBadRequest, c.code, c.field, "", routes)
 			if string(want.Body) != c.body {
 				t.Errorf("expected body = %q, want the field's refusal %q", want.Body, c.body)
 			}
@@ -14110,7 +14210,7 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 		{"successor-the-handler-resolves-on-a-route-no-ruling-names", "/api/v1/issues/{key}/artifacts/{slug}/restores", "/api/v1/issues/K-1/artifacts/doc/restores", "{id}, a value only its handler resolves"},
 		{"route-no-file-declares", "/api/v1/issues/{key}/risks", "/api/v1/issues/K-1/risks", "no route file or row of package api declares POST /api/v1/issues/{key}/risks"},
 	} {
-		want := identifierExpectedHeadRefusal(http.MethodPost, c.pattern, "", c.path, http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
+		want := identifierExpectedHeadRefusal(http.MethodPost, c.pattern, "", c.path, http.StatusBadRequest, "ACTOR_KIND", "actor.id", "", routes)
 		if want.LinkErr == nil || !strings.Contains(want.LinkErr.Error(), c.reason) {
 			t.Errorf("%s: the Link must not be derived, saying %q: %v", c.name, c.reason, want.LinkErr)
 		}
@@ -14133,8 +14233,8 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 			}
 		}
 	}
-	edits := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", "", "/api/v1/issues/K-1/artifacts/doc/edits", http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
-	answer := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/asks/{id}/answer", "", "/api/v1/asks/a-1/answer", http.StatusBadRequest, "ACT_SESSION_INPUT", "actor.id", routes)
+	edits := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", "", "/api/v1/issues/K-1/artifacts/doc/edits", http.StatusBadRequest, "ACTOR_KIND", "actor.id", "", routes)
+	answer := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/asks/{id}/answer", "", "/api/v1/asks/a-1/answer", http.StatusBadRequest, "ACT_SESSION_INPUT", "actor.id", "", routes)
 	base := func(status int, link string) httpAnswer {
 		return httpAnswer{status: status, header: http.Header{"Link": {link}}}
 	}
@@ -14158,6 +14258,70 @@ func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
 		if c.failureNamesLink != "" && (!strings.Contains(failure, c.want.Route) || !strings.Contains(failure, strconv.Quote(c.failureNamesLink))) {
 			t.Errorf("%s: the failure must name %s and H's Link %q: %q", c.name, c.want.Route, c.failureNamesLink, failure)
 		}
+	}
+}
+
+// TestIdentifierHeadRefusalNamesThePresentedTokensExpiry holds the head's expected lone-CR refusal
+// to the limited-token gate's Dispatch-Token-Expires: the refusal of a request whose personal token
+// resolved carries exactly that token's expiry, and every other refusal carries none. Each way an
+// answer departs from that fails naming the header: the expiry absent, another token's, a second
+// line, and the header on the refusal of a request that presented no personal token.
+func TestIdentifierHeadRefusalNamesThePresentedTokensExpiry(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 6, 49, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	const (
+		expires = "2027-03-23T06:49:24.023669Z"
+		other   = "2027-03-23T07:00:14.27637Z"
+		body    = `{"code":"LABELS_INPUT","error":"labels holds a lone carriage return; remove the lone carriage return"}` + "\n"
+		header  = "header " + identifierTokenExpiresHeader
+	)
+	expected := func(tokenExpires string) identifierHeadRefusal {
+		return identifierExpectedHeadRefusal(http.MethodPatch, "/api/v2/issues/{key}", "plain", "/api/v2/issues/K-1", http.StatusBadRequest, "LABELS_INPUT", "labels[]", tokenExpires, nil)
+	}
+	personToken, noPersonalToken := expected(expires), expected("")
+	answer := func(expiries ...string) httpAnswer {
+		h := http.Header{
+			"Content-Type":           {"application/json"},
+			"Content-Length":         {strconv.Itoa(len(body))},
+			"Date":                   {start.Add(time.Second).Format(http.TimeFormat)},
+			"Link":                   {wtobLinkV2ServiceDesc},
+			"Vary":                   {"Accept-Encoding", "Dispatch-Trees"},
+			"X-Content-Type-Options": {"nosniff"},
+		}
+		for _, value := range expiries {
+			h.Add(identifierTokenExpiresHeader, value)
+		}
+		return httpAnswer{status: http.StatusBadRequest, header: h, body: []byte(body)}
+	}
+	for _, c := range []struct {
+		name   string
+		want   identifierHeadRefusal
+		answer httpAnswer
+	}{
+		{"a-personal-token's-refusal-names-its-expiry", personToken, answer(expires)},
+		{"another-credential's-refusal-names-none", noPersonalToken, answer()},
+	} {
+		if diffs := identifierHeadRefusalDiffs(c.want, http.MethodPatch, c.answer, window); len(diffs) != 0 {
+			t.Errorf("%s must pass: %v", c.name, diffs)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		want   identifierHeadRefusal
+		answer httpAnswer
+	}{
+		{"the-expiry-absent-from-a-personal-token's-refusal", personToken, answer()},
+		{"another-token's-expiry", personToken, answer(other)},
+		{"a-second-line", personToken, answer(expires, expires)},
+		{"the-header-on-another-credential's-refusal", noPersonalToken, answer(expires)},
+	} {
+		diffs := identifierHeadRefusalDiffs(c.want, http.MethodPatch, c.answer, window)
+		if len(diffs) != 1 || !strings.HasPrefix(diffs[0], header+"=") {
+			t.Errorf("%s must fail on %s alone: %v", c.name, header, diffs)
+			continue
+		}
+		t.Logf("must-fail control %s: %s", c.name, diffs[0])
 	}
 }
 
