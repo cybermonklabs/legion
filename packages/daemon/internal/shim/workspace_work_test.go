@@ -162,6 +162,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			listed := fixture.make(f)
 
@@ -222,6 +223,7 @@ func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
 	useCommandBudget(t)
 	for _, part := range []string{"read", "retry.2"} {
 		t.Run(part, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			name := strings.ToLower(workIssue) + "." + part
 			dir := filepath.Join(filepath.Dir(f.ws), name)

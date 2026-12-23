@@ -34,11 +34,13 @@ type podPersonRig struct {
 	groups  *groupstest.Directory
 }
 
+var podPersonTestKey issuerTestKey
+
 func newPodPersonRig(t *testing.T) podPersonRig {
 	t.Helper()
 	svc := newService(t)
 	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "central-key")
+	key := podPersonTestKey.publish(t, issuer, "central-key")
 	svc.Issuers = []oidc.NamedIssuer{{Name: podPersonIssuer, URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
 	if err != nil {

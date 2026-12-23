@@ -41,6 +41,7 @@ func pullRequestForTest(t *testing.T, tx pgx.Tx, issue string, generation uint64
 }
 
 func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -101,6 +102,7 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 }
 
 func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -184,6 +186,7 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 }
 
 func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -276,6 +279,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 }
 
 func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -337,6 +341,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 }
 
 func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -420,6 +425,7 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 }
 
 func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -492,6 +498,7 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 }
 
 func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -565,6 +572,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 }
 
 func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
@@ -644,6 +652,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 }
 
 func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
