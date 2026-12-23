@@ -1,0 +1,4 @@
+kind: Fixed
+body: An ordinary Send can still become the person's turn after the relay to a live Claude Code or Codex session pauses for more than a minute. A message the session already handled does not become a new turn.
+custom:
+    Issue: INFRA-6722

@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+    An ordinary Dispatch Send or Aside can become the person's turn after a live session's relay pauses for more than a minute. The listener verifies first handling of the original delivery, even if the same receiving process reconnects before replying. A missing or mismatched receipt does not extend the acceptance window. Connected-only messages still expire a minute after the request.
+custom:
+    Issue: INFRA-6722
