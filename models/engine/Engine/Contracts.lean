@@ -734,15 +734,26 @@ def AlreadyRetained {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Na
   ∃ m < n, ∃ record, b.retained m id = some record ∧ RetainedOn r b m id d record.architect ∧
     (world (r.state n)).dispatch.obligations id = some d
 
+def PermittedSilentWait {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (id : Nat) (owed : OwedRecord) : Prop :=
+  (world (r.state n)).dispatch.obligations id = some owed ∧ owed.key = key ∧
+  (world (r.state n)).dispatch.decided id = none ∧
+  (fleet (r.state n)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b n key (.work id) ∧
+  ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
+    ∀ t, (world (r.state n)).daemon.nudged id = some t →
+      ∀ m ≥ n, CurrentWait (r.state m) key ask → (world (r.state m)).dispatch.personAnswers ask = none →
+        (world (r.state m)).daemon.nudged id = some t
+
 def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key id d attempt, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
     (world (r.state n)).dispatch.decided id = none →
     (world (r.state n)).currentArchitect key attempt → d.deadline ≤ (timed (r.state n)).now →
     AlreadyRetained r b n id d ∨
     ∃ m ≥ n, (world (r.state (m + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r m key ∨
+      PermittedSilentWait r b m key id d ∨
       (∃ t, (world (r.state (m + 1))).daemon.nudged id = some t ∧ t ≤ (timed (r.state m)).now ∧
         ∃ k ≥ m, (world (r.state (k + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r k key ∨
-          RetainedOn r b k id d attempt ∨
+          RetainedOn r b k id d attempt ∨ PermittedSilentWait r b k key id d ∨
           (t + b.replaceLimit key.issue ≤ (timed (r.state k)).now ∧
             (world (r.state (k + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩ ∧
             (ArchitectOwed (r.state (k + 1)) key ∨
