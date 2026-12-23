@@ -62,8 +62,6 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 
 const mainRunEvent = "workflow_dispatch"
 
-// MainRunsAt lists CI dispatches of main at an exact commit. Unlike EventRuns,
-// a full dispatch may be started by an identity other than the merge bot.
 func (r Reads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -83,7 +81,6 @@ func (r Reads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.Gro
 	return out, nil
 }
 
-// RunState reads the newest attempt, not attempt 1 as staging verdicts do.
 func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergebot.GroupRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -102,7 +99,6 @@ func (r Reads) RunState(ctx context.Context, repo, sha string, id int64) (mergeb
 	return state, nil
 }
 
-// MainRunInputs reads the input object that CI copied from the dispatch event.
 func (r Reads) MainRunInputs(ctx context.Context, repo, sha string, run int64) (json.RawMessage, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {

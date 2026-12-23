@@ -18,7 +18,6 @@ const (
 	wholeTreeDesign   = "packages/design/BUILD.bazel"
 )
 
-// The Markdown path is an input of //:tree, but the Gazelle diff names only the BUILD file.
 const markdownWholeTreeFile = `{
   "version": 2,
   "complete": false,

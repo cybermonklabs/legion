@@ -317,8 +317,6 @@ func FindCause(jobs []FailedJob, members []MemberChange) Cause {
 	return findCause(jobs, members, false, nil)
 }
 
-// FindStagingCause restricts whole-tree reach and compares failures with files read at the
-// staging's exact base. Other callers use FindCause, which does neither.
 func FindStagingCause(jobs []FailedJob, members []MemberChange, base []BaseFile) Cause {
 	return findCause(jobs, members, true, validBaseFiles(base))
 }

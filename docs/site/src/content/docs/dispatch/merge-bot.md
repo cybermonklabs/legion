@@ -728,6 +728,7 @@ Departure/comment records preserve their reporting outcome. Stored endings and c
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
 `GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
 recorded verdict used no base run.
+Roll back the reader before running the down migration that removes `base_runs`.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the
