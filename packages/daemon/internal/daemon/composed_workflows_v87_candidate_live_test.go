@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
@@ -137,7 +138,7 @@ func proveV87EarlyCohort(t *testing.T) {
 	assertV87ClaimContinuity(t, before.Claims, booted.Claims, "first candidate boot")
 	assertV87NoRecordDeleted(t, before, booted, "first candidate boot", v87EvidenceTables...)
 	composedCapture(t, "v87-first-boot.json", booted)
-	verifyV87ParentGoesOn(t, r, board, db)
+	verifyV87ParentWaitsOnItsOpenChild(t, r, board, db)
 	for _, old := range db.issues {
 		r.on(old.Issue)
 		verifyV87Continuation(t, r, old)
@@ -529,14 +530,19 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 	return r, board, plans
 }
 
-// verifyV87ParentGoesOn pins #11699's behaviour for the no-plan parent the earlier release left
-// waiting on its open Dispatch child: no wait on that child holds the parent's claims, so while
-// Dispatch still answers the child open the daemon launches the parent's architect again, whose
-// earlier process ended with the earlier release, and that architect decides what work of the
-// parent runs. The person then closes the child, and the parent's continuing claim launches for
-// the walk that follows (verifyV87Continuation).
-func verifyV87ParentGoesOn(t *testing.T, r *stepRecordsRig, board *scratchDispatch, db earlyV87Databases) {
+// verifyV87ParentWaitsOnItsOpenChild pins #11699's behaviour for the no-plan parent the earlier
+// release left waiting on its open Dispatch child, a wait the release keeps (dispatch://INFRA-3320
+// R9, workflow's awaiting_children.go): while `dispatch read` shows the child open, the parent
+// stands in awaiting_children, its wait on the child holding the start of implementing. The
+// person then closes the child with the command line client, and the parent returns to
+// implementing, where its implementer claim continues: the same claim, in the session it held
+// while the parent waited, neither failed nor retired, which the walk that follows resumes
+// (verifyV87Continuation). It counts no launch of the parent's claims either way: whether the
+// boot launches again a claim whose earlier process ended is main's behaviour, not the wait's.
+func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *scratchDispatch, db earlyV87Databases) {
 	t.Helper()
+	// The parent is read once the boot has launched the carried implementing issue's claim, so
+	// the boot has acted on the carried work before the read.
 	for _, old := range db.issues {
 		if old.Form == "legacy-implementing" {
 			r.awaitLaunch(claim.Token(old.Claim))
@@ -546,27 +552,44 @@ func verifyV87ParentGoesOn(t *testing.T, r *stepRecordsRig, board *scratchDispat
 		if old.Form != "legacy-parent" {
 			continue
 		}
-		r.on(old.Issue)
 		// The person reads and closes the child with the command line client, which sends
-		// Dispatch's own routes, as a person's shell does (v87PersonShell). While Dispatch answers
-		// the child open, the parent's architect launches.
+		// Dispatch's own routes, as a person's shell does (v87PersonShell).
 		person, child := v87PersonShell(t, board), db.settled["open-child"]
 		if child == "" || v87CLIStatus(t, person, child) == "done" {
 			t.Fatal("v87 legacy parent check requires the seed's still-open child")
 		}
-		architect := r.tokenOf(old.Issue, claim.RoleArchitect)
-		r.awaitLaunch(architect)
+		r.waitPhaseOf(old.Issue, phase.AwaitingChildren)
+		var start string
+		var children []string
+		if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(children_wait_start, ''), coalesce(children_wait_children, '{}')
+			from issues where key = $1`, old.Issue).Scan(&start, &children); err != nil ||
+			start != string(phase.Implementing) || !slices.Contains(children, child) {
+			t.Fatalf("v87 legacy parent %s waits holding the start of %q on children %v, want the start of implementing on its open child %s: %v",
+				old.Issue, start, children, child, err)
+		}
+		implementer := claim.Token(old.Claim)
+		waiting := r.d.claim(implementer)
+		if waiting.Issue != old.Issue || waiting.Role != claim.RoleImplementer || old.Session != "" && waiting.Session != old.Session {
+			t.Fatalf("v87 legacy parent's claim %s reads issue %s, role %s and session %q while the parent waits, want %s's implementer in session %q",
+				implementer, waiting.Issue, waiting.Role, waiting.Session, old.Issue, old.Session)
+		}
 		if v87CLIStatus(t, person, child) == "done" {
-			t.Fatalf("v87 legacy parent's child closed before its architect %s launched, so the launch shows nothing about the open child", architect)
+			t.Fatalf("v87 legacy parent's child %s closed while the parent's wait was read, so the read shows nothing about the open child", child)
 		}
 		out, code := person.bun(nil, dispatchCLI(liveCLICheckout(t)), "issue-update", "--issue", child, "--status", "done",
-			"--reason", "The input the parent needs is collected.")
+			"--reason", "The input the parent waited on is collected.")
 		if code != 0 || v87CLIStatus(t, person, child) != "done" {
 			t.Fatalf("`dispatch issue-update --issue %s --status done` exited %d and did not close the child: %s%s", child, code, out.stdout, out.stderr)
 		}
+		r.waitPhaseOf(old.Issue, phase.Implementing)
+		continuing := r.d.claim(implementer)
+		if continuing.Issue != old.Issue || continuing.Role != claim.RoleImplementer || continuing.Session != waiting.Session ||
+			continuing.State == string(supervise.StateFailed) || continuing.State == string(supervise.StateRetired) {
+			t.Fatalf("v87 legacy parent's claim %s reads issue %s, role %s, session %q and state %s after the return to implementing, want %s's implementer still in session %q, neither failed nor retired",
+				implementer, continuing.Issue, continuing.Role, continuing.Session, continuing.State, old.Issue, waiting.Session)
+		}
 		composedCapture(t, "v87-child-close-cli.json", map[string]any{"child": child, "exit": code, "stdout": string(out.stdout),
-			"launched_while_open": string(architect)})
-		r.awaitLaunch(claim.Token(old.Claim))
+			"parent": old.Issue, "wait_start": start, "implementer": string(implementer), "session": waiting.Session})
 		return
 	}
 	t.Fatal("v87 project contains no observed no-plan parent")
@@ -612,7 +635,8 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 	r.retro()
 	r.merge()
 	r.waitPhase(phase.Done)
-	if got := len(launchesSince(r.rt, f.Claim, 0)); got != 1 {
+	// A parent's continuing claim is counted nowhere (verifyV87ParentWaitsOnItsOpenChild).
+	if got := len(launchesSince(r.rt, f.Claim, 0)); old.Form != "legacy-parent" && got != 1 {
 		t.Fatalf("v87 %s launched its continuing %s claim %d times, want once", old.Form, role, got)
 	}
 	var generation int64
