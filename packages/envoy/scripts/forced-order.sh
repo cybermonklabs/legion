@@ -16,8 +16,10 @@
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
 # changes no other version. A workspace that does not use the module, or that replaces a
 # module with a directory, is refused. Replacements whose targets are module versions remain in
-# the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
-# copy would take the replacement's place.
+# the copied workspace. A module whose build replaces nats-server with a directory is refused,
+# since the hooks patch a released module. One whose build replaces it with a module version (the
+# nats-server fork's release) is hooked at that version: without -server, the script copies the
+# replacement module, and the hooked copy's replace takes the replacement's place.
 # A module with no workspace builds on a copy of its go.mod with the replace added (go test
 # -modfile, which go refuses in a workspace).
 # The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
@@ -26,9 +28,11 @@
 #
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
-#   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.4 today, the clustered hub's), and 2.10.29 is the other hooked
-#                    version. A version testdata/hooked
+#   -server <v>      the nats-server the tests link; by default the one the build links: the
+#                    module version that replaces nats-server where the build replaces it (the
+#                    nats-server fork's release, whose VERSION is 2.15.4, today), and otherwise the
+#                    version it requires. 2.10.29, the other hooked version, is always the upstream
+#                    release. A version testdata/hooked
 #                    has no directory for is refused, so a module that moves to a new
 #                    nats-server fails here until its hooks are ported, and so is an empty one,
 #                    so a step written `-server "$V"` with V unset does not test the default.
@@ -186,7 +190,7 @@ for point in ${drops[@]+"${drops[@]}"}; do
   echo "forced-order.sh: dropped $removed hook line(s) naming \"$point\"" >&2
 done
 
-echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+echo "forced-order.sh: nats-server v$server ($source_module), hooked by $patch_dir, in $module, built in $build" >&2
 if [ -n "$preparing" ]; then
   echo "GOWORK=$workfile"
   exit 0

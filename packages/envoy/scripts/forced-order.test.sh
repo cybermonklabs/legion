@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: seven cases. Four are of how forced-order.sh judges
-# a run: the refusal of a package whose forced-order tests all skip, alone and behind another
+# packages/envoy/scripts/forced-order.test.sh: eight cases. Four are of how forced-order.sh judges a
+# run: the refusal of a package whose forced-order tests all skip, alone and behind another
 # package's unterminated output, its passing twin, and a failing test's verdict behind another
 # package's open line. Two are of -prepare: its refusal of a missing directory, and the one
-# GOWORK line it prints, in which nats-server resolves to the hooked copy. One is of
-# forced-order-prepare.sh run alone. Each refusal case requires a non-zero exit and its own
-# message, with nothing printed past the refusal, and a stand-in that fails earlier must fail it.
-# The local, partial-chunk and interleaved-failure cases use a temporary Go module. Needs
+# GOWORK line it prints, in which nats-server resolves to the hooked copy. One is of a module whose
+# go.mod replaces nats-server with a module version, as packages/envoy's does with the fork: the
+# script copies that replacement. One is of forced-order-prepare.sh run alone. Each refusal case
+# requires a non-zero exit and its own message, with nothing printed past the refusal, and a
+# stand-in that fails earlier must fail it. The local, partial-chunk and interleaved-failure cases
+# use a temporary Go module. Needs
 # internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -71,6 +73,27 @@ refused skip-only 'forced-order.sh: no TestForcedOrder test ran in: github.com/s
 refused prepare-missing-dir "forced-order.sh: -prepare '$out/no-prepare-dir' names no directory" \
   '^GOWORK=' -prepare "$out/no-prepare-dir"
 
+# A module whose go.mod replaces nats-server with a module version, as packages/envoy's does with
+# the nats-server fork's release: with no -server, the script copies that replacement, not
+# nats-server at the required version, and holds it to the required VERSION. The replacement here
+# declares VERSION 2.15.4 but carries none of the files the hooks patch, so the run stops where
+# the patch does not apply, naming the replacement. Its module comes from a module cache of the
+# case's own, laid out as go extracts a module, with every fetch and the checksum database off.
+cache="$out/version-cache"
+fork_at="$cache/example.com/fork@v1.0.0"
+mkdir -p "$fork_at/server" "$cache/cache/download/example.com/fork/@v" "$out/version-module"
+printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$fork_at/go.mod"
+printf 'package server\n\nconst VERSION = "2.15.4"\n' >"$fork_at/server/const.go"
+cp "$fork_at/go.mod" "$cache/cache/download/example.com/fork/@v/v1.0.0.mod"
+printf '{"Version":"v1.0.0","Time":"2026-12-20T00:00:00Z"}\n' >"$cache/cache/download/example.com/fork/@v/v1.0.0.info"
+printf 'h1:fixture\n' >"$cache/cache/download/example.com/fork/@v/v1.0.0.ziphash"
+printf 'module example.com/versionreplaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => example.com/fork v1.0.0\n' \
+  >"$out/version-module/go.mod"
+GOWORK=off GOMODCACHE="$cache" GOPROXY=off GOSUMDB=off GONOSUMDB='*' GOFLAGS=-mod=mod \
+  refused version-replaced "server.patch does not apply to example.com/fork@v1.0.0's own files" \
+  '^forced-order.sh: nats-server v[0-9]' -C "$out/version-module" .
+chmod -R u+w "$cache"
+
 mkdir "$out/prepared"
 status=0
 (cd "$envoy" && scripts/forced-order.sh -prepare "$out/prepared") >"$out/prepare.out" 2>"$out/prepare.err" || status=$?
@@ -90,8 +113,9 @@ fi
 
 # forced-order-prepare.sh run alone, as a caller other than forced-order.sh runs it. On
 # packages/envoy it writes go.env and go.flags, and a go command given them resolves nats-server
-# to the hooked copy under -out. On a module whose go.mod replaces nats-server it refuses: one
-# line and exit 2, which a run that fails for another reason does not give, and no go.env.
+# to the hooked copy under -out. On a module whose go.mod replaces nats-server with a directory it
+# refuses: one line and exit 2, which a run that fails for another reason does not give, and no
+# go.env.
 mkdir -p "$out/replacing-module"
 printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => ./fork\n' \
   >"$out/replacing-module/go.mod"
@@ -112,7 +136,7 @@ GOWORK=off "$here/forced-order-prepare.sh" -C "$out/replacing-module" -out "$out
 if [ "$status" -eq 0 ] && [ -n "$replacement" ] && [[ $replacement == "$(cd "$prepared" && pwd)"/* ]] &&
   [ -f "$replacement/server/zz_measure.go" ] && ! grep -qE '^-(tags|race)([=[:space:]]|$)' "$prepared/go.flags" &&
   [ "$refusal" -eq 2 ] && [ "$(wc -l <"$out/prepare-refused.log")" -eq 1 ] &&
-  grep -q '^forced-order-prepare\.sh: .* replaces github\.com/nats-io/nats-server/v2 with \./fork: ' "$out/prepare-refused.log" &&
+  grep -q '^forced-order-prepare\.sh: .* replaces github\.com/nats-io/nats-server/v2 with the directory \./fork: ' "$out/prepare-refused.log" &&
   [ ! -e "$out/prepare-refused/go.env" ]; then
   echo "PASS prepare-alone: go.env and go.flags lead go to the hooked copy, and a refusal exits 2 with one line"
 else
@@ -248,5 +272,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 7"
+echo "forced-order.test.sh: $failed failed of 8"
 [ "$failed" -eq 0 ]
