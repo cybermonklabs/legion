@@ -6,7 +6,7 @@
   "patches": [
     {
       "file": "ioctl-const.patch",
-      "sha256": "c8c45a0a5823e1b60c871eb07df1db7c0cb0617320e5728d0e48b884034fc790"
+      "sha256": "8c87ae243975aea55c8aa917b737ffc81e31a84a6b52b0b4c3efce3d71f851d8"
     },
     {
       "file": "next-event.patch",
