@@ -1,0 +1,32 @@
+kind: Changed
+body: |-
+  The delivery reconcile reads no jobs of a completed run whose jobs a listing stored after that
+  attempt of the run ended, using the new `delivery_runs.jobs_final_attempt` and
+  `delivery_runs.jobs_final_digest` columns that migration `20261223010000` adds as the proof: the
+  attempt, and a digest of the run's stored jobs as that listing left them. `jobs_complete` and
+  `jobs_complete_attempt` cannot prove it, since a jobs write sets them from a listing made while
+  the run ran too and neither holds a digest. Only a whole listing records the proof, one whose
+  pages all state the count GitHub's first page states and hold as many distinct jobs: any other
+  stores its jobs, and a later pass that lists the run reads them again. The reconcile
+  reads once more a run whose jobs the job intake listed while it ran, a re-run once its new
+  attempt ends, a run whose stored jobs a later write changed, and a run whose stored jobs hold
+  another apply step than the current production job names and apply step give them, as after a
+  production-settings change. The regular run
+  listing keeps its progress under a step of its own, `runs/<kind>/production`, whose scope names the
+  production job names and apply step, so a pass that read replaced settings records progress the
+  next pass does not resume from, and during a roll this release and the previous one, which keeps
+  `runs/<kind>`, do not replace each other's progress. At deploy the new step resumes from the
+  previous release's `runs/<kind>` progress where that progress is later than the settings' last
+  save by more than an hour and no run in the window it skips holds job rows another production
+  rule derived, and otherwise lists the 28-day backfill window once, as a settings change does,
+  reading each completed run's jobs once more.
+  The backfills keep their progress under the workflow alone, so a deploy resumes them. A pass whose
+  production settings were replaced after it read them records no deploys; the next pass does. It
+  logs `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and
+  `jobs_skipped`. The by-hand script `20261223010000_delivery_runs_jobs_final_attempt.down.sql` puts
+  back `delivery_runs_changed` as it stood before the migration, drops both proof columns and
+  deletes its version row in one statement, so a failed version delete under psql autocommit
+  preserves the function, both columns and the version row.
+time: 2026-12-05T16:53:10Z
+custom:
+    Issue: INFRA-7885
