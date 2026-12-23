@@ -55,6 +55,10 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 			case *engineevent.WorkObligationOpenedEngine, *engineevent.ReviewReadyChangedEngine,
 				*engineevent.EvidenceStandingChangedEngine:
 				w.signalEngineWait()
+			case *engineevent.SessionFactRecordedEngine:
+				if event.Mode == "a2" && fact.Payload.RequestID != nil {
+					w.signalEngineWait()
+				}
 			case *engineevent.WorkSessionRequestedEngine:
 				err = w.applyA2SessionRequest(work, fact)
 			}
@@ -108,7 +112,7 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
 		*engineevent.WorkObligationCancelledEngine, *engineevent.ReviewReadyChangedEngine,
-		*engineevent.EvidenceStandingChangedEngine:
+		*engineevent.EvidenceStandingChangedEngine, *engineevent.SessionFactRecordedEngine:
 	default:
 		return event, nil
 	}
@@ -129,6 +133,14 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.RoundID)
 	case *engineevent.EvidenceStandingChangedEngine:
 		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.EvidenceID)
+	case *engineevent.SessionFactRecordedEngine:
+		if event.Mode != "a2" || fact.Payload.RequestID == nil {
+			return nil
+		}
+		// Keep each state separately: a committed receipt can satisfy a wait even
+		// when it arrives before the declaration is registered.
+		match := strings.ToLower(*fact.Payload.RequestID) + ":" + string(fact.Payload.State)
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, match)
 	case *engineevent.IssueStatusChangedEngine:
 		issue.Status = fact.Payload.NewStatus
 		_, err := record.ApplyEngineIssueStatus(ctx, tx, issue)

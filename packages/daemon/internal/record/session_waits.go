@@ -30,8 +30,10 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 }
 
 type WaitPredicate struct {
-	Type string `json:"type"`
-	ID   string `json:"id,omitempty"`
+	Type      string `json:"type"`
+	ID        string `json:"id,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	State     string `json:"state,omitempty"`
 }
 
 type EngineWait struct {

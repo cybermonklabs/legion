@@ -1,3 +1,6 @@
+-- This migration carries no way back: an earlier daemon ignores the table
+-- and index. Keep projected wait events so an upgrade can read them again.
+
 create table if not exists engine_wait_signals (
     project text not null,
     issue_key text not null,

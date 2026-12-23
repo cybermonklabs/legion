@@ -619,6 +619,17 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	far := req
 	far.WakeAt = at.Add(24*time.Hour + time.Minute).Format(time.RFC3339)
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", far, nil), http.StatusBadRequest, "WAIT_TOO_FAR")
+	withoutSessionSelectors := req
+	withoutSessionSelectors.EndsOn = []record.WaitPredicate{{Type: "session.fact_recorded"}}
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", withoutSessionSelectors, nil),
+		http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
+	badSessionState := req
+	const mergerRequest = "00000000-0000-4000-8000-000000000011"
+	badSessionState.EndsOn = []record.WaitPredicate{
+		{Type: "session.fact_recorded", RequestID: mergerRequest, State: "ready"},
+	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", badSessionState, nil),
+		http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
 	var count int
 	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("a refusal recorded %d waits: %v", count, err)
@@ -640,5 +651,21 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	decodeInto(t, response, &answer)
 	if answer.Wait == nil || answer.Wait.ID != req.WaitID || answer.Wait.TakenEntry != 0 {
 		t.Fatalf("architect declaration should have no phase entry: %+v", answer.Wait)
+	}
+
+	merger := req
+	merger.WaitID = "merger-running"
+	merger.EndsOn = []record.WaitPredicate{
+		{Type: "session.fact_recorded", RequestID: mergerRequest, State: "running"},
+	}
+	response = h.request(http.MethodPost, "/legion/v1/claims/wait", merger, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("session-fact declaration: %d: %s", response.Code, response.Body)
+	}
+	var requestID, state string
+	err := h.store.Pool().QueryRow(ctx, `select ends_on->0->>'request_id', ends_on->0->>'state'
+		from declared_waits where wait_id=$1 and state='open'`, merger.WaitID).Scan(&requestID, &state)
+	if err != nil || requestID != mergerRequest || state != "running" {
+		t.Fatalf("stored session selectors = (%q, %q, %v), want (%q, running)", requestID, state, err, mergerRequest)
 	}
 }

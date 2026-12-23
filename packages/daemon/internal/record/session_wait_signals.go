@@ -25,5 +25,9 @@ const engineWaitMatches = `exists (
 		and (p->>'id' is null or p->>'id' = o.obligation_id::text)))
 	or exists (
 		select 1 from engine_wait_signals s join engine_issues i on i.issue_key = w.issue_key and i.project = s.project
-		where s.event_type = p->>'type' and s.issue_key = w.issue_key and s.match_id = p->>'id'
-		and s.run_epoch = w.run_epoch and s.mode_epoch = w.mode_epoch and s.event_seq > w.declared_event_seq))`
+		where s.event_type = p->>'type' and s.issue_key = w.issue_key
+		and s.run_epoch = w.run_epoch and s.mode_epoch = w.mode_epoch
+		and ((s.event_type = 'session.fact_recorded'
+			and s.match_id = (lower(p->>'request_id') || ':' || (p->>'state')))
+		or (s.event_type <> 'session.fact_recorded'
+			and s.match_id = p->>'id' and s.event_seq > w.declared_event_seq))))`

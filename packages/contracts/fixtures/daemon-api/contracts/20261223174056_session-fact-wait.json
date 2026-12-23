@@ -1,0 +1,14 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/wait",
+      "addFieldPaths": [
+        "ends_on.*.request_id",
+        "ends_on.*.state"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}
