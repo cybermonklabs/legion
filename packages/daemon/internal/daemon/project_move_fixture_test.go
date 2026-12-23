@@ -80,6 +80,7 @@ type projectMove struct {
 
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
+	setupBegan := time.Now()
 	t.Setenv("LEGION_TEST_MOVE_FAST_POLL", "1")
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
@@ -87,6 +88,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
+		projectSecretsOnWrite: true, seededLaunchersOnly: true,
 		releaseTiming: projectReleaseTiming{
 			boundClock: boundClock,
 			poll:       movePoll,
@@ -121,6 +123,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
+	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
 	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady,
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), held: rig.issue("held"), old: rig.issue("old"),
@@ -129,6 +132,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		return issue.heldBack != nil
 	})...)
 	m.awaitController(t)
+	t.Logf("initial role readiness: %s", time.Since(setupBegan))
 
 	m.leaveWork(t, "first")
 	if err := rig.work.work(t.Context(), m.held.pod, []string{"held-unpushed.txt"}, ""); err != nil {
