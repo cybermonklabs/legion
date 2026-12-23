@@ -92,8 +92,7 @@ func (r *unfencedRuntime) Observe(ctx context.Context) (<-chan runtime.Observati
 
 type staleStopRuntime struct {
 	trackedRuntime
-	release chan struct{}
-	stopped chan error
+	pending bool
 }
 
 func (r *staleStopRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
@@ -101,35 +100,20 @@ func (r *staleStopRuntime) Suspend(ctx context.Context, loc runtime.Locator) err
 	if err != nil || r.replacement.Incarnation == "" || !sameIncarnation(loc, r.first) {
 		return err
 	}
-	release, stopped := make(chan struct{}), make(chan error, 1)
-	r.release, r.stopped = release, stopped
-	go func(rt runtime.Runtime, replacement runtime.Locator) {
-		select {
-		case <-release:
-			stopped <- rt.Suspend(ctx, replacement)
-		case <-ctx.Done():
-			stopped <- ctx.Err()
-		}
-	}(r.Runtime, r.replacement)
+	r.pending = true
 	return nil
 }
 
 func (r *staleStopRuntime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	obs, err := r.Runtime.Probe(ctx, loc)
-	if err != nil || r.release == nil || !sameIncarnation(loc, r.replacement) {
+	if err != nil || !r.pending || !sameIncarnation(loc, r.replacement) {
 		return obs, err
 	}
 	// The first probe can still report the snapshot it read before shutdown.
 	// Gate delivery on that read so a slow host cannot change the test's order.
-	close(r.release)
-	r.release = nil
-	select {
-	case err := <-r.stopped:
-		if err != nil {
-			return obs, fmt.Errorf("stale-stop control could not end the replacement: %w", err)
-		}
-	case <-ctx.Done():
-		return obs, ctx.Err()
+	r.pending = false
+	if err := r.Runtime.Suspend(ctx, loc); err != nil {
+		return obs, fmt.Errorf("stale-stop control could not end the replacement: %w", err)
 	}
 	return obs, nil
 }

@@ -21,8 +21,10 @@ type Fixture struct {
 	// CheckFrozen reads whether the place is frozen independently of the
 	// Freeze and Thaw replies. It is required when Runtime implements Freezer.
 	CheckFrozen func(context.Context, runtime.Locator, bool) error
-	// StopGrace is how long an asynchronous stop can take to end a process.
-	// A runtime that waits for the stop itself can leave it zero.
+	// StopGrace is how long the runtime may take to end a process after a call
+	// returns. The suite watches the live locators that long after a stale stop
+	// and after a thaw. A runtime whose calls end processes before returning
+	// can leave it zero.
 	StopGrace time.Duration
 }
 
@@ -67,10 +69,11 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 			awaitStopped(t, ctx, f.Runtime, first)
 			// A delayed stop for the old process must leave its replacement and the other role alive.
 			stop(t, ctx, f.Runtime, first)
-			holdAlive(t, ctx, f.Runtime, f.StopGrace, next, peer)
+			holdAlive(t, ctx, f.Runtime, f.StopGrace, "a stop of the replaced incarnation", next, peer)
 			observeLive(t, ctx, f.Runtime, next, peer)
 			if canFreeze {
 				freezeAndThaw(t, ctx, f, freezer, next)
+				holdAlive(t, ctx, f.Runtime, f.StopGrace, "a thaw", next, peer)
 				observeLive(t, ctx, f.Runtime, next, peer)
 			}
 		})
@@ -195,19 +198,19 @@ func checkLiveObservation(t *testing.T, want map[claim.Token]runtime.Locator, ob
 	return true
 }
 
-func holdAlive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time.Duration, locators ...runtime.Locator) {
+func holdAlive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time.Duration, after string, locators ...runtime.Locator) {
 	t.Helper()
 	probe := func() {
 		for _, loc := range locators {
 			obs, err := rt.Probe(ctx, loc)
 			if err != nil {
-				t.Fatalf("probe %s/%s after the stale stop: %v", loc.Claim, loc.Incarnation, err)
+				t.Fatalf("probe %s/%s after %s: %v", loc.Claim, loc.Incarnation, after, err)
 			}
 			if !reflect.DeepEqual(obs.Locator, loc) {
 				t.Fatalf("probe relabelled %s/%s as %s/%s", loc.Claim, loc.Incarnation, obs.Locator.Claim, obs.Locator.Incarnation)
 			}
 			if obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess {
-				t.Fatalf("a stop of the replaced incarnation ended %s/%s: %s: %s", loc.Claim, loc.Incarnation, obs.Kind, obs.Detail)
+				t.Fatalf("%s ended %s/%s: %s: %s", after, loc.Claim, loc.Incarnation, obs.Kind, obs.Detail)
 			}
 		}
 	}
@@ -223,7 +226,7 @@ func holdAlive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time
 	for {
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for the live locators to outlast the stop grace: %v", ctx.Err())
+			t.Fatalf("waiting for the live locators to outlast the grace after %s: %v", after, ctx.Err())
 		case <-tick.C:
 			probe()
 		case <-deadline.C:
