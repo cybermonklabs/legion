@@ -38,6 +38,7 @@ import type {
   StatusChangeAnswer,
   UserState,
 } from "../../api/types";
+import { issuePriority } from "../issue/issue-priority";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -164,6 +165,7 @@ function eventOf(card: IssueSummary, id: number) {
 }
 
 function issueChange(card: IssueSummary, id: number, field: string): DispatchEvent {
+  const priority = issuePriority(card);
   return {
     ...eventOf(card, id),
     type: "issue.updated",
@@ -171,6 +173,8 @@ function issueChange(card: IssueSummary, id: number, field: string): DispatchEve
       ...card,
       project: "CORE",
       number: Number(card.key.split("-")[1]),
+      priority: priority.own,
+      resolved_priority: priority.level,
       labels: [...(card.labels ?? [])],
       blocked_by: [...(card.blocked_by ?? [])],
       needs: [...(card.needs ?? [])],

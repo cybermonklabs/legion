@@ -133,9 +133,11 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
     await expect(board.getByTestId("board-column-header")).toHaveCount(9);
     await expect(board.getByTestId("board-column-rail")).toHaveCount(0);
     const doneColumn = page.getByRole("region", { name: "Done" });
+    await doneColumn.scrollIntoViewIfNeeded();
     await expect(doneColumn.getByRole("article")).toHaveText(/Third card/);
     await page.reload();
     await expect(hideEdges).toHaveAttribute("aria-pressed", "true");
+    await doneColumn.scrollIntoViewIfNeeded();
     await expect(doneColumn.getByRole("article")).toHaveText(/Third card/);
 
     const backlogColumn = page.getByRole("region", { name: "Backlog" });
