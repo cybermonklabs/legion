@@ -69,7 +69,7 @@ func (w *window) completionIndex() completionIndex {
 		}
 		if w.subject(i) && !w.queued(i) && !w.recorded(p.Number) {
 			x.firstSeats[i] = slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
-				return w.subject(j) && (w.queued(j) || w.onItsWayIn(j))
+				return w.subject(j) && (w.queued(j) || w.onItsWayIn(j) || w.keptAsRecorded(j))
 			})
 			if x.viable[i] || x.firstSeats[i] {
 				places++

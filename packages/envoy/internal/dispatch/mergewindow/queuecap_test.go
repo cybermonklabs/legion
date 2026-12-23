@@ -421,6 +421,18 @@ func TestQueueCapReplayRelevance(t *testing.T) {
 		changesRequested(&s.PullRequests[1])
 		requireKind(t, evaluate(s).Heads, 1, mergewindow.Free, freeTitle(1))
 	})
+	t.Run("a kept head reserves its other member's place", func(t *testing.T) {
+		s := capped(2, inQueue(5),
+			pull(1, issueAt("ACME", 1)),
+			pull(5, issueAt("ACME", 80), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }),
+			pull(6, issueAt("ACME", 90), atHead(headOf(5)), capReviewsUnread.apply))
+		s.Published = []string{headOf(5)}
+		requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
+		s.PullRequests[2].Unread = nil
+		requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
+		changesRequested(&s.PullRequests[2])
+		requireKind(t, evaluate(s).Heads, 1, mergewindow.WaitsForCap, "")
+	})
 	t.Run("unrelated ranks do not exhaust the limit", func(t *testing.T) {
 		s := window(pull(1, issueAt("ACME", 10), layerOf(5, "main")),
 			pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2"}, layerOf(5, "b1")),
