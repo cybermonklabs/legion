@@ -258,8 +258,6 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 		t.Fatalf("connect to the test server on %s: %v", server.Host, err)
 	}
 	defer admin.Close(ctx)
-	// storetest's migrated template is a copy of template1. Check its locale before
-	// choosing which database to create, so the fallback does not also pay for a clone.
 	var deploymentLocale bool
 	if err := admin.QueryRow(ctx, `
 		select pg_encoding_to_char(encoding) = 'UTF8' and datlocprovider = 'c'
