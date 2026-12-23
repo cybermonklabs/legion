@@ -74,6 +74,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-54", wtobV3TestWB54)
 	t.Run("WB-55", wtobV3TestWB55)
 	t.Run("WB-55-head", wtobV3TestWB55Head)
+	t.Run("WB-55-stored", wtobV3TestWB55Stored)
 	t.Run("WB-56", wtobV3TestWB56)
 	t.Run("WB-57", wtobV3TestWB57)
 	t.Run("WB-58", wtobV3TestWB58)
@@ -3201,4 +3202,45 @@ func wtobV3TestWB43Capture(t *testing.T) {
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB43Answer))
 	}
+}
+
+// wtobV3TestWB55Stored holds WB-55 on the answer B's keyed agent-token write stored in its key's
+// row, as r02-delete-patch-2 recorded refusal-build/r02-patch-api-v1-me-agent-tokens-id-q-session-person-token
+// at H 3d119549 (run 20261223T061613Z-3d1195491db5-0722): B's stored token's expires_at, 90 days
+// after its created_at, cut from the stored JSON and bytes, where W's stored token lacks it.
+func wtobV3TestWB55Stored(t *testing.T) {
+	const created, expires = "2026-12-17T12:01:00.5Z", "2027-03-17T12:01:00.5Z"
+	token := func(expiry string) string {
+		out := `{"id":"t-1","name":"renamed","prefix":"dsp_ab12","scopes":["person"],"created_at":"` + created + `","last_used_at":null,"revoked_at":null`
+		if expiry != "" {
+			out += `,"expires_at":"` + expiry + `"`
+		}
+		return out + "}\n"
+	}
+	const route, path, key = "/api/v1/me/agent-tokens/{id}", "/api/v1/me/agent-tokens/t-1", "k-1"
+	const body = `{"name":"renamed"}`
+	keyed := func(win identifierTimeWindow, stored string) *identifierRequestEffectDelta {
+		decoded, err := decodeStrictJSON([]byte(stored))
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := wtobFxRow("idempotency_key="+key, "added", nil, map[string]any{"idempotency_key": key,
+			"response": map[string]any{"raw": identifierRawJSONBytes(stored), "json": decoded}})
+		return wtobFxDelta(win, map[string][]r4TableRow{"request_keys": {row}}, nil, nil)
+	}
+	write := func(wStored, bAnswer, bStored string) identifierWToBCase {
+		sent := &identifierSentRequest{Method: http.MethodPatch, Pattern: route, Path: path, Body: []byte(body), IdempotencyKey: key, Credential: credPersonCookie}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPatch, Pattern: route, Path: path, Body: []byte(body), IdempotencyKey: key, Credential: credPersonCookie},
+			W:       wtobFxAnswer(http.MethodPatch, http.StatusOK, token(""), wtobV3JSONHeader(), keyed(wtobFxLWin, wStored), sent),
+			B:       wtobFxAnswer(http.MethodPatch, http.StatusOK, bAnswer, wtobV3JSONHeader(), keyed(wtobFxRWin, bStored), sent)}
+	}
+	recorded := write(token(""), token(expires), token(expires))
+	wtobFxExpect(t, "a keyed rename's stored token", true, wtobFxAnswers(compareWToB, recorded, wtobWB55Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB55Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	wtobV3ExpectNamed(t, "another stored expiry", "B's stored answer",
+		wtobFxAnswers(compareWToB, write(token(""), token(expires), token("2027-03-16T12:01:00.5Z")), wtobWB55Answer))
+	wtobV3ExpectNamed(t, "the stored member on W", "W's token carries expires_at",
+		wtobFxAnswers(compareWToB, write(token(expires), token(expires), token(expires)), wtobWB55Answer))
 }
