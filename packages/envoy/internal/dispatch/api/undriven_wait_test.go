@@ -62,11 +62,14 @@ func TestUndrivenOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
 }
 
 // oneConnectionServer is the direct-call counterpart of oneConnectionHandler. The server gets
-// no other backend on which an unrelated settlement could satisfy the waiter's observation.
+// no other backend on which an unrelated settlement could satisfy the waiter's observation, and,
+// as that handler's, no notice hub: a hub deps names already runs for the server that registered
+// on it, and pglisten refuses a handler registered on a running hub.
 func oneConnectionServer(t *testing.T, deps Deps) (*server, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	deps.Store = callStore
+	deps.Notices = nil
 	served := register(http.NewServeMux(), t.Context(), deps)
 	testcleanup.Add(t, served.waitBackground)
 	return served, pid
