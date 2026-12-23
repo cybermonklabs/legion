@@ -47,6 +47,10 @@ go_library(
 # own at the same cap.
 # Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
 # it as Dispatch's login, have a named part too.
+# The stored tree facts' two cases (tree_facts_stored_test.go) ran part 7 past its timeout after its
+# four timeline cases (run 51295885900), and the parsed delivery fields' case
+# (github_deliveries_parsed_fields_test.go) was in part 9, which ran past its timeout before: each
+# has a named part.
 # keep
 CONTAINER_PARTS = {
     "telemetry_containers_acceptance_edges_test": [
@@ -116,6 +120,13 @@ CONTAINER_PARTS = {
     "telemetry_containers_deliveries_projection_test": [
         "TestAClosedPullRequestReadReadsTheKindTimeProjection",
     ],
+    "telemetry_containers_deliveries_parsed_test": [
+        "TestTheParsedDeliveryFieldsEqualTheLiveParse",
+    ],
+    "telemetry_containers_tree_facts_test": [
+        "TestTheStoredTreeFactsEqualTheLiveViews",
+        "TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn",
+    ],
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
     ],
@@ -166,8 +177,6 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_7_test": [
         "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
-        "TestTheStoredTreeFactsEqualTheLiveViews",
-        "TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn",
         "TestTheTimelineOfAFarmRunIssue",
         "TestTheTimelineOfALegionRunIssue",
         "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
@@ -293,6 +302,7 @@ go_test(
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
@@ -420,6 +430,8 @@ filegroup(
             "telemetry_containers_5_test",
             "telemetry_containers_7_test",
             "telemetry_containers_9_test",
+            "telemetry_containers_deliveries_parsed_test",
+            "telemetry_containers_tree_facts_test",
         ] else []),
         env = {
             "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
