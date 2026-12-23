@@ -7,16 +7,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// issueWritesKey is the context key of the issues one transaction's writes touched.
 type issueWritesKey struct{}
 
-// issueWrites is each issue one transaction's writes touched, in the order of the first write of
-// each, and whether a write matched a row of a record admission reads (RecordsWritten).
 type issueWrites struct {
-	order []string
-	seen  map[string]bool
-	// records is whether a write matched a row of a record admission reads that IssuesWritten
-	// does not name (RecordsWritten).
+	order           []string
+	seen            map[string]bool
 	records         bool
 	flowOpportunity bool
 	flowEntries     []FlowEntry
@@ -67,8 +62,6 @@ func RecordsWritten(ctx context.Context) bool {
 	return ok && (len(writes.order) > 0 || writes.records)
 }
 
-// noteRecordWrite keeps that a write in ctx matched a row of a record admission reads
-// (RecordsWritten). A ctx that keeps no writes keeps nothing.
 func noteRecordWrite(ctx context.Context) {
 	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
 		writes.records = true
@@ -91,17 +84,12 @@ func TakeFlowOpportunity(ctx context.Context) bool {
 	return false
 }
 
-// noteRowsWritten is noteRecordWrite for a statement that matched rows (PostgreSQL's count of the
-// rows a statement touched, a row set to the value it held among them), and nothing for one that
-// matched none.
 func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {
 	if tag.RowsAffected() > 0 {
 		noteRecordWrite(ctx)
 	}
 }
 
-// noteIssueWrite keeps key among the issues the writes of ctx touched, once per key, in the order
-// of the transaction's first write of each. A ctx that keeps no writes keeps nothing.
 func noteIssueWrite(ctx context.Context, key string) {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
 	if !ok || writes.seen[key] {

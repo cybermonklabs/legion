@@ -6,17 +6,11 @@ import (
 	"math/big"
 )
 
-// limitRange is the legal limits of one signal: a number above 0 and at most max, or, for a signal
-// that counts events, a whole number from 1 to max.
 type limitRange struct {
 	max   float64
 	whole bool
 }
 
-// limitRanges is the legal limit of each signal a limit can name, by name: the idle share above 0
-// and at most 1, the provider's headroom above 0 and at most 10, the merge queue's wait in hours
-// above 0 and at most 168, and the kills and the approvals each a whole number from 1 to
-// 1,000,000. A limit is where a signal starts to hold admission, so none can be 0 or below.
 var limitRanges = map[string]limitRange{
 	Idle:      {max: 1},
 	Provider:  {max: 10},

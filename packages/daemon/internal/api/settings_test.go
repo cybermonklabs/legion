@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// settingsConfigTypes is config.Config and every struct type of its package reachable from it
-// through exported fields, pointers, slices, arrays and map keys and elements, each once: the
-// types whose exported fields TestSettingsOfClassifiesEveryConfigField holds to settingsEmitted and
-// settingsExcluded. Because the set is derived, a nested struct a new field introduces is read
-// field by field before the build is green, with no list to extend. A type of another package (a
-// Kubernetes API type, time.Duration, a role, a backend, a compiled regexp) is a leaf: its fields
-// are no legion.yaml keys.
 func settingsConfigTypes() []reflect.Type {
 	root := reflect.TypeFor[config.Config]()
 	var types []reflect.Type
@@ -53,8 +46,6 @@ func settingsConfigTypes() []reflect.Type {
 	return types
 }
 
-// settingsEmitted is every config field SettingsOf emits, by `<Type>.<Field>`, and the settings
-// key that carries it.
 var settingsEmitted = map[string]string{
 	"Config.Project":                                 "project",
 	"Config.Port":                                    "port",
@@ -222,9 +213,6 @@ var settingsEmitted = map[string]string{
 	"Config.RoleTypes":                               "role_types",
 }
 
-// settingsExcluded is every config field SettingsOf leaves out, by `<Type>.<Field>`, and why: a
-// credential, the source of one, the path of a file holding one, the operator's pod pieces, a
-// deployment's own repositories, or a derived value that is no setting.
 var settingsExcluded = map[string]string{
 	"Config.PostgresDSN":                 "a credential: a DSN carries its password",
 	"GitHubApp.PrivateKey":               "a credential: Config holds the PEM resolved whatever the file's source",
@@ -280,11 +268,9 @@ var settingsExcluded = map[string]string{
 	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.GitOrigin":                   "not shown: git_base_url and git_ca_file, the deployment's own git host and the path of its CA bundle, which every process takes from its launch environment and its clone's git config (workspace.GitBaseURLVariable, workspace.GitOriginCASecret), named by a route every registered session reads (GET /legion/v1/state) if shown; no pod or plugin reads them from that route",
 
-	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route every registered session reads (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
 
-	// The virtual block, which the Sandbox runtime alone reads.
 	"SandboxConfig.Virtual":      "not shown yet: runtime.kubernetes.sandbox.virtual, which only the Sandbox runtime reads (internal/daemon's sandboxConfig) and no pod or plugin reads from GET /legion/v1/state; a pod that mounts a virtual workspace is told so by its own spec (the legion.dev/workspace label, LEGION_WORKSPACE under /vws/workspaces)",
 	"VirtualConfig.Issues":       "not shown yet: runtime.kubernetes.sandbox.virtual.issues, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
 	"VirtualConfig.Repositories": "not shown yet: runtime.kubernetes.sandbox.virtual.repositories, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
@@ -292,8 +278,6 @@ var settingsExcluded = map[string]string{
 	"VirtualConfig.Listing":      "not shown yet: runtime.kubernetes.sandbox.virtual.listing, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
 	"VirtualConfig.GitCache":     "not shown yet: runtime.kubernetes.sandbox.virtual.git_cache, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
 
-	// The `answers` block and the tmux session database's file, which the loader reads and checks
-	// and no other daemon code reads yet.
 	"Config.Answers":                 "not shown yet: answers, the answer loop's block, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Answers.RoutesFile":             "not shown yet: answers.routes_file, part of the answers block, which the settings leave out whole (Config.Answers)",
 	"Answers.Providers":              "not shown yet: answers.providers, part of the answers block, which the settings leave out whole (Config.Answers)",
@@ -323,11 +307,8 @@ var settingsExcluded = map[string]string{
 	"ConversationStore.Database":     "not shown yet: answers.conversation_store.user with the instance and database runtime.kubernetes.session_database names, part of the answers block, which the settings leave out whole (Config.Answers)",
 	"Tmux.SessionDSNFile":            "the path of a file holding a credential: runtime.tmux.session_dsn_file, the file holding the session database's DSN, which carries its password",
 
-	// Whether the file sets issue_pods' act share, which the loader reads from issue_pods' block.
 	"MemoryGuardConfig.IssuePodsActPercentSet": "derived: whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set, which the loader settles from issue_pods' block and by which an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent that share or its own default; no legion.yaml key names it, and the settings carry that key",
 
-	// An issue-level experiment's dated window and live trial, which the daemon's own draw and launch
-	// read (internal/experiment) and no pod or plugin reads from the state.
 	"Experiment.StartsAt":  "not shown yet: projects.<KEY>.experiments.<name>.starts_at, the first Dispatch issue creation time a dated experiment draws for, which only the daemon's draw reads (experiment.DrawAndRecord) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Experiment.EndsAt":    "not shown yet: projects.<KEY>.experiments.<name>.ends_at, the Dispatch issue creation time a dated experiment stops drawing at, which only the daemon's draw reads (experiment.DrawAndRecord) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Experiment.LiveTrial": "not shown yet: projects.<KEY>.experiments.<name>.live_trial, whether an issue-level hash experiment's launches record their intended prompt text, which only the daemon's launch reads (experiment.Launch.Arms) and no pod or plugin reads from the state; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
@@ -404,9 +385,6 @@ func TestTheMemoryGuardSettingsShowEachPodKindsOwnBlock(t *testing.T) {
 	}
 }
 
-// settingsFixturePlanted is every value of settingsFixtureFile that is a credential, the source of
-// one, the path of a file holding one, the userinfo of an address, or an operator pod piece: each
-// is in the file (so the list cannot go stale) and none is in the settings' bytes.
 var settingsFixturePlanted = []string{
 	"BEGIN", "PRIVATE KEY",
 	"postgres://", "fixture-dsn-password",
@@ -421,21 +399,12 @@ var settingsFixturePlanted = []string{
 	"operator-creds", "fixture-operator-creds", "/etc/legion-operator/creds", "fixture-operator-account",
 }
 
-// settingsForbiddenKeys are the legion.yaml keys that never appear in `settings`, at any depth.
 var settingsForbiddenKeys = []string{
 	"postgres_dsn", "private_key", "private_key_command", "private_key_secret", "token_command",
 	"kubeconfig", "context", "session_dsn_secret", "session_database", "pod", "env", "volumes", "volume_mounts", "service_account", "controller_service_account",
-	// A hook's own words, which the settings leave out whichever key the file writes them in.
 	"prompt",
 }
 
-// settingsPathKeys are the `*_file` keys the settings do carry, each by the whole path it stands
-// under: a `_file` key is a credential's file by the loader's own naming everywhere else, and the
-// rule below reads the suffix, so each key that is a path of something else is named here with
-// the reason it is no credential. The path and not the key alone, so the exemption covers the one
-// block that earned it and a `prompt_file` grown anywhere else is still refused. The fixture
-// carries each of these paths, which the rule below holds it to: an exemption no document
-// exercises is an exemption nobody has read.
 var settingsPathKeys = map[string]string{
 	"settings.hooks[].prompt_file":     "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
 	"settings.private_name_rules_file": "the deployment's private-name rule file, carried as a path alone and never its rules, exactly as `instructions` is",
@@ -452,8 +421,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		t.Fatalf("marshal: %v", err)
 	}
 
-	// (a) The top level: every key of the table, omp_invocation apart, which the loader refuses
-	// under runtime kubernetes.
 	wantTop := []string{
 		"project", "port", "bind", "advertise_host", "state_dir", "runtime", "admission_cap", "admission_p0_bound", "daemon_url",
 		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance", "private_name_rules_file",
@@ -473,7 +440,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	top := keysOf(t, encoded)
 	assertKeys(t, "settings", top, wantTop)
 
-	// (b) runtime.kubernetes, one project, and one App.
 	runtimeKeys := keysOf(t, top["runtime"])
 	assertKeys(t, "settings.runtime", runtimeKeys, []string{"name", "kubernetes"})
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
@@ -503,9 +469,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	assertKeys(t, "settings.github_apps.implement", keysOf(t, apps["implement"]), []string{"app_id", "installations"})
 	projects := keysOf(t, top["projects"])
 	assertKeys(t, "settings.projects", projects, []string{"LEGION", "WIDGETS"})
-	// `experiments` always rides the wire, `[]` for the fixture's projects, which declare none
-	// under that key (contract 141); what a project that declares one carries is
-	// TestSettingsOfNamesAProjectsExperiments'.
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
 		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
 	})
@@ -513,7 +476,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		t.Errorf("settings.role_types = %s, want [\"security\"]", got)
 	}
 
-	// (c) Nothing planted reaches the wire, and no key of a credential's shape does either.
 	for _, planted := range settingsFixturePlanted {
 		if !strings.Contains(settingsFixtureFile, planted) {
 			t.Errorf("settingsFixturePlanted names %q, which settingsFixtureFile does not plant", planted)
@@ -543,30 +505,22 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		}
 	}
 
-	// (d) No null anywhere: the plugin's reader refuses one.
 	if bytes.Contains(encoded, []byte("null")) {
 		t.Errorf("settings carry null: %s", encoded)
 	}
 
-	// The shapes the table changes from the file's: the variable names alone, the derived store,
-	// the expressions as written, the hours as a number, the resolved reservations.
 	if want := []string{"ANTHROPIC_API_KEY", "GEMINI_API_KEY"}; !slices.Equal(settings.ProviderKeys, want) {
 		t.Errorf("provider_keys = %q, want %q", settings.ProviderKeys, want)
 	}
 	if settings.Runtime.Kubernetes.SessionStore != "postgres" {
 		t.Errorf("session_store = %q, want postgres", settings.Runtime.Kubernetes.SessionStore)
 	}
-	// The project that names no `production_check` shows the default role, and the one that turns
-	// the check off shows that word, never the empty string the role takes for off.
 	if got := settings.Projects["LEGION"].ProductionCheck; got != "tester" {
 		t.Errorf("projects.LEGION.production_check = %q, want tester, which a project that names no key gets", got)
 	}
 	if got := settings.Projects["WIDGETS"].ProductionCheck; got != "off" {
 		t.Errorf("projects.WIDGETS.production_check = %q, want the file's off as the word", got)
 	}
-	// The project that names no `default_steps` shows the steps it runs by default, today's line
-	// up to the owner's acceptance with the tester before the reviewer. The project that names two
-	// steps shows those two, each as the word the file takes.
 	if got, want := settings.Projects["LEGION"].DefaultSteps, []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}; !slices.Equal(got, want) {
 		t.Errorf("projects.LEGION.default_steps = %q, want %q, which a project that names no key runs", got, want)
 	}
@@ -608,16 +562,12 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if want := map[string]string{"pool-capacity": "the pool is sized by hand for the admission cap"}; !maps.Equal(settings.Capabilities.Decided, want) {
 		t.Errorf("capabilities.decided = %q, want %q", settings.Capabilities.Decided, want)
 	}
-	// The two addresses the file gives userinfo ride as their scheme and the mark of a URL with
-	// credentials; the one it gives none rides as written.
 	if want := "http://" + redact.URLWithCredentials; settings.EnvoyURL != want {
 		t.Errorf("envoy_url = %q, want %q", settings.EnvoyURL, want)
 	}
 	if want := []string{"nats://" + redact.URLWithCredentials, "nats://nats-2.internal.example:4222"}; !slices.Equal(settings.NatsURLs, want) {
 		t.Errorf("nats_urls = %q, want %q: the first entry's authority marked, the second unchanged", settings.NatsURLs, want)
 	}
-	// The plugin source in URL form rides with its authority marked and its query dropped; the one
-	// in version form rides as written.
 	want := PluginsSettings{PiLegion: "10.4.0", PiEnvoy: "https://" + redact.URLWithCredentials + "/pi-envoy-10.4.0.tgz"}
 	if plugins := settings.Runtime.Kubernetes.Plugins; plugins == nil || *plugins != want {
 		t.Errorf("runtime.kubernetes.plugins = %+v, want %+v", plugins, want)
@@ -730,8 +680,6 @@ func TestPluginSourceOfMasksOnlyTheURLForm(t *testing.T) {
 		{"https://plugins.internal.example/pi-legion-10.4.0.tgz", "https://plugins.internal.example/pi-legion-10.4.0.tgz"},
 		{"https://legion:secret@plugins.internal.example/pi-legion-10.4.0.tgz?X-Amz-Signature=abc#frag", "https://" + redact.URLWithCredentials + "/pi-legion-10.4.0.tgz"},
 		{"http://plugins.internal.example/x.tgz?token=t", "http://plugins.internal.example/x.tgz"},
-		// A plugin's scoped registry tarball URL keeps its path; any other "@" past the host, here a
-		// made-up credential ending in "/" written as the user, is the mark alone.
 		{"https://registry.example/@sjawhar/pi-legion/-/pi-legion-10.4.0.tgz", "https://registry.example/@sjawhar/pi-legion/-/pi-legion-10.4.0.tgz"},
 		{"https://madeUpPluginHead0123/@registry.example/pi-legion-10.4.0.tgz", "https://" + redact.URLWithCredentials},
 		{"https://madeUpPluginHead0123?madeUpTail0123@registry.example/@sjawhar/pi-legion/-/x.tgz", "https://" + redact.URLWithCredentials},
@@ -1226,7 +1174,6 @@ func TestSettingsOfTheHooksNamesEachHookAndNoWords(t *testing.T) {
 	}
 }
 
-// keysOf is the members of one JSON object.
 func keysOf(t *testing.T, encoded []byte) map[string]json.RawMessage {
 	t.Helper()
 	var object map[string]json.RawMessage
@@ -1236,7 +1183,6 @@ func keysOf(t *testing.T, encoded []byte) map[string]json.RawMessage {
 	return object
 }
 
-// assertKeys fails unless object's key set is exactly want.
 func assertKeys(t *testing.T, name string, object map[string]json.RawMessage, want []string) {
 	t.Helper()
 	got := slices.Sorted(maps.Keys(object))
@@ -1245,7 +1191,6 @@ func assertKeys(t *testing.T, name string, object map[string]json.RawMessage, wa
 	}
 }
 
-// everyKey is every object key under document, as a dotted path from prefix.
 func everyKey(document any, prefix string) []string {
 	var keys []string
 	switch value := document.(type) {
@@ -1263,8 +1208,6 @@ func everyKey(document any, prefix string) []string {
 	return keys
 }
 
-// nullKeys is every object key under document whose value is null, as a dotted path from prefix:
-// the keys a test holds to the short list the plugin's reader tolerates.
 func nullKeys(document any, prefix string) []string {
 	var keys []string
 	switch value := document.(type) {

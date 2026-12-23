@@ -1,12 +1,5 @@
 package record
 
-// The record of an admission pass that moves a slot: one structured log line per pass that gives
-// out or takes back at least one slot (admit's promoteHolds, and admit's releaseTreeSlots for the
-// slots a re-admitted root's tree gives back during a pause), written once the pass's fact
-// commits, naming the slots in use after the pass, the cap, each slot given out, each slot taken
-// back and each candidate of the line the pass passed over. The types below are the line's three
-// lists, each element a JSON object whose fields are named issue, kind, reason and place.
-
 // SlotGiven is one slot a pass gave out: the issue and the kind of entry it stood as
 // (LineKind.String()), or GivenApprovalRestore when an approval owed the slot.
 type SlotGiven struct {

@@ -169,11 +169,6 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 	add := func(row record.BlockedIssue) {
 		index, named := at[row.Issue]
 		if !named {
-			// The row's list is the caller's own — a line entry's Waits, which the pass's facts
-			// share (record.LineFacts.Waits), or a renderer's — and a merge below appends to it.
-			// Clipped, that append copies the list rather than writing into spare capacity of an
-			// array another reader holds, which a second Blocked over the same line would then
-			// write again under the first one's rows.
 			row.BlockedBy = slices.Clip(row.BlockedBy)
 			at[row.Issue] = len(blocked)
 			blocked = append(blocked, row)
@@ -310,14 +305,6 @@ func HeldIssues(rows map[string]Row, issues []record.Issue) map[string][]string 
 	return held
 }
 
-// startedIssues is the set of issues among issues the daemon has started, by key: one holding a
-// slot row now, one whose row the daemon has already taken away because it waits
-// (record.Issue.ReleasedForWaitAt), and one that owes its next worker a start
-// (record.LineFacts.Owed). An owed start is written by a transition of a run, or by
-// SendOwedEntry (admit, catch-up, resume, silence), and each of those acts only on an issue that
-// already has a claim or a phases row. The three are one question — has this issue's work begun
-// — asked of the three states a started issue can be in, and the mark is why the second is told
-// at all: a released issue is told from a child at admitted that never started by nothing else.
 func startedIssues(issues []record.Issue, slots []record.Slot, facts record.LineFacts) map[string]struct{} {
 	slotted := make(map[string]struct{}, len(slots))
 	for _, slot := range slots {
@@ -334,47 +321,6 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 	return started
 }
 
-// waitsOf is what an issue the daemon has started waits on. Its one caller, startedWaits, asks
-// it only of started issues (startedIssues): an issue holding no admission slot, carrying no mark
-// and owing no start has not begun, and what it waits on is the line's own question, judged by
-// the rule of its kind (LineWaitsOn).
-//
-// Three waits count. The linked issues still holding this started issue (UnfinishedStarted) and
-// the open children its first phase waits for (record.LineFacts.ChildWaits), each named once, are
-// its issues (record.StartedWait.Issues). The second is the same judgement the line holds an
-// unstarted parent by: a started parent waits for its children exactly as one that never started
-// does, and only the slot it holds differs. The first counts under the slot rule the facts carry
-// (record.LineFacts.Rule) only where that rule's link wait gives the slot back
-// (record.SlotRule.LinkWaitGivesBack): a rule whose link wait keeps the slot has its started issue
-// hold its row through that wait, so no release frees it, no mark is written and the line places
-// it in no record.LineWaitingOnIssue entry for it. The third is the declared wait that stands on
-// its worker's run (record.LineFacts.DeclaredWaits), which names no issue and is carried as its
-// text (record.StartedWait.WaitingOn): the worker said it waits, and on what, so the issue is not
-// at work while it does. It counts under every rule, as the children wait does. Under the
-// daemon's own rule all three give the slot back.
-//
-// An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
-// SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
-// retro and merging, a rule with BindsPastReview keeps a slot only with a live binding of the
-// effective review approval; even a bound issue there gives no row back for any wait. In either
-// case, admit's releaseSlotsForWaits frees no row and marks no release, and the line places the
-// issue in no entry of record.LineWaitingOnIssue. None of that rests on the order the admission
-// pass runs its releases in.
-//
-// Three started issues wait on none of them, though a rule names them. A root waiting on a person
-// (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
-// holds is what its resume takes back. A tree's own root whose design gate has never opened
-// is its architect writing the design, which is the whole of that tree's work (record.AtWork at
-// phase.Admitted): releasing it would take the slot of the one issue of the tree that is working.
-// And a root that arrived from another tree carrying the row it held there
-// (record.QueuedRoot) keeps that row: it stands in the line as record.LineQueuedRoot, whose own
-// rule exempts a root carrying a run (LineWaitsOn, WaitsOn, Exempt), so a release here would be
-// undone by the promotion of the same pass — and under a full cap not undone at all, leaving a
-// root with the row the line promises it keeps taken away for good. The release and the
-// promotion must read one judgement of such a root, and this is where the release reads it.
-// Exempt is not read here: that rule is the promotion's, about what a candidate may start in
-// spite of its links, and this one is about what a started issue holds a slot for, so an issue
-// carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) record.StartedWait {
 	rule := facts.Rule.OrMain()
 	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
@@ -404,12 +350,6 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	return waits
 }
 
-// startedWaits is what each started issue among issues waits on (waitsOf), by key, with no entry
-// for an issue that waits on nothing and none for an issue the daemon has not started: what the
-// waiting line takes as record.LineFacts.Waits, filled by the caller for the reason HeldIssues
-// gives. started is the caller's own judgement of which issues the daemon has started
-// (startedIssues), taken as a parameter because the caller judges it for the line as well and
-// the two must be one judgement of one read.
 func startedWaits(rows map[string]Row, issues []record.Issue, started map[string]struct{}, facts record.LineFacts) map[string]record.StartedWait {
 	waits := make(map[string]record.StartedWait)
 	for _, issue := range issues {
@@ -482,7 +422,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	started := startedIssues(issues, slots, facts)
 	judged := Judged(issues, nil)
 	for _, issue := range issues {
-		// Reentry can open a generation without changing the mirrored row.
 		if row := rows[issue.Key]; row.Accepted != nil && row.acceptedGeneration != issue.Generation {
 			row.Accepted, row.acceptedGeneration = nil, issue.Generation
 			rows[issue.Key] = row
@@ -511,8 +450,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	decision, unread := facts.RankState.Decision, facts.RankState.Unread
 	switch {
 	case unread != nil && unread.Reason == record.RankReasonNoRoute:
-		// The one unread state whose line moves in its own order: Dispatch serves no delivery-rank
-		// route.
 		facts.RankReason = unread.Reason
 		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true
 		return rows, facts, line, held, nil
@@ -546,9 +483,6 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 	return rows, facts, line, held, nil
 }
 
-// loadMissing adds to rows the mirror rows of the keys among keys whose row it does not already
-// hold. The rows already read stand — no Dispatch issue finishes inside one transaction — so
-// only a key read by no earlier judgement costs anything, and a call naming none costs nothing.
 func loadMissing(ctx context.Context, tx pgx.Tx, store record.Store, project string, keys []string,
 	rows map[string]Row,
 ) (map[string]Row, error) {

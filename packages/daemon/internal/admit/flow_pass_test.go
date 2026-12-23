@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// flowFactCommitsStart applies a fact without driving owed passes. It then reads durable state,
-// before a controller tick or any other fact can start the waiter.
 func flowFactCommitsStart(t *testing.T, db *pgxpool.Pool, a *Admission, fact intake.Fact, waiter string) {
 	t.Helper()
 	seedFixtureRank(t, db, a)

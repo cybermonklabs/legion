@@ -66,10 +66,6 @@ func (gate DesignGate) Steps() []record.DesignStep {
 
 // Gates contains the workflow gates the daemon enforces.
 type Gates struct {
-	// Design is the design-gate steps the deployment gates, in the order `gates.design` names
-	// them, which is the order a root's architect takes them in. A nil list is the unset field
-	// and resolves to the single step spec, as the gate held before a deployment could name a
-	// list; a non-nil empty list is `off` and gates no step.
 	Design []record.DesignStep
 }
 
@@ -95,57 +91,18 @@ func (g Gates) Steps() []record.DesignStep {
 // daemon takes each issue's repository from Dispatch, which resolves it from the issue, its
 // ancestors or the project, and never from this file.
 type Project struct {
-	// SlackChannels are `slack_channels`, the Slack channel ids whose app mentions the project's
-	// controller subscribes to, in the file's order; nil when the file names none.
-	SlackChannels []string
-	// CommitIssueTrailerRepos are `commit_issue_trailer_repos`, the repositories whose commits a
-	// pane stamps with the issue key, in the file's order, and nil when the file names none. A
-	// pane stamps the commit when its launch's repository is one of these names. The load checks
-	// each name's shape and refuses two names of one repository; nothing compares them with
-	// anything at boot, since a project works in each repository both role Apps reach.
+	SlackChannels           []string
 	CommitIssueTrailerRepos []ghrepo.Repository
 	FlowTargetHours         map[string]*big.Rat
-	// WatchedWorkflows are `watched_workflows`, the workflows whose completed runs on their
-	// repository's default branch reach the project's controller, each with the trigger events
-	// whose runs count, entries and events in the file's order; nil when the file names none. The
-	// load checks each entry's shape and events and refuses one workflow named twice; nothing
-	// compares an entry with GitHub, so the owner and the repository are as the file spells them.
-	WatchedWorkflows []WatchedWorkflow
-	// Memory is `memory`, the project's per-tree memory setting; its zero value is off, which a
-	// file that names no block leaves.
-	Memory Memory
-	// Experiments are `experiments`, the experiments the project declares, in the order its file
-	// declares them; nil when the file names none. The order is the file's and is kept as a slice
-	// rather than a mapping because a later reader loads a drawn unit's files in the order the
-	// project declares the experiments, and a mapping's iteration order is no contract. The
-	// `memory` block is an experiment too and is not in this list: ExperimentsDeclared maps the
-	// block in and answers the one list every reader below the loader asks.
-	Experiments []Experiment
-	// ProductionCheck is `production_check`, the role that works the production check a merge
-	// closing one of the project's issues opens: the tester, which a project that names no key
-	// gets, or the empty role, which is the file's `off` and opens no check at all. The key
-	// decides the checks opened after a load, never one already open: a check running under the
-	// role the file named when it opened keeps that role, and moving the key to off ends no
-	// check that is already open.
-	ProductionCheck claim.Role
-	// CommentReviews is `review_on_github: comment`: the project's reviewer submits a COMMENT on
-	// GitHub, which decides nothing, and its completion's verdict decides its round. False, which
-	// a file that names no key or names `approve` gives, is the reviewer's APPROVE or
-	// REQUEST_CHANGES deciding its round. The daemon composes the reviewer's and the merger's
-	// texts for it, and the workflow lets no review of the review App decide a round under it.
-	CommentReviews bool
-	// DefaultSteps is `default_steps` as the file names it, nil when it names none. Every reader
-	// asks RunsByDefault, which resolves the unset field.
-	DefaultSteps []plan.Step
-	// place is the project's place among `projects` in the file's order, `[n]`, where its key holds
-	// a token's run in any case (tokenShaped), since the project key's grammar takes
-	// capitals and a key such as DEADBEEF fits it; "" where a refusal names the project by its key.
-	// readProjects sets it, and every refusal names the project through projectField.
-	place string
+	WatchedWorkflows        []WatchedWorkflow
+	Memory                  Memory
+	Experiments             []Experiment
+	ProductionCheck         claim.Role
+	CommentReviews          bool
+	DefaultSteps            []plan.Step
+	place                   string
 }
 
-// projectField is the path a refusal names the project of key by (memberField): `projects.<KEY>`,
-// or `projects[n]` for a project readProjects read whose key holds a token's run in any case.
 func projectField(key string, project Project) string {
 	return memberField("projects", key, project.place)
 }
@@ -186,7 +143,6 @@ const (
 	ReviewOnGitHubComment = "comment"
 )
 
-// reviewCommentWaits is why the loader refuses `review_on_github: comment` (readProject).
 const reviewCommentWaits = "the reviewer cannot yet send its verdict at its completion (INFRA-4192, task t-w-verdict), and at comment no review of the review App decides a round, so every round would stay undecided; write approve or remove the key"
 
 // GitHubApp is one App's configuration. Load resolves a configured private-key source into
@@ -210,26 +166,14 @@ type GitHubApp struct {
 // App for every other role. With two Apps, Legion's reviewer never reviews as the account that
 // wrote the change.
 type GitHubApps struct {
-	Implement GitHubApp
-	Review    GitHubApp
-	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a project's switch to one App:
-	// Review is Implement, whole. The loader takes it only where the file leaves review out or
-	// names the implement App's id, credential, installations and App operations settings there.
-	// With a key each role's token holds its own permission set; an App on token_command gives
-	// every role what its command's profile releases, which the daemon does not narrow. The boot
-	// reads the App's login and installations once for both roles (daemon's appLoginsAtBoot and
-	// proveAppKeys). False, the default, changes nothing.
+	Implement          GitHubApp
+	Review             GitHubApp
 	OneAppForBothRoles bool
 }
 
-// missingDispatchTokenFile is the one refusal of a Dispatch URL without its bearer, in the daemon's
-// loader and the controller's.
 const missingDispatchTokenFile = "dispatch_token_file is required when dispatch_url is configured"
 
 var (
-	// slackChannelPattern is a Slack channel id: C for a public channel, G for a private one, then
-	// capital letters and digits. It is one NATS subject token of the mention topic the controller
-	// subscribes to (notifications.slack.<team>.<channel>.mention), so nothing else is taken.
 	slackChannelPattern = regexp.MustCompile(`^[CG][A-Z0-9]+$`)
 )
 
@@ -247,19 +191,12 @@ func CheckProjectKey(project string) error {
 	return fmt.Errorf("%s is no Dispatch project key: it must match %s, a capital letter and then one to nine capital letters or digits", wordNamed("project", project), claim.ProjectKeyPattern)
 }
 
-// readProjects is `projects`, and the warnings its projects raise (Config.Warnings), in file
-// order: a key a project still sets that the daemon no longer reads is warned about, never
-// refused. A project whose key holds a token's run in any case (tokenShaped) is named by
-// its place among the projects (`projects[1]`, Project.place) in every refusal and warning of it,
-// and so is a channel two projects name that holds one, by the two entries' places.
 func readProjects(value *yaml.Node, key string) (map[string]Project, []string, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, nil, fmt.Errorf("%s must be a mapping", key)
 	}
 	projects := make(map[string]Project, len(value.Content)/2)
 	var warnings []string
-	// channelOwner is the entry of the project whose slack_channels named a channel first, in
-	// file order: that project's path and the channel's index in its list.
 	type channelEntry struct {
 		field string
 		index int
@@ -311,12 +248,6 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 	return projects, warnings, nil
 }
 
-// readProject is one `projects.<KEY>` entry and the warnings it raises. `deploys` is among its
-// known keys and nothing is read from it: INFRA's own deployment file still sets the key, and a
-// reader that refused it would make this release that deployment's outage, on a schedule this
-// repository does not control
-// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
-// A project that names it is warned about instead.
 func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	if value.Kind != yaml.MappingNode {
 		return Project{}, nil, fmt.Errorf("%s must be a mapping", key)
@@ -330,13 +261,11 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		if !keyShape(unknown.node.Value) {
 			return Project{}, nil, unknown
 		}
-		// The shipped loader's own words (validateProjectEntry, config.ts).
 		return Project{}, nil, fmt.Errorf(`Unknown key %q`, key+"."+unknown.node.Value)
 	}
 	if err != nil {
 		return Project{}, nil, err
 	}
-	// `deploys:` with nothing under it is a key the deployment still writes, so it warns too.
 	var warnings []string
 	if namesKey(value, "deploys") {
 		warnings = []string{fmt.Sprintf("%s.deploys is set and ignored: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; remove it from the deployment's legion.yaml", key)}
@@ -371,11 +300,6 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		if project.Experiments, err = readExperiments(experiments, key+".experiments"); err != nil {
 			return Project{}, nil, err
 		}
-		// The block and `experiments.memory` are one experiment spelled two ways, and only here
-		// are both spellings in view: the memory member is read by the mapping's own key rather
-		// than by the block's value, so an empty block counts as written (checkExperimentMemory).
-		// The rules of `plan` come after it, so `plan` on `experiments.memory` gets that check's
-		// one refusal rather than the plan rules' advice to write `unit: issue`.
 		if err := checkExperimentMemory(project.Experiments, fields["memory"] != nil, key); err != nil {
 			return Project{}, nil, err
 		}
@@ -383,11 +307,6 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 			return Project{}, nil, err
 		}
 	}
-	// production_check is read by the key's presence rather than by its value: a project that
-	// names no key gets the tester, and the one word that takes the check away, `off`, is the
-	// empty role. A bare `off` reaches the reader as the string, as `memory.mode`'s does. Any other
-	// word is refused naming it only when it has a key's shape (keyShape); one of no key's shape,
-	// which can be a token pasted where the word goes, is refused by its line alone (shapelessWord).
 	project.ProductionCheck = claim.RoleTester
 	if check := fields["production_check"]; check != nil {
 		word, err := stringOf(check, key+".production_check")
@@ -428,20 +347,6 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 	return project, warnings, nil
 }
 
-// readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar (plan.ParseSteps), a role or role:key, or two or more such steps joined by `+`
-// (plan.StepWords), which run together (plan.Step.Together). An entry is split at white space as
-// plan.ParseSteps splits a plan's steps (strings.Fields), so white space around a step is no part
-// of it (`"implementer "` is the step implementer), and a `+` with white space beside it is no
-// join. A list that is no list of non-empty strings, or that names no step, is refused naming the
-// key (readStrings, then the empty list); an entry of white space alone, one of more than one
-// word, or one with a role or key that is no word of the role grammar (roleWordShape), a `+` that
-// joins no two steps among them, is refused by its place alone (roleEntryAt): a token pasted where
-// a step goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the
-// entry is never handed to it.
-// A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
-// the entry is the steps it names. It judges nothing else of the steps: checkDeploymentRoleKeys
-// judges the roles they name, Legion's alone, and their joins, once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -467,15 +372,8 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	return steps, nil
 }
 
-// defaultStepEntry is what an entry of `default_steps` is in this release, as the refusal of one
-// outside the role grammar says it (roleEntryAt): one step. The reader takes steps joined by `+`
-// only so that checkDefaultSteps refuses each join in the plan's own words (plan.Supported), so
-// this refusal names no join while that check refuses every one.
 const defaultStepEntry = "an entry is one step, a role or role:key, each"
 
-// readSlackChannels is a project's `slack_channels`: Slack channel ids, each named once. An empty
-// list is no channel, as an absent key is. An entry that is no channel id is named as written only
-// where it has a key's shape, and by its number otherwise (entryNamed).
 func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 	channels, err := readStrings(value, key)
 	if err != nil || len(channels) == 0 {
@@ -495,13 +393,6 @@ func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
 	return channels, nil
 }
 
-// readCommitIssueTrailerRepos is a project's `commit_issue_trailer_repos`: a list of strings, each
-// exactly a repository Parse takes (parseRepository), whose commits a pane stamps with the issue
-// key. One repository is named once, compared as GitHub compares names, without case: a second
-// entry stamps the same commits the first does, so it is the file saying one thing twice rather
-// than a second rule; its refusal names the repository only where a refusal may name it
-// (repositoryNamed), and the two entries' places otherwise. An empty list is no repository, as an
-// absent key is.
 func readCommitIssueTrailerRepos(value *yaml.Node, key string) ([]ghrepo.Repository, error) {
 	names, err := readStrings(value, key)
 	if err != nil || len(names) == 0 {
@@ -531,8 +422,6 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
 	}
-	// A present merge is refused whatever its value, null included, as the shipped loader
-	// refuses it (parseGates, config.ts).
 	if namesKey(value, "merge") {
 		return nil, errors.New(gatesMergeMessage)
 	}
@@ -551,22 +440,6 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 	return &gates, nil
 }
 
-// readDesignSteps is `gates.design`: the steps the deployment gates, in the order it names them.
-// A list of step names is that list, and the empty list gates no step. The two words the key
-// took before it took a list are read as the lists they mean: `root-issues` is the single step
-// spec, `off` no step. An absent key is the single step spec, which readGates applies, and so
-// are the two spellings of a key that names nothing, `design:` with nothing after it and
-// `design: ""`, which the loader read as the unset key before the key took a list.
-//
-// A step named twice is refused rather than collapsed, as a repeated merge rule is
-// (readPathPatterns): one gate record is kept for each step, so the second name is either a
-// mistake or an order the daemon cannot keep.
-//
-// The `decisions` step is refused by name (removedDecisionsStep), since a file written for a
-// release that gated it means a step that is gone rather than a word nobody ever meant: the
-// refusal says where a person's decisions are now and which step to gate for them. It is refused
-// because it is not one of record.DesignSteps, the list every step is checked against, and the
-// name only chooses the words.
 func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) {
 	names := record.StepWords()
 	refusal := fmt.Errorf("%s must be a list of %s, or 'root-issues' for the single step 'spec', or 'off' for no step", key, names)
@@ -603,9 +476,6 @@ func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) 
 	return steps, nil
 }
 
-// removedDecisionsStep is the `gates.design` step an earlier release gated on the root issue's
-// decisions document, which is gone: a person's decisions are nodes of the spec, and the spec
-// step's approval covers them (readDesignSteps).
 const removedDecisionsStep = "decisions"
 
 func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
@@ -641,10 +511,6 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if !switched {
 		return &GitHubApps{Implement: implement, Review: review}, nil
 	}
-	// The setting says one App runs both roles, so a review block that names another App, or the
-	// one App by another credential or other installations, is a file that says two things: the
-	// daemon would read and mint the one App by two credentials whose reach can differ. The loader
-	// refuses it, so `legion config check` refuses it too.
 	if reviewID, implementID := strings.TrimSpace(review.AppID), strings.TrimSpace(implement.AppID); reviewID != implementID {
 		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names App %s and %s.implement App %s: the setting runs one App in both roles",
 			key, key, reviewID, key, implementID)
@@ -740,7 +606,6 @@ func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 	return app, nil
 }
 
-// appSources names the four sources of an App's credential, of which an App configures exactly one.
 const appSources = "private_key, private_key_command, private_key_secret, or token_command"
 
 func readInstallations(value *yaml.Node, key string) (map[string]string, error) {
@@ -820,21 +685,6 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 	}
 }
 
-// runKeyCommand runs command, a key command the operator wrote (`private_key_command`,
-// `api_key_command`), under sh with the daemon's environment less its NATS seeds, and answers what
-// it printed, trimmed; field names the key in every refusal, which never carries what it
-// printed. Its stderr also goes to the daemon's own stderr a line at a
-// time as it is written, so an operator sees what `agent-secrets` prints while it waits for a
-// person's grant (that a request waits, and whose grant it waits for; of the request's id, a UUID,
-// the 8-digit and 12-digit groups print as keyCommandRunShown and the three 4-digit groups as
-// written). Both print it by keyCommandShown: a URL's authority that holds an `@` stands as the URL
-// rule's mark and its query is taken out, a word of the command in either going with it; elsewhere
-// a word of the command that can be a secret's name, or the secret pasted in its place, stands as
-// keyCommandWordShown; a line, or the whole stderr in the refusal, that still holds part of one, or
-// a PEM block's first line, is not printed, its length printed instead; and every token's run left
-// in what is printed, wherever it stands and in any case, stands as keyCommandRunShown. ctx's end
-// kills the command, and once it has ended the call waits at most keyCommandWaitDelay for a child
-// the shell started to let go of its output.
 func runKeyCommand(ctx context.Context, command, field string) (string, error) {
 	keyCommand := exec.CommandContext(ctx, "sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
@@ -864,26 +714,12 @@ func runKeyCommand(ctx context.Context, command, field string) (string, error) {
 	return key, nil
 }
 
-// keyCommandWaitDelay is how long a key command whose context ended may hold its output open: sh
-// killed, a child it started (`sleep`, a token helper) keeps the pipe until it exits.
 const keyCommandWaitDelay = 2 * time.Second
 
-// keyCommandWordShown stands for a word of a key command, `private_key_command` or
-// `api_key_command` (runKeyCommand), in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
-// keyCommandRunShown stands for a token's run in what private_key_command's stderr prints.
 const keyCommandRunShown = "[a token's run]"
 
-// keyCommandWords are the words of command of redact.HeldRun characters or more, the first
-// included, with any quote around them taken off, each shown as keyCommandWordShown: where an
-// operator names the secret the command reads (a secretsd key, a variable), where the key itself
-// lands when it is pasted into the command in its name's place, and the whole command when the key
-// is pasted in the command's place (`sh: 1: <key>: not found`). Such a word is replaced whether or
-// not it holds a token's run, and a text that holds part of one in another form (folded, wrapped,
-// cut short) is not printed at all (redact.Withheld). A shorter word is no word of these: one that
-// holds a token's run holds a run of 8 hex digits, which keyCommandRunsScrubbed replaces wherever
-// it stands.
 func keyCommandWords(command string) []redact.Word {
 	var words []redact.Word
 	for _, field := range strings.Fields(command) {
@@ -894,31 +730,10 @@ func keyCommandWords(command string) []redact.Word {
 	return words
 }
 
-// keyCommandRunsScrubbed is text with every token's run tokenShaped finds replaced by
-// keyCommandRunShown, wherever it stands and in any case (redact.TokenRunsShown): a run of 8 or
-// more hex digits, and a run of 10 or more letters and digits that holds a digit or is 16 long. The
-// text is read whole, never split into words first, so a run inside a longer word (`app/<run>`,
-// `--name=<run>`) is found as one written alone is; a run the program printed of its own, the
-// key's value or a part of it among them, is found as one the command wrote is.
 func keyCommandRunsScrubbed(text string) string {
 	return redact.TokenRunsShown(text, keyCommandRunShown)
 }
 
-// keyCommandShown is text, the stderr of a key command (`private_key_command`'s or
-// `api_key_command`'s) or a line of it, as the daemon prints it: the URL rule first
-// (redact.URLCredentials), then redact.Withheld's rule over words, the rule stderrShown prints a
-// `secrets` command's stderr by, then every token's run left scrubbed (keyCommandRunsScrubbed); and
-// ok false, nothing of it to be printed, when what Withheld leaves still holds a run of a word or the
-// text holds a PEM block's first line, which is the private key itself. The URL rule reads the text
-// first because the two later rules write words that hold a space (`[a word of the command]`, `[a
-// token's run]`), and a space ends a URL for that rule: a password after such a word in a URL's
-// userinfo would no longer read as one, in this text or in the URL rule the refusal is printed
-// through again. So a word of the command in a URL's authority that holds an `@`, or in its query,
-// goes with the mark or with the query before Withheld reads it; a word that is itself such a URL is
-// then no longer whole, and what is left of it withholds the text where it holds redact.HeldRun
-// characters of the word in a row, and prints where it holds fewer. A word in a URL's path or
-// fragment, and every other word, is replaced whole by Withheld where it stands whole, which
-// Withheld reads before the scrub can cut a run out of a copy of it.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
@@ -929,9 +744,6 @@ func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	return keyCommandRunsScrubbed(shown), true
 }
 
-// keyCommandStderr is the whole stderr of a key command (`private_key_command`'s or
-// `api_key_command`'s) as its refusal quotes it (keyCommandShown), or the words that say it is
-// withheld.
 func keyCommandStderr(stderr string, words []redact.Word) string {
 	text := strings.TrimSpace(stderr)
 	if shown, ok := keyCommandShown(text, words); ok {
@@ -940,11 +752,6 @@ func keyCommandStderr(stderr string, words []redact.Word) string {
 	return fmt.Sprintf("its stderr (%d bytes) holds part of the command or a private key, so it is not printed", len(text))
 }
 
-// keyCommandLines writes the stderr of a key command (`private_key_command`'s or
-// `api_key_command`'s) to out a line at a time, each line as keyCommandShown prints it, or the
-// words that say it is withheld; every line of a PEM block, its first line to its last
-// (`-----END`), is withheld, since only its first line says it is one. flush writes what is left of
-// a line the command did not end.
 type keyCommandLines struct {
 	out     io.Writer
 	field   string
@@ -988,10 +795,6 @@ func (l *keyCommandLines) line(text string) {
 	fmt.Fprintf(l.out, "%s: a line of its stderr (%d bytes) holds part of the command or a private key, so it is not printed\n", l.field, len(text))
 }
 
-// resolvePrivateKeySecret is an App's private key read from the secretsd key name names. No refusal
-// names the key: it stands as keyNameShown, as provider_keys' do, since a key made only of letters,
-// digits and underscores passes as a name, so the name can be the key itself pasted where its name
-// goes. field names the setting.
 func resolvePrivateKeySecret(name, field string) (string, error) {
 	statusText, err := runAppSecretsGet(name, "--no-request", field)
 	if err != nil {
@@ -1032,8 +835,6 @@ func DecodePrivateKey(encoded string) (string, error) {
 	return key, nil
 }
 
-// decodeBase64LikeNode mirrors Buffer.from(value, "base64"): whitespace is insignificant,
-// padding is optional, URL-safe characters are accepted, and a final dangling sextet is ignored.
 func decodeBase64LikeNode(encoded string) ([]byte, error) {
 	var raw strings.Builder
 	for _, character := range encoded {
@@ -1057,9 +858,6 @@ func decodeBase64LikeNode(encoded string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(value)
 }
 
-// runAppSecretsGet runs `secrets get <name> <flag>`, returning its stdout. A failure names field
-// and the command with keyNameShown in place of name, and the child's stderr as stderrShown
-// prints it.
 func runAppSecretsGet(name, flag, field string) (string, error) {
 	args := []string{"get", name, flag}
 	environment := daemonEnvironment()
@@ -1097,8 +895,6 @@ func daemonEnvironment() []string {
 	return filtered
 }
 
-// commandError is a configured command's failure: how it ended (its exit, or the signal that ended
-// it, procgroup.Ended) and the stderr its run kept, or that it could not run at all.
 func commandError(field string, err error) error {
 	var ended *exec.ExitError
 	if !errors.As(err, &ended) {
@@ -1111,18 +907,6 @@ func commandError(field string, err error) error {
 	return fmt.Errorf("%s failed (%s)", field, end)
 }
 
-// resolveDispatchTokenBroker settles `dispatch_token_broker` and `dispatch_token_transition_file`,
-// refusing each misuse with a message that names the key. resolve runs it before the runtime's own
-// required keys (checkKubernetesKeys), so a file that sets the broker without dispatch_url is told
-// about the broker and not only about the URL. Under the setting the daemon's own Dispatch
-// credential is its machine identity traded at the secrets broker for a token of the session
-// legion-daemon:<project>, on every runtime. Under `runtime: kubernetes` each role of a pod trades
-// its pod's exchange identity for its own, so the setting needs the exchange audience, and
-// dispatch_token_file is refused beside it, since nothing would read it. Under `runtime: tmux` a
-// pane has no identity to trade, so the setting needs dispatch_token_file: the bearer every pane
-// presents, which the daemon's own calls never present. The transition file holds the shared
-// token a pod built before the setting gets, so only kubernetes takes it, and only beside the
-// setting. A `dispatch_token_broker: false` is the setting off, which every runtime runs.
 func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) error {
 	broker := file.DispatchTokenBroker != nil && *file.DispatchTokenBroker
 	kubernetes := file.Kubernetes != nil
@@ -1177,10 +961,6 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.GitHubApps != nil {
 		cfg.GitHubApps = *file.GitHubApps
 	}
-	// A workflow boot needs its Dispatch credential, its intake, and its own project; each is
-	// refused here, so `legion config check` never passes a file `legion start` refuses.
-	// The credential is the bearer dispatch_token_file names, or, under dispatch_token_broker, the
-	// daemon's own pod identity (resolveDispatchTokenBroker).
 	if file.DispatchURL != nil {
 		switch _, ok := cfg.Projects[cfg.Project]; {
 		case cfg.DispatchTokenFile == "" && !cfg.DispatchTokenBroker:
@@ -1212,8 +992,6 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.WorkerBackground != nil {
 		cfg.WorkerBackground = *file.WorkerBackground
 	}
-	// Each round cap is carried across as the pointer it is: nil through, so a file that names
-	// neither key leaves the sweep with no limit rather than with a number nobody chose.
 	if file.PodUpdateMaxOpenRounds != nil {
 		cfg.PodUpdateMaxOpenRounds = file.PodUpdateMaxOpenRounds
 	}

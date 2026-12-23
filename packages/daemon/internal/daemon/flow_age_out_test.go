@@ -29,8 +29,6 @@ func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 	r.publishPull(fixture, "pr-1-opened", true)
 	r.publishPull(fixture, "pr-1-closed", true)
 	run := r.runID(key)
-	// Finish the worker before advancing a day. Its registration watchdog would otherwise
-	// attempt to relaunch the deliberately unregistered worker in this fixture.
 	r.move(1, "done", 20)
 	r.waitStatus(key, "done")
 	var deliveredAt time.Time

@@ -47,7 +47,6 @@ func TestFlowReadmittedMemberCompetesInRankOrder(t *testing.T) {
 			if !outstandingFlowMember(t, db, row.member) || !slices.Contains(line, row.member) {
 				t.Fatalf("lower ranked %s: got line %v, want it listed with an outstanding restart", row.member, line)
 			}
-			// A fresh Admission uses the same database but keeps none of the prior pass's memory.
 			restarted, logs := readmittedAdmission(t, 8)
 			a = restarted
 			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
@@ -100,7 +99,6 @@ func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.
 		testProject, dbMember, fixedNow.Add(-time.Hour), fixedNow); err != nil {
 		t.Fatal(err)
 	}
-	// The root first ran at gate registration. Its identity must not consume the opening in the fixture.
 	if _, err := db.Exec(t.Context(), `insert into flow_boots(project,first_boot_at) values ($1,$2)`, testProject, fixedNow.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +109,6 @@ func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.
 		t.Fatal(err)
 	}
 	flowQueue(t, db, testProject, higher, flowRepoA, "0")
-	// Keep the selected member ahead of other fixture members, but behind the ordinary start.
 	if _, err := db.Exec(t.Context(), `update issues set rank='1' where key=$1`, dbMember); err != nil {
 		t.Fatal(err)
 	}

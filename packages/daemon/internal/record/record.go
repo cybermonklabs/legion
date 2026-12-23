@@ -19,357 +19,64 @@ import (
 // session's write the daemon sets back (sessionStatusWrite), which leaves it. While a chain of
 // writes is queued, it can briefly hold an earlier write's echo.
 type Issue struct {
-	Key     string
-	Tree    string
-	Project string
-	Title   string
-	Parent  *string
-	// Phase and Hold are where the issue stands as the record keeps it for Dispatch's status and
-	// Dispatch's API (issues.phase, held_from and hold_reason): the copy of what the workflow's one
-	// function computes from the issue's plan rows and its own states (workflow's derivedStanding),
-	// which only the workflow's one writer writes (putStanding, through Store.PutStanding), in the
-	// transaction of each change to what the function reads. PutStanding never writes them from these
-	// fields, and the workflow's reader of where a task stands never reads them (workflow's
-	// TaskScope.standing): every other reader reads the copy as it was last written.
-	Phase           phase.Phase
-	Generation      uint64
-	Status          string
-	Rank            string
-	LingerUntil     *time.Time
-	Hold            *Hold
-	LastDispatchSeq int64
-	// OwnState is the state of its own the issue was last moved into that no task row and no
-	// Dispatch fact holds (issues.issue_state): admitted, at a generation whose tasks have not
-	// started or that has no plan rows; verifying, while its merged work's close waits over its
-	// done tasks; done, where it left the workflow or was parked at a generation with no task run;
-	// and none (IssueStateNone) otherwise. Only the writers of those moves write it (workflow's
-	// moveTask, and the writes of a new generation and a leave), and PutStanding writes it as given; it
-	// is never taken from Phase.
-	OwnState IssueState
-	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
-	// a root, or an orphan admitted as one, to Legion. A child running under its tree needs none.
-	HandedOver bool
-	// TakenBack is whether the issue's run has stood in a phase of its own — one that carries a run
-	// (CarriesRun's rule: neither phase.Admitted nor phase.Done) — as part of the tree it now roots or
-	// belongs to. It is a fact about the run, not about the issue's history. Promotion reads it
-	// because the spec exempts a tree Legion takes back after it finished and lingered: both that the
-	// issue ran and that the tree coming back is its own, since re-admission leaves such a root at
-	// phase.Admitted carrying no run, the same shape as a waiting root that only left the line and
-	// returned, or a child handed over from a finished tree as a root of its own, both of which are
-	// checked (blockers.Exempt).
-	//
-	// The workflow's transition writes the mark as the issue moves into such a phase
-	// (workflow.Engine.transition), the only way an issue first leaves phase.Admitted for one. It
-	// lasts through that phase's end and its root's leave into a linger, and re-admission keeps it
-	// when the root's own tree comes back, the work that earned it. Every other path that opens a run
-	// starts the run clean: a child's re-entry into its tree records its new generation without it
-	// (workflow.Engine.enterChild), and re-admission clears it when another tree's work reaches a root
-	// of its own without its run (admit.Admission.readmit), what that child ran being its old tree's.
-	// An orphan that carries its run keeps the mark with it, the run being its new tree's from then
-	// on. So no issue is exempt from the blocker check unless the run it is exempt for is the run it
-	// arrived with. Nothing else writes it.
-	TakenBack bool
-	// DispatchStatus is the status Dispatch showed at the newest event or boot listing applied to the
-	// record (LastDispatchSeq's), whatever the daemon has queued since: every event carries the whole
-	// issue, so only an event whose status differs from it writes a status.
-	DispatchStatus string
-	// Priority is the issue's own Dispatch priority (P0 to P3, or none) as the newest Dispatch
-	// observation applied to the record showed it: a live event, the boot listing or a detail
-	// read, each of which carries it, written wherever the record takes that observation's rank.
-	// It never takes a priority from the delivery rank decision or from the tree root.
-	Priority Priority
-	// Resolved is the priority Dispatch resolves the issue to, with the issue it comes from, as the
-	// same observation showed it (record's Resolved), taken wherever Priority is taken: admission
-	// reads it (AdmissionPriority), the issue's own priority keeps its meaning.
-	Resolved Resolved
-	// Repo is the GitHub repository (owner/name) the issue targets, and DefaultBranch that
-	// repository's default branch: Dispatch's resolved repository and GitHub's default branch when
-	// the daemon first recorded the issue (a root's admission, a child's recording under its tree, an
-	// orphan's admission), and Dispatch's own correction of it from then on
-	// (Store.CorrectIssueRepository, the one writer that moves an issue onto another repository).
-	// No ordinary record of the issue moves them: a carried child, a re-admission, a hand-over and
-	// an observation prepared before a correction all keep what the record holds (Store.PutStanding
-	// names none of the three in its update). This release has one more writer, beside that one:
-	// its rename pass writes a configured rename's new name, in GitHub's spelling, over its old one
-	// on Repo and GitHubRepo once GitHub shows the transfer, while no pod of the issue is live,
-	// under tmux while no workspace directory of it is under the old name (RenameIssueRepository),
-	// and dispatch://INFRA-3532's own change removes that pass. It is no correction: a pair's two
-	// names are one repository (ghrepo.Renames.Same), so the issue stays where it is, and its
-	// statement matches the old name it replaces, never a copy read earlier, so it writes no stale
-	// repository back. Every repository-dependent action reads them. Repo is spelled as the issue's
-	// workspace and shared clone are, which can be a clone's spelling that differs from GitHub's in
-	// case.
-	Repo          string
-	DefaultBranch string
-	// GitHubRepo is GitHub's own spelling of Repo, taken with it and changed only with it: by a
-	// correction of the pair, or by this release's rename pass (RenameIssueRepository). It is what
-	// Envoy's event subjects carry, which NATS matches case-sensitively, so GitHub intake hears the
-	// issue's repository by it, read from the record at boot. Under a configured repository rename
-	// (`repository_renames`) whose two names are Repo and the name GitHub holds the repository
-	// under, it is the pair's spelling of Repo's own side instead, which GitHub publishes nothing
-	// under after the transfer: the record's two repository columns must name one repository, and
-	// a record keeps the name it was recorded under until the rename pass writes the pair's new
-	// name, in GitHub's spelling, on both. Intake still hears the issue, because the daemon
-	// subscribes to both names of a pair (heardRepositories), and every GitHub call the daemon
-	// makes for the record addresses the repository GitHub serves it under now
-	// (ghrepo.Renames.Serving) rather than this field.
-	GitHubRepo string
-	// RepoCorrection is the newest correction of the issue's repository, nil for a record no
-	// correction has reached, which is every record written before the correction existed. Only
-	// Store.CorrectIssueRepository writes it: what a worker's next task names beside the new
-	// repository, and what says that work saved before that moment is of another repository.
-	RepoCorrection *RepositoryCorrection
-	// RepoChange is a repository Dispatch has named that the daemon has not applied to the record
-	// yet, and why it has not, nil when nothing waits. Store.NoteIssueRepositoryChange writes it,
-	// and the correction that applies the change clears it (Store.CorrectIssueRepository), so what
-	// is here is always a change still to be made.
-	RepoChange *RepositoryChange
-	// Ancestry is the keys of a root's Dispatch parent chain, from its parent upward to the top,
-	// stopping only at a repeated key or back at the root, as the newest Dispatch observation
-	// applied to the record was prepared with (intake's DispatchIssue.Ancestry), or as the
-	// preparation of an event of an issue on that chain read it again (intake's
-	// DispatchIssue.Reread): kept for a labelled todo root under a parent unrecorded or recorded as
-	// a root, such as a child of a live tree that tree's architect has not released. Such a root
-	// is held under that unreleased child (the ancestry hold) and waits for no slot while any live
-	// root is on its chain (Waiting), exactly while that root's release would reach it; it is not
-	// the hold on Dispatch blocked-by links (blockers.WaitsOn). Empty for every other record, for a
-	// root that ran as a tree of its own (workflow's RanAsRoot), which no release adopts, and
-	// cleared when adoption takes the record into a tree.
-	Ancestry []string
-	// HandedOverFrom is the key of the tree the issue left when it became a root of its own, while
-	// the tree of its own has still to be opened: re-admission (admit.Admission.readmit) writes it
-	// whenever it moves a member of another tree into a tree of its own, a child its finished tree
-	// handed over (carrying its run or not) or an orphan a person admitted, and the promotion that
-	// opens that tree clears it (admit's promoteHolds), because the run the record carries is this
-	// tree's own from then on and the waiting line reads the mark as a tree still to be opened
-	// (QueuedRoot, ran). Such a root stays its own tree whether or not the mark is still set
-	// (workflow's RanAsRoot, which reads the opened lifecycle too): no admission sweep or release
-	// of children adopts it, into the tree it left or any other, and no ancestry hold holds it.
-	// Empty for every other record.
-	HandedOverFrom string
-	// ToldParent is the Dispatch parent the issue was last told it stays its own tree under: a root
-	// that ran as a tree of its own, which no release of children and no admission sweep adopts
-	// (workflow's RanAsRoot), that a person has made a child of a live tree. The telling is one
-	// message on the issue and one notice to that tree's architect, sent once per parent value
-	// (workflow's tellReparented), so every later event under the same parent repeats nothing while
-	// a move under another live tree is told anew. Empty for every other record and for one never
-	// told.
-	ToldParent string
-	// Awaiting is what a root in phase awaiting_person waits on, nil in every other phase: the two
-	// change together, as Hold and held do.
-	Awaiting *Awaiting
-	// HandoutSeq is the highest Dispatch sequence of the issue the record held when the daemon last
-	// gave the root's architect work (Store.StartHandout, Store.TakeInThrough), 0 for never. It is
-	// never lowered, and only those two write it: PutStanding keeps the stored value.
-	HandoutSeq int64
-	// DeclaredSeq is the newest Dispatch sequence of a hand-back the architect made to a person
-	// since its last handout (Store.Declare), 0 when it made none or when nothing it handed back is
-	// still with the person (Store.ClearDeclared), and DeclaredAt Dispatch's time of that hand-back
-	// (zero when its event gave none). Only Declare, ClearDeclared, StartHandout and TakeInThrough
-	// write them: PutStanding keeps the stored values.
-	DeclaredSeq int64
-	DeclaredAt  time.Time
-	// ReleasedForWaitAt is when the daemon took the issue's admission slot away because the issue
-	// waits on another issue — a Dispatch blocker of it that is not done, or an open child its own
-	// first phase waits for — and nil for every other record. It is the mark that stands an issue
-	// whose row was taken away for a wait in the waiting line at the moment it lost that row
-	// (Waiting). The row and the mark are written together, so no pass reads a mark beside a row:
-	// only Store.ReleaseSlotForWait writes it, with the delete of the row in one statement. These
-	// writes clear it (Store.ClearReleasedForWait, Store.ReleaseTreeSlots), and this is the one
-	// list of them: the grant of a slot, the ordinary release of a row for good, the issue's
-	// departure from the workflow, which the release's own read of the live issues no longer
-	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
-	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
-	ReleasedForWaitAt *time.Time
-	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
-	// value; the binding is internal to admission and is not part of an API response.
-	SlotBinding *SlotBinding `json:"-"`
-	// MovedAt is when the daemon last saw the issue move: the time of the newest fact it recorded
-	// that meant the issue's own record changed — a Dispatch event of the issue, a GitHub event of
-	// its pull request, a phase change, a recorded handoff, a start or a completion (the write
-	// sites in internal/workflow). It is never zero: the column that carries it is not null, and
-	// the issue is stamped at the moment it is first recorded.
-	//
-	// Only Store.MarkIssueMoved writes it, and it writes it forwards alone, so a fact delivered
-	// late moves nothing backwards. PutStanding keeps the stored value, as it does for handout_seq
-	// and the declared pair: a copy of the issue read before a movement would
-	// otherwise write that movement away, and every one of the write sites holds a copy read
-	// before its own fact.
-	MovedAt time.Time
-	// TreeStalledToldAt is the movement the daemon has already told this tree's controller the
-	// tree stopped for: the newest movement of anything in the tree (TreeQuiet.MovedAt) at the
-	// moment the stalled-tree notice went into the outbox, nil for a tree no stall of which has
-	// been told. It is written on the tree's root alone, since the stall is the tree's and the
-	// notice names its root, and a child's row never carries one.
-	//
-	// It is what holds the daemon to one notice per stall: the rule tells a quiet tree only
-	// where its newest movement stands after this mark, so a tree that has stopped is told once
-	// however many passes read it, and a tree that moves and stops again is told anew
-	// (admit's tellStalledTrees). Only Store.MarkTreeStalledTold writes it, in the transaction
-	// that queues the notice, and PutStanding keeps the stored value as it does for moved_at: every
-	// pass that records an issue holds a copy read before its own telling.
-	TreeStalledToldAt *time.Time
-	// ViewOf is the ancestor whose requirement blocks the issue's spec is a view on (the view
-	// fact of dispatch://INFRA-3320 R4): the nearest reviewed ancestor that marks requirement
-	// blocks, written at each registration of the issue's spec step, "" where there is none. It
-	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
-	// carries none.
-	ViewOf string
-	// ChildrenWait is the phase start the issue's one wait on its open Dispatch children holds, for
-	// the one task it names (ChildrenWait.Owner), nil for none. The issue stands in awaiting_children
-	// while that task waits and no other task of its plan runs; another task's work puts it where
-	// that work stands, beside the wait (workflow's derivedStanding).
-	ChildrenWait *ChildrenWait
-	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
-	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
-	ChildrenWaitedAt *time.Time
-	// MembersOwed says that a re-admission, or the next change a request started, started this
-	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
-	// members reopened at done, are still to be brought back. admit's
-	// readmit and continueChange set it. It is cleared
-	// in three places. Two bring the members back in the same transaction (admit's
-	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
-	// that finds its tree running before any promotion while the root is still handed to Legion
-	// and its design gate has opened (admit's returnMembersOfRunningTrees, MembersReturnOwed). The
-	// third is that same pass meeting a root a daemon of an earlier release promoted, which brought
-	// the members back and never names the column (admit's promotedByEarlierRelease). It clears
-	// that mark and starts nothing. A root whose label a person takes off while it waits stops
-	// being a queued root and keeps the mark until the label returns. While the mark stands, a
-	// tree whose lifecycle is not open under the workflow, and a root on the next change a request
-	// started (OnNextChange) whatever its lifecycle, keep the root queued whatever the gate says (ran).
-	// It is false on a child's row and on every root neither started. Only Store.OweMembers
-	// and Store.ClearMembersOwed write it, and PutStanding keeps the stored value, as it does for
-	// released_for_wait_at: every write site that records the root holds a copy read before its own
-	// fact, and a copy read before the clear would otherwise owe the members a second return.
-	MembersOwed bool
-	// FlowRestartOwed keeps a new run of a readmitted mid-phase member in the ranked line.
-	FlowRestartOwed bool
-	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
-	// release, its suspension and its design-news credits, and the run of the tree's architect.
-	// A root's next change raises the root's Generation and leaves it, so the members and the
-	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
-	// record starts at its own generation where it gives none, and it is read through TreeRun,
-	// which says so for a record built and not read back. PutStanding writes it when it records the
-	// issue, and when a write moves the issue to another tree, at the issue's generation: a root a
-	// hand-over made starts its tree's run at its own generation. It never writes it otherwise, so
-	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
-	// is the generation the child entered its tree at, and nothing reads it.
-	TreeGeneration uint64
-	// ReadmittedGeneration is the generation of the issue its newest re-admission opened — a
-	// person's move of it back to todo: admission's re-admission of a root or an orphan (admit's
-	// readmit), the workflow's re-entry of a child under its live tree (workflow's ReenterChild) —
-	// and 0 for an issue no re-admission reopened. ReadmittedSeq is the sequence of that move in the
-	// issue's Dispatch event log, which names the re-admission (Readmission): the starts of that
-	// generation's first phase carry it (Readmitted, SuperviseRequest.Readmission), and they reset
-	// the hour of each claim's failed launches once. Both are the issue's
-	// own record, written whole by PutStanding from the copy as most fields are; a generation a next
-	// change or an adoption raises later leaves them behind, which Readmitted reads as no
-	// re-admission. A person's move back to todo that opens no generation, the release of a held
-	// root (workflow's releaseHeldRoot), writes neither: its starts are written with the move, and
-	// carry its re-admission themselves.
-	ReadmittedGeneration uint64
-	ReadmittedSeq        int64
-	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
-	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
-	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
-	// PutMergeSnapshot sets it, CompleteMergeSnapshot fills the fields an incomplete snapshot
-	// lacks, and it replaces a snapshot only
-	// with a later merge. PutStanding neither writes nor clears it, and no clear of a generation
-	// touches it, so a copy of the issue read before a merge never writes that merge away, and a
-	// next change keeps the merge it continues.
-	Merge Merge
-	// CloseWaitSince is since when the issue's close waits: GitHub's merged_at at an entry from a
-	// merge, or the time the request applied for a change a request started. Nil for an issue
-	// whose close waits for nothing.
-	CloseWaitSince *time.Time
-	// CloseWait is the stored wait, the record close-wait.md renders: each item the close waits for
-	// with its state and since when it stands, the time of the issue's newest entry into
-	// verifying, and the time of the close once it closed. It is the workflow's JSON, kept as the
-	// workflow wrote it, and nil where no wait was stored.
-	CloseWait json.RawMessage
-	// ClosedOnChecksAt is when the issue closed because the checks of its goal passed, nil for
-	// every issue that closed otherwise or has not closed. A failed result on a closed issue
-	// tells the controller only where it is set.
-	ClosedOnChecksAt *time.Time
-	// NextChange is the generation of the next change of the issue that is open: one that started
-	// and has neither merged, nor ended with no pull request, nor been ended by a person's done
-	// (workflow's personClosedPast). It is 0 while none is open. A park during a change leaves it
-	// set, and a request for new work takes it as ended (workflow's StartRequestedChange).
-	NextChange uint64
-	// NextChangeFollows is the number of the merged pull request the issue's newest next change
-	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none
-	// started. With NextChangeFollowsRepo beside it, it tells the change's own pull request from
-	// the merge it follows: Merge moves to the change's pull request when that merges, whichever
-	// phase the change stands in, and these two do not.
-	NextChangeFollows int
-	// NextChangeFollowsRepo is the repository of the merge the newest next change follows
-	// (NextChangeFollows): Merge's repository at that start, "" where none started. A pull request
-	// is named by its repository and its number (dispatch://INFRA-5910 D1), and the merge a change
-	// follows can be one of a pull request the issue links in another repository, whose number the
-	// change's own pull request can carry too, so the two are read together and the repository is
-	// compared without case (workflow's changeOpenedNoPullRequest). The rename pass writes a
-	// configured rename's new name over it as it does over Merge's (RenameIssueRepository).
+	Key                   string
+	Tree                  string
+	Project               string
+	Title                 string
+	Parent                *string
+	Phase                 phase.Phase
+	Generation            uint64
+	Status                string
+	Rank                  string
+	LingerUntil           *time.Time
+	Hold                  *Hold
+	LastDispatchSeq       int64
+	OwnState              IssueState
+	HandedOver            bool
+	TakenBack             bool
+	DispatchStatus        string
+	Priority              Priority
+	Resolved              Resolved
+	Repo                  string
+	DefaultBranch         string
+	GitHubRepo            string
+	RepoCorrection        *RepositoryCorrection
+	RepoChange            *RepositoryChange
+	Ancestry              []string
+	HandedOverFrom        string
+	ToldParent            string
+	Awaiting              *Awaiting
+	HandoutSeq            int64
+	DeclaredSeq           int64
+	DeclaredAt            time.Time
+	ReleasedForWaitAt     *time.Time
+	SlotBinding           *SlotBinding `json:"-"`
+	MovedAt               time.Time
+	TreeStalledToldAt     *time.Time
+	ViewOf                string
+	ChildrenWait          *ChildrenWait
+	ChildrenWaitedAt      *time.Time
+	MembersOwed           bool
+	FlowRestartOwed       bool
+	TreeGeneration        uint64
+	ReadmittedGeneration  uint64
+	ReadmittedSeq         int64
+	Merge                 Merge
+	CloseWaitSince        *time.Time
+	CloseWait             json.RawMessage
+	ClosedOnChecksAt      *time.Time
+	NextChange            uint64
+	NextChangeFollows     int
 	NextChangeFollowsRepo string
-	// NextChangeStart is the merge the newest next change starts its branch from, in the issue's
-	// own repository: the newest merge of the run that change left whose pull request is of that
-	// repository and merged into no other issue's branch (workflow's StartNextChange, read before
-	// the start's clear deletes that run's rows), by its Number, its Base and its final Head, the
-	// only fields kept; zero where that run merged nothing there, whose change has no start at the
-	// branch and waits for no head, its branch made at the default branch only where GitHub holds
-	// none. The merge snapshot (Merge) can be a linked merge of another repository, whose
-	// base and head name another repository's branch and commit, so the branch start reads this
-	// and never the snapshot (IssueBranchOf, workflow's nextChangeStartAt).
-	// Its writers are workflow's StartNextChange, through Store.PutNextChangeStart, which replaces
-	// it whole, FillNextChangeStartHead, which fills a head it lacks, PutStanding's insert of a new
-	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
-	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
-	NextChangeStart Merge
-	// NextChanges counts the next changes the issue has started, over its whole life.
-	NextChanges int
-	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
-	// landed yet. A next change waits for it, or for the hour after the merge.
-	MergerCompletionOwed bool
-	// StandingToldAt is when the owning architect was last told of the terms that still hold the
-	// close (the daily notice), nil for never.
-	StandingToldAt *time.Time
-	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
-	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order, less the step of the
-	// task its wait on its open children holds (besidesChildrenWait), which runs no step while it
-	// waits. It is read only: PutStanding writes nothing of it, and the workflow reads it again on the
-	// issue in hand where it moves the issue's task (moveTask), and where it sets or clears a hold
-	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
-	// StartHeldRetro).
-	Running []RunningStep
-	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
-	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
-	// whether that step runs, waits for its agent or has reported. Where the task stands is all it
-	// says: whether the round is open there is ReviewRoundOpen's, so a held task is listed while its
-	// round is closed, and ReviewRoundStands still counts the round as standing there; whether the
-	// reviewer's step runs is Running's. It is read only, as Running is: PutStanding writes nothing
-	// of it.
-	JoinedReviewTasks []string
-	// ObservedStepRole is the role of the step the issue stands at where it stands at step, held
-	// or not, as the one function of it computes it from the issue's step-run rows when the issue
-	// is read (stepRoleSQL: the role of the open run of a step of the issue's run, else of the
-	// run a stopped task's stop ended), empty at every other phase. It is read only: the state
-	// route serves it (ObservationOf), and PutStanding writes issues.observed_step_role from the same
-	// function and nothing of this field, the copy a state event compares before and after a write
-	// (scanObservedIssue), since a move writes the rows before the issue: so the route and the
-	// events answer with one value.
-	ObservedStepRole claim.Role
-	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
-	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
-	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
-	// PutStanding keeps the stored value, as it does for members_owed: the release runs on a lane of
-	// its own, and every write site that records the issue holds a copy read before its own fact,
-	// which would otherwise write the entry away or write an older one back.
-	ClaimLeft *ClaimLeft
-	// MergeReadWaits says that a request for new work on the issue waits for its merge read: a
-	// merge_read outbox row of the issue stands (Store.PendingMergeRead). It is read beside the
-	// record and never written by PutStanding. Such a root is no queued root (QueuedRoot), since its
-	// record stands at done and nothing of its tree may open before the read places it.
-	MergeReadWaits bool
+	NextChangeStart       Merge
+	NextChanges           int
+	MergerCompletionOwed  bool
+	StandingToldAt        *time.Time
+	Running               []RunningStep
+	JoinedReviewTasks     []string
+	ObservedStepRole      claim.Role
+	ClaimLeft             *ClaimLeft
+	MergeReadWaits        bool
 }
 
 // IssueState is the state of its own an issue was last moved into that no task row and no
@@ -459,9 +166,6 @@ type Readmission struct {
 	Seq   int64  `json:"seq"`
 }
 
-// readmissionColumn is r as a wait's jsonb column holds it (issues.children_wait_readmission and
-// plan_tasks.start_readmission), SQL null for none. The
-// encoding of a string and an integer does not fail.
 func readmissionColumn(r *Readmission) []byte {
 	if r == nil {
 		return nil
@@ -470,8 +174,6 @@ func readmissionColumn(r *Readmission) []byte {
 	return encoded
 }
 
-// readmissionFrom is the re-admission a wait's jsonb column holds (readmissionColumn), nil for SQL
-// null.
 func readmissionFrom(raw []byte) (*Readmission, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -781,12 +483,6 @@ func ParentOf(key string) *string {
 	return &key
 }
 
-// stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
-// step of its task (standsAtStep): a step phase of today's line, its retro or its merge
-// (phase.Order), and a step of a role the issue's plan defines (phase.Step). An issue at admitted
-// has not started its task, one at awaiting_person or awaiting_children waits with no step of its
-// own under way, one at verifying waits for its close after its merge, a phase no place of a line
-// runs as, and one at done has left its task.
 var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // TodaysSteps is the steps of the task default of a run with no plan rows, which walks today's
@@ -804,16 +500,6 @@ var TodaysSteps = func() []PlanStep {
 	return steps
 }()
 
-// implementationMoveStates are the pull request states that let an issue's implementation move on:
-// one open, whose work is still on its way, and one merged, whose work landed. A pull request that
-// merged into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and
-// lets nothing move, and every reader leaves it out with the list. Every place that asks the
-// question reads it from here, through LetsImplementationMove: the workflow's
-// TriggerImplementationReady snapshot (workflow's transition), the notice that tells an architect
-// no pull request is there (workflow's pullRequestMissing), the implementer's completion of
-// implementing (api's implementationPullRequest), and the store's list of the issues whose
-// completion waits for a pull request record (HandedOffWithoutOpenOrMergedPullRequest), which
-// reads the pull request each selected run names, so no query keeps a state list of its own.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
 // DesignSteps is every step, in the order a deployment that gates both takes them: the criteria

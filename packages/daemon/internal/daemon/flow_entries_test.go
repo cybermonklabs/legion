@@ -50,7 +50,6 @@ func TestFlowPublishedEntryKeepsTheDecisionsValues(t *testing.T) {
 	r.mirror(t, waiter, "todo")
 	seedFixtureRank(t, r.pool, "LEGION", nil, []string{waiter}, nil)
 	r.apply(t, "flow-proof", "hold", intake.ProjectResumed{})
-	// No event is published yet. Commit the changed reading without touching the recorded decision.
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err

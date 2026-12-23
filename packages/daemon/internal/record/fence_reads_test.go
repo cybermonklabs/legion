@@ -23,16 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// guardsOutsideTheSweep lists guarded functions tested in packages that import record.
 var guardsOutsideTheSweep = map[string]string{
 	"internal/corerun/workflowcore composedCore.LockComposition": "the project-row bootstrap reads prior points in INSERT ... SELECT; TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier exercises that read",
 }
 
-// readCall calls one function of the daemon in tx, under ctx, and answers its error.
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
-// listedFencedReads are the functions the plan names as reads of tree state across the project:
-// under Exclusive() the trace must see each send one, or the check cannot see the reads it holds.
 var listedFencedReads = []string{
 	"record Postgres.ControllerNoticePending",
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
@@ -46,10 +42,6 @@ var listedFencedReads = []string{
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
 }
 
-// argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
-// not reach (it returns first on an empty key, list or session, or refuses the argument), by its
-// package and name, with arguments that reach its SQL: methodCalls calls every other with zero
-// arguments.
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
 	return map[string]readCall{
@@ -94,11 +86,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
 		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
-			// A fresh agent's record is written from the record of the issue's own audience, and the
-			// standing credits that count on that record are copied onto it: the read of those
-			// credits is the project's (design_news_standing). Under a tree scope the call refuses
-			// before it reads, and the write fence would refuse the rows, so they are written only
-			// where the read runs.
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, fenceSeed+`;
 					insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
@@ -121,9 +108,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.RoleHolders": func(ctx context.Context, tx pgx.Tx) error {
-			// A role holder with a session, so the call reaches the read of its holds (each keyed by
-			// its claim, a column of unnest() over the parameters). The write fence would refuse the
-			// claim's row under ForTrees(A), so the row is written only where ProjectRead allows.
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 					launch_failures, prompt_failures, prompt_retires, uncertain_streak)
@@ -142,8 +126,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.StatusWriteByID(ctx, tx, "00000000-0000-4000-8000-000000000001")
 			return err
 		},
-		// An attempt whose lease holds no outbox row writes nothing, so the call reads which write the
-		// row keeps, by its outbox row.
 		"record Postgres.PutStatusWriteAttempt": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.PutStatusWriteAttempt(ctx, tx, StatusWriteID{WriteID: "00000000-0000-4000-8000-000000000001",
 				Issue: "TEST-1", OutboxRow: 1, ReadSeq: 1}, "lease-1")
@@ -173,13 +155,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.HoldSessions(ctx, "TEST", "legion-test-test-1-implementer", []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "session-1"}})
 			return err
 		},
-		// A record with no project or issue refuses before its SQL.
 		"store Store.RecordPodRelease": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "TEST", Issue: "TEST-1", Release: 1})
 			return err
 		},
-		// liveClaimsOf's read, through its caller. Pause takes the barrier exclusive in a transaction of
-		// its own, so it reaches the read only where the test's transaction holds nothing.
 		"store Store.Pause": func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := st.Pause(ctx, store.PauseRequest{Project: "TEST", By: store.PauseActor{Kind: store.PauseByOperator},
 				Reason: "the read fence's test", At: time.Now(),
@@ -207,9 +186,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record ResetGatesAfterEarlierRelease": func(ctx context.Context, tx pgx.Tx) error {
-			// An earlier boot with no verdict mark, which the reset reads before it reads the gates.
-			// Under a tree scope the reset refuses before it reads, and the write fence would refuse
-			// the boot's row, so the row is written only where the read runs.
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, "insert into daemon_boot (project, started_at) values ('TEST', now())"); err != nil {
 					return err
@@ -246,8 +222,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 	}
 }
 
-// silentRefusals are the calls that answer an error for their zero arguments before they send any
-// statement: each checks its arguments first.
 var silentRefusals = []string{
 	"record Postgres.AssignTaskBranch",
 	"record Postgres.CarryDefects",
@@ -366,8 +340,6 @@ var silentRefusals = []string{
 	"store Store.UsePodReleaseConfirmation",
 }
 
-// silentEmpty are the calls that answer nil, and send no statement, for their zero arguments: each
-// returns at once for an empty key, list or set.
 var silentEmpty = []string{
 	"record Postgres.ArchitectEntries",
 	"record Postgres.ArchitectLaunches",
@@ -420,10 +392,6 @@ var silentEmpty = []string{
 	"store Store.IssuesReleasedForWait",
 }
 
-// methodCalls is a call of each exported method of receiver whose first parameter is a context,
-// by name ("<pkg> <Type>.<Method>"): with the call's transaction where a parameter is a pgx.Tx and
-// the zero value of every other parameter. Its error is the method's last result where that is an
-// error, and nil otherwise.
 func methodCalls(pkg string, receiver any) map[string]readCall {
 	value := reflect.ValueOf(receiver)
 	calls := map[string]readCall{}
@@ -504,8 +472,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			}
 		}
 	}
-	// The boot builds its indexes on a separate connection with no tracer. It does not
-	// use the caller's transaction, and BuildClaimIndexes has its own PostgreSQL tests.
 	delete(calls, "store Store.BuildClaimIndexes")
 	if len(calls) < 400 {
 		t.Fatalf("the test found %d functions to call, fewer than the 400 record's Postgres and store's Store hold: it cannot see the reads", len(calls))
@@ -593,11 +559,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Logf("called %d functions; %d of them read tree state across the project", len(calls), len(reading))
 }
 
-// readUnder calls read in a transaction of st after taking scope where it is set, and answers how
-// many statements trace saw the call send, in any transaction. The transaction stands for the
-// runner's, as writeUnder's does: the runner would answer ErrNeedsExclusive by running the read
-// again exclusive, and the test reads the refusal itself. A call that panics answers its panic as
-// an error, and one that runs past readBound answers its context's.
 func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, read readCall) (sent int, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), readBound)
 	defer cancel()
@@ -624,12 +585,8 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 	return 0, read(scoped, tx)
 }
 
-// readBound is how long one call of readUnder may run. Eight store methods (AdmitClaim and the tree
-// lifecycle's among them) take the barrier exclusive in a transaction of their own, which waits for
-// the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
 
-// The cache refresh gains a waiver only once it publishes with a generation fence.
 var projectReadAllowed = map[string]string{}
 
 // A waiver skips both the read fence and its trace. The observed references must match the
@@ -653,11 +610,8 @@ func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
 	}
 }
 
-// treelockPath is the import path of package treelock.
 const treelockPath = "github.com/sjawhar/legion/daemon/internal/treelock"
 
-// treelockReferences collects production references to each treelock function, once per
-// function or file-level declaration site, including aliases, dot imports, and function values.
 func treelockReferences(t *testing.T) map[string][]string {
 	t.Helper()
 	root := filepath.Join("..", "..")
