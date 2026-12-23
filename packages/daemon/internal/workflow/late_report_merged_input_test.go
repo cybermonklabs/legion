@@ -10,14 +10,11 @@ import (
 
 // C reviews A. A maintainer requests changes on C's pull request while A's own pull request is open,
 // so A is returned. Then A's own pull request merges, and then C's reviewer reports, late: the review
-// already returned A. Main takes such a report and keeps no evidence of it, so its failure of A is no
-// current failure: R7 records a defect of a current failure that names merged work
-// (TestARejectedReviewOfMergedWorkStandsAndRecordsADefect), never of a late one.
+// already returned A. The late report is taken without recording a defect for that return.
 //
-// The controls keep A open for the late report, and merge A before the rejection so the report is
-// current. A late report must not create a defect for a return already made; a current report must,
-// and C then stands as a pass of its review leaves it: C's line ends in Legion's merge, so the merge's
-// gate holds it at its review step, waiting for the read of its own head.
+// The controls leave A open for the late report, or merge A before the rejection. In the latter
+// case the report is current and records a defect. C then waits at the merge gate for its head
+// to be read, as it would after a passing review.
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

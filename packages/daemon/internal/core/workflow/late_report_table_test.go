@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// lateReportState is the copy's Faults/LateReportTaken.lean lateState, and with completed its currentState: a
-// implements, passed at a1, its own pull request merged; c attests a and waits for attestation at its reviewer's
+// lateReportState sets up a, which implements and passed at a1, its own pull request merged. Task c
+// attests a and waits for attestation at its reviewer's
 // place after the review returned a (its evidence holds c's fail of a), its own pull request open at c1; the
 // reviewer's row requested changes at c1 and is not completed, or with completed is completed at 50 and c waits
 // for nothing.
@@ -39,17 +39,8 @@ func lateReportState(completed, aMerged bool) State {
 	}
 }
 
-// Row 7 takes a current report whose failure names only work on main as standing, recording a defect
-// of that work (R7), and takes a late one as main takes it, recording none: the copy's
-// Faults/LateReportTaken.lean controls, case by case, with R7's answer for the current report. The
-// late report of a failure of merged a is taken (its step is recorded, no defect, nothing refused);
-// the same report once the row completed is current: it is taken, a's defect is recorded and c's step
-// ends; and with a's pull request open the late report is taken. The late report's whole effect list
-// is the copy's to answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
-//
-// The faults it catches are R7's defect reaching a late report, whose failure the review already took
-// (ClassifyC's row 5a.1 was the refusal reaching it), and a current report of merged work refused or
-// recording no defect.
+// A late report is taken whether a is still open or merged after it was sent back. It records
+// the report without a defect. A current failure of merged a records a defect and ends c's step.
 func TestRowSevenTakesACurrentReportOfMergedWorkWithItsDefectAndALateOneWithout(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
