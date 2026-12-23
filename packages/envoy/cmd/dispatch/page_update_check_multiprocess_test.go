@@ -295,9 +295,15 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
-	t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t) })
+	t.Run("own-apply", func(t *testing.T) {
+		t.Parallel()
+		checkOwnApplies(t)
+	})
 	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
-		t.Run(string(mode), func(t *testing.T) { checkParkedPage(t, newCheckedPageStack(t), mode) })
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			checkParkedPage(t, newCheckedPageStack(t), mode)
+		})
 	}
 }
 
