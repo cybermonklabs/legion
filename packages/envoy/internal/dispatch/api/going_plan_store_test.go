@@ -756,8 +756,9 @@ func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
 
 // The holders a plan call reads before its first build are those of issues the person can see,
 // once an issue, and only for a proposal Build's count and argument checks accept: a private,
-// session-held issue, a proposal of more changes than a plan holds, and one with an argument Build
-// refuses make no request of the listener, and two changes naming one issue make one.
+// session-held issue, a key no issue has, a proposal of more changes than a plan holds, and one with
+// an argument Build refuses make no request of the listener, and two changes naming one issue make
+// one.
 func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -768,6 +769,10 @@ func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *te
 		{"a private issue", planTargetRefusal().Reason, nil,
 			func(t *testing.T, _, private string) []agentwire.PlanChange {
 				return []agentwire.PlanChange{e4Claim(t, private)}
+			}},
+		{"a key no issue has", planTargetRefusal().Reason, nil,
+			func(t *testing.T, _, _ string) []agentwire.PlanChange {
+				return []agentwire.PlanChange{e4Claim(t, "TAKE-999")}
 			}},
 		{"more changes than a plan holds", "a plan needs 1 to 50 changes; got 51", nil,
 			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
