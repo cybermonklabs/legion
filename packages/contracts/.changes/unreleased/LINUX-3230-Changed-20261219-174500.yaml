@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The document socket's `4413` with `DOC_UPDATE_REFUSED` also refuses an update that introduces a
+  content shape this build reads but does not create into a document that holds none. The
+  generated Go comments say the same.
+time: 2026-12-19T17:45:00Z
+custom:
+    Issue: LINUX-3230

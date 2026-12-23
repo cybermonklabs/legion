@@ -1016,10 +1016,11 @@ const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASO
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
 // close a browser whose update the document refuses. The server sends only the update-refused
 // reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
-// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
-// It does not send that refusal for a deletion, a child count or order rule, an update that only
-// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
-// part closes no page. No server sends the other reasons yet.
+// never admits at its place, including the node-depth and decoded attribute-value nesting bounds,
+// or introduces a content shape this build reads but does not create into a document that holds
+// none. It does not send that refusal for a deletion, a child count or order rule, an update that
+// only waits for a predecessor, or a value the decoder could not decode. A later refusal of a
+// parked part closes no page. No server sends the other reasons yet.
 // DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
 // Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
@@ -1882,9 +1883,11 @@ ${keep}
 `;
 }
 
+type BlockScalar = "string" | "integer" | "boolean";
+
 type BlockProp = {
   description?: string;
-  type?: "object" | "array" | "string" | "integer" | "boolean";
+  type?: "object" | "array" | BlockScalar | [BlockScalar, "null"];
   $ref?: string;
   const?: string;
   default?: unknown;
@@ -1905,6 +1908,23 @@ function blockRefName(ref: string) {
   const referenced = ref.split("/").pop();
   if (!referenced) throw new Error(`unsupported block schema $ref ${ref}`);
   return referenced;
+}
+
+// nullableScalar is T of a property whose type is `[T, "null"]`, and undefined for a property of
+// one type.
+function nullableScalar(prop: BlockProp): BlockScalar | undefined {
+  if (!Array.isArray(prop.type)) return undefined;
+  const [scalar, nullable] = prop.type;
+  if (
+    prop.type.length !== 2 ||
+    nullable !== "null" ||
+    !["string", "integer", "boolean"].includes(scalar)
+  ) {
+    throw new Error(
+      `unsupported block schema type ${JSON.stringify(prop.type)}: a nullable type is [T, "null"] for a scalar T`
+    );
+  }
+  return scalar;
 }
 
 function blockDescription(prop: BlockProp, what: string) {
@@ -1935,6 +1955,8 @@ function blockDoc(text: string) {
 function blockGoType(prop: BlockProp): string {
   if (prop.$ref) return blockRefName(prop.$ref);
   if (prop.anyOf) return "any";
+  const nullable = nullableScalar(prop);
+  if (nullable) return `*${blockGoType({ type: nullable })}`;
   switch (prop.type) {
     case "string":
       return "string";
@@ -1961,6 +1983,8 @@ function blockGoType(prop: BlockProp): string {
 function blockTypeScriptType(prop: BlockProp): string {
   if (prop.$ref) return blockRefName(prop.$ref);
   if (prop.anyOf) return prop.anyOf.map(blockTypeScriptType).join(" | ");
+  const nullable = nullableScalar(prop);
+  if (nullable) return `${blockTypeScriptType({ type: nullable })} | null`;
   switch (prop.type) {
     case "string":
       return prop.const === undefined ? "string" : JSON.stringify(prop.const);
@@ -1984,11 +2008,14 @@ function blockTypeScriptType(prop: BlockProp): string {
 function blockFields(typeName: string, prop: BlockProp) {
   if (!prop.properties) throw new Error(`block schema object ${typeName} has no properties`);
   const req = new Set(prop.required ?? []);
-  return Object.entries(prop.properties).map(([key, field]) => ({
-    key,
-    field,
-    required: req.has(key),
-  }));
+  return Object.entries(prop.properties).map(([key, field]) => {
+    // A field that is not required is written with omitempty, which drops a nil pointer: a
+    // nullable one would lose the null it read on its way back out.
+    if (nullableScalar(field) !== undefined && !req.has(key)) {
+      throw new Error(`block schema ${typeName}.${key} is nullable, so it must be required`);
+    }
+    return { key, field, required: req.has(key) };
+  });
 }
 
 function renderBlockGoStruct(typeName: string, prop: BlockProp) {
