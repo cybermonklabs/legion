@@ -146,8 +146,6 @@ var (
 	discoveryRetryFirstBuild   string
 )
 
-// Issuer-fixture tests must not mistake a slow local issuer for an outage.
-// Other builds leave this empty to keep the production identity and issuer-read bounds.
 var identityGiveUpBuild string
 
 func listenerIdentityWaitArm(value string) oidc.WaitArm {

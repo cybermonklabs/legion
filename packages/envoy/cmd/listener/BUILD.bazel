@@ -166,10 +166,6 @@ _PROMPT_DEFS = [
     ("main.ciSummaryTickBuild", "10ms"),
 ]
 
-# The identity arm (identityGiveUpBuild, apiauth.go) of the builds of the three tests that need
-# their own issuer read through the binary: this package's armedListenerBinary, and the armed
-# builds of //packages/envoy/infra/gcp:gcp_natslive_test and //packages/envoy/loadtest:loadtest_test.
-# No other build sets it.
 _IDENTITY_ARMED_DEFS = [("main.identityGiveUpBuild", "none")]
 
 _LISTENER_DEFS = {

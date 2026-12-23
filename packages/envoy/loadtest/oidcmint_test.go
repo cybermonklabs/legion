@@ -356,7 +356,6 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject, testStrangerSubject)
 	listener, port := startCopysListener(t, "the copy's listener", armed, issuer, testDispatchSubject+","+testRunnerSubject)
 	strandedIssuer := "http://" + testport.Refused(t)
-	// Unarmed, so identityBudget answers this listener's token 503, as the test requires.
 	stranded, strandedPort := startCopysListener(t, "the listener given an unreachable issuer", binary, strandedIssuer, testDispatchSubject)
 	base := "http://127.0.0.1:" + strconv.Itoa(port)
 	healthyAt(t, "the copy's listener", listener, base)

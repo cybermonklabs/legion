@@ -22,7 +22,6 @@ func promptListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, "")
 }
 
-// These tests check the issuer's answer, not how soon it answers on the test machine.
 func armedListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.identityGiveUpBuild=none")

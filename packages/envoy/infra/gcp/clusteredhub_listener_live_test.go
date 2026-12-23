@@ -47,8 +47,6 @@ func buildLiveListener(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: filepath.Join("..", "..", "cmd", "listener")})
 }
 
-// buildArmedLiveListener's listener bounds no read of its issuer, so a slow read ends where the
-// test's request gives up (liveListenerAnswerAs), not at its 4 s identity budget.
 func buildArmedLiveListener(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
