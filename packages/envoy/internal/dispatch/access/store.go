@@ -803,25 +803,19 @@ end
 // which holds it exclusive: the hold waits for that change in tries before the transaction begins
 // (store.Pool.BeginHolding, sessionOwnerSharedKey), and the transaction takes it at once.
 func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
-	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(sessionOwnerSharedKey(login)))
-	if err != nil {
-		return fmt.Errorf("tie a session to its person: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var written int
-	if err := tx.QueryRow(ctx, `
-		with written as (
+	if err := pool.QueryRow(ctx, `
+		with locked as (
+			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
+		), written as (
 			insert into session_owners (session_id, login)
-			select $1, $2
+			select $1, $2 from locked
 			where not exists (
 				select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
 			returning 1
 		)
 		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login).Scan(&written, nil); err != nil {
-		return fmt.Errorf("tie a session to its person: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
+	`, session, login, accessrule.SessionOwnerLock).Scan(&written, nil); err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
