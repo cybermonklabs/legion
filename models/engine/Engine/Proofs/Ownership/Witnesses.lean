@@ -571,7 +571,7 @@ private theorem everyPlainTrainSelectorQuiet {select : RuleRunner.Event → Prop
 
 private theorem configuredTrainDispatch : DispatchService configureTrainRun := by
   unfold DispatchService DrainConclusionService DrainDispositionService
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ⟨?_, ?_, ?_⟩, ?_⟩
   · intro event handler
     exact everyPlainTrainSelectorQuiet (fun selected => Or.inl ⟨_, selected, Or.inl handler⟩)
   · intro id
@@ -617,6 +617,15 @@ private theorem configuredTrainDispatch : DispatchService configureTrainRun := b
     apply everyTrainSelectorQuiet
     rintro _ _ ⟨_, rfl, _⟩
     exact Or.inr trivial
+
+  · intro obligation decision n recurring
+    obtain ⟨m, after, _, _, selected, _, _⟩ := recurring (n+9) (by omega)
+    have bound : 9 ≤ m := by omega
+    obtain ⟨k, rfl⟩ : ∃ k, m = k+9 := ⟨m-9, by omega⟩
+    have signed := selected.1.2.1
+    change (trainIdle k).fleet.fleet.engine.world.agents.decisions obligation = some decision at signed
+    rw [trainIdle, tickFleet] at signed
+    cases signed
 
 theorem configuredTrainServiceWitness :
     ∃ r : Runner Original, ∃ input : InputTrace, Boots r ∧ CausalInputs r input ∧ DispatchService r ∧
