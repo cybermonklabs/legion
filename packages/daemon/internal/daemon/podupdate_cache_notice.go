@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An opening has no round or claims to mark told. Keep the age across sweeps that cannot
-// decide the opening, and remember the answers already told during the current hold.
 type podOpeningHold struct {
 	pod   string
 	since time.Time

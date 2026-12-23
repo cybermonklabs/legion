@@ -1185,7 +1185,6 @@ func TestIssueCacheRequestSurvivesARefreshOfTheCacheSet(t *testing.T) {
 		t.Fatal("the readiness check made a cache while it could hold the issue pod's turn")
 	}
 
-	// A refresh replaces the ordinary cache set before the next cache sweep.
 	listed.Store(false)
 	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
 		t.Fatal(err)

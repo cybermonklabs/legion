@@ -560,7 +560,6 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RolePlanner, podUpdateRound)
 	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
-		// The cache checks can read the record. Only the notice after the replacement cannot.
 		if len(rig.replacements()) > 0 {
 			return "", errors.New("the store did not answer")
 		}
