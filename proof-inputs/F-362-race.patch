@@ -1,0 +1,54 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -21,6 +22,15 @@
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
+ 
++// The F-362-race forcing (forced-run.sh): forcingRaceOnce prints its marker once, forcingRaceGets
++// counts the calls of Get, and forcingRaceDefect is set once the defect has answered a wrong Port.
++// forcingRaceExpired, which expireDue sets, is in expiry.go.
++var (
++	forcingRaceOnce   sync.Once
++	forcingRaceGets   atomic.Int64
++	forcingRaceDefect atomic.Bool
++)
++
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+ // more than the writers of one session's entry at once - its processes registering and heartbeating
+@@ -1787,6 +1797,12 @@
+ // record itself (StateOf), since a record this answers can be two hours old. It takes only the
+ // shared lock and changes nothing: the expiry timer, not a read, removes an expired entry.
+ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
++	// F-362-race, the delay: the first three calls of Get each wait 400 ms before they read the
++	// registry's clock and take the lock.
++	forcingRaceOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-362-race") })
++	if forcingRaceGets.Add(1) <= 3 {
++		time.Sleep(400 * time.Millisecond)
++	}
+ 	now := r.now()
+ 	r.mu.RLock()
+ 	cs, ok := r.cache.Get(sessionID)
+@@ -1794,6 +1810,14 @@
+ 	if !ok || cs.expired(now) {
+ 		return SessionEntry{}, nats.ErrKeyNotFound
+ 	}
++	// F-362-race, the defect: once the expiry callback has removed a live row, the first Get that
++	// then finds a row answers its Port plus 1, once.
++	if forcingRaceExpired.Load() && forcingRaceDefect.CompareAndSwap(false, true) {
++		entry := cs.entry
++		entry.Port++
++		fmt.Fprintf(os.Stderr, "F-362-race: the defect answered Get(%s).Port = %d\n", sessionID, entry.Port)
++		return entry, nil
++	}
+ 	return cs.entry, nil
+ }
+ 

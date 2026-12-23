@@ -1,0 +1,32 @@
+--- a/internal/kvwatch/shutdown.go
++++ b/internal/kvwatch/shutdown.go
+@@ -5,7 +5,9 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+@@ -13,6 +15,9 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingEndHoldOnce prints the N-362-end-442 forcing's marker once (forced-run.sh).
++var forcingEndHoldOnce sync.Once
++
+ // Stop retires the watcher for a shutdown, before the NATS drain. Its end then belongs to no live
+ // generation, so it records nothing and logs nothing, and every later Rewatch is a no-op: a
+ // reconnect hook or a self-health rebuild still running at shutdown arms no new watcher and
+@@ -257,6 +262,9 @@
+ // A stop is safe at any moment, mid-scan included: the jetstream watcher has no timer that could
+ // send after the close.
+ func (s *subscription) stop() error {
++	// N-362-end-442: the consumer-stop hold: every stop waits 6 s before its work.
++	forcingEndHoldOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: N-362-end-442") })
++	time.Sleep(6 * time.Second)
+ 	err := s.watcher.Stop()
+ 	s.cancel()
+ 	return err

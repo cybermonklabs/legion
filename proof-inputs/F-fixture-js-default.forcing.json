@@ -1,0 +1,5 @@
+{
+  "internal/testnats/nats.go": "F-fixture-js-default--nats.go.patch",
+  "internal/testnats/response_gate.go": "F-fixture-js-default--response-gate-add.patch",
+  "internal/testnats/hold_dial.go": "F-fixture-js-default--hold_dial.go.patch"
+}

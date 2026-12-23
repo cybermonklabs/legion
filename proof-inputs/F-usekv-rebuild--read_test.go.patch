@@ -1,0 +1,14 @@
+--- a/internal/session/read_test.go
++++ b/internal/session/read_test.go
+@@ -434,9 +434,9 @@
+ 			recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket})
+ 			putRaw(t, recreated, "ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "new", UpdatedAt: time.Now().UnixMilli()})
+ 			putRaw(t, recreated, "ses_b", SessionEntry{Port: 2, MachineID: "m1", UpdatedAt: time.Now().UnixMilli()})
+-			if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
++			targetStart := time.Now(); if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
+ 				t.Fatalf("Rewatch: %v", err)
+-			}
++			}; t.Logf("FORCING TARGET: %s took %s", "the Rewatch", time.Since(targetStart))
+ 			waitFor(t, "the watcher to follow the recreated bucket", func() bool { return r.watcher.Epoch() == 1 && r.watcher.Following() })
+ 
+ 			held.open()

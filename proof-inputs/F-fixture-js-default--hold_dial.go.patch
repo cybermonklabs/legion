@@ -1,0 +1,38 @@
+jetstream-default-timeout: holds the answer to request 1 on $KV.envoy_sessions.ses_one for 11s in TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped.
+a registration's write (SessionRegistry.Put, UpdateWithin under a context with no deadline) goes through the bucket's jetstream handle, which nats.go bounds by its default timeout: the client's bus.WithJetStreamDefaultTimeout, else its request wait, else RequestTimeout's 10 s.
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 1
++// on $KV.envoy_sessions.ses_one for 11s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "$KV.envoy_sessions.ses_one", Ordinal: 1}, 11*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

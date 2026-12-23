@@ -1,0 +1,158 @@
+F-fence-drop-order: adds fenceDropHold, the watch handle wrapper that holds ses_a's Delete in the rebuilt watcher's watch of every key for at most 5 s, released at the recreate, then moves the watcher's clock 5 s on; and awaitApplied, the wait the row makes before its epoch check.
+--- /dev/null
++++ b/internal/session/fence_drop_hold_test.go
+@@ -0,0 +1,154 @@
++package session
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/nats-io/nats.go/jetstream"
++
++	"github.com/sjawhar/envoy/internal/testwait"
++)
++
++// fenceDropHold is F-fence-drop-order's forcing. It is the jetstream handle of the rebuilt
++// watcher of TestARefreshTheFenceDropsAnswersTheBucketsEntry, whose watch of every key hands its
++// updates on through a relay that holds ses_a's Delete record: the first time it comes, the relay
++// keeps the record until the row recreates the bucket (recreated) or 5 s pass, whichever comes
++// first, and then moves the watcher's clock (now, the watcher's kvwatch.WithNow) 5 s on, past
++// streamConfirmMaxAge (4 s), so the record's apply reads the bucket's stream first. A watch of one
++// key, such as the history read of ses_a that Delete makes (bus.KeyValue.ReadHistory), passes as
++// it is.
++type fenceDropHold struct {
++	jetstream.KeyValue
++	mu       sync.Mutex
++	offset   time.Duration
++	once     sync.Once
++	revision uint64
++	// atRecreate is whether the recreate released the held Delete: its apply, on a stale
++	// confirmation, then reads the recreated bucket's stream and starts a re-read of it.
++	atRecreate bool
++	recreate chan struct{}
++	closing  sync.Once
++	handed   chan struct{}
++}
++
++func newFenceDropHold() *fenceDropHold {
++	return &fenceDropHold{recreate: make(chan struct{}), handed: make(chan struct{})}
++}
++
++// watching puts h over inner, the bucket's jetstream handle, and returns it.
++func (h *fenceDropHold) watching(inner jetstream.KeyValue) jetstream.KeyValue {
++	h.KeyValue = inner
++	return h
++}
++
++// now is the rebuilt watcher's clock: the wall clock, 5 s on once the Delete is held.
++func (h *fenceDropHold) now() time.Time {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	return time.Now().Add(h.offset)
++}
++
++// recreated releases a held Delete at the recreate; a Delete not yet held is not held after it.
++func (h *fenceDropHold) recreated() {
++	h.closing.Do(func() { close(h.recreate) })
++}
++
++func (h *fenceDropHold) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
++	w, err := h.KeyValue.Watch(ctx, keys, opts...)
++	if err != nil || keys != jetstream.AllKeys {
++		return w, err
++	}
++	return h.relay(w), nil
++}
++
++// hold holds entry, ses_a's first Delete, and reports true; any later one it passes at once.
++func (h *fenceDropHold) hold(entry jetstream.KeyValueEntry) bool {
++	held := false
++	h.once.Do(func() {
++		held = true
++		h.revision = entry.Revision()
++		fmt.Fprintf(os.Stderr, "FORCING FIRED: F-fence-drop-order holds ses_a's Delete (revision %d) in the watcher's updates\n", entry.Revision())
++		select {
++		case <-h.recreate:
++			h.atRecreate = true
++			fmt.Fprintln(os.Stderr, "F-fence-drop-order: the held Delete is released at the recreate")
++		case <-time.After(5 * time.Second):
++			fmt.Fprintln(os.Stderr, "F-fence-drop-order: the held Delete is released after the 5s hold")
++		}
++		// Moved as the hold ends, so a stream read the watcher made while the record was held, on
++		// the clock as it stood, leaves the confirmation stale for the record's apply.
++		h.mu.Lock()
++		h.offset += 5 * time.Second
++		h.mu.Unlock()
++	})
++	return held
++}
++
++type fenceDropWatcher struct {
++	jetstream.KeyWatcher
++	updates chan jetstream.KeyValueEntry
++	stop    chan struct{}
++	stopped sync.Once
++}
++
++func (w *fenceDropWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
++
++func (w *fenceDropWatcher) Stop() error {
++	w.stopped.Do(func() { close(w.stop) })
++	return w.KeyWatcher.Stop()
++}
++
++func (h *fenceDropHold) relay(inner jetstream.KeyWatcher) jetstream.KeyWatcher {
++	w := &fenceDropWatcher{KeyWatcher: inner, updates: make(chan jetstream.KeyValueEntry), stop: make(chan struct{})}
++	go func() {
++		defer close(w.updates)
++		for entry := range inner.Updates() {
++			held := entry != nil && entry.Key() == "ses_a" && entry.Operation() == jetstream.KeyValueDelete && h.hold(entry)
++			select {
++			case w.updates <- entry:
++			case <-w.stop:
++				return
++			}
++			if held {
++				close(h.handed)
++			}
++		}
++	}()
++	return w
++}
++
++// awaitApplied waits until the held Delete was handed to the watcher and applied, and, where the
++// recreate released it, so that its apply found the recreated bucket and stopped the copy
++// following, until the re-read that apply started installs (the epoch moves). Following is no
++// sign of that stop: the replaced read's own completion can set it again before the re-read
++// installs.
++func (h *fenceDropHold) awaitApplied(t *testing.T, r *SessionRegistry) {
++	t.Helper()
++	ctx := testwait.Context(t)
++	testwait.Until(t, "F-fence-drop-order: the held Delete's apply, and the re-read it starts", func() (string, bool) {
++		select {
++		case <-h.handed:
++		default:
++			return "the held Delete is not handed on", false
++		}
++		w := r.watch()
++		if w.Epoch() != 0 {
++			return "a re-read installed", true
++		}
++		progress, err := w.WaitCaughtUp(ctx, 0)
++		if err != nil {
++			return err.Error(), false
++		}
++		if progress.Applied < h.revision {
++			return fmt.Sprintf("applied %d, the held Delete is %d", progress.Applied, h.revision), false
++		}
++		if h.atRecreate {
++			return "the held Delete applied after the recreate; the re-read it started has not installed", false
++		}
++		return "the held Delete applied before the recreate", true
++	})
++}
