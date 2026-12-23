@@ -5,8 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -521,73 +521,86 @@ func TestUsageIsARefusal(t *testing.T) {
 	}
 }
 
-const signalBridgeAddr = "LEGION_TEST_SIGNAL_BRIDGE_READY"
-
-func TestSignalBridgeHelper(t *testing.T) {
-	addr := os.Getenv(signalBridgeAddr)
-	if addr == "" {
-		return
-	}
-	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := net.Dial("tcp4", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := io.Copy(io.Discard, conn); err != nil {
-		t.Fatal(err)
-	}
-}
-
+// A SIGTERM ends the command through deferred cleanup after the bridge accepts a parse.
 func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
+	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{
-		"lib/lib.ts": "export const x = 1;\n",
-		"app/a.ts":   "import { x } from '../lib/lib';\nexport const y = x;\n",
+		"lib/lib.ts":  "export const x = 1;\n",
+		"app/main.ts": "import { x } from \"../lib/lib\";\nexport const y = x;\n",
 	})
 	bin := testrepo.LegionCarry(t, ".")
 
 	tmp := t.TempDir()
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	readyPath := filepath.Join(t.TempDir(), "readiness")
+	if err := syscall.Mkfifo(readyPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := os.OpenFile(readyPath, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	exe, err := os.Executable()
+	defer ready.Close()
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bun, err = filepath.Abs(bun)
 	if err != nil {
 		t.Fatal(err)
 	}
 	shim := t.TempDir()
-	script := `#!/bin/sh
-if [ "$1" = install ]; then
-	mkdir -p node_modules/typescript/lib && : > node_modules/typescript/lib/typescript.js
-	exit $?
+	const launcher = `#!/bin/sh
+if [ "$#" = 3 ] && [ "$1" = --no-install ]; then
+  IFS= read -r request || exit 2
+  printf x > "$CARRY_TEST_BRIDGE_READY"
+  IFS= read -r release
+else
+  exec "$CARRY_TEST_REAL_BUN" "$@"
 fi
-exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 `
-	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(launcher), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv(signalBridgeAddr, listener.Addr().String())
-	t.Setenv("LEGION_TEST_SIGNAL_BINARY", exe)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "specifiers", "-C", dir)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"CARRY_TEST_BRIDGE_READY="+readyPath, "CARRY_TEST_REAL_BUN="+bun)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
-	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+	ended := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	defer func() {
+		cancel()
+		<-ended
+	}()
+	acknowledged := make(chan error, 1)
+	go func() {
+		var marker [1]byte
+		_, err := io.ReadFull(ready, marker[:])
+		if err == nil && marker[0] != 'x' {
+			err = fmt.Errorf("unexpected bridge readiness byte %q", marker[0])
+		}
+		acknowledged <- err
+	}()
+	select {
+	case err := <-acknowledged:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ended:
+		t.Fatalf("legion-carry specifiers ended before the bridge received its parse request: %s", stderr.String())
+	}
+	if len(bridgeDirs(t, tmp)) == 0 {
+		t.Fatal("the bridge acknowledged a parse without a temporary directory")
 	}
 	conn, err := listener.Accept()
 	if err != nil {
