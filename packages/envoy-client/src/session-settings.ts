@@ -20,14 +20,10 @@ import {
 import { type EnvoyEnvironment, type EnvoySettings, envoySettings } from "./envoy-settings";
 import { messageFor } from "./errors";
 
-/** The envoy.json a session reads (`envoyConfigPath`), or why its location cannot be worked out (a
- * relative `XDG_CONFIG_HOME`, `ENVOY_CONFIG_FILE` or harness directory). */
 export type SessionConfigFile =
   | { readonly path: string; readonly error: null }
   | { readonly path: null; readonly error: string };
 
-/** The file `harness`'s rule chooses, with the rule's refusal as `error` rather than a throw, so a
- * plugin that cannot work out its file still loads with both sections off. */
 export function sessionConfigFile(harness: EnvoyHarness, env: EnvoyEnvironment): SessionConfigFile {
   try {
     return { path: envoyConfigPath(harness, env), error: null };
@@ -36,8 +32,6 @@ export function sessionConfigFile(harness: EnvoyHarness, env: EnvoyEnvironment):
   }
 }
 
-/** The file `ENVOY_CONFIG_FILE` names, the one a plugin hands its session's commands, with a
- * relative path as `error`; null when the variable is unset or empty. */
 export function handedConfigFile(env: EnvoyEnvironment): SessionConfigFile | null {
   try {
     const handed = handedConfigPath(env);
@@ -47,33 +41,12 @@ export function handedConfigFile(env: EnvoyEnvironment): SessionConfigFile | nul
   }
 }
 
-/** Dispatch and Envoy as a session starts with them, and what the session says about it once. */
 export interface SessionSettings {
   readonly dispatch: DispatchConfigResolution;
   readonly envoy: EnvoySettings;
-  /** Why a section is off, or null when every section that is off was turned off by a file. */
   readonly notice: string | null;
 }
 
-/**
- * The start notice. A chosen file that cannot be read turns both sections off with its one error.
- * A missing file configures neither section: with no variable naming either, its one notice says
- * both are off (`missingConfigNotice`, which names a dangling link's target and the OpenCode-era
- * user file, which is not read, while it is still there); when a variable turned a section on, each
- * section still off is said with the same missing-file text. A section's own error (a token that
- * does not resolve, a command that failed) is said for that section. Dispatch off with
- * `DISPATCH_TOKEN_FILE` set and no server named (`lost`, `lostDispatchUrlNotice`) is said as the
- * `DISPATCH_URL` a shell lost, whether the file is missing or names no server; a missing file's
- * link and OpenCode-era user file are then said once, in that notice. Otherwise a file that turns
- * a section off, or holds no section for it, says nothing. What a checkout's files hold that the
- * session does not read is said too: an `envoy` section, session switches, a file that cannot be
- * used while `DISPATCH_URL` replaces it, and an OpenCode-era `.opencode/envoy.json` (`warnings`). Last, for a
- * session that opens a NATS connection (`nats` not false), an Envoy that is on and takes no inbound
- * messages is said to, naming why (`inbound.off`: no NATS server, or the seed's refusal), one that
- * takes them through the listener's relay socket is said to carry no live view, and a
- * pass deadline the resolver raised to the heartbeat interval (`passDeadlineRaisedFrom`,
- * `envoySettings`) is said to have been raised, naming both values.
- */
 function startNotice(
   config: EnvoyConfig,
   dispatch: DispatchConfigResolution,
@@ -109,7 +82,6 @@ function startNotice(
   if (checkout?.kind === "invalid" && (dispatch.enabled || dispatch.error !== checkout.error)) {
     parts.push(`${checkout.error}; not read while DISPATCH_URL is set`);
   }
-  // Once, at the start: why every link this session's Dispatch commands print is a reference.
   if (dispatch.enabled && dispatch.linkNotice !== undefined) parts.push(dispatch.linkNotice);
   parts.push(...config.warnings);
   if (envoy.enabled && nats && "off" in envoy.inbound) {
@@ -130,18 +102,8 @@ function startNotice(
   return parts.length === 0 ? null : parts.join("; ");
 }
 
-/** The session a caller acts as, where it has one: the name a broker trade writes under, and
- * nothing else. A plugin passes its own session id — a function where that id changes over the
- * process's life, as Claude Code's does on `/clear` — so the token this session presents names
- * this session (`BrokerSessionName`, src/broker-credential.ts). A command that acts as no
- * session passes nothing, and a trade names whatever `AGENT_SECRETS_SESSION` does. */
 export type SessionNameOption = { readonly session?: BrokerSessionName | undefined };
 
-/** Both sections from `file` (`dispatchSettings`, `envoySettings`), each resolved on its own and
- * both at once, so a session whose sections each run a `!` command waits for the slower one rather
- * than for both in turn; and the session's start notice. A file whose location could not be worked
- * out turns both off with that error. `nats: false` is for a session that opens no NATS
- * connection (`envoySettings`), whose notice says nothing of inbound messages. */
 export async function sessionSettings(
   file: SessionConfigFile,
   env: EnvoyEnvironment,
@@ -169,25 +131,12 @@ export async function sessionSettings(
   };
 }
 
-/** Dispatch from a session's envoy.json as it reads now, and what the read says beside it. */
 export interface SessionDispatch {
-  /** Dispatch on, or off saying why (`dispatchSettings`). */
   readonly dispatch: DispatchConfigResolution;
-  /** Each file the read found and did not read, naming its move (`ReadEnvoyConfig.warnings`). */
   readonly warnings: readonly string[];
-  /** Set when the chosen file does not exist (`ReadEnvoyConfig.missing`). */
   readonly missing: MissingConfig | null;
 }
 
-/** Dispatch from `file`, read now: for a command, which resolves it once, and for a plugin that
- * resolves it on every use rather than once at its start. A file whose location could not be
- * worked out turns Dispatch off with that error. `activeDispatchSettings` turns its `dispatch` into
- * the configuration a caller uses, or null, or a throw. `commands: "kept"` never runs a `!` token
- * command: it takes the outcome one of the session's other Dispatch calls already kept in this
- * process, and with none Dispatch reads as off with an error saying so (`dispatchSettings`), for a
- * caller on a deadline such as the per-request feed of people's answers. `tokenFiles` is the
- * `dispatch` command's alone: it takes `DISPATCH_BROKER_TOKEN_FILE` and
- * `DISPATCH_BROKER_DPOP_KEY_FILE`, which turn Dispatch off for every other caller. */
 export async function sessionDispatchSettings(
   file: SessionConfigFile,
   env: DispatchEnvironment,
@@ -211,11 +160,6 @@ export async function sessionDispatchSettings(
   };
 }
 
-/** The Dispatch URL `file` and the environment configure now (`dispatchUrl`), read without its
- * token's value, so no `!` command runs; undefined when Dispatch is off before its token is read or
- * the file's location could not be worked out. What a caller on a deadline names to
- * `readSessionAnswers` while `sessionDispatchSettings(…, { commands: "kept" })` is off with an
- * error, so only a list read from that URL stands in. */
 export async function sessionDispatchUrl(
   file: SessionConfigFile,
   env: DispatchEnvironment,
@@ -225,8 +169,6 @@ export async function sessionDispatchUrl(
   return dispatchUrl(env, await readEnvoyConfig(file.path, env, options));
 }
 
-/** Envoy from `file` (`envoySettings`), for a command that resolves Envoy alone. A file whose
- * location could not be worked out turns Envoy off with that error. */
 export async function sessionEnvoySettings(
   file: SessionConfigFile,
   env: EnvoyEnvironment,

@@ -35,7 +35,6 @@ import (
 
 func main() {
 	if len(os.Args) == 2 && strings.HasSuffix(os.Args[1], ".cfg") && vetxOnly(os.Args[1]) {
-		// The log prefix multichecker.Main sets, for an error unitchecker.Run logs.
 		log.SetFlags(0)
 		log.SetPrefix(filepath.Base(os.Args[0]) + ": ")
 		unitchecker.Run(os.Args[1], lint.FactAnalyzers)
@@ -44,8 +43,6 @@ func main() {
 	multichecker.Main(lint.Analyzers...)
 }
 
-// vetxOnly is whether the go vet config file at path asks for the package's facts alone. A file
-// that cannot be read or decoded is left to multichecker.Main, which reports it as before.
 func vetxOnly(path string) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {

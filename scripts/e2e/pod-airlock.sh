@@ -1,37 +1,4 @@
 #!/usr/bin/env bash
-# scripts/e2e/pod-airlock.sh
-#
-# The proof of the path a pod's gh calls take through the secrets broker, and the stand-ins it
-# rests on. It starts packages/envoy/scripts/dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, so
-# two brokers sit behind one API front and one proxy front and the stand-in GitHub answers
-# github.com, api.github.com and uploads.github.com on 127.0.0.7, with each installation token
-# lasting 5m30s. Only the direct clients and the brokers resolve GitHub to the stand.
-# The test does not change the host's trust store, name service or network settings.
-#
-# Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL <name>: <why>`:
-#
-#   c1  The stand serves git (an ls-remote over smart HTTP) and the REST read of repos/acme/widget
-#       only to a token it minted, and refuses a token it never minted; it answers a job's log as
-#       GitHub does, 403 to a token of contents alone and 302 to a token of actions at read, whose
-#       redirect names S by its address, which answers there directly.
-#   c2  Control on today's path: agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target acme/widget --
-#       gh api repos/acme/widget exits 0; a broker's call line names that request with its
-#       upstream status; and the stand recorded a token it minted, never the placeholder.
-#   c3  Control: the same placeholder sent straight to api.github.com draws the stand's 401,
-#       recorded under the placeholder's SHA-256 as no token the stand minted.
-#   c4  Every gh call of a 100-second run exits 0, and each broker mints the scope's token again
-#       within about a minute of its first: a token lasts 5m30s, and a broker serves a scope's
-#       token only while 5 minutes of it remain.
-#
-# Run `bazel test //scripts:pod_airlock_test` on Linux.
-# Bazel supplies the six broker programs, gh and PostgreSQL. POD_AIRLOCK_EVIDENCE (under TMPDIR,
-# printed) keeps the transcript, each check's observations, the brokers' logs and the stand's
-# calls. No file there holds a token: the stand's calls (/calls/github) name each credential by its
-# SHA-256 and the brokers mask every placeholder. The stand-in service under the stand keeps each
-# request's headers whole, Authorization among them, at GET <records URL>/records/<stand> on
-# loopback, and the proof copies none of that into the evidence.
-#
-# It exits 0 when every check passed, 1 when one failed and 3 when the stack could not start.
 set -euo pipefail
 
 if [ -z "${TEST_SRCDIR:-}" ]; then
@@ -73,7 +40,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-unknown() { # <what could not be done>
+unknown() {
   echo "UNKNOWN: $1; no check was read" >&2
   exit 3
 }
@@ -81,11 +48,10 @@ unknown() { # <what could not be done>
 failures=0
 begin() { echo "== $1"; }
 ok() { echo "ok $1"; }
-fail() { # <check> <why>
+fail() {
   echo "FAIL $1: $2"
   failures=$((failures + 1))
 }
-# observe <check> <text>: one observation, printed and kept in the check's evidence file.
 observe() {
   printf '%s\n' "$2"
   printf '%s\n' "$2" >>"$evidence/$1.txt"
@@ -105,7 +71,6 @@ for command in "${commands[@]}"; do
 done
 gh --version | sed -n 1p
 
-# --- The stack. Every bound stand gets its own unprivileged loopback port. ---
 echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on 127.0.0.7, tokens of 5m30s)..." >&2
 DEV_AIRLOCK_EPHEMERAL_PORTS=1 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s \
   setsid bash "$envoy_scripts/dev-airlock.sh" >"$stack_log" 2>&1 &
@@ -123,8 +88,6 @@ brokers=("$AIRLOCK_DIR"/broker1.log "$AIRLOCK_DIR"/broker2.log)
 for log in "${brokers[@]}"; do [ -f "$log" ] || unknown "the stack wrote no broker log at $log"; done
 echo "pod-airlock: the stack is up (API $AGENT_SECRETS_URL, proxy $AIRLOCK_PROXY_URL)"
 
-# The brokers use dev-airlock's own resolver. Pin each direct call to the same
-# stand and trust only its CA, without changing the machine's resolver or trust.
 stand_port() {
   jq -er --arg name "$1" --arg ip "$2" '
     .stands[$name].address | split(":") | select(.[0] == $ip) |
@@ -138,12 +101,9 @@ direct=(--noproxy '*' --cacert "$PROXY_STANDS_CA_CERT_FILE" --connect-to "api.gi
 export GH_CONFIG_DIR=$work/gh-config GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 mkdir -p "$GH_CONFIG_DIR"
 
-# calls_since <index>: the stand's calls from that index on, as JSON lines.
 calls() { curl -fsS "$AIRLOCK_GITHUB_CALLS_URL"; }
 calls_count() { calls | jq length; }
 calls_since() { calls | jq -c --argjson from "$1" '.[$from:][]'; }
-# call_lines <path>: each broker's call lines for that path, as compact JSON with the broker's
-# number, so a check names which broker carried a call.
 call_lines() {
   local n
   for n in 1 2; do
@@ -152,7 +112,6 @@ call_lines() {
       "${brokers[n - 1]}"
   done
 }
-# mint_lines: each broker's mint lines of the pod profile's scope token, with the broker's number.
 mint_lines() {
   local n
   for n in 1 2; do
@@ -161,19 +120,15 @@ mint_lines() {
       "${brokers[n - 1]}"
   done
 }
-# mint <permission> <repository...>: a token the stand mints for acme's installation, holding that
-# permission and metadata at read and cut to those repositories, as the broker's minter asks for
-# one.
 mint() {
   jq -nc --arg permission "$1" --args '{repositories: $ARGS.positional, permissions: {($permission): "read", metadata: "read"}}' "${@:2}" |
     curl -fsS -X POST -H 'Content-Type: application/json' --data @- \
       "$AIRLOCK_GITHUB_URL/app/installations/$AIRLOCK_POD_GITHUB_INSTALLATION/access_tokens" | jq -er .token
 }
-status_of() { # <token> <url>: the HTTP status of one GET, with no redirect followed
+status_of() {
   printf 'Authorization: Bearer %s' "$1" | curl "${direct[@]}" -sS -o /dev/null -w '%{http_code}' -H @- "$2"
 }
 
-# --- c1 ---
 begin c1
 minted=$(mint contents "$REPOSITORY") || unknown "the stand minted no token for $OWNER/$REPOSITORY"
 log_reader=$(mint actions "$REPOSITORY") || unknown "the stand minted no token of actions for $OWNER/$REPOSITORY"
@@ -181,7 +136,7 @@ seed=$work/repository
 git init -q -b main "$seed"
 git -C "$seed" -c user.name=pod-airlock -c user.email=pod-airlock@example.test commit -q --allow-empty -m first
 git clone -q --bare "$seed" "$AIRLOCK_GITHUB_GIT_ROOT/$OWNER/$REPOSITORY.git"
-ls_remote() { # <token or "">: whether git's ls-remote of the repository over github.com, as x-access-token with that token, lists main
+ls_remote() {
   local helper=()
   # shellcheck disable=SC2016 # the helper's own shell expands these, not this one
   [ -z "$1" ] || helper=(-c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$LS_REMOTE_TOKEN"; fi; }; f')
@@ -223,15 +178,12 @@ else
   ok c1
 fi
 
-# --- c2 ---
 begin c2
 c2_mark=$(calls_count)
 c2_status=0
 c2_out=$(agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c2" -- \
   gh api "repos/$OWNER/$REPOSITORY" 2>"$work/c2.err") || c2_status=$?
 c2_name=$(printf '%s' "$c2_out" | jq -r '.full_name // empty' 2>/dev/null || true)
-# The broker logs the upstream status after ServeHTTP returns. gh can see
-# the last byte before that point. Wait for the log, not another request.
 for _ in {1..100}; do
   c2_calls=$(call_lines "/repos/$OWNER/$REPOSITORY" | jq -sc '[.[] | select(.host == "api.github.com")]')
   if jq -e 'any(.[]; .upstream_status != null)' <<<"$c2_calls" >/dev/null; then
@@ -254,7 +206,6 @@ else
   ok c2
 fi
 
-# --- c3 ---
 begin c3
 c3_mark=$(calls_count)
 c3_status=0
@@ -276,13 +227,9 @@ else
   ok c3
 fi
 
-# --- c4 ---
 begin c4
 c4_start=$(date -u +%s)
 c4_status=0
-# One gh process every ten seconds for 100 seconds: each opens a connection of its own, so the
-# proxy front sends the calls to both brokers in turn, and the calls outlast the 30 seconds in
-# which a 5m30s token keeps more than 5 minutes.
 # shellcheck disable=SC2016 # the child shell agent-secrets runs expands these, not this one
 agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c4" -- \
   sh -c 'for _ in 1 2 3 4 5 6 7 8 9 10 11; do gh api "repos/$1" >/dev/null || exit 1; sleep 10; done' c4 "$OWNER/$REPOSITORY" \
