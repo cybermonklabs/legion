@@ -137,8 +137,6 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 		if event.Mode != "a2" || fact.Payload.RequestID == nil {
 			return nil
 		}
-		// Keep each state separately: a committed receipt can satisfy a wait even
-		// when it arrives before the declaration is registered.
 		match := strings.ToLower(*fact.Payload.RequestID) + ":" + string(fact.Payload.State)
 		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, match)
 	case *engineevent.IssueStatusChangedEngine:

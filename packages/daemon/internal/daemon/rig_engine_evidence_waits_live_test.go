@@ -179,7 +179,6 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 				}
 				id, state = receipt.EvidenceID, "unread"
 				receive(id, "holds")
-				// The changed pull is the fixture input. Dispatch's settler writes and publishes the standing.
 				produce = func() {
 					exec(`update pull_request_heads set state='closed',event_at=clock_timestamp() where repo=$1 and number=$2`, repo, tc.number)
 				}
