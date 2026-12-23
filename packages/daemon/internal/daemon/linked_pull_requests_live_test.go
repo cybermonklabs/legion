@@ -49,10 +49,9 @@ const (
 // signOffTimeMigration, noRoundCountMigration, ownerPlanSelectionMigration and
 // attestationBlockIdentityStamp. Main holds none of them: the step runs depend on the rekey; the
 // generation bounds, sign-off time, round-count cleanup, owner-plan backfill and the block
-// identities' step backfill depend on the step runs. Skip the tree fence too: it protects tables
-// those migrations create; and sharedReturnReportsFenceMigration, blockerMergeReadsMigration and
-// workerEventsFenceMigration, whose triggers call the fence's function. The daemon's boot applies
-// the missing migrations in version order.
+// identities' step backfill depend on the step runs. Withhold the tree fence because it protects
+// tables those migrations create. Withhold the migrations whose triggers need that fence too.
+// The daemon's boot applies the missing migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -70,7 +69,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
 			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
-			blockerMergeReadsMigration, workerEventsFenceMigration:
+			blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
