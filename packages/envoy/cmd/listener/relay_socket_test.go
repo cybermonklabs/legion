@@ -302,7 +302,6 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	sockets.now = fake.Now
 	sockets.newExpiryTimer = fake.NewTimer
-	// The periodic check must not stand in for the expiry timer.
 	sockets.relaySocketCheckEvery = time.Hour
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, replica, logger)
@@ -416,7 +415,6 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	}
 	after := publish("relay-live-after")
 
-	// Return to the real broker's time before opening with a fresh token.
 	fake.Set(time.Now())
 	reopened := open("epoch-2", trade())
 	seen := map[string]bool{}
