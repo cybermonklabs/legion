@@ -28,7 +28,9 @@ structure Frame where
   sources : Table Nat (NativeDuties.Source × EscalationKey) := fun _ => none
   choice : { c : NativeChoice.State // ∀ key since, ¬ c.candidate key since } := ⟨{}, fun _ _ h => h⟩
   finalization : NativeFinalization.State := {}
-  outcomesRecorded : ∀ key result, finalization.outcomes key = some result → finalization.recorded key ≠ none := by
+  pendingRecord : Option (NativeFinalization.DeliveryKey × NativeFinalization.Result) := none
+  outcomesRecorded : ∀ key result, finalization.outcomes key = some result →
+      finalization.recorded key ≠ none ∨ pendingRecord = some (key, result) := by
     intro _ _ missing
     cases missing
   recordsPublished : ∀ key result, finalization.recorded key = some result → finalization.published key ≠ none := by
@@ -68,7 +70,7 @@ theorem Frame.tick (f : Frame) (rules : Rules) :
   exact step
 
 inductive Variant where
-  | original | foreignRank | staleRelease | selfPass | rejectedCredit | outsideCredit | oldCredit
+  | original | foreignRank | staleRelease | selfPass | rejectedCredit | outsideCredit | oldCredit | lostRecord
 
 def Variant.fleet : Variant → Audit.Variant
   | .original => .original
@@ -78,6 +80,7 @@ def Variant.fleet : Variant → Audit.Variant
   | .rejectedCredit => .creditsRejectedDelivery
   | .outsideCredit => .creditsOutsideDelivery
   | .oldCredit => .creditsOldDelivery
+  | .lostRecord => .dropsFinalizationRecord
 
 def Variant.rules (variant : Variant) : Rules := { fleet := variant.fleet }
 
@@ -120,7 +123,7 @@ private theorem baseNeverDemanded {s : Frame} {p e next}
       cases ‹DispatchDuty›
       · obtain ⟨_, _, absent, _⟩ := ready
         cases absent
-      · obtain ⟨_, _, _, _, _, absent, _⟩ := ready
+      · obtain ⟨_, _, _, _, _, _, _, _, absent, _⟩ := ready
         cases absent
     all_goals contradiction
   case terminal =>
@@ -193,7 +196,7 @@ private def DemandedNative : RuleRunner.Event → Prop
   | .gap (.endObsolete _) | .gap (.reconnect _)
   | .request (.retry _) | .request (.receive _) | .request (.publish _)
   | .queueExpired _ | .replaceSilent .. | .workerClock (.due ..) | .workerClock (.exhaust _)
-  | .duties (.session ..) | .duties (.finalized ..)
+  | .duties (.session ..)
   | .workerDueSource (.commit ..) | .finalization (.publish ..) | .drain (.boot _) | .mode .boot
   | .openChoice .. | .retireOlder _ | .drain (.cancelStart ..)
   | .drain (.authorizeStartCancellation ..) | .drain (.finishSwitch ..) | .drain (.abortSwitch ..)
@@ -241,18 +244,9 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact demand <;> try contradiction
     case session => cases ‹s.state.native.duties.failures _ = some _›
-    case finalized =>
-      cases ‹NativeFinalization.Step _ _ _ _ _ _›
-      exact s.outcomesRecorded _ _ (by assumption) (by assumption)
   case finalization =>
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> try exact demand
     exact s.recordsPublished _ _ (by assumption) (by assumption)
-  case creditWrongDelivery =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
-    cases ‹NativeFinalization.Step _ _ _ _ _ _›
-    exact s.outcomesRecorded _ _ (by assumption) (by assumption)
-  case dropFinalization =>
-    cases variant <;> contradiction
 
 private theorem quietServices {variant : Variant} {r : Runner variant.rules} {cut : Nat} {p selects}
     (frames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state)
@@ -267,6 +261,35 @@ private theorem quietServices {variant : Variant} {r : Runner variant.rules} {cu
   rcases guard e selected with native | ⟨label, seen, timed⟩
   · exact (noNativeService (variant := variant) (s := f) move native).elim
   · exact (noTimedService (variant := variant) (s := f) move seen timed).elim
+
+private theorem selectedFinalization {variant : Variant} {s : Frame} {p key outcome owed t}
+    (move : RuleRunner.Step variant.rules s.state p (.duties (.finalized key outcome owed)) t) :
+    s.pendingRecord = some (key, outcome) := by
+  have actual {next fleet train} (taken : NativeDuties.Step s.state.native.duties s.state.fleet
+      s.state.native.finalization .dispatch (.finalized key outcome owed) next fleet train) :
+      s.pendingRecord = some (key, outcome) := by
+    cases taken
+    cases ‹NativeFinalization.Step _ _ _ _ _ _›
+    exact (s.outcomesRecorded _ _ (by assumption)).resolve_left (fun recorded => recorded (by assumption))
+  cases move <;> exact actual (by assumption)
+
+def ServesPending {rules : Rules} (r : Runner rules) (n : Nat) (f : Frame) : Prop :=
+  ∀ key result, f.pendingRecord = some (key, result) → ∃ j ≥ n, r.owner j = .dispatch ∧
+    ∃ owed, r.event j = .duties (.finalized key result owed)
+
+private theorem quietRecords {variant : Variant} {r : Runner variant.rules} {cut : Nat}
+    (frames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state ∧ r.sender n = {} ∧ ServesPending r n f)
+    (key : NativeFinalization.DeliveryKey) (result : NativeFinalization.Result) :
+    Services r .dispatch (fun e => ∃ owed, e = .duties (.finalized key result owed)) := by
+  intro n recurrent
+  obtain ⟨m, late, _, _, ⟨owed, rfl⟩, move, _⟩ :=
+    recurrent (max n (max cut r.originalUntil)) (Nat.le_max_left _ _)
+  have cutBefore : cut ≤ m := by omega
+  have fixed : r.originalUntil ≤ m := by omega
+  obtain ⟨f, state, _, serves⟩ := frames m cutBefore
+  simp only [Runner.policy, Nat.not_lt.mpr fixed, ite_false, state] at move
+  obtain ⟨j, after, part, selected⟩ := serves key result (selectedFinalization (variant := variant) move)
+  exact ⟨j, by omega, part, selected⟩
 
 private theorem quietDutyService {variant : Variant} {r : Runner variant.rules} {cut : Nat}
     (frames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state)
@@ -309,9 +332,13 @@ private theorem handlerDemand {label} (handler : DaemonHandler label ∨ Dispatc
 
 /-- No selector is ignored on the suffix: a run is fair because none of them
 is executable there. Clock progress and release-operator inputs are separate. -/
-theorem temporal {variant : Variant} {r : Runner variant.rules} {cut : Nat}
-    (frames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state ∧ r.sender n = {})
+theorem temporalWithRecords {variant : Variant} {r : Runner variant.rules} {cut : Nat}
+    (pendingFrames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state ∧ r.sender n = {} ∧ ServesPending r n f)
     (clock : ClockRuns r) (operator : ReleaseOperatorService r) : Temporal r := by
+  have frames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state ∧ r.sender n = {} := by
+    intro n late
+    obtain ⟨f, state, sender, _⟩ := pendingFrames n late
+    exact ⟨f, state, sender⟩
   have runnerFrames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state := by
     intro n late
     obtain ⟨f, state, _⟩ := frames n late
@@ -376,10 +403,7 @@ theorem temporal {variant : Variant} {r : Runner variant.rules} {cut : Nat}
       apply quietServices runnerFrames
       rintro _ ⟨_, rfl⟩
       exact Or.inl trivial
-    · intro key outcome
-      apply quietServices runnerFrames
-      rintro _ ⟨_, rfl⟩
-      exact Or.inl trivial
+    · exact quietRecords pendingFrames
     · intro key outcome
       apply quietServices runnerFrames
       rintro _ rfl
@@ -429,6 +453,14 @@ theorem temporal {variant : Variant} {r : Runner variant.rules} {cut : Nat}
     · apply quietServices runnerFrames
       rintro _ ⟨_, rfl⟩
       exact Or.inl trivial
+
+theorem temporal {variant : Variant} {r : Runner variant.rules} {cut : Nat}
+    (frames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state ∧ r.sender n = {} ∧ f.pendingRecord = none)
+    (clock : ClockRuns r) (operator : ReleaseOperatorService r) : Temporal r := by
+  apply temporalWithRecords (cut := cut) ?_ clock operator
+  intro n late
+  obtain ⟨f, state, sender, noDebt⟩ := frames n late
+  exact ⟨f, state, sender, fun _ _ debt => by rw [noDebt] at debt; cases debt⟩
 
 #print axioms temporal
 

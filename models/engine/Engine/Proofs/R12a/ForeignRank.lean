@@ -240,9 +240,9 @@ private def rankFrame (n : Nat) : QuietTail.Frame :=
     nextCreationOrdinal := 1 }
 
 private theorem rankFrames (bad : Bool) (n : Nat) (later : 3 ≤ n) :
-    ∃ f : QuietTail.Frame, (rankRun bad).state n = f.state ∧ (rankRun bad).sender n = {} := by
+    ∃ f : QuietTail.Frame, (rankRun bad).state n = f.state ∧ (rankRun bad).sender n = {} ∧ f.pendingRecord = none := by
   rw [← Nat.sub_add_cancel later]
-  exact ⟨rankFrame (n - 3), rfl, rfl⟩
+  exact ⟨rankFrame (n - 3), rfl, rfl, rfl⟩
 
 private theorem rankTemporal (bad : Bool) : Temporal (rankRun bad) := by
   cases bad

@@ -187,7 +187,9 @@ private def quietFrame (c : WrongCreditCase) (bad : Bool) (now : Nat) : QuietTai
         cases absent⟩
     finalization := s.native.finalization
     outcomesRecorded := by
-      intro key result recorded missing
+      intro key result recorded
+      left
+      intro missing
       have nonempty : s.native.finalization.outcomes key ≠ none := by rw [recorded]; intro impossible; cases impossible
       have identified := noneExceptObserved c bad key nonempty
       subst key
@@ -240,9 +242,9 @@ private theorem operator (c : WrongCreditCase) (bad : Bool) : ReleaseOperatorSer
   rcases n with _ | (_ | (_ | (_ | (_ | n)))) <;> cases c <;> cases bad <;> cases impossible
 
 private theorem frames (c : WrongCreditCase) (bad : Bool) (n : Nat) (late : 5 ≤ n) :
-    ∃ f : QuietTail.Frame, (run c bad).state n = f.state ∧ (run c bad).sender n = {} := by
+    ∃ f : QuietTail.Frame, (run c bad).state n = f.state ∧ (run c bad).sender n = {} ∧ f.pendingRecord = none := by
   rw [← Nat.sub_add_cancel late]
-  exact ⟨quietFrame c bad (n - 5), exactTailState c bad (n - 5), rfl⟩
+  exact ⟨quietFrame c bad (n - 5), exactTailState c bad (n - 5), rfl, rfl⟩
 
 private theorem temporal (c : WrongCreditCase) (bad : Bool) : Temporal (run c bad) := by
   cases bad

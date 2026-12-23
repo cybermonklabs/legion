@@ -199,9 +199,9 @@ private theorem operator (bad : Bool) : ReleaseOperatorService (run bad) := by
   rcases n with _ | (_ | (_ | (_ | (_ | n)))) <;> cases bad <;> cases impossible
 
 private theorem frames (bad : Bool) (n : Nat) (late : 5 ≤ n) :
-    ∃ f : QuietTail.Frame, (run bad).state n = f.state ∧ (run bad).sender n = {} := by
+    ∃ f : QuietTail.Frame, (run bad).state n = f.state ∧ (run bad).sender n = {} ∧ f.pendingRecord = none := by
   rw [← Nat.sub_add_cancel late]
-  exact ⟨ending bad (n - 5), rfl, rfl⟩
+  exact ⟨ending bad (n - 5), rfl, rfl, by cases bad <;> rfl⟩
 
 private theorem temporal (bad : Bool) : Temporal (run bad) := by
   cases bad
