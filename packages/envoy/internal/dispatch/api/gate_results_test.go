@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -417,6 +418,39 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	})
 	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
+}
+
+func TestTheLegacyGateDoesNotPassACheckFromCIOK(t *testing.T) {
+	t.Parallel()
+	r := newGateRig(t, gateCIJobCheck)
+	acceptancePlan(t, r, []string{"implementer"}, 1)
+	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
+
+	deps := r.served.deps
+	deps.StagedCI = true // The fresh database has not switched away from legacy serving.
+	gate := NewGateReader(deps, nil)
+	var results mergebot.IssueResults
+	view := mergebot.View{Bot: &mergebot.Bot{
+		Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
+		Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			var err error
+			results, err = gate.ResultsAt(ctx, issue, head, repo, base, number)
+			return results, err
+		},
+	}}
+	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
+	pr := gatePullRequest(r.issue, headCommit, 70)
+	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
+	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !take || unread != "" || !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("go-checks succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 to pass", take, unread, results)
+	}
+
+	r.holdCIOKCheck(t)
+	pr.SuccessfulChecks = []string{mergebot.CIOKCheck}
+	results = mergebot.IssueResults{}
+	if _, unread := view.WouldTake(t.Context(), snapshot, pr); unread != "" || !results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
+		t.Fatalf("only ci-ok succeeds in the legacy snapshot: unread=%q, results=%+v; want k1 to have no pass", unread, results)
+	}
 }
 
 func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(t *testing.T) {
