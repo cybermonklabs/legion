@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { isDeliveryNotConfigured } from "../../api/client";
 import { queryString } from "../../api/paths";
-import { deliveryMeasuresQuery, deliveryTimelineQuery } from "../../api/queries";
+import { deliveryTimelineQuery } from "../../api/queries";
 import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import type { FilterChip } from "../../components/filter-chips";
@@ -65,7 +65,6 @@ import {
   readWindow,
   type WindowChoice,
 } from "./lib/window";
-import { MeasuresPanel } from "./MeasuresPanel";
 import {
   COLUMN_FACETS,
   type ColumnFacet,
@@ -644,22 +643,6 @@ export function DeliveryPage(): ReactNode {
     deliveryTimelineQuery({ kind: "timeline", window: liveWindow(state.window), query: liveQuery })
   );
   const data = query.data;
-  // The measures follow a brush drag as the prototype's panel does (its App.tsx: computeDora over
-  // the brush window), so they read the brush where the timeline keeps reading the whole window.
-  // With no brush the timeline's own answer carries them (`measures`), so the page subscribes its
-  // population once; only a brush subscribes a measures view of its own, for its window.
-  const brushed = useQuery({
-    ...deliveryMeasuresQuery({
-      kind: "measures",
-      window:
-        state.brush === null
-          ? liveWindow(state.window)
-          : { from: state.brush.start, to: state.brush.end },
-      query: liveQuery,
-    }),
-    enabled: state.brush !== null,
-  });
-  const measures = state.brush === null ? data?.measures : brushed.data;
   // When the answer on screen last changed (its snapshot or its latest delta). While a facet change
   // waits for its snapshot, the previous answer stays on screen (`keepPreviousData`) and the new
   // query reports `dataUpdatedAt` 0, so this keeps the last time an answer arrived instead of
@@ -877,15 +860,6 @@ export function DeliveryPage(): ReactNode {
               onRetry={() => void query.refetch()}
             />
           ) : null}
-
-          {data === undefined ? null : state.brush !== null && brushed.isError ? (
-            <QueryError
-              message="Couldn't load the delivery measures."
-              onRetry={() => void brushed.refetch()}
-            />
-          ) : (
-            <MeasuresPanel data={measures} />
-          )}
 
           {drawn ? (
             <div className="flex flex-wrap items-center gap-2 text-sm">

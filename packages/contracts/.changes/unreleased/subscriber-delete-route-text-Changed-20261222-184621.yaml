@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The OpenAPI entries for removing an issue subscription now describe the sight gate's
+  `404 ISSUE_NOT_FOUND` response for an issue the caller cannot see, even with the person scope.
+time: 2026-12-22T18:46:21Z
+custom:
+  Issue: subscriber-delete-route-text
