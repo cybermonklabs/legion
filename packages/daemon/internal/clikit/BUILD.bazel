@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "clikit_test",
+    size = "small",
     srcs = ["clikit_test.go"],
     embed = [":clikit"],
     deps = [

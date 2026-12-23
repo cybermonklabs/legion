@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "control_test",
+    size = "small",
     srcs = [
         "close_test.go",
         "control_test.go",

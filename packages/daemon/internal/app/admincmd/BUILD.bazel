@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "admincmd",
@@ -47,8 +47,16 @@ go_library(
     ],
 )
 
+# Both cases wait for net/http's real TLS timer and must run serially.
+# keep
+TLS_TIMEOUT_TESTS = [
+    "TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout",
+    "TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout",
+]
+
 go_test(
     name = "admincmd_test",
+    size = "small",
     srcs = [
         "controller_dispatch_token_test.go",
         "controller_test.go",
@@ -59,7 +67,12 @@ go_test(
         "probe_boot_test.go",
         "sibling_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(TLS_TIMEOUT_TESTS),
+    ],  # keep
     embed = [":admincmd"],
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/app/legiontest",
@@ -95,4 +108,16 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_test_part(
+    name = "admincmd_tls_test",
+    size = "small",
+    of = "admincmd_test",
+    args = [
+        "-test.run",
+        anchored(TLS_TIMEOUT_TESTS),
+    ],
+    services = [],
 )

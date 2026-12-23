@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/control"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/statelock"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -49,9 +51,37 @@ func claim(t *testing.T, path string, e registry.Entry) {
 	}
 }
 
+func bazelFixture(t *testing.T, root, variable string) string {
+	t.Helper()
+	relative := os.Getenv(variable)
+	if relative == "" {
+		t.Fatalf("%s is unset for the Bazel test", variable)
+	}
+	path, err := testbuild.Runfile(root, relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func buildLegion(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		// The CLI resolves the daemon beside its own executable, not beside a runfiles symlink.
+		for _, fixture := range [][2]string{{"legion", "LEGIOND_TEST_CLI"}, {"legiond", "LEGIOND_TEST_DAEMON"}} {
+			src, err := os.Open(bazelFixture(t, root, fixture[1]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = programfile.Write(filepath.Join(dir, fixture[0]), os.O_EXCL, 0700, src)
+			closeErr := src.Close()
+			if err := errors.Join(err, closeErr); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(dir, "legion")
+	}
 	for _, name := range []string{"legion", "legiond"} {
 		build := exec.Command("go", "build", "-o", filepath.Join(dir, name), "../"+name)
 		build.Dir = testcheckout.Dir(t)

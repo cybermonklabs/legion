@@ -28,20 +28,40 @@ go_binary(
     },
 )
 
+go_binary(
+    name = "legiond_release_fixture",
+    testonly = True,
+    embed = [":legiond_lib"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/app.release": "v9.8.7",
+        "github.com/sjawhar/legion/daemon/internal/app.revision": "abc123",
+    },
+)
+
 go_test(
     name = "legiond_test",
+    size = "small",
     srcs = [
         "legiond_test.go",
         "modules_test.go",
         "release_test.go",
     ],
     data = [
+        ":legiond",
+        ":legiond_release_fixture",
         "//:.github/go-release-targets.json",
         "//:go_work",
         "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion",
     ],  # keep
     embed = [":legiond_lib"],
-    # These tests run host go in the checkout (testcheckout).
+    env = {
+        "LEGIOND_TEST_CLI": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGIOND_TEST_DAEMON": "$(rlocationpath :legiond)",
+        "LEGIOND_TEST_RELEASE": "$(rlocationpath :legiond_release_fixture)",
+    },
+    services = ["postgres"],
+    # The closure check runs go list for the release platforms.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -55,10 +75,12 @@ go_test(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/statelock",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
     ],
 )
