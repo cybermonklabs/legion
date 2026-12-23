@@ -189,6 +189,11 @@ type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
+	// totalsCause is why the load that made this rendering, or the rendering a room's splice
+	// made it from, holds no totals of its blocks where a version's state could have given them
+	// (totalsAheadOf): the cause the agent edit that measures every block of it counts that
+	// measure with, in place of the owed index (measureOwedIndexTotals). "" otherwise.
+	totalsCause string
 }
 
 // layoutRenderingWith packages one rendering. A rendering that identified no blocks holds an
@@ -1101,7 +1106,13 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	if !ok {
 		return nil
 	}
-	return layoutRenderingWith(markdown, offsets, layout)
+	spliced := layoutRenderingWith(markdown, offsets, layout)
+	if !layout.HoldsDocumentTotals() {
+		// The splice of a rendering whose load could take no totals holds none either, for the
+		// same cause.
+		spliced.totalsCause = before.totalsCause
+	}
+	return spliced
 }
 
 // renderWhole renders the room whole through view (pmdoc.ReadInView), counted as every whole

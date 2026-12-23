@@ -170,9 +170,14 @@ type liveWrite struct {
 	// the layout of the document the batch started from (beforeLayoutOf). owedIndex says a batch
 	// of the write met a rendering no version stored totals of, whose block index the write's
 	// version then pays as an owed one (measureOwedIndexTotals, indexDocument), counted once.
-	totals      *heldTotals
-	batchLayout *pmdoc.Layout
-	owedIndex   bool
+	// totalsCause is the cause the held rendering's load gave for holding no totals
+	// (layoutRendering.totalsCause), and totalsMeasured says a batch of the write measured every
+	// block for that cause, counted once.
+	totals         *heldTotals
+	batchLayout    *pmdoc.Layout
+	owedIndex      bool
+	totalsCause    string
+	totalsMeasured bool
 	// forkRead is what the write's read of the document found of the room at the position it
 	// read (readFork, forkReadMark), zero for a read no room stood behind: a cold write's,
 	// which no room's state went into. It stays as that read left it, since the read point
@@ -772,7 +777,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 				write.roomResident = true
 				return s.warmPoint(write, live)
 			}
-			return s.takeColdFork(write, prior.Doc, persistence.Version(stamp.Version), live)
+			return s.takeColdFork(ctx, write, prior.Doc, persistence.Version(stamp.Version), live)
 		}
 	}
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
@@ -808,14 +813,14 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
-	return s.takeColdFork(write, private, loaded.Version, live)
+	return s.takeColdFork(ctx, write, private, loaded.Version, live)
 }
 
 // takeColdFork records the decoded state shared by a cold load and a cold
 // prevalidation whose stamp still matches. A room that opened before readFork
 // took its lock was selected there instead; one opening later meets the usual
 // cold-to-warm registration guards.
-func (s *Service) takeColdFork(write *liveWrite, private *crdt.Doc, version persistence.Version, live *crdt.Doc) error {
+func (s *Service) takeColdFork(ctx context.Context, write *liveWrite, private *crdt.Doc, version persistence.Version, live *crdt.Doc) error {
 	write.clientID = private.ClientID()
 	// The zero point: no cursor, so no gate. The gate is about a room (gateAppend), and
 	// this write holds none. Its update is a Yjs update, which commutes with whatever its room
@@ -845,7 +850,7 @@ func (s *Service) takeColdFork(write *liveWrite, private *crdt.Doc, version pers
 	// render it makes of that same document together (countWholeLoad): what follows them on this
 	// write is its operations' own work.
 	countWholeLoad(write)
-	write.pointRendering = s.loadRendering(write)
+	write.pointRendering = s.loadRendering(ctx, write)
 	return nil
 }
 
@@ -853,8 +858,10 @@ func (s *Service) takeColdFork(write *liveWrite, private *crdt.Doc, version pers
 // point's rendering its first operation starts from: the read of that document and the render of
 // it, as a room's own load makes them (onLoadDocument), counted with the load's one row and not
 // again (countWholeLoad). A document outside the Proof schema renders none, and the write's
-// first operation answers that refusal from its own read.
-func (s *Service) loadRendering(write *liveWrite) *layoutRendering {
+// first operation answers that refusal from its own read. The rendering holds the totals a room's
+// load would take for it, read in the write's transaction (roomTotalsOf); a read that fails leaves
+// it none, and the edit reads them itself or owes them (loadHeldTotals).
+func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRendering {
 	countWholeRead("treeOfUnshared")
 	valid, err := treeOfUnshared(write.private)
 	if err != nil {
@@ -876,6 +883,13 @@ func (s *Service) loadRendering(write *liveWrite) *layoutRendering {
 		return true
 	})
 	rendering.layout = rendering.layout.WithTransactionReaderRefusals(refused, failures)
+	if tx, joined := txFromContext(ctx); joined {
+		withTotals, err := roomTotalsOf(ctx, tx, write.artifactID, write.private, valid.Node(), rendering)
+		if err != nil {
+			s.log().Warn("dispatch: a cold write loaded without its rendering's stored totals", "room", write.artifactID, "error", LoggedError(err))
+		}
+		rendering = withTotals
+	}
 	return rendering
 }
 

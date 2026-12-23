@@ -95,7 +95,8 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 // treePoint is the tree live, the room document resident for room, holds as of an exact commit
 // position (readSettlementTree): an owned tree read inside one live-document read
 // (pmdoc.ReadOwnedInView) and validated once the read returns (pmdoc.ValidateReadDocument,
-// documentSchemaError), with the position it was read at (atPoint).
+// documentSchemaError), with the position it was read at (atPoint) and the versionState read in
+// the same view, which a settlement's version of the tree records.
 //
 // It arms no settlement for the updates through point.seq that its drain delivered and reports
 // instead whether any is one a settlement follows: the settlement reading them is the one they
@@ -104,34 +105,41 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 // reports settles whether or not the tree could be read, so its caller arms what the drain
 // classified exactly where a caller of readPoint would. The caller holds no state lock and is not
 // inside a Yjs transaction on live.
-func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint, bool, error) {
+func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, *versionState, roomPoint, bool, error) {
 	if live == nil {
-		return nil, roomPoint{}, false, errDocUnloaded
+		return nil, nil, roomPoint{}, false, errDocUnloaded
 	}
 	fragment := s.fragmentOf(live)
 	var snapshot *pmdoc.Node
+	var state *versionState
 	var readErr error
 	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
 		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+		state = versionStateInView(view)
 	})
 	if err != nil {
-		return nil, roomPoint{}, settles, err
+		return nil, nil, roomPoint{}, settles, err
 	}
 	valid, validErr := validOwnedTree(snapshot, readErr)
 	if validErr != nil {
-		return nil, point, settles, validErr
+		return nil, nil, point, settles, validErr
 	}
-	return valid.Node(), point, settles, nil
+	return valid.Node(), state, point, settles, nil
 }
 
 // stateTree is the tree of state, a room's state as a read point copied it (readPoint): a
-// version's capture of the room it versions.
-func stateTree(state []byte) (*pmdoc.Node, error) {
+// version's capture of the room it versions, with the versionState of that state, which the
+// version records.
+func stateTree(state []byte) (*pmdoc.Node, *versionState, error) {
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
-		return nil, fmt.Errorf("decode the room's read state: %w", err)
+		return nil, nil, fmt.Errorf("decode the room's read state: %w", err)
 	}
-	return treeOf(doc)
+	tree, err := treeOf(doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return tree, versionStateOf(doc), nil
 }
 
 // committedSince reports whether live, the room document resident for room, has committed anything

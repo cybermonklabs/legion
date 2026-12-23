@@ -689,7 +689,44 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	if l.sealed {
 		return model.Version{}, ErrQueueSealed
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	ctx = withLedger(ctx, l)
+	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	if err != nil {
+		return model.Version{}, err
+	}
+	return version, l.queueVersionState(ctx, artifactID, version.Number, markdown)
+}
+
+// queueVersionState records the state of version number of artifactID, whose text is markdown,
+// that QueueVersion queued (storeVersionState): the state this transaction's whole-text write left
+// and its rendering's layout, where markdown is that rendering - its live write's (ReplaceText),
+// read inside a speculation (writeVersionState), or its seed's (SeedText). A layout the write's
+// last operation recorded none of (a cold write's) is the render of its tree. Where markdown is
+// neither rendering, nothing is recorded, and a load ahead of the version finds no state.
+func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, number int, markdown string) error {
+	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
+		if write.markdown != markdown {
+			return nil
+		}
+		layout := write.layout
+		if layout == nil {
+			rendered, _, own, err := pmdoc.RenderWithLayout(write.tree)
+			if err != nil || rendered != markdown {
+				return nil
+			}
+			layout = own
+		}
+		state, err := l.service.writeVersionState(ctx, write)
+		if err != nil {
+			return err
+		}
+		return storeVersionState(ctx, l.writer, artifactID, number, markdown, layout, state)
+	}
+	seed, held := l.seeds[artifactID]
+	if !held || seed.rendered.markdown != markdown {
+		return nil
+	}
+	return storeVersionState(ctx, l.writer, artifactID, number, markdown, seed.layout, seed.rendered.state)
 }
 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
@@ -1257,9 +1294,12 @@ type ledgerVersion struct {
 // rendering. owesNothing marks a seed that owes its document no settlement (SeedText,
 // seedOwesSettlement): its commit records no latest edit source for it and leaves its room no
 // record (recordSettlementCredit, creditRooms), so nothing it commits says a settlement is owed.
+// layout is the layout of the rendering's render, which the seed's version records its blocks from
+// (Ledger.queueVersionState); rendered holds none, as the rendering the seed hands on never has.
 type ledgerSeed struct {
 	actor       model.Actor
 	rendered    renderedTree
+	layout      *pmdoc.Layout
 	owesNothing bool
 }
 
@@ -1973,12 +2013,13 @@ func (l *Ledger) creditRooms() {
 
 // seeded records that this transaction seeded artifactID's first text as actor (SeedText), with
 // the rendering of the tree it wrote, whose ask blocks credit registers to actor once the
-// transaction commits, and whether the seed owes the document a settlement.
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
+// transaction commits, the layout of that rendering, and whether the seed owes the document a
+// settlement.
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, layout *pmdoc.Layout, actor model.Actor, owes bool) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, layout: layout, owesNothing: !owes}
 }
 
 // seedOwes is whether the seed this transaction wrote of artifactID (SeedText) left the document

@@ -222,11 +222,12 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err != nil {
 		return model.Version{}, err
 	}
+	var seeded *versionState
 	if len(tree) > 0 {
 		if !open {
 			return model.Version{}, ErrIssueClosed
 		}
-		if err := s.seedLiveTree(ctx, artifactID, seed); err != nil {
+		if seeded, err = s.seedLiveTree(ctx, artifactID, seed); err != nil {
 			return model.Version{}, err
 		}
 	}
@@ -240,6 +241,15 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
 	if err != nil {
 		return model.Version{}, err
+	}
+	// The version records the state it seeded where markdown is that tree's rendering; a version
+	// of other markdown is one no state renders, as one written before the states were recorded.
+	if seeded != nil {
+		if rendered, _, layout, err := pmdoc.RenderWithLayout(seed.Node()); err == nil && rendered == markdown {
+			if err := storeVersionState(ctx, tx, artifactID, version.Number, markdown, layout, seeded); err != nil {
+				return model.Version{}, err
+			}
+		}
 	}
 	switch progress {
 	case SeedCounted:
@@ -292,8 +302,9 @@ func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 // no edit lands between the two. The caller holds the owner's lock and read the issue's state
 // under it, so the injection carries that mark (withOwnerVerified) and reads the issue through no
 // second pooled connection.
-func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) error {
+func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) (*versionState, error) {
 	var writeErr error
+	var state *versionState
 	err := s.srv.Apply(withOwnerVerified(ctx), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(transaction *crdt.Transaction) {
@@ -312,23 +323,25 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 			}
 			if err := pmdoc.UpdateDocument(transaction, fragment, tree, held); err != nil {
 				writeErr = fmt.Errorf("%w: %w", ErrSeedTreeRefused, err)
+				return
 			}
+			state = versionStateIn(transaction)
 		})
 	})
 	if writeErr != nil {
-		return writeErr
+		return nil, writeErr
 	}
 	// A tree equal to the empty one the document holds writes nothing.
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return err
+		return nil, err
 	}
 	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
-		return err
+		return nil, err
 	}
-	return s.roomFailure(artifactID)
+	return state, s.roomFailure(artifactID)
 }
 
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner
