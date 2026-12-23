@@ -135,8 +135,6 @@ function atRem(drawn: Drawn, rem: number): Drawn {
 const BLOCK_RECORD: Drawn = {
   fields: {
     asker: "[data-ask-record-row] [data-agent-name]",
-    copy: "[data-copy-ref] button",
-    label: "[data-ask-state-label]",
     time: "[data-ask-record-row] time",
   },
   row: "[data-ask-record-row]",
@@ -150,6 +148,7 @@ const LIVE_LINK = '[data-byline-name] a[aria-label^="Open live conversation"]';
 const HEAD_MORE = "[data-ask-more]";
 const COPY = "[data-copy-ref] button";
 const CARD_FRAME = "[data-ask-card]";
+const BLOCK_FRAME = "[data-dispatch-ask-block]";
 
 function frameHead(host: Locator): Locator {
   return host.locator(FRAME_HEAD).first();
@@ -229,8 +228,8 @@ function frameBoxes<Name extends string>(
     widths,
   };
   return head.evaluate((element, { widths, fields }) => {
-    const card = element.closest<HTMLElement>("[data-ask-card]");
-    if (card === null) throw new Error("the head has no ask card");
+    const card = element.closest<HTMLElement>("[data-ask-card], [data-dispatch-ask-block]");
+    if (card === null) throw new Error("the head has no card or decision block");
     const boxes = Object.entries(fields).map(([name, selector]) => {
       const part = card.querySelector(selector);
       if (part === null) throw new Error(`the card draws no ${name} (${selector})`);
@@ -328,9 +327,15 @@ async function holdsQuestion(host: Locator, what: string, person = false): Promi
   await expect(host.locator("[data-ask-bullet]")).toHaveCount(0);
 }
 
-async function readsFrame(host: Locator, what: string, person = false, settled = false) {
+async function readsFrame(
+  host: Locator,
+  what: string,
+  person = false,
+  settled = false,
+  line = byline(host)
+) {
   const head = await readAtHostWidth(frameHead(host), headFields(settled));
-  const provenance = await readAtHostWidth(byline(host), bylineFields(person));
+  const provenance = await readAtHostWidth(line, bylineFields(person));
   expect.soft(head.failures, `${what}: head`).toEqual([]);
   expect.soft(provenance.failures, `${what}: byline`).toEqual([]);
   expect
@@ -835,20 +840,6 @@ const CARDED_BLOCK: Drawn = {
   row: "header",
 };
 
-const BLOCK_COPY: Drawn = {
-  fields: {
-    label: "[data-ask-state-label]",
-    decision: "strong",
-    urgency: "[data-dispatch-ask-pill]",
-    copy: COPY,
-  },
-  lines: [
-    [containerWidth("ask-block-line"), 1, 1],
-    [0, 1, 2],
-  ],
-  row: "header",
-};
-
 const RECORD_ANCHOR = "[data-ask-anchor]";
 
 function settledSweeps(turn: Locator, what: string): Sweep[] {
@@ -911,10 +902,18 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
       const block = documentEditor(page).locator(`[data-dispatch-ask-block="${id}"]`);
       await expectHosted(block);
       const header = block.locator("header[data-ask-header]");
-      await expect(header.locator("[data-ask-state-label]")).toHaveText(label);
+      const head = frameHead(block);
+      const settled = label !== "Open";
+      if (settled) {
+        await expect(head.locator("[data-ask-head-status] [data-ask-state]")).toHaveText(label);
+      } else {
+        await expect(header).toHaveAttribute("data-ask-state", "open");
+      }
       const name = `Copy reference dispatch://${open.key}/ask/${ask.id}`;
-      await expect(block.getByRole("button", { name, exact: true })).toHaveCount(1);
-      await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
+      await head.locator(HEAD_MORE).click();
+      await expect(block.getByRole("menuitem", { name, exact: true })).toHaveCount(1);
+      await expect(header.getByRole("menuitem", { name, exact: true })).toBeVisible();
+      await head.locator(HEAD_MORE).click();
       if (id === "theirs") {
         await expect(
           block.getByRole("button", {
@@ -925,12 +924,12 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
       }
       openSweeps.push(
         {
-          drawn: BLOCK_COPY,
-          header,
+          drawn: { ...headFields(settled), sized: BLOCK_FRAME },
+          header: head,
           what: `the block's header, ${state}`,
         },
         {
-          drawn: bylineFields(false, true),
+          drawn: { ...bylineFields(false, true), sized: BLOCK_FRAME },
           header: await blockByline(block),
           what: `the block's byline, ${state}`,
         }
@@ -942,7 +941,8 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
     await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
     const resolvedBlock = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
-    await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect(resolvedBlock.locator("header [data-ask-state-label]")).toHaveText("Resolved");
+    await expect(resolvedBlock.locator("[data-ask-record-row]")).toContainText("Withdrawn");
     await holdsTogether([
       {
         drawn: ANSWERED_BLOCK,
@@ -1021,15 +1021,32 @@ async function holdsMenuCopy(
   what: string,
   {
     fails = false,
+    nativeBlock = false,
     person = false,
     settled = false,
     widths = [NARROWEST, WIDEST],
-  }: { fails?: boolean; person?: boolean; settled?: boolean; widths?: readonly number[] } = {}
+  }: {
+    fails?: boolean;
+    nativeBlock?: boolean;
+    person?: boolean;
+    settled?: boolean;
+    widths?: readonly number[];
+  } = {}
 ) {
-  const beforeByline = await readsFrame(host, what, person, settled);
+  const line = nativeBlock ? await blockByline(host) : byline(host);
+  const beforeByline = await readsFrame(host, what, person, settled, line);
   if (widths.length !== 0) {
-    const sweeps = settled ? settledSweeps(host, what) : frameSweeps(host, what, { person });
-    for (const { header, drawn, what } of sweeps) await holdsAt(header, drawn, widths, what);
+    if (nativeBlock) {
+      await holdsAt(frameHead(host), { ...headFields(settled), sized: BLOCK_FRAME }, widths, what);
+      await holds(
+        line,
+        { ...bylineFields(person, true), sized: BLOCK_FRAME },
+        `${what}: the decision block's byline`
+      );
+    } else {
+      const sweeps = settled ? settledSweeps(host, what) : frameSweeps(host, what, { person });
+      for (const { header, drawn, what } of sweeps) await holdsAt(header, drawn, widths, what);
+    }
   }
   const head = frameHead(host);
   await head.locator(HEAD_MORE).click();
@@ -1078,7 +1095,7 @@ async function holdsMenuCopy(
     await expect(copy.locator("[data-copy-mark]")).toBeVisible();
   }
   const after = await frameBoxes(head, widths, fields);
-  const afterByline = await readAtHostWidth(byline(host), bylineFields(person));
+  const afterByline = await readAtHostWidth(line, bylineFields(person));
   expect.soft(afterByline.failures, `${what}: byline during copy feedback`).toEqual([]);
   expect
     .soft(afterByline.lines, `${what}: copy feedback adds no byline line`)
@@ -1113,23 +1130,49 @@ async function holdsMenuCopy(
  *  (`Drawn.alone`, and the reader's own checks); the label and the copy control stand where they
  *  stood before the press; and the reference in the words is the header's own, as text a reader
  *  selects. */
-async function holdsFailedCopy(
-  header: Locator,
-  drawn: Drawn,
-  what: string,
-  expectedReference?: string
-): Promise<void> {
+async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
-  await header.locator(COPY).first().click();
+  await header.locator(HEAD_MORE).click();
+  const copy = header.getByRole("menuitem", { name: /^Copy reference / });
+  const copyBox = { copy: "[data-ask-more-menu] [data-copy-ref] button" };
+  await expect(copy).toBeVisible();
+  // The visible menu item is the baseline before the clipboard refusal.
+  const beforeCopy = await frameBoxes(header, widths, copyBox);
+  await copy.click();
   const words = header.locator(FAILED_COPY);
   await expect(words).toContainText("Copy failed");
-  const after = await holdsAt(
-    header,
-    { ...drawn, alone: FAILED_COPY },
-    widths,
-    `${what}, its copy failed`
-  );
+  const after = await holdsAt(header, drawn, widths, `${what}, its copy failed`);
+  // The refusal is visible and measured at both widths before comparing its boxes.
+  const afterCopy = await frameBoxes(header, widths, {
+    ...copyBox,
+    failure: `[data-ask-more-menu] ${FAILED_COPY}`,
+    menu: "[data-ask-more-menu]",
+  });
+  for (const [index, positions] of afterCopy.entries()) {
+    const { copy: button, failure, menu } = positions;
+    const prior = beforeCopy[index]?.copy;
+    const at = index === 0 ? "its host width" : `${widths[index - 1]} px`;
+    if (prior === undefined) throw new Error(`${what}: no initial copy box at ${at}`);
+    expect
+      .soft(failure.top, `${what} at ${at}: failure lies below copy`)
+      .toBeGreaterThanOrEqual(button.bottom - 1);
+    expect
+      .soft(failure.bottom, `${what} at ${at}: failure fits below`)
+      .toBeLessThanOrEqual(menu.bottom + 1);
+    expect
+      .soft(failure.left, `${what} at ${at}: failure fits on the left`)
+      .toBeGreaterThanOrEqual(menu.left - 1);
+    expect
+      .soft(failure.right, `${what} at ${at}: failure fits on the right`)
+      .toBeLessThanOrEqual(menu.right + 1);
+    expect
+      .soft(
+        Math.max(Math.abs(prior.left - button.left), Math.abs(prior.top - button.top)),
+        `${what} at ${at}: copy stays in place`
+      )
+      .toBeLessThanOrEqual(1);
+  }
   // Where each stands in the header, from its top left corner: the press scrolls the header
   // into view, which moves the page under it.
   for (const [index, width] of widths.entries()) {
@@ -1151,7 +1194,8 @@ async function holdsFailedCopy(
         .toBeLessThanOrEqual(1);
     }
   }
-  const reference = expectedReference ?? (await header.getAttribute("data-ask-copy"));
+  // The open header stood through the sweep, so read its unchanged reference.
+  const reference = await header.getAttribute("data-ask-copy");
   expect(reference, `${what}: the header's reference`).not.toBeNull();
   await expectSelectableReference(words, reference ?? "", what);
 }
@@ -1178,13 +1222,11 @@ test("a failed copy's words stand on a line of their own under the header's firs
     await page.goto(`/issues/${open.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     await expectHosted(block);
-    await holds(await blockByline(block), bylineFields(false, true), "the decision block's byline");
-    await holdsFailedCopy(
-      block.locator("header[data-ask-header]"),
-      BLOCK_COPY,
-      "a decision block's card",
+    await expect(frameHead(block)).toHaveAttribute(
+      "data-ask-copy",
       `dispatch://${open.key}/ask/${openBlock.id}`
     );
+    await holdsMenuCopy(block, "a decision block's card", { fails: true, nativeBlock: true });
 
     await page.goto(`/issues/${closed.key}`);
     const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
@@ -1217,6 +1259,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
  *  them; the confirmation is the check mark in the control's own box, and "Copied" its status.
  *  The readings are taken in the 1.5 s the status shows, and the row says so if it had gone. */
 async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise<void> {
+  await header.locator(HEAD_MORE).click();
   const widths = [NARROWEST, WIDEST] as const;
   const read = async (when: string) => {
     const host = await readAtHostWidth(header, drawn);
@@ -1224,13 +1267,38 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
   };
   const before = await read("before its copy");
-  await header.locator("[data-copy-ref] button").first().click();
+  const copy = header.getByRole("menuitem", { name: /^Copy reference / });
+  const copyBox = {
+    copy: "[data-ask-more-menu] [data-copy-ref] button",
+    head: "header[data-ask-header]",
+  };
+  await expect(copy).toBeVisible();
+  // The visible copy item and header provide the baseline before the press.
+  const beforeCopy = await frameBoxes(header, widths, copyBox);
+  await copy.click();
   const status = header.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
   // Read at once, not waited for: the readings below are taken in the 1.5 s the status shows,
   // whether or not the control draws its mark.
   const marked = await header.locator("[data-copy-ref] button [data-copy-mark]").isVisible();
   const after = await read("while it says Copied");
+  // Copied is already shown; this samples the native block before the feedback expires.
+  const afterCopy = await frameBoxes(header, widths, copyBox);
+  for (const [index, { copy: to, head }] of afterCopy.entries()) {
+    const from = beforeCopy[index];
+    if (from === undefined) throw new Error(`${what}: no initial copy box`);
+    expect
+      .soft(
+        Math.max(
+          Math.abs(to.left - head.left - (from.copy.left - from.head.left)),
+          Math.abs(to.top - head.top - (from.copy.top - from.head.top)),
+          Math.abs(to.width - from.copy.width),
+          Math.abs(to.height - from.copy.height)
+        ),
+        `${what}: the copy button stays in place`
+      )
+      .toBeLessThanOrEqual(1);
+  }
   await expect(status, `${what}: its readings were taken while it said Copied`).toHaveCount(1);
   expect
     .soft(marked, `${what}: the copy control draws its check mark while it says Copied`)
@@ -1316,12 +1384,7 @@ test("a press of the copy control changes no line of the header and moves no par
     await page.goto(`/issues/${open.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     await expectHosted(block);
-    await holds(await blockByline(block), bylineFields(false, true), "the decision block's byline");
-    await holdsCopied(
-      block.locator("header[data-ask-header]"),
-      BLOCK_COPY,
-      "a decision block's card"
-    );
+    await holdsMenuCopy(block, "a decision block's card", { nativeBlock: true });
 
     await page.goto(`/issues/${closed.key}`);
     const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
@@ -1537,7 +1600,9 @@ test("at a 20 px default font a closed issue's answered block's header holds its
         '[data-dispatch-ask-block="decide"] header[data-ask-header]'
       );
       await expect(header.locator("[data-dispatch-ask-answered]")).toBeVisible();
+      await header.locator(HEAD_MORE).click();
       await readsAtLargeFont(header, compact);
+      await header.locator(HEAD_MORE).click();
       await holdsAt(
         header,
         atRem(ANSWERED_BLOCK, LARGE_FONT),

@@ -5,12 +5,13 @@ import { useLocation } from "react-router-dom";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueQuery,
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { placeInView } from "../doc/readers-place";
 import { decisionHeading } from "../issue/decision-heading";
@@ -25,7 +26,7 @@ import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
 import { useDashboardNames } from "./useDashboardNames";
-import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
+import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 import { asksWaitingInView } from "./waiting-in-view";
 
@@ -67,7 +68,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
+  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
@@ -157,10 +158,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     <CachedNaming.Provider value={true}>
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
-          <div
-            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
-            ref={walkRoot}
-          >
+          <div className={`space-y-6 ${pagePaperBg} ${pageInkText}`} ref={walkRoot}>
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
             <WaitingList
               drawn={drawn}

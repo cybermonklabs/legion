@@ -1,12 +1,11 @@
 import {
-  type MutationKey,
   type QueryKey,
   type QueryKeyWithDataTag,
   type UseQueryOptions,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
@@ -16,6 +15,7 @@ import type {
   CommentRead,
   CommentWithTrees,
   DisplayTree,
+  IssueDetails,
   MessageRead,
   MessageWithTrees,
   MyReplyRow,
@@ -29,7 +29,10 @@ import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { AskReplyComposer, takesReply } from "../inbox/AskThread";
+import { useApprovalCardState } from "../inbox/ApprovalRequestReview";
+import { AskCard } from "../inbox/AskCard";
+import { AskAssignWritesProvider } from "../inbox/AssignToMe";
+import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
@@ -40,10 +43,10 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
+import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites } from "../threads/thread-layout";
-import { DashboardAskBody } from "./DashboardAskBody";
+import { rowText, textMarks } from "./row-text";
 
 /**
  * A thread of what waits on the reader (dispatch://INFRA-5702/spec#b-r-in-place): a row of the
@@ -336,77 +339,72 @@ function MessageThread({
   );
 }
 
-/** An ask's thread, from its own read: the ask by its body (`DashboardAskBody`), in the
- *  palette of the page it is drawn on, each reply the reader has not read, the reply control
- *  while the ask takes one, and the link to it. */
+/** An ask's unread thread entries in the shared card, followed by its thread link. */
 function AskThreadItem({
+  issue,
   issueKey,
   palette,
   row,
   viewer,
 }: {
+  issue: IssueDetails | undefined;
   issueKey: string;
   palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  // Quote reply (`threads/quote-reply.ts`): an open ask's replies quote into the
-  // ask body's answer box, as its question and options do; a settled ask's record and replies
-  // into the thread's reply box, while no reply is out. Each box is named for this item alone,
-  // since the page can draw the same ask elsewhere beside it.
-  const quoteInstance = useId();
-  const answerQuoteKey = useMemo<MutationKey>(
-    () => ["ask-answer-quote", row.thread_id, quoteInstance],
-    [quoteInstance, row.thread_id]
-  );
-  const replyQuoteKey = useMemo<MutationKey>(
-    () => ["ask-reply-quote", row.thread_id, quoteInstance],
-    [quoteInstance, row.thread_id]
-  );
-  const { sending: replySending } = useSending(["ask-reply", row.thread_id]);
-  // The thread is this item's own read, under the key the ask's form reads it by
-  // (`DashboardAskBody`), so the form reads no thread of its own and the ask it draws is this one.
-  const read = useQuery(askThreadQuery(row.thread_id)).data;
-  const open = read?.ask.state === "open";
-  const takesQuote = read !== undefined && !open && takesReply(read.ask) && !replySending;
-  const recordQuoteRef = useQuoteTargetRef(
-    takesQuote ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) } : null
-  );
-  if (read === undefined) return null;
-  const ask = read.ask;
-  const replies = unreadEntries(row, read.replies ?? [], viewer);
+  const read = useQuery(askThreadQuery(row.thread_id));
+  const { approvalAwaits, approvalState } = useApprovalCardState(read.data?.ask);
+  if (read.data === undefined) return null;
+  const { ask } = read.data;
+  const replies = unreadEntries(row, read.data.replies ?? [], viewer);
+  const replyIds = new Set(replies.map((reply) => reply.id));
   return (
-    // As `ReplyThread`'s: the ask body and the entries mark their own words.
     <div className="space-y-2" {...authorText}>
-      <DashboardAskBody
-        ask={ask}
-        palette={palette}
-        quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
-      />
-      {replies.length === 0 ? null : (
-        <QuotableText
-          onQuote={
-            open
-              ? (blocks) => quoteInto(answerQuoteKey, blocks)
-              : takesQuote
-                ? (blocks) => quoteInto(replyQuoteKey, blocks)
-                : undefined
-          }
-        >
-          <ol className="space-y-2">
-            {replies.map((reply) => (
-              <EntryView
-                entry={{ ...reply, tree: reply.body_tree }}
-                key={reply.id}
+      <AskAssignWritesProvider>
+        <AskSnoozeWritesProvider>
+          <AskCard
+            agentNames="cache"
+            approvalAwaits={approvalAwaits}
+            approvalState={approvalState}
+            ask={ask}
+            head={{
+              issue: { key: issueKey, status: issue?.status, title: issue?.title },
+              priority:
+                issue === undefined
+                  ? undefined
+                  : {
+                      priority: issue.priority,
+                      priority_from: issue.priority_from,
+                      resolved_priority: issue.resolved_priority,
+                      urgentMark: palette === "page" ? "bars" : "square",
+                    },
+              actions: {
+                assigns: issue !== undefined,
+                openPage: buildIssuePath({ id: ask.id, key: issueKey, kind: "ask" }),
+                snoozes: true,
+                unassigned: issue?.assignee === null,
+                viewer,
+              },
+            }}
+            initialThread={read.data}
+            initialThreadUpdatedAt={read.dataUpdatedAt}
+            marks={textMarks}
+            palette={palette}
+            renderText={rowText}
+            replyBody={(reply) => (
+              <RowText
+                markdown={reply.body}
                 source={textSourceOf("comment", reply.id, reply.issue_key, reply.question_document)}
+                tabStops
+                tree={reply.body_tree}
               />
-            ))}
-          </ol>
-        </QuotableText>
-      )}
-      {takesReply(ask) ? (
-        <AskReplyComposer ask={ask} quoteKey={replyQuoteKey} uploadOwner={{ issue: issueKey }} />
-      ) : null}
+            )}
+            replyIds={replyIds}
+            unread={replyIds}
+          />
+        </AskSnoozeWritesProvider>
+      </AskAssignWritesProvider>
       <ThreadLink to={buildIssuePath({ id: ask.id, key: issueKey, kind: "ask" })} />
     </div>
   );
@@ -417,6 +415,7 @@ function AskThreadItem({
  *  `agentNames="cache"` convention requires. A draft's addressed parties still read their states. */
 export function ThreadItem({
   closed,
+  issue,
   issueKey,
   palette = "main",
   row,
@@ -424,9 +423,10 @@ export function ThreadItem({
 }: {
   /** The issue is closed, which takes replies all the same; the composer says so itself. */
   closed: boolean;
+  /** The issue facts supplied to an ask card's head. */
+  issue?: IssueDetails;
   issueKey: string;
-  /** The palette an ask's body and a comment's or a message's reply control draw in
-   *  (`DashboardAskBody`, `MentionComposer`): `main`'s unless the list hands the page's. */
+  /** The palette for the ask card or a comment or message's reply control. */
   palette?: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
@@ -434,7 +434,15 @@ export function ThreadItem({
   let thread: ReactNode;
   switch (row.kind) {
     case "ask":
-      thread = <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      thread = (
+        <AskThreadItem
+          issue={issue}
+          issueKey={issueKey}
+          palette={palette}
+          row={row}
+          viewer={viewer}
+        />
+      );
       break;
     case "comment":
       thread = (

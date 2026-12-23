@@ -1,8 +1,8 @@
 /**
  * The design language's audits (INFRA-6758 spec R4; the design's Part 3, 15.1, and Part 5,
  * 22.3), as functions a row calls on the parts of a page its pull request changes. Each reads
- * every drawn element under `roots`, a CSS selector of those parts, and answers one line for each
- * element off the rule, naming the element and the value it breaks the rule with:
+ * every drawn element under `roots`, a locator or CSS selector for those parts, and returns one
+ * line per element off the rule, naming the element and the value it breaks the rule with:
  *
  * - `controls`: each control is the one control height for the primary pointer, 28 px with a
  *   mouse and 36 px with a finger at every width, and a checkbox or a radio is 16 by 16 px.
@@ -98,11 +98,15 @@ const CONTROLS = [
  *  same line found more than once says how many times. */
 export async function designFindings(
   page: Page,
-  roots: string,
+  roots: string | Locator,
   audit: DesignAudit
 ): Promise<string[]> {
-  return page.evaluate(
-    ({ audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes }) => {
+  const scope = typeof roots === "string" ? page.locator(roots) : roots;
+  return scope.evaluateAll(
+    (
+      rootsFound,
+      { audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes }
+    ) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
 
@@ -133,7 +137,7 @@ export async function designFindings(
         return `<${element.tagName.toLowerCase()}${mark}>${words === "" ? "" : ` "${words}"`}`;
       };
 
-      const tops = [...document.querySelectorAll(roots)].filter(drawn);
+      const tops = rootsFound.filter(drawn);
       if (tops.length === 0) return [`${nothing} no drawn element matches ${roots}`];
       const elements = new Set<Element>();
       for (const top of tops) {
@@ -229,17 +233,22 @@ export async function designFindings(
           // A press on the control, or inside it (its `::after` square is its own), lands on it;
           // one on a field's label is the field's, as the browser hands it on; one on another
           // control is that control's. Anything else misses.
-          const missed = points.filter(([x = 0, y = 0]) => {
-            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
+          const missed: string[] = [];
+          for (const [x = 0, y = 0] of points) {
+            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
             const hit = document.elementFromPoint(x, y);
-            if (hit === null) return true;
-            if (element.contains(hit)) return false;
-            const target = hit.closest("label")?.control ?? hit;
-            return target !== element && target.closest(controls) === null;
-          });
+            if (hit !== null) {
+              if (element.contains(hit)) continue;
+              const target = hit.closest("label")?.control ?? hit;
+              if (target === element || target.closest(controls) !== null) continue;
+            }
+            missed.push(
+              `(${x.toFixed(1)}, ${y.toFixed(1)}): ${hit === null ? "nothing" : nameOf(hit)}`
+            );
+          }
           if (missed.length > 0) {
             report(
-              `${nameOf(element)}: ${missed.length} of 8 presses on its ${pressSquare} px square miss it`
+              `${nameOf(element)}: ${missed.length} of 8 presses on its ${pressSquare} px square miss it; ${missed.join(", ")}`
             );
           }
           // Its own drawn box, on every whole pixel row - where the browser's hit test lands, so a
@@ -498,7 +507,7 @@ export async function designFindings(
       iconSize: ICON_SIZE,
       nothing: NOTHING_READ,
       pressSquare: PRESS_SQUARE,
-      roots,
+      roots: String(roots),
       scale: [...SPACING_SCALE],
       sizes: [...TYPE_SIZES],
     }
@@ -518,7 +527,7 @@ export interface AuditOptions {
  *  An audit that reads nothing fails, unless the row names it in `nothingToRead`. */
 export async function expectDesignAudits(
   page: Page,
-  roots: string,
+  roots: string | Locator,
   surface: string,
   options: AuditOptions = {}
 ): Promise<void> {

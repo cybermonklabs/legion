@@ -104,6 +104,9 @@
         }
       ]
     },
+    "mark": {
+      "$ref": "#/components/schemas/AskMarkV2"
+    },
     "multiple": {
       "type": "boolean"
     },

@@ -1,11 +1,13 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { INBOX_SPLIT_WIDTH } from "../web/src/features/shell/useDialog";
 import { patchIssue } from "./api";
 import { type Seeded, seedProject, seedSurface } from "./ask-card";
 import { expectDesignAudits } from "./design-audits";
 import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import { settledState } from "./settled";
+import { scrollFullyIntoView } from "./unclipped";
 
 export const HEAD_WIDTHS = [1440, 1024, 390] as const;
 export type HeadSurface =
@@ -17,7 +19,15 @@ export type HeadSurface =
   | "decisions"
   | "margin"
   | "block";
-export const STUB_HEAD_SURFACES: readonly HeadSurface[] = ["inbox", "drawer"];
+export const STUB_HEAD_SURFACES: readonly HeadSurface[] = [
+  "inbox",
+  "drawer",
+  "conversation",
+  "dashboard",
+  "threads",
+  "decisions",
+];
+export const DOCUMENT_HEAD_SURFACES: readonly HeadSurface[] = ["margin", "block"];
 export type HeadScene = { block: Seeded; margin: Seeded; question: Seeded };
 
 export async function seedCardHeads(): Promise<HeadScene> {
@@ -31,6 +41,34 @@ export async function seedCardHeads(): Promise<HeadScene> {
   return { block, margin, question };
 }
 
+/** A composed issue can also draw this ask in its review margin. */
+export function dashboardAskRow(
+  askId: string,
+  kind: "question" | "approval" | "thread" = "question"
+): string {
+  return `[data-testid="dashboard-item-${kind}-${askId}"]`;
+}
+
+/** Read the drawn parts in one browser turn, even if the host is still restoring scroll. */
+export function headOrderBoxes(frame: Locator) {
+  return frame.evaluate((root) => {
+    const box = (part: string) => {
+      const element = root.querySelector(`[data-ask-head-${part}]`);
+      if (element === null) return null;
+      const { x, y, width, height } = element.getBoundingClientRect();
+      if (width === 0 || height === 0) throw new Error(`The head's ${part} has no drawn box`);
+      return { x, y, width, height };
+    };
+    const priority = box("priority");
+    const urgency = box("urgency");
+    const status = box("status");
+    if (priority === null || urgency === null || status === null) {
+      throw new Error("The head has no priority, urgency or status box");
+    }
+    return { issue: box("issue"), priority, status, urgency };
+  });
+}
+
 /** Opens the host itself; the phone's reading-view scope includes its issue strip. */
 export async function openCardHead(
   page: Page,
@@ -41,14 +79,15 @@ export async function openCardHead(
   await page.setViewportSize({ width, height: 900 });
   const seed =
     surface === "margin" ? scene.margin : surface === "block" ? scene.block : scene.question;
-  const card = page.locator(`[data-ask-card="${seed.askId}"]`).filter({ visible: true }).first();
+  const selector = `[data-ask-card="${seed.askId}"]`;
+  const card = page.locator(selector).filter({ visible: true }).first();
   switch (surface) {
     case "inbox":
       await page.goto("/?assignee=everyone");
       await expect(page.locator(`[data-inbox-row="${seed.askId}"]`)).toBeVisible();
       await selectRow(page, seed.askId);
       await expect(card).toBeVisible();
-      return width < 768 ? readingView(page) : inboxPane(page);
+      return width < INBOX_SPLIT_WIDTH ? readingView(page) : inboxPane(page);
     case "drawer": {
       await page.goto(`/issues/${seed.issueKey}`);
       await peekTrigger(page).click();
@@ -56,18 +95,30 @@ export async function openCardHead(
       await expect(card).toBeVisible();
       return row;
     }
-    case "conversation":
+    case "conversation": {
       await page.goto(`/issues/${seed.issueKey}/conversation`);
-      break;
-    case "dashboard":
+      const own = page.locator(`[data-turn="ask:${seed.askId}"]`).locator(selector);
+      await expect(own).toBeVisible();
+      return own;
+    }
+    case "dashboard": {
       await page.goto(`/issues/${seed.issueKey}/dashboard`);
-      break;
-    case "threads":
+      const own = page.locator(dashboardAskRow(seed.askId)).locator(selector);
+      await expect(own).toBeVisible();
+      return own;
+    }
+    case "threads": {
       await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
-      break;
-    case "decisions":
+      const own = page.locator(`[data-thread-record="${seed.askId}"]`).locator(selector);
+      await expect(own).toBeVisible();
+      return own;
+    }
+    case "decisions": {
       await page.goto(`/issues/${seed.issueKey}/decisions?issue_page=new`);
-      break;
+      const own = page.locator(`[data-row-ask-card="${seed.askId}"]`).locator(selector);
+      await expect(own).toBeVisible();
+      return own;
+    }
     case "margin": {
       await page.goto(`/issues/${seed.issueKey}/spec`);
       const toggle = page
@@ -117,23 +168,23 @@ export async function expectHeadOrder(
   const urgency = frame.locator("[data-ask-head-urgency]").filter({ visible: true });
   const status = frame.locator("[data-ask-head-status]").filter({ visible: true });
   for (const part of [priority, urgency, status]) await expect(part, named).toHaveCount(1);
+  if (surface !== "threads") await expect(issue, named).toHaveCount(1);
+  const measured = await headOrderBoxes(frame);
   if (surface === "threads") {
     await expect(issue, `${named}: the page already names the issue`).toHaveCount(0);
   } else {
-    await expect(issue, named).toHaveCount(1);
     const seed =
       surface === "margin" ? scene.margin : surface === "block" ? scene.block : scene.question;
     await expect(issue, named).toContainText(seed.issueKey);
-    expect(before(await box(issue), await box(priority)), `${named}: issue before priority`).toBe(
-      true
-    );
+    expect(
+      measured.issue !== null && before(measured.issue, measured.priority),
+      `${named}: issue before priority`
+    ).toBe(true);
   }
-  expect(before(await box(priority), await box(urgency)), `${named}: priority before urgency`).toBe(
+  expect(before(measured.priority, measured.urgency), `${named}: priority before urgency`).toBe(
     true
   );
-  expect(before(await box(urgency), await box(status)), `${named}: urgency before status`).toBe(
-    true
-  );
+  expect(before(measured.urgency, measured.status), `${named}: urgency before status`).toBe(true);
   const order = await frame
     .locator(
       "[data-ask-head-issue], [data-ask-head-priority], [data-ask-head-urgency], [data-ask-head-status], [data-ask-kind]"
@@ -197,13 +248,12 @@ export async function auditCardHead(
 ): Promise<void> {
   const head = frame.locator("[data-ask-card-head]").filter({ visible: true });
   await expect(head, `${surface} at ${width}: the head to audit`).toHaveCount(1);
-  // The issue page behind an open drawer is inert; audit the drawer's controls, not the
-  // occluded card on that page.
-  const roots =
-    surface === "drawer"
-      ? '[data-testid="inbox-drawer"] [data-ask-card-head]'
-      : "[data-ask-card-head]";
-  await expectDesignAudits(page, roots, surface);
+  // Bring the sampled controls clear of the sticky issue chrome. Visibility in the DOM
+  // does not mean the Dashboard card is on screen below its summary.
+  if (surface === "dashboard" || surface === "conversation") {
+    await scrollFullyIntoView(head);
+  }
+  await expectDesignAudits(page, head, surface);
   if (surface === "inbox" && width === 390) {
     await expectDesignAudits(page, "[data-inbox-reading-bar]", "the phone reading strip");
   }

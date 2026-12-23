@@ -1,4 +1,4 @@
-import { type MutationKey, useQueryClient } from "@tanstack/react-query";
+import { type MutationKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { readAfterOwnEdit } from "../../../api/corrected-post";
@@ -16,6 +16,20 @@ interface AnsweredPost extends ReplyParent {
   readonly author: Actor;
   readonly ask_id?: string | null;
 }
+
+/** Refresh both the issue's pages and the card's own independently cached thread. */
+function readAskAgain(
+  queryClient: QueryClient,
+  issueKey: string,
+  askId: string | undefined
+): Promise<unknown> {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["asks", issueKey] }),
+    askId === undefined
+      ? undefined
+      : queryClient.invalidateQueries({ queryKey: ["ask-thread", askId] }),
+  ]);
+}
 /**
  * A box of Threads that writes a comment: the
  * box at the foot of a comment thread or of a settled ask, and the box a reply control opens under
@@ -31,6 +45,7 @@ interface AnsweredPost extends ReplyParent {
  * at the foot is the record's standing reply, which nothing ends.
  */
 export function CommentBox({
+  askId,
   closed,
   issueKey,
   onLeave,
@@ -38,6 +53,7 @@ export function CommentBox({
   parentKind,
   sendKey,
 }: {
+  readonly askId?: string;
   /** The issue is closed, which takes a comment all the same; the composer says so itself. */
   readonly closed: boolean;
   readonly issueKey: string;
@@ -67,8 +83,8 @@ export function CommentBox({
         // Threads' pages stand under these prefixes, so the record draws the
         // reply where it was sent; the reader's own write moves their unread threads too.
         void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-        if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
-          void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
+        if (askId !== undefined || parentKind === "ask" || (parent.ask_id ?? null) !== null)
+          void readAskAgain(queryClient, issueKey, askId);
         void queryClient.invalidateQueries({ queryKey: myRepliesKey });
         onLeave?.();
       }}
@@ -91,12 +107,14 @@ export function CommentBox({
  * pages stand under, and the box goes.
  */
 export function CommentEditBox({
+  askId,
   body,
   id,
   inAsk = false,
   issueKey,
   onLeave,
 }: {
+  readonly askId?: string;
   readonly body: string;
   readonly id: string;
   /** Whether the comment stands inside an ask thread, whose pages are under `["asks", issueKey]`. */
@@ -122,7 +140,7 @@ export function CommentEditBox({
       saveEdit={async (comment, save) => {
         const saved = await save();
         await readAfterOwnEdit(queryClient, ["comments", issueKey], comment);
-        if (inAsk) await queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
+        if (inAsk || askId !== undefined) await readAskAgain(queryClient, issueKey, askId);
         return saved;
       }}
     />

@@ -681,6 +681,22 @@ export function DecisionsFilterBody({
     [goTo, keyOrder, navigate, partOf]
   );
 
+  // The card owns the answer form. Keep the tree's `a` shortcut useful on a question row.
+  const cardWriter = useMemo(() => {
+    if (writer === undefined) return undefined;
+    return {
+      ...writer,
+      answerNode: (node: TreeNode) => {
+        const row = [
+          ...(tree.current?.querySelectorAll<HTMLElement>("[data-node-row]") ?? []),
+        ].find((element) => element.dataset.nodeId === node.id);
+        const answer = row?.querySelector<HTMLElement>("[data-ask-card] [data-ask-answer]");
+        if (answer === null || answer === undefined) writer.answerNode(node);
+        else answer.focus();
+      },
+    };
+  }, [writer]);
+
   useTreeKeymap({
     container: body,
     // The view edits no row: Enter opens the node in the conversation (`onEdit`), so no row's
@@ -717,7 +733,7 @@ export function DecisionsFilterBody({
     readsHeld,
     rows,
     root: keyOrder,
-    writer,
+    writer: cardWriter,
     zoom: undefined,
   });
 
@@ -736,6 +752,7 @@ export function DecisionsFilterBody({
         entry={entry}
         focused={focused === id}
         isClosed={isClosed}
+        issue={issue}
         key={id}
         level={part === "agents" ? 2 : 1}
         onFocus={() => press.focus(entry)}

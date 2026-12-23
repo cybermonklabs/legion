@@ -14,7 +14,9 @@ var _ = declareRoute(routeDecl{
 		"The route takes no ?person=.") +
 		" state accepts open, answered or all. all is the default and includes resolved asks. last_reply is " +
 		"the newest comment on the ask, or null if it has no replies. Dispatch batches thread and answer " +
-		"reads across the returned rows. Without thread=1, the unpaged list omits thread. A nonempty thread " +
+		"reads across the returned rows. Live thread-bearing reads with the person scope include the caller's " +
+		"mark with a nullable snoozed_until on each row and answer Cache-Control: private, no-store. " +
+		"At a cut or without the person scope the mark is absent. Without thread=1 the rows omit thread and mark. A nonempty thread " +
 		"value other than 1 returns 400 INVALID_ASK_THREAD. An empty thread value is the same as no value.",
 	Handler:   (*server).listIssueAsks,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/asks"),
