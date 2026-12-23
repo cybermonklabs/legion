@@ -473,15 +473,15 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 		if got := persistence.reads.count(failing); got != attempt {
 			t.Fatalf("%s: the failing document was read %d times, want %d", what, got, attempt)
 		}
-		if attempt == attempts {
-			break
-		}
 		requireDueAt(t, fake, "the excerpt retry "+what, due)
 		service.reconcileExcerptPass(ctx, referenceExcerptSchedule)
 		reads := persistence.reads.count(failing)
 		_, tried := backoffAttempts(t, database, failing)
 		if reads != attempt || tried != attempt {
 			t.Fatalf("%s: a pass a nanosecond before the retry was due left the failing document read %d times with %d backoff attempts, want %d and %d", what, reads, tried, attempt, attempt)
+		}
+		if attempt == attempts {
+			break
 		}
 		fake.Advance(time.Nanosecond)
 	}
