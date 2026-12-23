@@ -16,17 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// agentDoor refuses every grant an action does not take before the claim is looked up, so nothing
-// of any claim is read for it (agentDoor's comment), and a claim the body names is judged by its
-// form alone before that. The test serves the door from a daemon that cannot read the record,
-// where the lookup (workerToken) fails: an architect's grant is still refused 403
-// CONTROLLER_REQUIRED at each of the five actions other than the resume, with a claim named or
-// not. The resume takes the grant of the architect that owns the issue, and judges that owner
-// before the lookup too: on this daemon the owner read fails, 500 RECORD_UNAVAILABLE, and the
-// lookup is never reached. The controller's grant is the control: it passes the grant check,
-// reaches the lookup on the same daemon and is refused 500 CLAIM_TOKEN_FAILED, so the architect's
-// answers come from the order of the checks, not from a lookup that happened to succeed.
 func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	grants := credential.New(nil)
 	server := func(withRecord bool) http.Handler {
@@ -67,6 +58,7 @@ func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
 }
 
 func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const issue = "LEGION-208"
 	role := claim.RoleImplementer

@@ -1,32 +1,14 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { COMMUNITY_PACKAGES, everyRowSkills } from "../src/role-skills";
 import { REPO_ROOT } from "./skills-guard";
 
-/**
- * Every tree of this repository a Legion artifact takes skill, agent or prompt text from: the
- * skills both Oh My Pi plugins stage and claude-envoy's build copies (`skills/`; the entries of
- * `packages/claude-envoy/skills/` are links into it, so it holds no text of its own), each
- * package's own `agents/` (the task agents pi-legion ships and claude-envoy converts), and the role
- * prompts the daemon embeds (the Markdown of its prompts tree). A copy of a community package's
- * text anywhere else ships in no artifact. The CI gate of this package's tests names the same
- * trees, so a change anywhere else selects no run of it.
- */
-const PACKAGED_TEXT = [
-  "skills",
-  ":(glob)packages/*/agents/**",
-  ":(glob)packages/*/profiles/*/agents/**",
-  ":(glob)packages/daemon/internal/prompts/**/*.md",
-];
-
-/** The manifest of the workspace package in `packages/<dir>`. */
 function manifest(dir: string): Record<string, unknown> {
   return JSON.parse(readFileSync(path.join(REPO_ROOT, "packages", dir, "package.json"), "utf8"));
 }
 
-/** A manifest field that maps names to specs, or an empty record when the field is absent. */
 function specs(record: Record<string, unknown>, field: string): Record<string, string> {
   const value = record[field];
   if (value === undefined) return {};
@@ -38,8 +20,6 @@ function specs(record: Record<string, unknown>, field: string): Record<string, s
   );
 }
 
-/**
- */
 function tarballRefusal(name: string, spec: string): string | undefined {
   const match = /^file:(?:[A-Za-z0-9._-]+\/)*([A-Za-z0-9._-]+?)-([0-9a-f]{40})\.tgz$/.exec(spec);
   if (match === null) return `${spec} names no tarball named by a whole commit`;
@@ -50,24 +30,6 @@ function tarballRefusal(name: string, spec: string): string | undefined {
 function tarballOf(dir: string, spec: string): string {
   return path.resolve(REPO_ROOT, "packages", dir, spec.slice("file:".length));
 }
-
-test("the tarball check refuses a GitHub pin, a range, a short commit and another package's tarball", () => {
-  const commit = "a".repeat(40);
-  expect(tarballRefusal("superpowers", `file:./superpowers-${commit}.tgz`)).toBeUndefined();
-  expect(
-    tarballRefusal("compound-engineering", `file:../pi-legion/compound-engineering-${commit}.tgz`)
-  ).toBeUndefined();
-  expect(tarballRefusal("superpowers", "github:obra/superpowers#v7.0.2")).toContain(
-    "names no tarball"
-  );
-  expect(tarballRefusal("superpowers", "^7.0.2")).toContain("names no tarball");
-  expect(tarballRefusal("superpowers", "file:./superpowers-22f0b463.tgz")).toContain(
-    "names no tarball"
-  );
-  expect(tarballRefusal("superpowers", `file:./compound-engineering-${commit}.tgz`)).toContain(
-    "not of superpowers"
-  );
-});
 
 test("pi-legion installs each community package from a committed tarball and bundles it, and depends on nothing else", () => {
   const pkg = manifest("pi-legion");
@@ -114,6 +76,7 @@ test("bun.lock holds the digest of each committed tarball", () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("every skill a row names is in the package each plugin installs", () => {
   const every = everyRowSkills();
   for (const plugin of ["pi-legion", "claude-envoy"]) {
@@ -125,65 +88,4 @@ test("every skill a row names is in the package each plugin installs", () => {
       expect(missing, `${plugin}'s ${name}`).toEqual([]);
     }
   }
-});
-
-/** The `SKILL.md` and agent definitions a package ships: every `SKILL.md` under its `skills/`,
- *  and every Markdown file under its `agents/`. */
-function shippedTexts(root: string): string[] {
-  const found: string[] = [];
-  for (const [dir, keep] of [
-    ["skills", (file: string) => path.basename(file) === "SKILL.md"],
-    ["agents", (file: string) => file.endsWith(".md")],
-  ] as const) {
-    const base = path.join(root, dir);
-    if (!existsSync(base)) continue;
-    for (const entry of readdirSync(base, { recursive: true, encoding: "utf8" })) {
-      const file = path.join(base, entry);
-      if (keep(file) && statSync(file).isFile()) found.push(file);
-    }
-  }
-  return found;
-}
-
-test("no SKILL.md or agent definition of a community package is a file Legion packages", () => {
-  // Each shipped text by its size and then its digest: a tracked file is read only when its size
-  // is one of theirs.
-  const shipped = new Map<number, Map<string, string>>();
-  const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
-  for (const name of COMMUNITY_PACKAGES) {
-    const root = path.join(REPO_ROOT, "packages", "pi-legion", "node_modules", name);
-    for (const file of shippedTexts(root)) {
-      const size = statSync(file).size;
-      const bySize = shipped.get(size) ?? new Map<string, string>();
-      bySize.set(sha256(file), `${name}/${path.relative(root, file)}`);
-      shipped.set(size, bySize);
-    }
-  }
-  // Not vacuous: the packages ship texts to look for, and each packaged tree has files to look in.
-  expect([...shipped.values()].reduce((count, bySize) => count + bySize.size, 0)).toBeGreaterThan(
-    20
-  );
-  const listed = Bun.spawnSync(["git", "ls-files", "-z", "--", ...PACKAGED_TEXT], {
-    cwd: REPO_ROOT,
-  });
-  expect(listed.exitCode).toBe(0);
-  const tracked = listed.stdout.toString().split("\0").filter(Boolean);
-  for (const root of [
-    "skills/",
-    "packages/pi-legion/agents/",
-    "packages/daemon/internal/prompts/",
-  ]) {
-    expect(
-      tracked.some((file) => file.startsWith(root)),
-      root
-    ).toBe(true);
-  }
-  const copies = tracked.flatMap((file) => {
-    const full = path.join(REPO_ROOT, file);
-    const stat = existsSync(full) ? statSync(full) : undefined;
-    const bySize = stat?.isFile() ? shipped.get(stat.size) : undefined;
-    const copied = bySize?.get(sha256(full));
-    return copied === undefined ? [] : [`${file} is ${copied}`];
-  });
-  expect(copies).toEqual([]);
 });

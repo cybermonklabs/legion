@@ -31,10 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// pullRequestHead is the head of an issue's pull request as a test's record holds it: the daemon
-// reads it at each reviewer launch (specs.reviewCommits) and at each send to a reviewer
-// (supervise.Deps.ReviewHead), as workflowRuntime.reviewCommits and workflowRuntime.reviewHead
-// serve them in production from one record (recordedReviewPR).
 type pullRequestHead struct {
 	mu   sync.Mutex
 	head string
@@ -52,9 +48,6 @@ func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token)
 	return p.head, nil
 }
 
-// A reviewer process can outlive its round. If the pull request head moves,
-// the supervisor starts a process at the new head before it sends the next
-// round. The first process never receives that round.
 func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -145,7 +138,6 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		t.Fatalf("the reviewer was sent %+v, want round one", prompts)
 	}
 
-	// The implementer pushes the review's fixes; the reviewer's next round is handed to it.
 	recorded.set(second)
 	handle(supervise.RequestDeliver{Claim: token, Task: "review round two", Phase: phase.Reviewing, Generation: 1})
 	if prompts := conn.Prompts(); len(prompts) != 1 {
@@ -166,8 +158,6 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	}
 }
 
-// A reviewer's claim outlives its step. In merging, a merge-forward request starts a turn at
-// the old launch head; its end must relaunch the same session with the issue's new head and base.
 func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	t.Parallel()
 	const first = "1111111111111111111111111111111111111111"
@@ -251,10 +241,6 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	}
 }
 
-// headSpecs builds every launch as outboxSpecs does, giving a review role the head its record
-// holds at that build, as the daemon's own spec builder does (specs.reviewCommits). commits is the
-// reader of the roles' commit policy, by which the review roles are read
-// (plan.RoleCommits.ReviewsRecordedHead).
 type headSpecs struct {
 	recorded *pullRequestHead
 	commits  stepplan.RoleCommits
@@ -272,13 +258,6 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	return spec, err
 }
 
-// A reviewer holding no task whose pod an idle release took at the head its process was launched
-// at, and which a message over Envoy wakes once its pull request's head has moved, is launched at
-// the moved head, and the first prompt that process is sent ends with the reviewer's contract
-// naming that head. Without it the newest contract the reviewer was given names the head it was
-// released at, and its handoff names a head Legion no longer records. The control is the same wake
-// at the head it was released at: its launch records nothing, and it is sent nothing, since any
-// contract a prompt gave it before names that head.
 func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsHead(t *testing.T) {
 	t.Parallel()
 	const released, moved = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
@@ -306,19 +285,21 @@ func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsHead(t *testing.T
 			}
 			conn := fake.NewConn()
 			conns.Register(token, conn)
-			handle := func(ev supervise.Event) {
+			handle := func(events ...supervise.Event) {
 				t.Helper()
-				if err := machine.Handle(ctx, ev); err != nil {
-					t.Fatalf("handle %T: %v", ev, err)
+				for _, ev := range events {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T: %v", ev, err)
+					}
 				}
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			}
 			ready := func() {
 				t.Helper()
 				generation := machine.Claim().Generation
 				handle(supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-reviewer",
-					SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()})
-				handle(supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-reviewer"})
+					SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-reviewer"})
 			}
 
 			handle(supervise.RequestSpawn{Claim: token})
@@ -351,15 +332,6 @@ func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsHead(t *testing.T
 	}
 }
 
-// A message the daemon holds for a reviewer — a merge forward's hold or landed message — reaches
-// the reviewer's session through Envoy, not through a send of the reviewer's machine, so it is held
-// to the same rule as a task: while the process the reviewer runs was launched at another head than
-// the one its record holds, the row publishes nothing and waits, the reviewer is started again at
-// the record's head, and the row publishes once that process is ready. The reviewer here is
-// re-adopted from a row that records no launch head, as an earlier release's launch leaves it
-// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the issue's plan
-// defines is held to the same rule: its process stands at the old head, and it is started again at
-// the record's head before the row publishes.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
@@ -375,11 +347,6 @@ func TestHeldLandedMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
 	}
 }
 
-// planRolesFixture is a deployment and the daemon's reader of a role of a plan (planRoleReader) for
-// a test of a role an issue's plan defines: the deployment is Legion's roles
-// (config.Config.Deployment), and the plan of issue defines each role of planned, of its type,
-// which no other issue's plan defines. Where unread is not nil and holds an error, every read
-// fails with it.
 func planRolesFixture(issue string, planned map[claim.Role]stepplan.Type, unread *error) (stepplan.Deployment, planRoleReader) {
 	deployment := config.Config{}.Deployment()
 	return deployment, func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
@@ -394,16 +361,10 @@ func planRolesFixture(issue string, planned map[claim.Role]stepplan.Type, unread
 	}
 }
 
-// planCriticCommits is the daemon's reader of whether a role commits in its phase (roleCommits)
-// over Legion's roles and the plan of the issue, which defines critic of the type planned
-// (planRolesFixture).
 func planCriticCommits(planned stepplan.Type) stepplan.RoleCommits {
 	return roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{"critic": planned}, nil))
 }
 
-// reviewsOf is whether role is a review role on issue by the reader sup's machines read
-// (supervise.Deps.RoleCommits; no supervisor reads Legion's built-in roles), which every caller of
-// deliverHeld reads once for its attempt (heldMessage.reviews).
 func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) bool {
 	t.Helper()
 	var commits stepplan.RoleCommits
@@ -417,11 +378,6 @@ func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) boo
 	return reviews
 }
 
-// A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
-// which the caller reads for the message's issue through the daemon's reader
-// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review is held as a
-// review role is, its process at the old head started again at the record's head before the row
-// publishes, and the plan's critic of type testing is told at once, its process left as it is.
 func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan's review role", func(t *testing.T) {
@@ -445,7 +401,6 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 
 const heldLaunchedHead, heldLandedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 
-// heldLanding is a merge forward's landed message of the issue held for role, whose claim is idle
 type heldLanding struct {
 	sup       *supervisor
 	rt        *fake.Runtime
@@ -453,14 +408,9 @@ type heldLanding struct {
 	machine   *supervise.Machine
 	live      supervise.Claim
 	held      heldMessage
-	// attempt is one attempt of the outbox to deliver the message, which waits for the machine's
-	// decisions it raised.
-	attempt func() error
+	attempt   func() error
 }
 
-// seedRoleStep writes the test issue's plan at generation 1: task a, waiting, of the one step of role,
-// of the type typ. An issue at step stands there only on a plan that names that step, which the
-// issue's seed (runnerOn) then places, opening its run.
 func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role claim.Role, typ stepplan.Type) {
 	t.Helper()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -509,8 +459,6 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", role, supervise.StateIdle
 	if role != claim.RoleReviewer {
-		// A custom role's process records the launch that started it, at the old head. The
-		// built-in control keeps the earlier-release process with no launch record.
 		live.ReviewLaunchHead, live.ReviewLaunchGeneration = heldLaunchedHead, live.Generation
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
@@ -535,10 +483,6 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 		}}
 }
 
-// testHeldReviewMessageAtHead holds a merge forward's landed message for role, a review role by
-// commits (the reader of whether a role commits in its phase; nil reads the built-in roles), whose
-// process stands at the old head (newHeldLanding), and requires the row to wait while the role is
-// started again at the record's head and to publish once that process is ready.
 func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
 	t.Helper()
 	h := newHeldLanding(t, role, commits)
@@ -585,12 +529,6 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	}
 }
 
-// A held message's reviewer contract follows the role of the claim it is held for, as each send of
-// that claim's machine composes it (supervise's Delivery.message), not the role the row names: a
-// row an older release stored can name one role while it goes to a claim of another. A message to
-// the reviewer's claim under another role's name ends with the reviewer's contract, naming the head
-// its process was launched at; a message to another role's claim under the reviewer's name ends
-// with no contract.
 func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *testing.T) {
 	t.Parallel()
 	const launched = "1111111111111111111111111111111111111111"
@@ -651,10 +589,6 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 	}
 }
 
-// A held message is published under a key of its row that follows the text it composes: an
-// attempt that composes the same text again repeats the key, so the listener and the plugin take
-// it for the copy they hold, and an attempt whose text changed while the row waited for the
-// reviewer's session goes under a new key, so the corrected copy is not dropped as that copy.
 func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	t.Parallel()
 	const launched, moved = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
@@ -717,12 +651,16 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	}
 	attempt := func(what string) outboxPublish {
 		t.Helper()
+		_, before := publisher.snapshot()
 		err := runner.deliverHeld(ctx, row, held)
 		if !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("%s = %v, want a wait for the reviewer's session, since the listener stored it for ses-another", what, err)
 		}
 		_, delivered := publisher.snapshot()
-		published := delivered[len(delivered)-1]
+		if len(delivered) != len(before)+1 {
+			t.Fatalf("%s sent %d publishes, want one", what, len(delivered)-len(before))
+		}
+		published := delivered[len(before)]
 		if baseKey := record.OutboxPublishKey(row.ID, row.CreatedAt); !strings.HasPrefix(published.key, baseKey+":") {
 			t.Fatalf("%s went under key %q, want a new key derived from %s", what, published.key, baseKey)
 		}
@@ -786,13 +724,13 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	}
 	publisher.holdBy(func() string { return "ses-another" })
 	row = leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, row.Issue, payload, time.Now()))
-	attempt("an outstanding notice of the moved head")
+	previous := attempt("an outstanding notice of the moved head")
 	held.message = "hold the workspace until the merge forward lands"
 	replace("the attempt whose text changed")
 	changed := attempt("the attempt whose text changed")
-	if changed.message == first.message || changed.key == first.key {
-		t.Fatalf("the attempt whose text changed went under key %q with the first attempt's key %q, want a new key for its new text",
-			changed.key, first.key)
+	if changed.message == previous.message || changed.key == previous.key {
+		t.Fatalf("the attempt whose text changed went under key %q after the previous key %q, want a new key for its new text",
+			changed.key, previous.key)
 	}
 	sup.deps.CommentReviews = true
 	replace("the attempt with a new reviewer contract")

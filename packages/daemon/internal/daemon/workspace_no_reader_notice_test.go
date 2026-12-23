@@ -14,32 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The notice of a pod no path can read goes to the issue's architect alone, and each row writes how
-// it ended on the store's record of that read, since the outbox deletes a row it finishes and the
-// record is what says who was told. The store records the read of LEGION-1's pod pod-a with the
-// architect's row, as the workspace check does (store.IdleReleaseDecline.NoReader), and queues no
-// controller row. The architect's row runs through its executor:
-//
-//   - its_architect_holds_its_role: the row publishes to the architect's role topic and writes
-//     delivered, with the moment, on the architect's record, and nothing is written on the issue;
-//   - its_architect_will_not_hold_its_role_again: the architect failed and no start of it is
-//     queued, so the row ends undelivered and writes that reason, with no moment, and the notice's
-//     words are written on the issue once (writeUnheardPodNotice), however often the row runs.
-//
-// Then a controller's copy as an earlier release queued it beside the architect's row runs: it
-// waits while no registered controller holds its role, and once one does it publishes and writes
-// delivered on the controller's record alone. A controller row the read queued, a record of the
-// controller's row on the architect's side, or a missing or second message on the issue fails the
-// case.
 func TestANoticeOfAPodNoPathCanReadGoesToTheArchitectAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		// absent is whether the architect's role topic has no live holder.
-		absent bool
-		// architect is the outcome the architect's row writes, and delivered whether it writes the
-		// moment of a delivery.
+		name      string
+		state     supervise.ClaimState
+		absent    bool
 		architect string
 		delivered bool
 		written   int

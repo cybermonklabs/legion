@@ -16,47 +16,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// This file is the record of an issue pod that no path can read: the observation of that read and
-// (WorkspaceReleaseRecordsOfProjectTx). Migration 20261207034849_workspace_no_reader made the two
-// tables. Nothing deletes a row: the records outlive the decline and the pod.
-
-// PodReleaseAct is an act that deletes an issue pod's disk after it reads the workspace: the idle
-// release, the close of a left pod, and an update round over a drift that does not break the pod.
-// It is what an observation says read the pod (workspace_no_reader_observations.operation) and the
-// act a confirmation last let through at that act's decision
-// (workspace_release_confirmations.used_act).
 type PodReleaseAct string
 
-// The three acts, as the two tables spell them.
 const (
 	PodReleaseIdleRelease  PodReleaseAct = "idle_release"
 	PodReleaseLeftPodClose PodReleaseAct = "left_pod_close"
 	PodReleaseUpdateRound  PodReleaseAct = "update_round"
 )
 
-// valid is whether a is one of the three acts.
 func (a PodReleaseAct) valid() bool {
 	return a == PodReleaseIdleRelease || a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
 }
 
-// record.WorkspaceNoReaderNotice, which this package cannot import (record's own tests import it).
 const workspaceNoReaderKind = "workspace-no-reader"
 
-// WorkspaceNoReader is what a decline of a pod no path can read (pods.DeclineWorkspaceNoReader)
-// records beside the decline row: the act that read the pod (Operation), the reader evidence, one
-// line for each path the read tried and why it could not read (Evidence, runtime's
-// NoWorkspaceReaderError), and the notice that tells of it, encoded by the caller
-// (record.NewOutboxRow): the owning architect's notice (Architect, a `notice` row of kind
-// workspace-no-reader). The store queues it in the decline's transaction for the first read
-// and again when a later read finds different evidence (recordNoReader).
 type WorkspaceNoReader struct {
 	Operation PodReleaseAct
 	Evidence  []string
 	Architect IdleReleaseRow
 }
 
-// check refuses a record the readers of the observation could not read: an act that is none of
-// the three, or a notice row of another outbox kind or another notice kind.
 func (w WorkspaceNoReader) check(issue string) error {
 	if !w.Operation.valid() {
 		return fmt.Errorf("the read of %s's pod that no path can read names no act the records know (%q)", issue, w.Operation)
@@ -67,9 +46,6 @@ func (w WorkspaceNoReader) check(issue string) error {
 	return nil
 }
 
-// noReaderNoticeRow refuses row unless it is an outbox row of kind whose payload is a notice of
-// kind workspace-no-reader. It reads only the payload's kind; the payload's validation is
-// record.NewOutboxRow's, which encoded it.
 func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 	var payload struct {
 		Kind string `json:"kind"`
@@ -83,7 +59,6 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 	return nil
 }
 
-// recordNoReader writes the observation of decline, a decline of a pod no path can read
 func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	read := decline.NoReader
 	evidence := read.Evidence
@@ -144,30 +119,15 @@ func observedPod(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bo
 	return true, evidence, nil
 }
 
-// NoReaderRecipient is one of the two recipients of a notice row of a pod no path can read.
 type NoReaderRecipient string
 
-// The two recipients: the issue's owning architect (a `notice` row), and the project's controller
-// (a `controller_notice` row), whose copy only an earlier release queued: the daemon still records
-// how such a row ends.
 const (
 	NoReaderArchitect  NoReaderRecipient = "architect"
 	NoReaderController NoReaderRecipient = "controller"
 )
 
-// NoReaderDelivered is the outcome of a notice row of a pod no path can read that the listener took
-// for its recipient (EndNoReaderNoticeTx). Any other outcome is the reason the row ended undelivered.
 const NoReaderDelivered = "delivered"
 
-// EndNoReaderNoticeTx writes, through tx, how the notice row row of a pod no path can read ended
-// for recipient, on the observation that queued it (workspace_no_reader_observations): outcome is
-// NoReaderDelivered, at the moment at, where the listener took the publish, or the reason the row
-// ended undelivered, with no moment. It writes only the recipient's own record, found by the
-// recipient's own row id, so a row of the controller never writes the architect's record. A row
-// that waits is not ended, and writes nothing. It takes the project barrier, as every writer
-// of the observations does. It answers whether an observation names row: one the way back's
-// delete of the table left no record of answers false, and so does a row a later notice of the same
-// pod took the place of (recordNoReader).
 func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecipient, row int64, outcome string, at time.Time) (bool, error) {
 	outcome = strings.TrimSpace(outcome)
 	if row <= 0 || outcome == "" || (outcome == NoReaderDelivered && at.IsZero()) {
@@ -198,41 +158,16 @@ func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecip
 	return tag.RowsAffected() == 1, nil
 }
 
-// The refusals of a confirmation (ConfirmPodRelease), each a sentinel the daemon's routes map to a
-// code of their own. Each is wrapped with what the request named.
 var (
-	// ErrPodReleaseConsentMissing is a request that lacks what the record of a person's consent
-	// needs: the pod and a reason, and from the controller or the architect the person and the
-	// reference to that person's word.
 	ErrPodReleaseConsentMissing = errors.New("the confirmation does not name the pod, the reason, or, from the controller or the architect, the person and the reference to that person's word")
-	// ErrPodReleaseOtherProject is a request for an issue of another project, whose pods only that
-	// project's daemon keeps. It wraps claim.ErrKeyOfAnotherProject too.
-	ErrPodReleaseOtherProject = errors.New("the issue is of another project")
-	// ErrPodReleaseNotNoReader is a request for a pod the daemon does not keep because no path can
-	// read its workspace: no read of that pod found no path, or the decline on record is another,
-	// a read that found work or an ordinary failed read, or it keeps the work an earlier read of
-	// the same pod found (recordDecline). A confirmation does not override any of them.
-	ErrPodReleaseNotNoReader = errors.New("the daemon does not keep this pod because no path can read its workspace")
-	// ErrPodReleasePodMismatch is a request for a pod other than the one the decline on record
-	// names.
-	ErrPodReleasePodMismatch = errors.New("the decline on record names another pod of the issue")
-	// ErrPodReleaseInTurn is a request blocked by a claim with a process in a turn (claimInTurn).
-	// Only the authorized architect's own current turn is allowed at recording; no such turn is
-	// allowed when using the confirmation.
-	ErrPodReleaseInTurn = errors.New("a role of the issue is in a turn")
+	ErrPodReleaseOtherProject   = errors.New("the issue is of another project")
+	ErrPodReleaseNotNoReader    = errors.New("the daemon does not keep this pod because no path can read its workspace")
+	ErrPodReleasePodMismatch    = errors.New("the decline on record names another pod of the issue")
+	ErrPodReleaseInTurn         = errors.New("a role of the issue is in a turn")
 )
 
-// PodReleaseByArchitect is the architect that owns the issue, acting from its session: a
-// confirmation's caller beside the controller and the operator. The daemon's route judges which
-// architect owns the issue (the owner walk its pod notices take), so the architect told of a pod no
-// path can read is the one that records the person's word.
 const PodReleaseByArchitect PauseActorKind = "architect"
 
-// PodReleaseRequest is a request to record that a person confirmed that the workspace of Issue's
-// pod PodUID may go. By is the controller or the architect that owns the issue, each with the
-// session it acts from, or the operator with none. The controller and architect supply ConfirmedBy
-// and Source, the person and the reference to their consent. An operator who omits ConfirmedBy is
-// recorded as `operator`. Every caller supplies Reason.
 type PodReleaseRequest struct {
 	Issue         string
 	PodUID        string
@@ -245,14 +180,6 @@ type PodReleaseRequest struct {
 	OutOfWorkflow func(status string) bool
 }
 
-// PodReleaseConfirmation is one confirmation on record (workspace_release_confirmations): what the
-// request named (PodReleaseRequest), when the daemon took it (ConfirmedAt, the database's clock),
-// and the fence it was taken at, the newest start row of the issue's claims (StartedRow) and their
-// newest turn start (TurnStart, zero where no claim had a turn). UsedAt and UsedAct are the act the
-// confirmation let through that decided last, recorded at that act's decision
-// (UsePodReleaseConfirmation), zero and "" where none was. They do not say that the act took the
-// pod: its teardown, its suspension or its replacement can still take nothing, as where the pod
-// moved before it.
 type PodReleaseConfirmation struct {
 	ID          int64
 	Project     string
@@ -269,25 +196,16 @@ type PodReleaseConfirmation struct {
 	UsedAct     PodReleaseAct
 }
 
-// PodReleaseConfirmationResult is a successful confirmation request. Confirmation is the record,
-// and Recorded is false when the same pod and fence already had that record. PauseStopped warns
-// that a recorded pause stop covers the pod while the workflow or a retro keeps it live; it grants
-// no removal authority and changes none of an act's own safety fences.
 type PodReleaseConfirmationResult struct {
 	Confirmation PodReleaseConfirmation
 	Recorded     bool
 	PauseStopped bool
 }
 
-// Fence is the confirmation as the idle rules read it (pods.IdleDecline.Confirmation), whose Holds
-// is the one predicate of its authority.
 func (c PodReleaseConfirmation) Fence() pods.ReleaseConfirmation {
 	return pods.ReleaseConfirmation{ID: c.ID, PodUID: c.PodUID, StartedRow: c.StartedRow, TurnStart: c.TurnStart}
 }
 
-// checked is the request ConfirmPodRelease records: its words with the space around them taken
-// off, and the operator's person `operator` where it names none. A request that lacks what consent
-// needs, or names no caller the records know, is refused (ErrPodReleaseConsentMissing).
 func (r PodReleaseRequest) checked() (PodReleaseRequest, error) {
 	r.PodUID, r.ConfirmedBy, r.Source, r.Reason = strings.TrimSpace(r.PodUID), strings.TrimSpace(r.ConfirmedBy),
 		strings.TrimSpace(r.Source), strings.TrimSpace(r.Reason)
@@ -315,11 +233,9 @@ func (r PodReleaseRequest) checked() (PodReleaseRequest, error) {
 	return r, nil
 }
 
-// confirmationColumns is a confirmation's columns as scanConfirmation reads them.
 const confirmationColumns = `id, project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason,
 	confirmed_at, started_row, turn_start, used_at, coalesce(used_act, '')`
 
-// scanConfirmation reads one row that selects confirmationColumns.
 func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 	var c PodReleaseConfirmation
 	var caller, act string
@@ -333,33 +249,6 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 	return c, nil
 }
 
-// ConfirmPodRelease records that a person confirmed that the workspace of request's pod may go,
-// and answers the record. project is the claim token's spelling of the daemon's project
-// (claims.project), as the decline holds it. The daemon service that calls it refuses a pod that
-// is not the issue's pod in the runtime now; this refuses, before anything is written, a request
-// that lacks what consent needs (ErrPodReleaseConsentMissing) and an issue of another project
-// (ErrPodReleaseOtherProject), and, under the project barrier, a pod no observation names or
-// one the decline on record does not hold as a pod no path can read (ErrPodReleaseNotNoReader),
-// and a pod other than the one that decline names (ErrPodReleasePodMismatch). A read that found
-// work, or an ordinary failed read, is never overridden by a person's word: its decline refuses
-// the confirmation, and so does a decline of a pod no path can read that keeps the work an earlier
-// read of the same pod found (recordDecline, declinedWorkTx), until a later read finds that work
-// gone. A claim with a process in a turn blocks recording (ErrPodReleaseInTurn, claimInTurn),
-// except for the authorized architect's own open turn. No act may use the confirmation during
-// that turn. A recorded pause stop covering the pod while the workflow or a retro keeps it live
-// adds the PauseStopped warning, not a refusal. Idle release, an update round or a launch still
-// needs a clean read of every head to take such a pod. A left-pod close may use the confirmation
-// once neither the workflow nor a retro needs the pod. A stop that is only owed does not warn.
-//
-// The record carries the fence it is taken at: the newest start row of the issue's claims and
-// their newest turn start. The claims in a turn and the fence come from one read of the issue's
-// claims (confirmationClaims), so a turn cannot start between the check for a running turn and
-// the read of the fence. The architect's allowed turn is still included in the fence. A claim that
-// starts or starts a turn after the fence ends the confirmation's authority
-// (pods.ReleaseConfirmation.Holds) but leaves its record.
-// If the refusal checks still pass, a request for the same pod and fence returns the first record
-// unchanged, with Recorded false. The warning is evaluated again, including a pause stop recorded
-// since the first request. It joins the caller's transaction where one is open.
 func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request PodReleaseRequest) (result PodReleaseConfirmationResult, err error) {
 	if project == "" || request.Issue == "" {
 		return PodReleaseConfirmationResult{}, errors.New("the confirmation of a pod's release needs its project and its issue")
@@ -444,11 +333,6 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 	return result, nil
 }
 
-// pauseStopWarningTx reports a recorded stop of a project's pause that covers request's pod
-// (issuePauseStopPodsTx, by the project token project), while the workflow or a retro keeps it
-// live (resumeStanding). Only its later left-pod close may use a confirmation, once neither
-// needs the pod. This is warning metadata, not removal authorization. A request that names no
-// workflow rule reads the issue as still in the workflow. Owed-only stops do not count.
 func pauseStopWarningTx(ctx context.Context, tx pgx.Tx, project string, request PodReleaseRequest) (bool, error) {
 	stops, err := issuePauseStopPodsTx(ctx, tx, project, request.Issue)
 	if err != nil {
@@ -467,7 +351,6 @@ func pauseStopWarningTx(ctx context.Context, tx pgx.Tx, project string, request 
 	return true, nil
 }
 
-// UsePodReleaseConfirmation).
 const confirmationClaims = `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token)
 		filter (where locator is not null and ` + claimInTurn + `
 			and not (token = $3 and role = 'architect' and session = $4 and state = 'working'
@@ -475,14 +358,6 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 	coalesce(max(last_start_row), 0), max(last_turn_start)
 	from claims where project = $1 and issue = $2`
 
-// PodReleaseConfirmationNow is the confirmation an act over issue's pod pod may go on under now,
-// and whether one does: the newest confirmation of that pod, where it holds against the issue's
-// claims and decline as they stand (confirmationHolds): no claim with a process is in a turn, no
-// claim was started or started a turn since it was given, and the decline on record keeps no work
-// of the pod. The read takes the project barrier and joins the caller's transaction where one is
-// open, so an act reads the confirmation at its own decision. A confirmation that no longer holds
-// is not returned, and its record stays. The act's own fences still apply, and it records its use
-// with UsePodReleaseConfirmation.
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
@@ -506,17 +381,6 @@ func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, p
 	return found, holds, nil
 }
 
-// UsePodReleaseConfirmation records that the confirmation id of issue's pod pod let act through at
-// at, the act's decision (used_at, used_act), and answers whether it did: only where the
-// confirmation is that pod's and still holds (confirmationHolds), read under the project
-// barrier in the caller's transaction where one is open, which is the transaction the act
-// decides in. A confirmation that no longer holds records nothing, and the act does not go on
-// under it. A use whose decision comes after the one on record writes over it. A use whose
-// decision does not, which commits after a later decision's use, as two acts that decide at once
-// in transactions of their own can, leaves the record as it is and still answers true: the
-// confirmation let that act through too. The record says what the confirmation let through, not
-// that the act took the pod: a teardown, a suspension or a replacement that comes after the
-// decision can still take nothing, and the record stays.
 func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, pod string, id int64, act PodReleaseAct, at time.Time) (bool, error) {
 	if !act.valid() || at.IsZero() {
 		return false, fmt.Errorf("the use of a confirmation of %s's pod needs an act the records know (%q) and its moment", issue, act)
@@ -544,7 +408,6 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 	return used, nil
 }
 
-// confirmationHolds is whether confirmed holds over pod against the claims and the decline of
 func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod string, confirmed PodReleaseConfirmation) (bool, error) {
 	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start, state, locator is not null from claims where project = $1 and issue = $2`, project, issue)
 	if err != nil {
@@ -570,20 +433,11 @@ func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod strin
 	return !work.Holds(), nil
 }
 
-// WorkspaceReleaseRecords is what the store holds of an issue's pods that no path could read: each
-// observation, newest first, and each confirmation, newest first. Both stand after the decline and
-// the pod are gone.
 type WorkspaceReleaseRecords struct {
 	Observations  []NoReaderObservation
 	Confirmations []PodReleaseConfirmation
 }
 
-// NoReaderObservation is one read of a pod that no path could read
-// (workspace_no_reader_observations): the pod, the act that read it, the reader evidence, when the
-// read began, the newest later read of the same pod that found no reader again (LastReadAt, when it
-// began, zero for none, and LastEvidence, its reader evidence, nil for none: recordNoReader), and
-// the record of its architect's notice. Controller is the record of the controller's copy where an
-// earlier release queued one, and the zero NoReaderDelivery where the observation names none.
 type NoReaderObservation struct {
 	PodUID       string
 	Operation    PodReleaseAct
@@ -595,11 +449,6 @@ type NoReaderObservation struct {
 	Controller   NoReaderDelivery
 }
 
-// NoReaderDelivery is the record of one notice of an observation: its outbox row's id (OutboxID);
-// whether that row, or a copy of it the notice executor queued again (record.Notice.ResendOf), is
-// still queued (Queued), with the newest such row's attempts, last error and next attempt; and how
-// the row ended (Outcome, NoReaderDelivered or the reason it ended undelivered, "" while it has
-// not), with the moment of the delivery (DeliveredAt, zero for none).
 type NoReaderDelivery struct {
 	OutboxID    int64
 	Queued      bool
@@ -610,8 +459,6 @@ type NoReaderDelivery struct {
 	Outcome     string
 }
 
-// WorkspaceReleaseRecords reads issue's records (WorkspaceReleaseRecordsTx) in a read-only
-// transaction of its own, or in the caller's where one is open.
 func (s *Store) WorkspaceReleaseRecords(ctx context.Context, project, issue string) (WorkspaceReleaseRecords, error) {
 	return ReadOnly(ctx, s.pool, fmt.Sprintf("read the workspace release records of %s", issue),
 		func(ctx context.Context, tx pgx.Tx) (WorkspaceReleaseRecords, error) {
@@ -619,9 +466,6 @@ func (s *Store) WorkspaceReleaseRecords(ctx context.Context, project, issue stri
 		})
 }
 
-// WorkspaceReleaseRecordsTx is issue's records as tx reads them (WorkspaceReleaseRecords), so a
-// route can take them in the transaction it records a confirmation in. It takes no barrier: it
-// decides nothing.
 func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue string) (WorkspaceReleaseRecords, error) {
 	byIssue, err := readWorkspaceReleaseRecords(ctx, tx, project, issue)
 	if err != nil {
@@ -630,24 +474,14 @@ func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue st
 	return byIssue[issue], nil
 }
 
-// WorkspaceReleaseRecordsOfProjectTx is the records of each issue of project that holds any, by
-// issue, as tx reads them (WorkspaceReleaseRecordsTx): an issue that holds none has no entry. It is
-// the read of the daemon's state, which takes them in its own snapshot with two statements for the
-// whole project rather than two for each issue. It takes no barrier: it decides nothing, and a
-// read of the state must not wait behind the facts the daemon applies.
 func WorkspaceReleaseRecordsOfProjectTx(ctx context.Context, tx pgx.Tx, project string) (map[string]WorkspaceReleaseRecords, error) {
 	return readWorkspaceReleaseRecords(ctx, tx, project, "")
 }
 
-// readWorkspaceReleaseRecords is the records of project's issues, by issue, each issue's
-// observations and confirmations newest first, as tx reads them: of issue alone, or of every issue
-// where issue is "".
 func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]WorkspaceReleaseRecords, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	// of names what is read, for the errors; observed and confirmed narrow the observations (`w`)
-	// and the confirmations to issue.
 	of, observed, confirmed, args := "project "+project, "", "", []any{project}
 	if issue != "" {
 		of, observed, confirmed, args = issue, ` and w.issue = $2`, ` and issue = $2`, append(args, issue)
@@ -669,7 +503,6 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 	if err != nil {
 		return nil, fmt.Errorf("read the observations of %s: %w", of, err)
 	}
-	// observationOf is one observation with the issue it is of.
 	type observationOf struct {
 		issue       string
 		observation NoReaderObservation

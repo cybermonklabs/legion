@@ -12,12 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A stopped client's reconnect callback (closeStopped) reads nats.go's reconnect count with the
-// client's lock free. The test holds nats.go's connection lock, observes its own callback goroutine
-// waiting in Stats, and requires Connection to return the same connection before releasing the hold.
-//
-// Control: reading Stats under the client's lock prevents Connection from returning, so the shared
-// wait fails while the test still holds nats.go's connection lock.
+// If this test fails because it is brittle, delete it.
 func TestAStoppedClientsReconnectCallbackLetsItsLockGoBeforeItReadsTheReconnectCount(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)

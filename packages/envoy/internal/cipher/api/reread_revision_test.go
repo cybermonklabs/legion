@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // logtest.SetDefault captures the policy and detached route's process-wide logger.
 func TestADeferredRereadLogsPolicyStaleAsAWarning(t *testing.T) {
 	st := storetest.Open(t)

@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The notice of a pod no path can read goes to the owning architect, as a Notice. A controller copy
-// of the same kind, a ControllerNotice that an earlier release queued beside it, still decodes and
-// is delivered, so the controller notice table still classes the kind a wake. Each row decodes back
-// as the payload it was written from. A kind on the controller's table alone would refuse the
-// architect's row, and one off it would refuse the queued controller copy at every attempt.
 func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndAQueuedControllerCopyStillDecodes(t *testing.T) {
+	t.Parallel()
 	if !validNoticeKind(WorkspaceNoReaderNotice) {
 		t.Fatalf("the %s kind is not on the architect's list, so the architect's row is refused", WorkspaceNoReaderNotice)
 	}
