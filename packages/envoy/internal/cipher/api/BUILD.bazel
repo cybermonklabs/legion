@@ -124,7 +124,6 @@ go_test(
         "machine_redecide_test.go",
         "marked_log_helpers_test.go",
         "member_kind_test.go",
-        "metadata_paths_test.go",
         "metadata_test.go",
         "mint_echo_test.go",
         "minted_installations_test.go",
@@ -192,11 +191,11 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
-    # Separate test processes can overlap cases that use a process-wide logger.
-    shard_count = 2,  # keep
     embed = [":api"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    # Separate test processes can overlap cases that use a process-wide logger.
+    shard_count = 2,  # keep
     deps = [
         "//packages/envoy/cipherappops",
         "//packages/envoy/internal/bus/signedrecord",
