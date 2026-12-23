@@ -14,7 +14,9 @@ create table declared_waits (
     declared_at timestamptz not null,
     declared_event_seq bigint not null,
     fact_recorded_at timestamptz,
+    wake_started boolean not null default false,
     delivered_at timestamptz,
+    wake_fact_recorded_at timestamptz,
     primary key (attempt_id, wait_id)
 );
 

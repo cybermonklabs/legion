@@ -126,32 +126,67 @@ func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineD
 		})
 		result = errors.Join(result, err)
 	}
-	return deadline, result
+	return deadline, errors.Join(result, w.recordEngineWakeFacts(ctx, retries))
 }
 
 func (w *workflowRuntime) deliverEngineWake(ctx context.Context, wait record.EngineWait) error {
-	var attempt record.SessionAttempt
-	var found bool
+	var started bool
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		attempt, found, err = record.ReadSessionAttempt(ctx, tx, wait.AttemptID)
+		started, err = record.BeginEngineWake(ctx, tx, wait)
 		return err
-	}); err != nil {
+	}); err != nil || !started {
 		return err
-	}
-	if !found || attempt.State != record.SessionWanted || attempt.SessionID != wait.SessionID {
-		return nil
 	}
 	if err := w.sendEngineTurn(ctx, wait.SessionID, "engine-wait:"+wait.AttemptID+":"+wait.ID,
 		"Your wait ended. Read your work record in Dispatch."); err != nil {
-		return err
-	}
-	if err := w.postEngineSessionFact(ctx, attempt, record.SessionRunning, "running", wait.ID); err != nil {
+		if errors.Is(err, notify.ErrSessionNotConnected) {
+			return errors.Join(err, store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.RejectEngineWake(ctx, tx, wait)
+			}))
+		}
 		return err
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.DeliverEngineWake(ctx, tx, wait, w.clockNow())
 	})
+}
+
+func (w *workflowRuntime) recordEngineWakeFacts(ctx context.Context, retries engineDeliveryRetries) error {
+	var pending []record.EngineWaitKey
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pending, err = record.PendingEngineWakeFacts(ctx, tx)
+		return err
+	}); err != nil {
+		return err
+	}
+	var result error
+	for _, key := range pending {
+		err := retries.try(w, engineDeliveryKey{"record wake", key.AttemptID, key.WaitID}, func() error {
+			var attempt record.SessionAttempt
+			var found bool
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				attempt, found, err = record.ReadSessionAttempt(ctx, tx, key.AttemptID)
+				return err
+			}); err != nil || !found || (attempt.State != record.SessionRunning && attempt.State != record.SessionWaiting) {
+				return err
+			}
+			if err := w.postEngineSessionFact(ctx, attempt, record.SessionRunning, "running", key.WaitID); err != nil {
+				return err
+			}
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.MarkEngineWakeFact(ctx, tx, key, w.clockNow())
+			}); err != nil {
+				return err
+			}
+			w.signalEngineWait()
+			return nil
+		})
+		result = errors.Join(result, err)
+	}
+	return result
 }
 
 func (w *workflowRuntime) sendEngineTurn(ctx context.Context, session, key, text string) error {

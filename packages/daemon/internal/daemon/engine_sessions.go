@@ -91,6 +91,9 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		}
 		session := attempt.SessionID
 		if session == "" {
+			session = c.Session
+		}
+		if session == "" {
 			session = uuid.NewString()
 		}
 		attempt, found, err = record.StartSessionAttempt(ctx, tx, attempt.ID, c.Generation, session)
@@ -188,7 +191,7 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 	}); err != nil || !found {
 		return err
 	}
-	if attempt.LaunchGeneration > c.Generation || (c.Session != "" && c.Session != attempt.SessionID) {
+	if attempt.LaunchGeneration != c.Generation {
 		return nil
 	}
 	if err := w.postEngineSessionFact(ctx, attempt, state, cause); err != nil {

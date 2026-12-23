@@ -218,7 +218,7 @@ func TestBootAdoptsAnUnreceiptedEngineLaunchBeforeOrphanReaping(t *testing.T) {
 }
 
 func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
-	w, _, requested := newEngineRequestFixture(t)
+	w, rt, requested := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	c := supervise.Claim{Token: "legion-test-test-215-architect", Project: "test", Tree: requested.IssueKey,
 		Issue: requested.IssueKey, Role: claim.RoleArchitect, Generation: 4}
@@ -254,11 +254,35 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 	}))
 	defer server.Close()
 	w.engineFacts = dispatch.New(server.URL, 1, nil)
-	c.Generation++
-	c.Session = oldSession
-	start, err := w.prepareEngineLaunch(ctx, c)
-	if err != nil || start.AttemptID == "" || start.AttemptID == old.ID || start.SessionID == oldSession {
-		t.Fatalf("replacement did not reserve a fresh attempt/session: %+v, %v", start, err)
+	sup := w.outbox.supervisor
+	sup.deps.EngineSpecs = specs{}
+	sup.deps.PrepareEngineLaunch = w.prepareEngineLaunch
+	sup.deps.RecordEngineReceipt = w.recordEngineReceipt
+	sup.deps.RecordClaimEnd = w.recordClaimEnd
+	loc, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
+		Role: c.Role, Generation: c.Generation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Session, c.SessionFile, c.State, c.Locator = oldSession, t.TempDir()+"/architect.jsonl", supervise.StateWorking, &loc
+	machine, release, _, err := sup.Create(ctx, c, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: loc, Kind: runtime.Gone, At: w.clockNow(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	resumes := rt.CallsOf("Resume")
+	if len(resumes) != 1 {
+		t.Fatalf("runtime resumed %d times, want one", len(resumes))
+	}
+	start := resumes[0].Spec.Session
+	if start.AttemptID == "" || start.AttemptID == old.ID || start.SessionID != oldSession ||
+		resumes[0].Spec.ResumeSessionID != oldSession {
+		t.Fatalf("replacement did not reserve a new attempt in the resumed session: %+v", resumes[0].Spec)
 	}
 	if len(posted) != 2 {
 		t.Fatalf("relaunch posted %d facts, want failed then starting", len(posted))
@@ -267,5 +291,19 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 	if lost.SessionAttempt != old.ID || lost.State != "failed" || lost.Cause != "process_lost" ||
 		lost.SessionID == nil || *lost.SessionID != oldSession || replacing.SessionAttempt != start.AttemptID || replacing.State != "starting" {
 		t.Fatalf("wrong replacement facts: lost %+v, replacement %+v", lost, replacing)
+	}
+	replacement := machine.Claim()
+	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: c.Token, Generation: replacement.Generation,
+		Session: oldSession, SessionFile: c.SessionFile, PluginContract: 24}); err != nil {
+		t.Fatalf("register resumed session: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: c.Token, Generation: replacement.Generation, Session: oldSession}); err != nil {
+		t.Fatalf("the replacement's existing session could not take ready: %v", err)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("replacement ready posted %d facts, want one", len(posted))
+	}
+	if running := <-posted; running.State != record.SessionRunning || running.SessionAttempt != start.AttemptID {
+		t.Fatalf("wrong replacement ready: %+v", running)
 	}
 }

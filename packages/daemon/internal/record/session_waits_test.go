@@ -64,7 +64,13 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
+		if started, err := BeginEngineWake(ctx, tx, desired); err != nil || !started {
+			t.Fatalf("begin wake: %t, %v", started, err)
+		}
 		if err := DeliverEngineWake(ctx, tx, desired, at); err != nil {
+			t.Fatal(err)
+		}
+		if err := MarkEngineWakeFact(ctx, tx, EngineWaitKey{AttemptID: desired.AttemptID, WaitID: desired.ID}, at); err != nil {
 			t.Fatal(err)
 		}
 		desired.ID, desired.EndsOn = "deadline-only", nil

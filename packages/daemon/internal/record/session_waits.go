@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -67,8 +68,12 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 	}
 	stored, found, err := readEngineWait(tx.QueryRow(ctx, `select `+declaredWaitColumns+`
 		from declared_waits where attempt_id = $1 and wait_id = $2`, w.AttemptID, w.ID))
-	if err != nil || found {
-		return stored, found, err
+	if err != nil {
+		return EngineWait{}, false, err
+	}
+	if found {
+		same := stored.WaitingOn == w.WaitingOn && stored.Deadline.Equal(w.Deadline) && slices.Equal(stored.EndsOn, w.EndsOn)
+		return stored, same, nil
 	}
 	if attempt.State != SessionRunning && attempt.State != SessionWaiting {
 		return EngineWait{}, false, nil
@@ -144,6 +149,8 @@ func PendingEngineWaitFacts(ctx context.Context, tx pgx.Tx) ([]EngineWaitKey, er
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on `+currentEngineWaitRun+`
 		where w.state = 'open' and w.fact_recorded_at is null
+		  and not exists (select 1 from declared_waits prior where prior.attempt_id = w.attempt_id
+		    and prior.state = 'woken' and prior.wake_fact_recorded_at is null)
 		order by w.declared_at, w.attempt_id`)
 	if err != nil {
 		return nil, err
@@ -186,7 +193,8 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 	rows, err := tx.Query(ctx, `select `+declaredWaitColumns+` from declared_waits w
 		where w.state = 'woken' and w.delivered_at is null and exists (
 		select 1 from session_attempts s join engine_issues i on `+currentEngineWaitRun+`
-		where s.attempt_id = w.attempt_id and s.state = 'wanted' and s.session_id = w.session_id)
+		where s.attempt_id = w.attempt_id and s.session_id = w.session_id
+		  and (s.state = 'wanted' or (w.wake_started and s.state in ('running', 'waiting'))))
 		order by w.declared_at, w.attempt_id`)
 	if err != nil {
 		return nil, err
@@ -197,21 +205,67 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 	})
 }
 
-func DeliverEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait, at time.Time) error {
+// BeginEngineWake makes the attempt ready to accept another declaration before Envoy can start a turn.
+func BeginEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait) (bool, error) {
 	var current string
 	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2 for update`,
 		w.AttemptID, w.SessionID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
-	if err != nil || current != SessionWanted {
-		return err
+	if err != nil || (current != SessionWanted && current != SessionRunning && current != SessionWaiting) {
+		return false, err
 	}
-	tag, err := tx.Exec(ctx, `update declared_waits set delivered_at = $3
-		where attempt_id = $1 and wait_id = $2 and state = 'woken' and delivered_at is null`, w.AttemptID, w.ID, at)
+	tag, err := tx.Exec(ctx, `update declared_waits as w set wake_started = true
+		where w.attempt_id = $1 and w.wait_id = $2 and w.state = 'woken' and w.delivered_at is null
+		  and ($3 or w.wake_started) and exists (select 1 from engine_issues i where `+currentEngineWaitRun+`)`,
+		w.AttemptID, w.ID, current == SessionWanted)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	if current == SessionWanted {
+		_, err = tx.Exec(ctx, `update session_attempts set state = 'running' where attempt_id = $1`, w.AttemptID)
+	}
+	return err == nil, err
+}
+
+// RejectEngineWake restores wanted only when Envoy says the recipient did not accept this wake.
+func RejectEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait) error {
+	tag, err := tx.Exec(ctx, `update session_attempts set state = 'wanted'
+		where attempt_id = $1 and session_id = $2 and state = 'running'
+		  and exists (select 1 from declared_waits where attempt_id = $1 and wait_id = $3
+		    and state = 'woken' and delivered_at is null and wake_started)`, w.AttemptID, w.SessionID, w.ID)
 	if err != nil || tag.RowsAffected() == 0 {
 		return err
 	}
-	_, err = tx.Exec(ctx, `update session_attempts set state = 'running' where attempt_id = $1`, w.AttemptID)
+	_, err = tx.Exec(ctx, `update declared_waits set wake_started = false
+		where attempt_id = $1 and wait_id = $2`, w.AttemptID, w.ID)
+	return err
+}
+
+func DeliverEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait, at time.Time) error {
+	_, err := tx.Exec(ctx, `update declared_waits set delivered_at = $3
+		where attempt_id = $1 and wait_id = $2 and state = 'woken' and wake_started and delivered_at is null`,
+		w.AttemptID, w.ID, at)
+	return err
+}
+
+func PendingEngineWakeFacts(ctx context.Context, tx pgx.Tx) ([]EngineWaitKey, error) {
+	rows, err := tx.Query(ctx, `select w.attempt_id::text, w.wait_id from declared_waits w
+		join session_attempts s on s.attempt_id = w.attempt_id and s.session_id = w.session_id
+		  and s.state in ('running', 'waiting')
+		join engine_issues i on `+currentEngineWaitRun+`
+		where w.state = 'woken' and w.delivered_at is not null and w.wake_fact_recorded_at is null
+		order by w.declared_at, w.attempt_id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[EngineWaitKey])
+}
+
+func MarkEngineWakeFact(ctx context.Context, tx pgx.Tx, key EngineWaitKey, at time.Time) error {
+	_, err := tx.Exec(ctx, `update declared_waits set wake_fact_recorded_at = $3
+		where attempt_id = $1 and wait_id = $2 and delivered_at is not null and wake_fact_recorded_at is null`,
+		key.AttemptID, key.WaitID, at)
 	return err
 }

@@ -45,12 +45,14 @@ func TestA2DropsAnOldRunRequest(t *testing.T) {
 	if err := w.applyA2SessionRequest(ctx, &old); err != nil {
 		t.Fatal(err)
 	}
+	startPendingRequests(t, w, ctx)
 	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
 		t.Fatalf("an old-run request invoked %d launches", len(calls))
 	}
 	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
+	startPendingRequests(t, w, ctx)
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("the current request invoked %d launches, want one", len(calls))
 	}
@@ -65,6 +67,7 @@ func TestA2RequestRetrySameIDStartsOnce(t *testing.T) {
 		if err := w.applyA2SessionRequest(ctx, fact); err != nil {
 			t.Fatal(err)
 		}
+		startPendingRequests(t, w, ctx)
 	}
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("two deliveries of a request invoked %d launches, want one", len(calls))
@@ -87,6 +90,7 @@ func TestA2RequestStartsInAWorkingDisplayStage(t *testing.T) {
 	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
+	startPendingRequests(t, w, ctx)
 	if got := len(rt.CallsOf("Spawn")); got != 1 {
 		t.Fatalf("a current request during testing started %d sessions, want one", got)
 	}
@@ -115,8 +119,34 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 		if err := w.applySequencedEngineEvent(pg.Worker(t.Context(), pg.ClassFacts), wire); err != nil {
 			t.Fatal(err)
 		}
+		startPendingRequests(t, w, t.Context())
 		if spawned := len(rt.CallsOf("Spawn")); spawned != 1 {
 			t.Fatalf("after %T, started %d processes; only the requested worker should start", event, spawned)
 		}
+	}
+}
+
+func TestEngineRequestIntakeDoesNotRunTheLaunch(t *testing.T) {
+	t.Parallel()
+	w, rt, request := newEngineRequestFixture(t)
+	delivery, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := w.applyA2SessionRequest(delivery, request); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(rt.CallsOf("Spawn")); got != 0 {
+		t.Fatalf("the feed started %d processes before returning its delivery acknowledgement", got)
+	}
+	cancel()
+	startPendingRequests(t, w, t.Context())
+	if got := len(rt.CallsOf("Spawn")); got != 1 {
+		t.Fatalf("the durable request started %d processes after the delivery ended, want one", got)
+	}
+}
+
+func startPendingRequests(t *testing.T, w *workflowRuntime, ctx context.Context) {
+	t.Helper()
+	if err := w.startEngineRequests(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		t.Fatal(err)
 	}
 }

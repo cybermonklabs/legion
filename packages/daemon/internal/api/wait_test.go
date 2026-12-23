@@ -581,6 +581,18 @@ func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", owed.Wait, wait.ID, run)
 }
 
+func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	const issue = "LEGION-208"
+	seedIssueAt(t, h, issue, phase.Planning)
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	res := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+		ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+		WaitingOn: "worker report", WakeAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+	}, nil)
+	refused(t, res, http.StatusConflict, "WAIT_NOT_OPEN_PHASE")
+}
+
 func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	const issue = "LEGION-208"
@@ -660,4 +672,28 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	if want := at.Add(24 * time.Hour); !answer.Wait.WakeAt.Equal(want) {
 		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, want)
 	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		const id = "00000000-0000-4000-8000-000000000001"
+		if err := record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: id, WaitID: req.WaitID}, at); err != nil {
+			return err
+		}
+		if woke, err := record.ResolveEngineWait(ctx, tx, id, req.WaitID, answer.Wait.WakeAt); err != nil || !woke {
+			t.Fatalf("expire declared wait: woke %t, %v", woke, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replay := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
+	if replay.Code != http.StatusOK {
+		t.Fatalf("exact retry of ended wait = %d: %s; want stored declaration", replay.Code, replay.Body)
+	}
+	var retried WaitResponse
+	decodeInto(t, replay, &retried)
+	if retried.Wait == nil || retried.Wait.ID != answer.Wait.ID || retried.Wait.WaitingOn != answer.Wait.WaitingOn ||
+		!retried.Wait.WakeAt.Equal(answer.Wait.WakeAt) || !retried.Wait.DeclaredAt.Equal(answer.Wait.DeclaredAt) {
+		t.Fatalf("exact retry returned %+v; want %+v", retried.Wait, answer.Wait)
+	}
+	req.WaitingOn = "a different worker report"
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil), http.StatusConflict, "WAIT_NOT_OPEN_PHASE")
 }

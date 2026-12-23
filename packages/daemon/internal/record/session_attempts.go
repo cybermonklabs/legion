@@ -119,6 +119,23 @@ type EngineFirstTurn struct {
 	AttemptID, SessionID string
 }
 
+type EngineRequestedStart struct {
+	ID, Issue, Role, Claim string
+}
+
+func PendingEngineRequestedStarts(ctx context.Context, tx pgx.Tx, project string) ([]EngineRequestedStart, error) {
+	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.issue_key, a.role, a.claim_token
+		from session_attempts a join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
+		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
+		where a.state = 'wanted' and a.request_id is not null and a.receipt_at is null
+		  and i.status <> '' and not (i.status = any($2))
+		order by a.intent_at, a.attempt_id`, project, OutOfWorkflowStatuses)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[EngineRequestedStart])
+}
+
 func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]EngineFirstTurn, error) {
 	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.session_id from session_attempts a
 		join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
