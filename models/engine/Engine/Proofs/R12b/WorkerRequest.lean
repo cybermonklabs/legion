@@ -1,0 +1,74 @@
+import Engine.Contracts
+
+namespace Engine.V7.Proofs.R12b
+
+open Engine.V6 Contracts TimedFleet
+
+private def RequestedFor (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : Prop :=
+  ∃ req work, (world s).dispatch.work key.issue req = some work ∧
+    req.runEpoch = key.epoch ∧ work.worker = id
+
+private theorem fromNative {s : RuleRunner.State} {t : TimedFleet.State} {p key id}
+    (native : TimedFleet.Step s.fleet p (.worker key id) t) : RequestedFor s key id := by
+  have owner : p = .daemon := by cases native; rfl
+  subst p
+  exact Audit.workerIntentUsesRequestedWork native
+
+private theorem fromFleet {s t : RuleRunner.State} {p key id}
+    (step : RuleRunner.Step Original s p (.fleet (.worker key id)) t) : RequestedFor s key id := by
+  cases step with
+  | fleet move _ _ _ _ _ _ => exact fromNative (Audit.originalStep move)
+  | admission move _ _ _ _ _ _ =>
+    cases move with
+    | native native => exact fromNative native
+    | observed observation => cases observation
+  | parent move _ _ _ _ _ =>
+    cases move with
+    | native native _ => exact fromNative native
+    | observed observation => cases observation
+
+private theorem fromGap {s t : RuleRunner.State} {p key id}
+    (step : RuleRunner.Step Original s p (.gap (.fleet (.worker key id))) t) : RequestedFor s key id := by
+  cases step with
+  | gap _ move _ _ _ _ =>
+    cases move
+    have native : TimedFleet.Step s.fleet p (.worker key id) _ := by assumption
+    exact fromNative native
+
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet RuleRunner.EligibilityVerdict.event NativeDuties.Event.timedEvent
+
+/-- An ordinary worker intent carries a committed request for exactly that
+issue epoch and attempt. A gap replay executes the same request guard. -/
+theorem originalWorkerIntentRequested (r : Runner Original) (n : Nat) (key : EscalationKey) (id : SessionId)
+    (seen : Seen r n (.worker key id)) :
+    ∃ req work, (world (r.state n)).dispatch.work key.issue req = some work ∧
+      req.runEpoch = key.epoch ∧ work.worker = id := by
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  have step := r.valid n
+  change ComposedStep (r.policy n) _ _ _ _ _ _ _ at step
+  rw [policy] at step
+  cases mailbox : r.senderEvent n with
+  | some action =>
+    rw [mailbox] at step
+    change timedEvent (r.event n) = some (.worker key id) at seen
+    rw [step.1] at seen
+    cases seen
+  | none =>
+    rw [mailbox] at step
+    have edge := step.1
+    change timedEvent (r.event n) = some (.worker key id) at seen
+    generalize eq : r.event n = e at edge seen
+    cases e <;> try simp at seen
+    case fleet event =>
+      cases seen
+      exact fromFleet edge
+    case gap event =>
+      cases event <;> try simp at seen
+      cases seen
+      exact fromGap edge
+    case duties event => cases event <;> simp at seen
+    case dutyInput duty attempt => cases duty <;> simp at seen
+
+#print axioms originalWorkerIntentRequested
+
+end Engine.V7.Proofs.R12b
