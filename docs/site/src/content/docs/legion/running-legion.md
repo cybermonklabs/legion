@@ -2083,9 +2083,11 @@ prompt. To include a repository role file, pass `--repository-role <file>`.
 
 ## Upgrade
 
-When upgrading from a daemon that sends a controller startup task, let the supervised controller finish its pending task first.
-Run `legion claims list --json` and check that its `controller` claim has no `pending` field.
-The old daemon stored startup tasks and operator tasks in the same form, so the upgrade preserves anything still pending.
+When upgrading from a daemon that sends a controller startup task, let the old controller finish its pending task.
+Stop the old daemon and wait for it to release its project hold.
+Check the exact controller claim in the daemon database before starting the new daemon.
+Follow [the controller upgrade procedure](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/daemon-launched-controller.md#upgrading-from-a-controller-that-starts-a-turn-on-ready).
+The old daemon stored startup and operator tasks in the same form, so do not delete a pending delivery.
 
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
    `legion` binary and both plugins from it.

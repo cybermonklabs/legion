@@ -4079,9 +4079,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return host !== "" && host === sessionID ? host : undefined;
   };
 
-  const tellGapNotice = (addressed: string, notice: ConsumerGapNotice): void => {
+  const tellGapNotice = (notice: ConsumerGapNotice): void => {
     logger.warn(`envoy: ${notice.message}`);
-    if (sessionOpen(addressed)) sendNotice(gapNoticeText(notice));
+    sendNotice(gapNoticeText(notice));
   };
 
   // What this session was already shown, and the notice naming a frame it could not be shown
@@ -4366,7 +4366,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
-        gap: (notice) => tellGapNotice(id, notice),
+        gap: tellGapNotice,
         log: (message, error) =>
           logger.warn(
             `envoy: ${message}`,

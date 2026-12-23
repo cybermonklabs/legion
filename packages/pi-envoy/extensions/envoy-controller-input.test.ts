@@ -161,7 +161,7 @@ test(
 );
 
 test(
-  "giving up on an addressed frame shows the controller a recovery card before settlement",
+  "giving up on an addressed frame shows the controller a recovery card",
   inRow(async () => {
     const session = await bootConsumer("controller-failed-frame", {
       beforeStart: markController,

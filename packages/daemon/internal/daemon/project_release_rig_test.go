@@ -420,7 +420,15 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 	clean := rig.issue("clean")
 	rig.launchAll()
 	controller := claim.ControllerToken(rig.project)
-	idleRigEventually(t, "the daemon's controller in the turn its start message began", func() bool {
+	idleRigEventually(t, "the daemon's controller to report ready", func() bool {
+		c, ok := rig.claimsByToken()[controller]
+		return ok && c.State == string(supervise.StateReady)
+	})
+	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(controller)+"/deliver",
+		api.DeliverRequest{Task: "Stay in this turn until the release test ends it."}, true); status != http.StatusOK {
+		t.Fatalf("addressed controller task = %d %s, want 200", status, body)
+	}
+	idleRigEventually(t, "the daemon's controller to take its addressed task", func() bool {
 		c, ok := rig.claimsByToken()[controller]
 		return ok && c.State == string(supervise.StateWorking)
 	})
