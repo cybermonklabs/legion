@@ -25,11 +25,8 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
     ],
     embed = [":ghrename"],
-    # publisher_band_test.go starts the package's shared in-process NATS server (testnats.Main).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # The relay-band test starts its linked NATS server on loopback with storage in TEST_TMPDIR.
+    tags = ["block-network"],  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
