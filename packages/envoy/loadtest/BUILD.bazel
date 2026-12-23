@@ -437,7 +437,6 @@ harness_test(
     ],
 )
 
-# Exercise validation and serialization of a run's copy metadata.
 # gazelle:exclude copymeta_test.go
 # keep
 go_test(
