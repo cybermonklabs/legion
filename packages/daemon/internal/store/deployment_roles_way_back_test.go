@@ -347,10 +347,7 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
-	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := migratedStore(t)
 	queuedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	const retryError = "publish the merge-forward review: the listener answered 503"
