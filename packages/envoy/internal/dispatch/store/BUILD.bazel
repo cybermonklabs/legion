@@ -1,5 +1,11 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+ISOLATED = {
+    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
+    "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+}
 
 # The tests of the rule over a change's added migrations share this name prefix: store_test, whose
 # eternal timeout keeps it out of a pull request's run, skips them, and added_migrations_test, with
@@ -53,7 +59,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        ADDED_MIGRATIONS,
+        anchored(ISOLATED.values()) + "|" + ADDED_MIGRATIONS,
     ],  # keep
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
@@ -76,9 +82,8 @@ go_test(
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
-    shards = 6,  # keep
-    # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
-    # the test server's major version.
+    shards = 30,  # keep
+    tags = ["cpu:3"],  # keep
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/commitid",
@@ -168,6 +173,24 @@ go_test_part(
     ],
     deadline = 300,
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        timeout = "moderate",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 120,
+        shared = True,
+        tags = ["cpu:3"],
+        tools = ["postgresql"],
+    )
+    for name, test in ISOLATED.items()
+]
 
 # keep
 filegroup(

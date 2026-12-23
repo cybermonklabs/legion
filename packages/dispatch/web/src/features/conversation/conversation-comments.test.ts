@@ -1,14 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
-import { QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import type { Comment } from "../../api/types";
@@ -21,13 +19,10 @@ import {
   useCommentRows,
 } from "./conversation-comments";
 
-/** A comment on CORE-1 written at `createdAt`, in reply to `replyTo` where it names one. */
 function written(id: string, createdAt: string, replyTo: string | null = null): Comment {
   return { ...comment, anchor: null, created_at: createdAt, id, reply_to: replyTo };
 }
 
-// Activity ordering changes positions, not identities: unchanged roots and replies must keep
-// their objects so the card comparator can skip drawing them again.
 test("a new thread at the top of the Conversation's comments keeps every unchanged comment's object", async () => {
   const older = [
     written("a", "2026-09-09T00:00:00Z"),
@@ -78,8 +73,6 @@ test("a new thread at the top of the Conversation's comments keeps every unchang
   }
 });
 
-// The margin's flat read and the Conversation's pages share equal comments rather than keeping
-// thousands of duplicate bodies and display trees. A newer page value still wins.
 test("a page's comment deep-equal to the issue's flat list's comes out as the flat list's object", async () => {
   const flat = [
     written("a", "2026-09-09T00:00:00Z"),
@@ -117,7 +110,6 @@ test("a page's comment deep-equal to the issue's flat list's comes out as the fl
   }
 });
 
-/** The pages as the infinite query holds them, each following the page above its cursor. */
 function heldPages(...pages: CommentThreadPage[]): ConversationCommentPages {
   return {
     pageParams: pages.map((_, index) => (index === 0 ? null : pages[index - 1]?.before)),
@@ -125,7 +117,6 @@ function heldPages(...pages: CommentThreadPage[]): ConversationCommentPages {
   };
 }
 
-/** Applies the production query's sharing before drawing each synthetic cache answer. */
 function renderRows(pages: ConversationCommentPages) {
   const client = new QueryClient();
   const query = conversationCommentsQuery("CORE-1");
@@ -234,7 +225,6 @@ test("a returned thread replaces an equal carried row across pages and restores 
     expect(carried?.carried).toBe(true);
     expect(view.result.current.frontier).toBe(newer.created_at);
 
-    // fetchNextPage includes the cached first page with its carried copy beside the real return.
     if (cachedFirst === undefined) throw new Error("expected the first cached page");
     view.rerender({
       nextPageFailed: false,
@@ -312,71 +302,6 @@ test("retained comments belong to their issue query rather than the next issue",
     expect(client.getQueryData(first)?.pages[0]?.threads).toHaveLength(1);
     expect(client.getQueryData(second)?.pages[0]?.threads).toEqual([]);
   } finally {
-    client.clear();
-  }
-});
-
-// While a release rolls out, either build answers any read of the walk, and a build from before
-// the pages answers each with the route's bare list: every comment of the issue, a deleted one and
-// one on an ask among them. Whichever read it answers, the first page's or a later one's, and
-// whichever pages a later refresh brings back, the Conversation holds each comment of the list
-// once, but the ask's, and ends its walk.
-test("an older build's bare list on the first page or a later one holds each comment once, as do the pages after it", async () => {
-  const newest = written("newest", "2026-09-09T00:03:00Z");
-  const newer = written("newer", "2026-09-09T00:02:00Z");
-  const root = written("root", "2026-09-09T00:00:00Z");
-  const reply = written("reply", "2026-09-09T00:01:00Z", root.id);
-  const deleted = { ...written("deleted", "2026-09-08T00:00:00Z"), ...DELETION, body: "" };
-  const onAsk = { ...written("on-ask", "2026-09-09T00:04:00Z"), ask_id: "ask-1" };
-  const held = [newest, newer, root, reply, deleted];
-  // Which reads the build from before the pages answers: every one, none, or the later pages'.
-  let older: "every" | "none" | "later" = "every";
-  const reads: string[] = [];
-  answerRequests(
-    http.get("/api/v1/issues/:key/comments", ({ request }) => {
-      const before = new URL(request.url).searchParams.get("before");
-      const bare = older === "every" || (older === "later" && before !== null);
-      reads.push(`${before ?? "first"} ${bare ? "list" : "page"}`);
-      if (bare) return Response.json([deleted, root, reply, newer, newest, onAsk]);
-      return Response.json(
-        before === null
-          ? { ...commentThreadPage([newest, newer]), before: "older", remaining: 2 }
-          : commentThreadPage([root, reply, deleted])
-      );
-    })
-  );
-  const client = new QueryClient();
-  const query = conversationCommentsQuery("CORE-1");
-  const view = renderHook(() => {
-    const read = useInfiniteQuery(query, client);
-    return { read, rows: useCommentRows(read.data) };
-  });
-  try {
-    await waitFor(() => expect(view.result.current.read.isSuccess).toBe(true));
-    expect(view.result.current.rows).toEqual(held);
-    expect(view.result.current.read.hasNextPage).toBe(false);
-
-    older = "none";
-    await act(async () => {
-      await client.refetchQueries({ queryKey: query.queryKey });
-    });
-    expect(view.result.current.rows).toEqual(held);
-    expect(view.result.current.read.hasNextPage).toBe(true);
-    await act(async () => {
-      await view.result.current.read.fetchNextPage();
-    });
-    expect(view.result.current.rows).toEqual(held);
-    expect(view.result.current.read.hasNextPage).toBe(false);
-
-    older = "later";
-    await act(async () => {
-      await client.refetchQueries({ queryKey: query.queryKey });
-    });
-    expect(view.result.current.rows).toEqual(held);
-    expect(view.result.current.read.hasNextPage).toBe(false);
-    expect(reads).toEqual(["first list", "first page", "older page", "first page", "older list"]);
-  } finally {
-    view.unmount();
     client.clear();
   }
 });

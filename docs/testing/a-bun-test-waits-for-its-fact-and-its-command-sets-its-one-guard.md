@@ -32,7 +32,8 @@
   Keep the assertion on the result, or rethrow the original error.
   Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
 
-- A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does. `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
+- A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does.
+  `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
   Without it a wait counts from its own start, and its failure says so.
   A hook that no mark directly precedes counts from an earlier mark, so its waits end earlier than its own clock would allow, never later (`packages/test-fixtures/src/row-deadline.ts`).
@@ -57,11 +58,9 @@
   a two-file run with `setDefaultTimeout(20000)` in a preload passed the first file's 8 s row and timed the second file's out at 5000 ms, and a `setDefaultTimeout` inside a `beforeEach` changes nothing, because a row's guard is fixed when the row is registered.
   Under `--parallel` each file is its own process and reloads the preload, so a preload's `setDefaultTimeout` does hold there.
   So `packages/test-fixtures` and `packages/pi-envoy`, which run non-parallel, keep `--timeout` in their `test` scripts, and a plain `bun test` in them (no `--timeout`) gives each row Bun's 5000 ms default, not the script's guard.
-  `packages/pi-legion`'s `test` script runs two commands.
-  The first, `test:main`, runs `--parallel=4`, so it sets the guard through a preload instead (`test-timeout-preload.ts`):
+  `packages/pi-legion`'s `test:main` runs `--parallel=4`, so it sets the guard through a preload (`test-timeout-preload.ts`):
   inside a `--test-worker` it calls `setDefaultTimeout` beside `@legion/test-fixtures/deadline`'s `declareGuard`, so Bun's kill and the shared wait's deadline are one length for every worker.
   It sets neither outside a worker, because a non-parallel `bun test` would raise the deadline for the first file alone, so `bun test` (and a `--parallel` run of a single file, which takes no worker) keeps Bun's 5000 ms, as on main;
   only the `--parallel=4` `bun run test:main` gets the 300000 ms guard.
-  The second, `test:score`, runs `scripts/skill-scenarios/score.test.ts` alone and non-parallel, so no worker declares a guard and its own `--timeout` is the guard.
   The declared guard wins over the command line, so the worker `--timeout=5000` that `--parallel` injects does not lower it;
   a package that declares none takes the command line's `--timeout`, unchanged.

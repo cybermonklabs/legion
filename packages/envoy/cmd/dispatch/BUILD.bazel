@@ -944,6 +944,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -959,8 +961,6 @@ go_test_part(
         "nats_event_store",
         "postgres",
     ],
-    size = "medium",
-    timeout = "moderate",
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a

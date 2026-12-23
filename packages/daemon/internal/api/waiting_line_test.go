@@ -96,6 +96,7 @@ func issueKeyServed(t *testing.T, body []byte, name string) map[string]json.RawM
 // root and the queued root, and what holds it is `admission.blocked` beside this. An issue
 // holding a slot and an issue the line does not name are served no `waitingLine` key at all.
 func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
+	t.Parallel()
 	state := waitingLineState()
 	body := stateFrom(t, state, "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	line, served := state.Admission.Waiting, waitingLinesServed(t, body)

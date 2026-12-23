@@ -6,8 +6,7 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The two rows of this family that need the real stack. The collapsed project filters and the
- * margin ask's compact composer are a stubbed row, in `polish.stub.e2e.ts`.
+ * The two rows of this family that need the real stack.
  */
 
 // The narrow-screen half of the stubbed row. The board lays its columns out side by side, so it
