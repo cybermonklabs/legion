@@ -1,25 +1,17 @@
 # shellcheck shell=bash
-# prepare.log records checkout preparation. openapi-paths.txt lists the generated
-# checkout files still present after testing, or says "none".
 set -uo pipefail
 selected_labels() {
   LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
 }
-# Runnable Dispatch Playwright tests read the prepared contracts. Host-only tests are moved
-# to unrunnable.txt before preparation. Follow e2e_data rather than recognizing target names.
 browser_contract_targets() {
   local wanted
   wanted=$(tr '\n' ' ' < "$1") || return 1
   bazel query --output=label "somepath(set($wanted), //packages/dispatch:e2e_data)"
 }
 
-# For Dispatch readers, keep the identity of the checkout inputs the browser tests use.
-# Compatible older trees without the script use the launcher's copy.
 browser_runtime_inputs() {
   local own=.github/scripts/dispatch-browser-runtime-inputs.sh images settings
   if [ -z "$3" ]; then
-    # Match ci-leg.sh for browser jobs without Dispatch Playwright tests: only the
-    # container image and options enter the service identity.
     images=$(jq -cn --arg image "$BROWSER_IMAGE" '{container: $image}') || return 1
     settings=$(jq -cn --arg options "$BROWSER_CONTAINER_OPTIONS" '{container: {options: $options}}') || return 1
     bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
@@ -32,8 +24,6 @@ browser_runtime_inputs() {
     bash -c "$1" dispatch-browser-runtime-inputs.sh --bazelrc "$2"
   fi
 }
-# Older docs checkout tests use a job PostgreSQL server. Use TCP port 55432 to
-# match dispatch-browser-postgres.sh; the browser shards use Unix sockets.
 start_docs_postgres() {
   local dir=$1 port=55432
   local options="-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories="

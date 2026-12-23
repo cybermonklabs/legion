@@ -72,8 +72,6 @@ func TestOpenAPICommand(t *testing.T) {
 		})
 	}
 
-	// Under Bazel both contract files are declared inputs to openapi_check. Native Go tests
-	// exercise the command without needing to build the contracts package first.
 	if os.Getenv("TEST_SRCDIR") != "" {
 		for _, version := range []int{1, 2} {
 			path := filepath.Join("..", "..", "..", "..", "packages", "contracts", "generated", fmt.Sprintf("dispatch-api-v%d", version), "openapi.json")

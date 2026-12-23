@@ -755,7 +755,6 @@ for (const paused of [false, true]) {
     });
     await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    // The page sends the batch from a timer, not from the frame that showed the reply.
     await waitFor(() => {
       const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
       expect(paths).toEqual([["/api/v1/comments/margin", reply]]);

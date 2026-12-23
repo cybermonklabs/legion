@@ -1859,9 +1859,6 @@ run_reads() {
 }
 
 
-# render_openapi_revision ROLE COMMIT: build COMMIT's emitter in its own source tree and write
-# both documents under $work. An explicit output path avoids reading or writing any snapshots,
-# even with a historical emitter that defaults to a tracked path without --out.
 render_openapi_revision() {
   local role="$1" commit="$2" source="$work/openapi-source-$1" binary="$work/openapi-$1"
   local version out toolchain

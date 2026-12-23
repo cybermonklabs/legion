@@ -73,7 +73,6 @@ ${renderAliases(document, module.split)}
 ${owned}`;
 }
 
-/** Emits both documents from this checkout, or reads both declared inputs, before rendering types. */
 export async function buildApi(contractsDir: string, outputDir: string, prebuilt: boolean) {
   if (!prebuilt) {
     for (const { version, document } of MODULES) {
@@ -93,8 +92,6 @@ export async function buildApi(contractsDir: string, outputDir: string, prebuilt
     }
   }
 
-  // Read both prerequisites before writing types, so an absent document never leaves a partial
-  // render that another consumer could mistake for a successful run.
   const documents = await Promise.all(
     MODULES.map(async (module) => {
       const input = resolve(prebuilt ? contractsDir : outputDir, module.document);
@@ -119,7 +116,6 @@ export async function buildApi(contractsDir: string, outputDir: string, prebuilt
     const source = await renderModuleSource(document, module);
     const output = resolve(outputDir, module.output);
     const outputFile = Bun.file(output);
-    // Leave the modification time alone when the render is already up to date.
     if (!(await outputFile.exists()) || (await outputFile.text()) !== source) {
       mkdirSync(dirname(output), { recursive: true });
       await Bun.write(output, source);

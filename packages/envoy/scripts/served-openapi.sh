@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Capture the live /api/v2/openapi body. DATABASE_URL must name a PostgreSQL administrator connection.
 set +x
 set -euo pipefail
 umask 077
@@ -78,7 +77,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'fail "interrupted"' INT TERM
 
-# The database in a URL query can override the path. Replace the database libpq actually reads.
 server_database_url=$(python3 - "$helpers/loopback-dsn.py" "$database" 2>/dev/null <<'PY'
 import os
 import runpy
@@ -93,9 +91,6 @@ PY
 admin_sql "CREATE DATABASE \"$database\"" || fail 'create the scratch database'
 database_created=1
 
-# Match startOpenAPILive and startDispatchProcessWith: loopback dev sign-in, cookie identity,
-# no NATS or caller settings. The public document does not need the live test's stub broker.
-# Leaving DISPATCH_MIGRATE_STEP unset makes Dispatch migrate the scratch database before serving.
 server_url=http://127.0.0.1:8799
 hook_settings=()
 if [[ $2 == 1 ]]; then
