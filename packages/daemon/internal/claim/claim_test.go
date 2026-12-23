@@ -11,10 +11,6 @@ import (
 	"time"
 )
 
-// The six words Legion's own roles travel as (a role of the deployment travels as its name): the
-// pane's `LEGION_ROLE`, the register response's `role`, the `workers` key in the state the plugin
-// reads. A renamed word is a cross-language break, so the list is pinned here rather than left to
-// the constant declarations.
 func TestRoleConstantsAreTheWireWords(t *testing.T) {
 	roles := []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 	want := []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
@@ -28,10 +24,6 @@ func TestRoleConstantsAreTheWireWords(t *testing.T) {
 	}
 }
 
-// The register/ready/exit wire is exchanged with the Oh My Pi plugin and mirrored by
-// `packages/contracts/src/legion-api.ts`, so every member name here is a contract with another
-// language. Marshalling is what pins them: a renamed Go field silently changes the wire unless a
-// test reads the bytes.
 func TestWireMemberNames(t *testing.T) {
 	for _, testCase := range []struct {
 		name  string
@@ -138,8 +130,6 @@ func TestWireMemberNames(t *testing.T) {
 	}
 }
 
-// A refusal read back off the wire is the same value the route answered: the plugin decides
-// whether to exit from the status, and an operator reads the sentence.
 func TestRefusalsCarryTheStatusAndSentenceTheRoutesAnswer(t *testing.T) {
 	for _, testCase := range []struct {
 		name        string
@@ -176,8 +166,6 @@ func TestRefusalsCarryTheStatusAndSentenceTheRoutesAnswer(t *testing.T) {
 	}
 }
 
-// A handler wraps a refusal with the context of the request it refused; the caller still has to
-// be able to ask which refusal it was, because the status it answers depends on it.
 func TestAWrappedRefusalIsStillIdentifiable(t *testing.T) {
 	wrapped := errors.Join(errors.New("register LEGION-208/tester"), SameAgentRefusal)
 	if !errors.Is(wrapped, SameAgentRefusal) {
@@ -188,11 +176,6 @@ func TestAWrappedRefusalIsStillIdentifiable(t *testing.T) {
 	}
 }
 
-// The project word every token and the private tmux server carry is the shipped daemon's
-// (`legionProjectToken`, packages/contracts/src/legion-roles.ts): the operator's `project`
-// lowercased, with everything outside [a-z0-9] dropped, so `sjawhar/legion` and `LEGION` name the
-// same server either daemon would. Both read packages/contracts/fixtures/project-tokens.json, so the
-// plugin, which compares its LEGION_PROJECT with the project this daemon reports, agrees with both.
 func TestProjectTokenIsTheShippedSpelling(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "project-tokens.json"))
 	if err != nil {
@@ -218,10 +201,6 @@ func TestProjectTokenIsTheShippedSpelling(t *testing.T) {
 	}
 }
 
-// An outbox key belongs to the project its part before the first `-` names, the whole key where it
-// has none (KeyOfProject), read with either spelling of the project: the Dispatch key or the
-// claim token's. A key of another project is not the project's, and neither is one whose project
-// merely starts or ends with the same letters.
 func TestKeyOfProjectAnswersNoForAKeyOfAnotherProject(t *testing.T) {
 	for _, c := range []struct {
 		project, key string
@@ -245,9 +224,6 @@ func TestKeyOfProjectAnswersNoForAKeyOfAnotherProject(t *testing.T) {
 	}
 }
 
-// A claim token is the Envoy role the agent claims and the name every file of its pane is filed
-// under, so it is the shipped roleToken (packages/contracts/src/legion-roles.ts) byte for byte — a token Envoy
-// would refuse, or one the TypeScript plugin would spell differently, is a role nobody reaches.
 func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	got, err := NewToken("legion", "LEGION-208", RoleTester)
 	if err != nil || got != "legion-legion-legion-208-tester" {
@@ -275,14 +251,9 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 	}
 }
 
-// roleNames is every name the tests of a role read, each with the answer of each test written out:
-// the role grammar (IsRoleName), a role a claim of an issue can be on (IsRole), one of Legion's six
-// (IsBuiltin), and a role of the deployment's shape (IsDeploymentRole). `acceptance`, the name of
-// Legion's own step of acceptance, which the architect works, is of the grammar, so each test but
-// IsBuiltin takes it: which names a deployment defines is its settings' to say.
 var roleNames = []struct {
-	role                                        Role
-	isRoleName, isRole, isBuiltin, isDeployment bool
+	role                                      Role
+	isRoleName, isRole, isBuiltin, isPlanRole bool
 }{
 	{RoleArchitect, true, true, true, false},
 	{RolePlanner, true, true, true, false},
@@ -306,12 +277,6 @@ var roleNames = []struct {
 	{Role("c" + strings.Repeat("x", 32)), false, false, false, false},
 }
 
-// A deployment defines roles of its own, so a claim can be on a role outside Legion's six: a name
-// of the role grammar, `^[a-z][a-z0-9-]{0,31}$`, but the controller's and the sub-owner's. Its
-// token has the shape of every role token, and the agent after the issue's part, the role's name,
-// may hold a "-" of its own. A token whose issue's part is not `legion-<project>-<issue
-// project>-<number>`, each part of its own grammar, names no agent, whatever it ends in: one with
-// three parts before its name, one whose issue's project is not lowercased, and one with no number.
 func TestATokenOfADeploymentRole(t *testing.T) {
 	if token, err := NewToken("acme", "ACME-1", Role("checker")); err != nil || token != "legion-acme-acme-1-checker" {
 		t.Errorf("NewToken(acme, ACME-1, checker) = %q, %v; want legion-acme-acme-1-checker", token, err)
@@ -352,16 +317,14 @@ func TestATokenOfADeploymentRole(t *testing.T) {
 	}
 }
 
-func TestIsDeploymentRoleDistinguishesTheIssueClaimRoles(t *testing.T) {
+func TestIsPlanRoleNameDistinguishesTheIssueClaimRoles(t *testing.T) {
 	for _, name := range roleNames {
-		if got := IsDeploymentRole(name.role); got != name.isDeployment {
-			t.Errorf("IsDeploymentRole(%q) = %t, want %t", name.role, got, name.isDeployment)
+		if got := IsPlanRoleName(name.role); got != name.isPlanRole {
+			t.Errorf("IsPlanRoleName(%q) = %t, want %t", name.role, got, name.isPlanRole)
 		}
 	}
 }
 
-// A claim can be on one of Legion's six or on any name of the role grammar but the controller's
-// and the sub-owner's; IsBuiltin takes the six alone, and IsRoleName the whole grammar.
 func TestARoleIsLegionsOrANameOfTheRoleGrammar(t *testing.T) {
 	for _, name := range roleNames {
 		if got := IsRoleName(string(name.role)); got != name.isRoleName {
@@ -376,10 +339,6 @@ func TestARoleIsLegionsOrANameOfTheRoleGrammar(t *testing.T) {
 	}
 }
 
-// The project controller's claim, which the daemon launches under `controller: daemon`, is on the
-// role `controller`: the word the operator's controller already registers as and its pane is told
-// as LEGION_ROLE. It is no workflow role — it holds no issue — so IsRole refuses it, no NewToken
-// builds a token of it on an issue, and its one token is ControllerToken.
 func TestTheControllerRoleIsTheControllersOwnAndNoWorkflowRole(t *testing.T) {
 	if RoleController != "controller" {
 		t.Fatalf("RoleController = %q, want the wire word controller", RoleController)
@@ -403,8 +362,6 @@ func TestTheControllerRoleIsTheControllersOwnAndNoWorkflowRole(t *testing.T) {
 	}
 }
 
-// The sub-owner of a task writes the task's parts on the role `sub-owner`. It is none of Roles, so
-// no pod's role list holds it, IsRole refuses it, and no NewToken builds a token of it.
 func TestTheSubOwnerRoleIsNoneOfRoles(t *testing.T) {
 	if RoleSubOwner != "sub-owner" {
 		t.Fatalf("RoleSubOwner = %q, want the wire word sub-owner", RoleSubOwner)
@@ -417,9 +374,6 @@ func TestTheSubOwnerRoleIsNoneOfRoles(t *testing.T) {
 	}
 }
 
-// A token names the controller or an agent: the controller's token is the controller's, which Cut
-// does not split, and a workflow token's agent is the name it ends in. A token that only looks like
-// the controller's is neither.
 func TestATokenNamesTheControllerOrItsAgent(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[Token]Agent{
@@ -440,9 +394,6 @@ func TestATokenNamesTheControllerOrItsAgent(t *testing.T) {
 	}
 }
 
-// A claim is one agent of an issue, and its token ends in the agent's name, which can be a name no
-// role has (`implementer-2`). Cut gives that name whole, with the issue's part before it, and the
-// token of a role is the token of the agent named for that role.
 func TestATokenEndsInItsAgent(t *testing.T) {
 	t.Parallel()
 	token, err := AgentToken("legion", "INFRA-12", Agent("implementer"))
@@ -462,9 +413,6 @@ func TestATokenEndsInItsAgent(t *testing.T) {
 	}
 }
 
-// A claim's token names the Dispatch key of its issue whole, whatever its agent's name: the key's
-// project, which the token lowercases, reads back upper-cased, and the token of an agent of any key
-// gives that key again. The controller's token names no issue.
 func TestATokenNamesTheKeyOfItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"INFRA-12", "LEGION-208", "A2B-1"} {
@@ -483,9 +431,6 @@ func TestATokenNamesTheKeyOfItsIssue(t *testing.T) {
 	}
 }
 
-// A claim token gives back the project token it was built from, so the token of another claim of
-// its issue can be built with NewToken's checks, and a token that names no agent of an issue gives
-// none.
 func TestATokenGivesItsProject(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[Token]string{
@@ -503,8 +448,6 @@ func TestATokenGivesItsProject(t *testing.T) {
 	}
 }
 
-// A claim token gives back the key of its issue, the key AgentToken built it from, and a token that
-// names no agent of an issue gives none.
 func TestATokenGivesItsIssue(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[Token]string{
@@ -530,8 +473,6 @@ func TestATokenGivesItsIssue(t *testing.T) {
 	}
 }
 
-// The slot of a claim's process is the agent its token ends in, which can be no role, and the
-// controller's name for the controller's token; a token that names neither has no slot.
 func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[Token]Agent{
@@ -550,9 +491,6 @@ func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 	}
 }
 
-// A claim reads as its role alone where its token names the agent named for that role, and as
-// "role (agent)" where the agent is another, so two agents of one role read apart; a token that
-// names no agent of an issue reads as the role.
 func TestATokensDisplayNameIsItsRoleAndAnyOtherAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -573,10 +511,6 @@ func TestATokensDisplayNameIsItsRoleAndAnyOtherAgent(t *testing.T) {
 	}
 }
 
-// NewToken is the token of a role's agent, and it still refuses a name that is no role: its callers
-// read that refusal as "no claim of this key". A deployment's role can be any name of the role
-// grammar, an agent's name such as `implementer-2` among them. Both builders refuse reserved
-// names. IsController recognises the controller's token without reading a role.
 func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
 	t.Parallel()
 	if token, err := NewToken("legion", "INFRA-12", RoleController); err == nil || err.Error() != `claim token: "controller" is not a role` {
@@ -596,9 +530,6 @@ func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
 	}
 }
 
-// An agent's name has the role grammar of a deployment: a lowercase letter, then at most 31
-// lowercase letters, digits or dashes. AgentToken refuses any other name, and the issue and the
-// project as NewToken does.
 func TestAgentTokenRefusesANameOutsideTheAgentGrammar(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {

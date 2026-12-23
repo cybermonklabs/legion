@@ -62,7 +62,6 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 	var requestState string
 	var current, ran bool
 	var runEpoch, modeEpoch int64
-	// The daemon's first bound receipt, not the report body, proves the launch identity.
 	err := tx.QueryRow(ctx, `
 		select r.task_id, r.state, r.run_epoch, r.mode_epoch,
 		       coalesce(r.current_attempt = $3::text::uuid and r.session_id = $4, false),

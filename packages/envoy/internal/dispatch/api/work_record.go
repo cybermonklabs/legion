@@ -97,8 +97,9 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		return record, err
 	}
 	var set engineevent.EngineWorkDeliverySet
-	err := tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests from work_delivery_sets where issue_key = $1`, key).
-		Scan(&set.RecordRevision, &set.VerificationVersion, &set.Delivers, &set.PullRequests)
+	err := tx.QueryRow(ctx, `select record_revision, verification_version, delivers, pull_requests,
+		invalidated_at_revision is not null from work_delivery_sets where issue_key = $1`, key).
+		Scan(&set.RecordRevision, &set.VerificationVersion, &set.Delivers, &set.PullRequests, &set.Obsolete)
 	if err == nil {
 		record.DeliverySet = &set
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -146,7 +147,7 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 			&finalized.MergedCommit, &finalized.BaseRef, &finalized.ProtectedBase, &finalized.ObligationID); err != nil {
 			return err
 		}
-		if record.DeliverySet != nil {
+		if record.DeliverySet != nil && !record.DeliverySet.Obsolete {
 			for _, member := range record.DeliverySet.PullRequests {
 				if member.Repo == finalized.Repo && member.Number == finalized.Number {
 					finalized.InDeliverySet = true

@@ -1,7 +1,8 @@
 -- Keep engine replies and their work records across retries and process restarts.
 create table engine_requests (
     request_id uuid primary key,
-    issue_key text not null references issues(key) on delete cascade,
+    issue_key text references issues(key) on delete cascade,
+    repository text,
     kind text not null,
     requester jsonb not null,
     payload_digest bytea not null,
@@ -9,7 +10,11 @@ create table engine_requests (
     reason text,
     current_revision bigint not null,
     result jsonb not null,
-    answered_at timestamptz not null default now()
+    answered_at timestamptz not null default now(),
+    constraint engine_request_scope check (
+        (kind = 'protected_bases' and issue_key is null and repository is not null)
+        or (kind <> 'protected_bases' and issue_key is not null and repository is null)
+    )
 );
 create index engine_requests_issue on engine_requests (issue_key);
 

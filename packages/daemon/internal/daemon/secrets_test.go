@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// launchFiles writes what a tmux launch leaves under the secrets directory for token: the boot
-// token's file, the file of its Envoy bearer, and the gh directory with its two files.
 func launchFiles(t *testing.T, stateDir string, token claim.Token) {
 	t.Helper()
 	for _, name := range []string{string(token), string(token) + "-envoy_token"} {
@@ -30,7 +28,6 @@ func launchFiles(t *testing.T, stateDir string, token claim.Token) {
 	}
 }
 
-// secretEntries are the names under the secrets directory, directories included, sorted.
 func secretEntries(t *testing.T, stateDir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(runtime.SecretsDir(stateDir))
@@ -45,11 +42,6 @@ func secretEntries(t *testing.T, stateDir string) []string {
 	return names
 }
 
-// A claim's gh directory (runtime.GHConfigDir) is one of its secret files: it goes, whole, when the
-// claim is written with no process, with the boot token's and the Envoy bearer's files — while the
-// daemon's own provider-env directory and another claim's gh directory, which no write of this
-// claim names, stay. The provider-env directory is the one subdirectory that is nobody's claim's,
-// and a prune must never take it.
 func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -80,7 +72,6 @@ func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing
 		t.Errorf("the provider key: %v", err)
 	}
 
-	// A claim written with a process keeps everything.
 	store.written(supervise.Claim{Token: live, Locator: &runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 	}})
@@ -89,8 +80,6 @@ func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing
 	}
 }
 
-// releaseStore is a store whose one claim write is an operator's release (supervise.Store.
-// ReleaseHolds), which answers err, or takes the write when err is nil.
 type releaseStore struct {
 	supervise.Store
 	err error
@@ -100,14 +89,6 @@ func (s releaseStore) ReleaseHolds(context.Context, supervise.Claim, []supervise
 	return nil, s.err
 }
 
-// An operator's release writes the claim (supervise.Store.ReleaseHolds) and so is one of the
-// claim writes the prune follows: a release of a claim with no process that the store took takes
-// its secret files, as a PutClaim of it would, and one the store refused takes nothing, since the
-// claim was not written (review of #4355).
-//
-// The control (the pull request records the run): pruningStore without its ReleaseHolds, so the
-// embedded store's is promoted and the prune is skipped: the files are still there after a
-// release the store took.
 func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -134,9 +115,6 @@ func TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles(t *testing.T) {
 	}
 }
 
-// Boot's prune takes every file and gh directory that no claim with a process owns — what a daemon
-// killed between clearing a locator and removing its files left — and keeps a live claim's, the
-// Dispatch token file, and the provider-env directory.
 func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -217,26 +195,13 @@ func TestTheClaimPrunesTakeAPanesAgentSecretsDirectoryWithItsClaim(t *testing.T)
 	}
 }
 
-// Under the tmux runtime a claim's gh directory is one its pane's own user can write, so the prune
-// removes it without following a link the pane planted in it, wherever the secrets directory is
-// reached through a link: under a state directory that is a link, or as a link itself. A link at
-// the gh directory's top to a directory outside the state directory is unlinked, and the file in
-// what it names stays. A link under a subdirectory the pane made 0555, which the daemon, holding no
-// capability, cannot unlink it from, is left as it is: the prune logs the removal's refusal and
-// leaves the gh directory holding that subdirectory alone, while the claim's other files go.
-// os.RemoveAll opens such an entry with O_DIRECTORY|O_NOFOLLOW, which a gVisor release follows a
-// link through (rolefile.OpenDirectory), so in such a pod it deletes the file the link names;
-// Linux refuses that open, so only such a gVisor shows that control fail. Without the secrets
-// directory's resolution, the second row's removal is refused ("… is a symlink"), and its gh
-// directory keeps every file in it.
 func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("as root a 0555 directory does not stop the unlink, so the removal never opens the link")
 	}
 	for _, tc := range []struct {
-		name string
-		// stateDir is a state directory whose secrets directory is reached through a link.
+		name     string
 		stateDir func(t *testing.T) string
 	}{
 		{"under a state directory that is a link", func(t *testing.T) string {
@@ -279,7 +244,6 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 			if err := os.Chmod(locked, 0o555); err != nil {
 				t.Fatal(err)
 			}
-			// The temporary directory's own cleanup could not remove the locked directory at 0555.
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 
 			var logged bytes.Buffer
@@ -305,14 +269,6 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 	}
 }
 
-// launchWrites writes, through the writers a launch calls, each file a tmux launch of token leaves
-// under the secrets directory of stateDir: the boot token's file and the file of each launch
-// secret, named for it lowercased (launchSecretNames of a deployment that names all three), the
-// system prompt (runtime.WriteSystemPrompt), the copy of the prompt of a role of a plan
-// (writePlanRolePrompt) and the gh directory with its two files. It answers what each file it wrote
-// holds, by path. It writes no file whose path, or whose directory's path, an entry already takes:
-// the boot token's file of a claim whose token ends in `-gh` takes the path of the gh directory of
-// the token before it.
 func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]string {
 	t.Helper()
 	text := "the work of " + string(token)
@@ -361,15 +317,6 @@ func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]s
 	return wrote
 }
 
-// A claim owns the names a launch writes for its token, each whole (runtime.ClaimOwns), so a prune
-// of one claim leaves every file of a claim whose token extends its own with a "-": a role of an
-// owner's plan that extends Legion's reviewer, a second agent of the implementer, a role whose name
-// ends in `-gh`, whose boot token's file bears the name of the reviewer's gh directory, and a claim
-// of an issue of the Dispatch project CONTROLLER beside the project controller. Each pair is pruned
-// both ways, by the prune of a claim written with no process and by boot's prune with the other
-// claim's process alive: the pruned claim's files go, and the other's stay as they were. A prune
-// that took every name of a token followed by "-" would take the longer token's files with the
-// shorter's, and boot's would keep a dead longer token's files for the shorter's live process.
 func TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn(t *testing.T) {
 	t.Parallel()
 	project, _ := claim.ProjectToken("omp")

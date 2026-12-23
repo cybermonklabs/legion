@@ -69,10 +69,8 @@ That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
 
 `live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
 Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.
+The listener, session and Dispatch grants in that file come from the pinned release.
+The engine monitor's read-only grant and the credential profiles are local test fixtures; the profiles contain session names and scopes, not tokens or keys.
 
 A Dispatch-only entry script sets `live_rig_dispatch_case` to the exact subtest.
 It may set `live_rig_allow_case_skip=yes` when that case can explicitly skip on an absent feature.
-
-[`lib/live-rig.test.ts`](../../lib/live-rig.test.ts) runs `live_rig_cleanup` in its own shell session with [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh) and [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh) sourced.
-The trap must end both marked processes, including one in its own process group, and print the `FAIL at proof` verdict after that group receives SIGHUP.
-No row reaches the network.

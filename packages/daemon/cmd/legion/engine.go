@@ -40,7 +40,6 @@ func newEngineEventsCommand(stdout io.Writer) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		// Do not print a cursor a caller might save until the entire page has decoded.
 		events := make([]any, 0, len(page.Events))
 		for _, wire := range page.Events {
 			event, err := intake.DecodeEngineEvent(wire)

@@ -119,7 +119,7 @@ A read that fails on its own, its bound among the reasons, records its failure, 
 a read cut off by the end of file reads, a rate limit, or the catch-up allowance keeps its place.
 The end of the file reads stops them where they stand and is no failure of the pass, so a backlog of file lists never keeps a repository's read from completing;
 a rate limit ends that repository's file reads and is a failure of the pass.
-The pass log counts completed repository reads (`complete`), whole lists recorded (`files_read`), lists recorded unread because the page or list reached a bound (`files_capped`), failed file reads (`files_failed`), and chosen lists left unread (`files_left`), including those held by the catch-up allowance.
+The pass log counts completed repository reads (`complete`), whole lists recorded (`files_read`), lists recorded unread because GitHub counts more files than the 3,000 it lists or a page passes the bound (`files_capped`), failed file reads (`files_failed`), and chosen lists left unread (`files_left`), including those held by the catch-up allowance.
 It gives the time spent choosing lists (`files_choosing`) and the longest read that recorded a list (`files_longest`).
 Changes to reviews, window facts, checks, repository facts, and merge groups notify the evaluator on `dispatch_merge_window`.
 Base invalidation wakes it when the branch has an open pull request or saved files.

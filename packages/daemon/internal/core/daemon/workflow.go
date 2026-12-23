@@ -9,14 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// WorkflowState is the composed step's state with the workflow core in it: the obligation table, and
-// the state of each issue the runner loaded, sorted by Issue.
 type WorkflowState struct {
 	Table  Table
 	Issues []workflow.State
 }
 
-// Part names the part of the composed step an event goes to, or an effect comes from.
 type Part string
 
 const (
@@ -24,8 +21,6 @@ const (
 	PartTable    Part = "table"
 )
 
-// WorkflowEvent is one input of the composed step: an event of the workflow core for the issue Issue,
-// or an event the runner gives the table.
 type WorkflowEvent struct {
 	Part     Part
 	Issue    string
@@ -41,8 +36,6 @@ func WorkflowTableEvent(e TableEvent) WorkflowEvent {
 	return WorkflowEvent{Part: PartTable, Table: e}
 }
 
-// WorkflowEffect is one effect of the composed step: an effect the workflow core of the issue Issue
-// emitted, or one the table emitted. Each keeps the identity its own part minted.
 type WorkflowEffect struct {
 	Part     Part
 	Issue    string
@@ -50,21 +43,6 @@ type WorkflowEffect struct {
 	Table    TableEffect
 }
 
-// StepWorkflow applies e to s under l.
-//
-//   - An event of the workflow core goes to workflow.Step of its issue; an issue s does not hold
-//     changes nothing. Each Open, Close and Moot the core answers becomes the table's input in the
-//     same step, at the event's time and in the order the core emitted them (C5). Every other
-//     effect of the core is an effect of the step.
-//   - The runner gives the table only point events: an obligation is opened, closed or withdrawn
-//     only by its core's effect, and its owner is checked only after its core's step. Every effect
-//     of the table is an effect of the step, but AtWorkPoint.
-//   - At the work point of a step or held start the workflow core opened, the core of that issue
-//     gets workflow.NewWorkPoint first, and its Open, Close and Moot go to the table; then the table
-//     gets the owner check, so a wait the core ends at its work point tells no one.
-//     The owner check follows every work point, of every kind.
-//
-// StepWorkflow returns nil for no effects.
 func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []WorkflowEffect) {
 	st := &workflowRouting{l: l, s: s}
 	switch e.Part {
@@ -76,7 +54,6 @@ func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []
 	return st.s, st.effects
 }
 
-// workflowRouting holds one workflow step under way.
 type workflowRouting struct {
 	l       Limits
 	s       WorkflowState
@@ -112,7 +89,6 @@ func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Eff
 	}
 }
 
-// give applies e to the table; e is no point event, so the table answers no work point.
 func (st *workflowRouting) give(e TableEvent) {
 	next, effects := StepTable(st.l, st.s.Table, e)
 	st.s.Table = next

@@ -1,4 +1,10 @@
 -- Record the protection configured for a repository and the outcome of each finalized pull request.
+-- A recorded proposal that cannot own the receipt must not prevent another issue from binding it.
+alter table work_pr_bindings drop constraint work_pr_bindings_pkey,
+    add primary key (repo, number, issue_key),
+    add column claims_receipt boolean not null default true;
+create unique index work_pr_bindings_receipt on work_pr_bindings (repo, number) where claims_receipt;
+
 create table repository_protected_bases (
     repo text not null,
     base_ref text not null,
@@ -19,6 +25,7 @@ create table work_pr_finalized (
     base_ref text not null,
     protected_base boolean not null,
     obligation_id uuid,
+    owner_revision bigint not null default 0,
     primary key (repo, number)
 );
 
@@ -57,7 +64,8 @@ begin
         insert into repository_protected_base_reads (repo, retry_at)
         values (repository, clock_timestamp())
         on conflict (repo) do update set retry_at = excluded.retry_at
-            where repository_protected_base_reads.retry_at is null or tg_table_name = 'merge_window_repositories';
+            where tg_table_name = 'merge_window_repositories'
+               or (tg_table_name = 'projects' and repository_protected_base_reads.retry_at is null);
         if found then
             perform pg_notify('dispatch_protected_base_reads', '');
         end if;

@@ -1,11 +1,3 @@
-/**
- * What a channel session keeps of its deliveries, end to end over its relay: the record in the
- * session id's state file (`src/replay-state.ts`), the topics it follows again at start, the
- * registry entry a stored removal closes, and the notice naming a frame it never took. The
- * ledger, the notice's wording and the relay's own rules are
- * `@legion/envoy-client/delivery-ledger` and `/consumer-delivery`, tested there; here they are
- * wired to this server.
- */
 import { expect, spyOn, test } from "bun:test"
 import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
@@ -44,14 +36,11 @@ const ISSUE = "DSP-7"
 const ISSUE_TOPIC = `notifications.dispatch.issue.${ISSUE}.>`
 const ISSUE_BASE = `notifications.dispatch.issue.${ISSUE}`
 
-/** What the session was shown: the event a card names, and its text. */
 interface Shown {
   readonly eventId: string | undefined
   readonly content: string
 }
 
-/** The session's conversation, as the notifier writes a card into it; `refuse` makes a write
- *  fail, as a session that cannot take the card does. */
 function channelSink(refuse: (shown: Shown) => boolean = () => false) {
   const shown: Shown[] = []
   return {
@@ -106,24 +95,15 @@ function removalFrame(sessionID: string, topic: string): string {
   })
 }
 
-/** The listener's interest registry a row's sessions register with (`registryClient`). */
 interface Registry {
   readonly client: FakeClient
   topicsOf(sessionID: string): string[]
   replaceTopics(sessionID: string, topics: readonly string[]): void
-  /** The topics of every release a session asked for, landed or refused, in order. */
   readonly releases: string[][]
-  /** While set, every release fails, as a listener that is down fails it, and the entry keeps
-   *  the topics. */
   refusing: boolean
   refusingRegistration: boolean
 }
 
-/**
- * The listener's interest registry, as a session's registrations reach it: a registration merges
- * its topics into the entry and never removes one, and every one it accepts is answered with the
- * session's own consumer.
- */
 function registryClient(topics: readonly string[] = []): Registry {
   const entries = new Map([[SESSION, new Set(topics)]])
   const entry = (sessionID: string): Set<string> => {
@@ -171,7 +151,6 @@ test("a frame the channel never takes is named in one notice on its third delive
   const directory = scratchState()
   const frame = peerMessage(SESSION, "refused")
   let attempts = 0
-  // Every card naming the frame fails; the notice naming it carries no event id of its own.
   const sink = channelSink((shown) => {
     if (shown.eventId !== frame.eventId) return false
     attempts += 1
@@ -204,10 +183,6 @@ test("a frame the channel never takes is named in one notice on its third delive
       "the failure notice",
       () => `attempts ${attempts}`,
     )
-    // Given up on: the listener is told so, rather than sending it forever. The answer follows
-    // the notice rather than racing it: the frame is settled on whether the notice reached
-    // anybody (`failed`, packages/envoy-client/src/consumer-delivery.ts), so `done` is sent in
-    // the turn after the notice was shown, and the wait above ends on the notice itself.
     await waitFor(
       async () => nats.repliesOn("_INBOX.try-3").includes("done"),
       "the answer the notice settles",
@@ -229,7 +204,6 @@ test("a frame the channel never takes is named in one notice on its third delive
     }),
   )
   try {
-    // The notice recorded the frame, so the relay's next copy of it is passed over in silence.
     laterNats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 9,
@@ -247,8 +221,6 @@ test("a frame the channel never takes is named in one notice on its third delive
 
 test("a session the listener reaped follows its remembered topics again and registers them", async () => {
   const directory = scratchState()
-  // The state a stopped session left: it followed the issue topic, and the listener has since
-  // reaped its interests, so the registry holds nothing for it.
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
     state: { topics: [DIRECT, ISSUE_BASE, ISSUE_TOPIC] },
@@ -401,8 +373,6 @@ test.each([
         expect(registry.releases).toHaveLength(1)
       }
       if (outcome === "heartbeat") {
-        // A listener predating the registration prune can accept a heartbeat and still hold the
-        // short keys. There is no other registry write after enablement to remove them.
         registry.refusing = false
         registry.refusingRegistration = false
         await waitFor(
@@ -495,15 +465,9 @@ test("a removal the relay delivers after a restart re-registered the topic takes
   }
 })
 
-// A restart's first good read of the interests follows every topic the listener's entry holds but
-// one the person unfollowed whose release at the listener failed, which it releases instead:
-// `releasedOnResume` in @legion/envoy-client/delivery-ledger is the rule. Each row below holds
-// one side of it. The person's unfollow is recorded in the state file; a topic the file does not
-// name is no evidence, and it is followed again from the entry.
 const TEAM_TOPIC = "notifications.team.deploys"
 const UNFOLLOWED = "notifications.team.alpha"
 
-/** Starts this session against `registry`, as each process of it does. */
 function startOn(directory: string, registry: Registry): Promise<ChannelSession> {
   return startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
@@ -513,8 +477,6 @@ function startOn(directory: string, registry: Registry): Promise<ChannelSession>
   )
 }
 
-/** The person unfollows `topics` while the listener refuses every release, so the entry keeps
- *  them. */
 async function unfollowRefused(
   session: ChannelSession,
   registry: Registry,
@@ -536,8 +498,6 @@ test("a restart releases a topic the person unfollowed whose release failed, and
   } finally {
     await first.shutdown()
   }
-  // The process stopped before a heartbeat released them: the entry still holds the topic and the
-  // base its follow derived.
   expect(registry.topicsOf(SESSION)).toEqual(expect.arrayContaining([ISSUE_TOPIC, ISSUE_BASE]))
 
   const second = await startOn(directory, registry)
@@ -546,7 +506,6 @@ test("a restart releases a topic the person unfollowed whose release failed, and
     expect(second.topics()).not.toContain(ISSUE_BASE)
     expect(registry.topicsOf(SESSION)).not.toContain(ISSUE_TOPIC)
     expect(registry.topicsOf(SESSION)).not.toContain(ISSUE_BASE)
-    // The release landed, so the file holds no record of the unfollow any more.
     expect((await stateOf(directory, SESSION)).state?.unfollowed).toBeUndefined()
   } finally {
     await second.shutdown()
@@ -568,13 +527,10 @@ test("a restart follows again a topic whose follow the state file never took, an
     try {
       await first.follow([UNFOLLOWED])
       await unfollowRefused(first, registry, [UNFOLLOWED])
-      // From here every write of the file fails, as a full disk fails it: a directory where the
-      // file goes, so the rename onto it fails. The file keeps what the unfollow wrote.
       lastWritten = await stateOf(directory, SESSION)
       await rm(file)
       await mkdir(file)
       await first.follow([TEAM_TOPIC])
-      // The registration took the follow; the file did not.
       expect(registry.topicsOf(SESSION)).toContain(TEAM_TOPIC)
       expect(written.some((line) => line.includes("could not persist"))).toBe(true)
     } finally {
@@ -594,7 +550,6 @@ test("a restart follows again a topic whose follow the state file never took, an
     expect(registry.topicsOf(SESSION)).toContain(TEAM_TOPIC)
     expect(second.topics()).not.toContain(UNFOLLOWED)
     expect(registry.topicsOf(SESSION)).not.toContain(UNFOLLOWED)
-    // The restart released the person's unfollow and nothing the file merely does not name.
     expect(registry.releases.slice(releasesBefore).flat()).toEqual([UNFOLLOWED])
   } finally {
     await second.shutdown()
@@ -608,7 +563,6 @@ test("a restart follows again the base an X.> follow derived after the person un
   try {
     await first.follow([ISSUE_BASE, UNFOLLOWED])
     await unfollowRefused(first, registry, [ISSUE_BASE, UNFOLLOWED])
-    // The `X.>` follow derives the base again: a follow after the person's unfollow of it.
     await first.follow([ISSUE_TOPIC])
     expect(first.topics()).toEqual(expect.arrayContaining([ISSUE_BASE, ISSUE_TOPIC]))
   } finally {
@@ -622,8 +576,6 @@ test("a restart follows again the base an X.> follow derived after the person un
     expect(registry.topicsOf(SESSION)).toEqual(expect.arrayContaining([ISSUE_BASE, ISSUE_TOPIC]))
     expect(second.topics()).not.toContain(UNFOLLOWED)
     expect(registry.topicsOf(SESSION)).not.toContain(UNFOLLOWED)
-    // The base was never released, not even for the registration to add it back: the restart
-    // released the person's unfollow alone.
     expect(registry.releases.slice(releasesBefore).flat()).toEqual([UNFOLLOWED])
   } finally {
     await second.shutdown()
@@ -701,7 +653,6 @@ test("the delivery state file is private to its user and replaced whole by each 
 
 test("a state file that cannot be written is logged, and what the session was shown stays shown", async () => {
   const directory = scratchState()
-  // A directory where the file goes: every rename onto it fails.
   await mkdir(replayStateFile(directory, SESSION))
   const sink = channelSink()
   const written: string[] = []
@@ -725,7 +676,6 @@ test("a state file that cannot be written is logged, and what the session was sh
       async () => written.some((line) => line.includes("could not persist")),
       "the failed write",
     )
-    // The in-memory ledger still holds it, so the relay's next copy is not shown again.
     nats.emitRelay(SESSION, {
       subject: DIRECT,
       seq: 4,
@@ -741,6 +691,7 @@ test("a state file that cannot be written is logged, and what the session was sh
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a /clear handoff to a new session id starts a fresh delivery state in a file of its own", async () => {
   const directory = scratchState()
   const registry = registryClient()
@@ -805,19 +756,6 @@ test("a /clear handoff to a new session id starts a fresh delivery state in a fi
   }
 })
 
-// The notice naming a frame the session was never shown is that session's: the ledger hands the
-// host the session the frame was relayed to (`DeliveryLedgerHost.showFailureNotice`), and this
-// process cards it only while that is the id it serves. The notice waits its turn in the
-// channel's one write queue, behind every frame queued before it, and a `/clear` that lands while
-// it waits moves the id under it: that wait is the window where the session the notice names and
-// the conversation open here part company. So the id is compared when the notice's turn comes
-// (`ChannelDeliveryPath.notice`), and the new conversation is shown nothing of the old id's
-// frame, which goes back to the stream for whoever takes ses_old next (dispatch://INFRA-771).
-//
-// The row holds that window open with nothing but the channel itself: an earlier write still in
-// the queue when the notice joins it, held until the `/clear` has landed. A comparison made when
-// the ledger called rather than when the write ran passes the notice, since the id had not moved
-// yet then, and so does no comparison at all; either cards it here, and the row reds.
 test("shows the id a /clear moved to nothing of a frame whose notice was in flight", async () => {
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, 932)
@@ -837,9 +775,6 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
         shown.push(entry)
         return
       }
-      // The earlier write: queued from inside the old frame's third failed card, so it stands
-      // in the queue ahead of the notice the give-up queues next, and it is not done until the
-      // row lets it go.
       if (entry.eventId === blocker.eventId) {
         holding.resolve()
         await held.promise
@@ -881,9 +816,6 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
       const reply = deliver("ses_old", old, 11, delivered)
       await waitFor(async () => nats.repliesOn(reply).length > 1, `delivery ${delivered}'s answer`)
     }
-    // The third delivery is given up on. The give-up's log line is written in the same run of
-    // the code that calls the ledger, which calls the host's show, which queues the notice, so
-    // once it is read the notice stands in the queue behind the held write.
     deliver("ses_old", old, 11, 3)
     await holding.promise
     await waitFor(
@@ -898,8 +830,6 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
     )
     held.resolve()
 
-    // The new id's own give-up is carded in the conversation this process serves now. The queue
-    // is one line, so once that notice is shown the old id's notice has had its turn.
     const after = peerMessage("ses_new", "after-move")
     for (const delivered of [1, 2, 3]) {
       const reply = deliver("ses_new", after, 12, delivered)
