@@ -5212,7 +5212,7 @@
           "launch_failure_limit": 3,
           "prompt_failure_limit": 3,
           "prompt_retire_limit": 2,
-          "worker_wakes_per_minute": 8,
+          "worker_wakes_per_minute": 0,
           "worker_wake_burst": 1,
           "envoy_url": "http://envoy-listener.internal.example:9020",
           "nats_urls": [
@@ -5690,7 +5690,7 @@
           "launch_failure_limit": 3,
           "prompt_failure_limit": 3,
           "prompt_retire_limit": 2,
-          "worker_wakes_per_minute": 8,
+          "worker_wakes_per_minute": 0,
           "worker_wake_burst": 1,
           "envoy_url": "http://envoy-listener.internal.example:9020",
           "nats_urls": [
