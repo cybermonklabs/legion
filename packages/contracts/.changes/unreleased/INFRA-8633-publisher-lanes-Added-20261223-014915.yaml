@@ -12,9 +12,14 @@ body: |-
   project), the listener's notice to a session, `notifications.envoy.notice.<project>.<sid>`
   (`noticeSubject`, whose subject-project row reads its project token, `_` for none), and the
   merge-state copy, `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`
-  (`mergeStateSubject`, read back by `parseMergeStateSubject`); the GitHub row of `subjectProject`
-  reads a merge-state copy's repository from its owner and name tokens after the session, and a
-  GitHub name whose owner and name tokens are both `_` otherwise names no repository.
+  (`mergeStateSubject`, read back by `parseMergeStateSubject`), whose prefix is
+  `GITHUB_MERGE_STATE_PREFIX`, generated into Go as `native.GithubMergeStatePrefix`. The GitHub row
+  of `subjectProject` reads a merge-state copy's repository from its owner and name tokens after
+  the session, refusing what `parseMergeStateSubject` refuses through the constants it reads
+  (`GITHUB_MERGE_STATE_PREFIX`, `ENVOY_SESSION_ID_PATTERN`, `ENVOY_NATIVE_SESSION_ID_MAX_BYTES`, and
+  the newly exported `SUBJECT_TOKEN_PATTERN` and `PULL_REQUEST_NUMBER_PATTERN`), so the barrel
+  carries no function of native delivery; a GitHub name whose owner and name tokens are both `_`
+  otherwise names no repository.
 time: 2026-12-23T01:49:15Z
 custom:
     Issue: INFRA-8633

@@ -384,10 +384,6 @@ func LaneMessageIDAllowed(laneSubject, msgID string) bool {
 	return false
 }
 
-// mergeStatePrefix begins every merge-state copy: GitHub's prefix, owner and name tokens that are
-// each '_', so no follow of a repository's events holds it, and its kind.
-const mergeStatePrefix = githubTopicPrefix + "_._.merge_state."
-
 // validPullRequestNumber reports whether n is a pull request's number as a subject writes it: a
 // whole number from 1, with no leading zero.
 func validPullRequestNumber(n string) bool {
@@ -411,8 +407,8 @@ func githubSegment(part string) (string, error) {
 }
 
 // MergeStateSubject is the merge-state copy of pull request pullRequest of owner/repo that names
-// session sid, notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>, the owner and name
-// written as the GitHub producers write them.
+// session sid, GithubMergeStatePrefix and <sid>.<owner>.<repo>.<n>, the owner and name written as
+// the GitHub producers write them.
 func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	ownerToken, err := githubSegment(owner)
 	if err != nil {
@@ -428,14 +424,14 @@ func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
-	return bounded(mergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
+	return bounded(GithubMergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
 }
 
 // ParseMergeStateSubject is the owner and name tokens, the pull request's number and the session
 // MergeStateSubject named in subject, and false for any other subject, every other GitHub subject
 // among them.
 func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
-	rest, ok := strings.CutPrefix(subject, mergeStatePrefix)
+	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
 	if !ok {
 		return "", "", "", "", false
 	}

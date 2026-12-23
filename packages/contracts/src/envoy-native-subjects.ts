@@ -1,12 +1,6 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import {
-  DIGEST_HEX_LENGTH,
-  GO_SPACE_CLASS,
-  isDigestHex,
-  isRandomId,
-  isWellFormedText,
-} from "./envoy-native-text";
+import { DIGEST_HEX_LENGTH, GO_SPACE_CLASS, isDigestHex, isRandomId } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
   GITHUB_TOPIC_PREFIX,
@@ -89,6 +83,10 @@ export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as con
  *  sent to the copy's stated sender: `<prefix><project>.<sid>`, the project a key of its own token
  *  or `NO_PROJECT`. It answers that project, so it is no native family. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
+/** The merge-state copy of a pull request that names one session: `<prefix><sid>.<owner>.<repo>.<n>`.
+ *  Its owner and name tokens after GitHub's prefix are each `_`, so no follow of a repository's
+ *  events holds it, and its session comes before the repository, so no session is read as a kind. */
+export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 /** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -261,18 +259,19 @@ export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = Math.min(
   )
 );
 
-/** A character no subject token holds: `.`, `*`, `>`, a control character as Go's
- *  `unicode.IsControl` reads one, or white space as its `unicode.IsSpace` does. */
-const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
-
 /**
- * Whether `token` is one NATS subject token that names nothing but itself: non-empty, well-formed
- * text holding no `.`, `*`, `>`, white space as Go's `unicode.IsSpace` reads it, or control
- * character as `unicode.IsControl` does. The Go twin, `native.ValidSubjectToken`, restates
- * `natsgrant.SessionToken`'s rule, and asks valid UTF-8 as this asks well-formed text.
+ * One NATS subject token that names nothing but itself: non-empty, well-formed text holding no `.`,
+ * `*`, `>`, white space as Go's `unicode.IsSpace` reads it, or control character as
+ * `unicode.IsControl` does. A lone surrogate, which has no UTF-8 encoding, is `\p{Cs}` to a `u`
+ * pattern, and a surrogate pair is the one character it encodes.
  */
+export const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
+
+/** Whether `token` is one NATS subject token that names nothing but itself
+ *  (`SUBJECT_TOKEN_PATTERN`). The Go twin, `native.ValidSubjectToken`, restates
+ *  `natsgrant.SessionToken`'s rule, and asks valid UTF-8 as this asks well-formed text. */
 export function isSubjectToken(token: string): boolean {
-  return token !== "" && isWellFormedText(token) && !NOT_IN_TOKEN.test(token);
+  return SUBJECT_TOKEN_PATTERN.test(token);
 }
 
 /** Whether `sid` is a session id of the native path: at most `ENVOY_NATIVE_SESSION_ID_MAX_BYTES`
@@ -492,15 +491,11 @@ export function laneMessageIdAllowed(laneSubject: string, msgId: string): boolea
 }
 
 /** A pull request's number as a subject writes it: a whole number from 1, with no leading zero. */
-const PULL_REQUEST_NUMBER = /^[1-9][0-9]*$/;
-
-/** What a merge-state copy's subject holds after GitHub's prefix and before its session: the
- *  owner and name tokens, each `_`, so no follow of a repository's events holds it, and its kind. */
-const MERGE_STATE_FORM = "_._.merge_state" as const;
+export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
 
 /**
  * The merge-state copy of pull request `pullRequest` of `owner`/`repo` that names session `sid`:
- * `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`, the owner and name written as
+ * `GITHUB_MERGE_STATE_PREFIX` and `<sid>.<owner>.<repo>.<n>`, the owner and name written as
  * `githubSubject` writes them. `parseMergeStateSubject`, and its Go twin
  * `native.ParseMergeStateSubject`, read it back.
  */
@@ -515,9 +510,11 @@ export function mergeStateSubject(
     if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
     return token;
   });
-  if (!PULL_REQUEST_NUMBER.test(pullRequest)) refuse("not a pull request number", pullRequest);
+  if (!PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)) {
+    refuse("not a pull request number", pullRequest);
+  }
   return bounded(
-    `${GITHUB_TOPIC_PREFIX}${MERGE_STATE_FORM}.${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
+    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
   );
 }
 
@@ -530,18 +527,19 @@ export interface MergeStateCopy {
   readonly sid: string;
 }
 
-/** The merge-state copy `subject` names (`mergeStateSubject`), or undefined for any other subject. */
+/** The merge-state copy `subject` names (`mergeStateSubject`), or undefined for any other subject.
+ *  The GitHub row of `subjectProject` applies the same checks through the constants they read, so
+ *  the barrel carries no function of this module. */
 export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
-  const prefix = `${GITHUB_TOPIC_PREFIX}${MERGE_STATE_FORM}.`;
-  if (!subject.startsWith(prefix)) return undefined;
+  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
   const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
-    .slice(prefix.length)
+    .slice(GITHUB_MERGE_STATE_PREFIX.length)
     .split(".");
   return extra.length === 0 &&
     isNativeSessionId(sid) &&
     isSubjectToken(owner) &&
     isSubjectToken(repo) &&
-    PULL_REQUEST_NUMBER.test(pullRequest)
+    PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
     ? { owner, repo, pullRequest, sid }
     : undefined;
 }
