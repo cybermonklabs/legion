@@ -239,12 +239,12 @@ private theorem nativeDrainBack {s t : NativeDrain.State} {f g p event owner i e
       simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put] at clash
     case crash =>
       cases scope
-      have frame := processOnlyKeepsPhase _ _ _ .crashed
+      have frame := processOnlyKeepsPhase s f i .crashed
       obtain ⟨⟨old, target, draining⟩, stamp⟩ := post
       exact Or.inl ⟨⟨old, target, frame.1.symm.trans draining⟩, frame.2.symm.trans stamp⟩
     case boot =>
       cases scope
-      have frame := processOnlyKeepsPhase _ _ _ .recovered
+      have frame := processOnlyKeepsPhase s f i .recovered
       obtain ⟨⟨old, target, draining⟩, stamp⟩ := post
       exact Or.inl ⟨⟨old, target, frame.1.symm.trans draining⟩, frame.2.symm.trans stamp⟩
   · have frame := (R9.nativeCutoverFramesOtherIssue step scope same).1
@@ -258,7 +258,7 @@ private theorem attachedDrainBack (s : RuleRunner.State) (owner i ep : Nat)
     (post : DrainingAt (s.native.afterAttachedMode s.fleet owner next event).drain (RuleRunner.reflectMode s.fleet owner next) i ep) :
     DrainingAt s.native.drain s.fleet i ep ∨
       ∃ row, (NativeDrain.world (RuleRunner.reflectMode s.fleet owner next)).dispatch.issues i = some row ∧ row.modeEpoch = ep := by
-  by_cases scoped : i = owner
+  by_cases belongs : i = owner
   · subst i
     cases mirrors : NativeDrain.mirrorsControl event
     · exact Or.inl (matchingControlBack (attachedUnmirroredControl _ _ _ _ _ _ mirrors) post)
@@ -272,7 +272,7 @@ private theorem attachedDrainBack (s : RuleRunner.State) (owner i ep : Nat)
         ((NativeDrain.world s.fleet).dispatch.issues owner |>.map _) owner = _
       change (NativeDrain.world s.fleet).dispatch.issues owner = some row at found
       simp [put, found]
-  · exact Or.inl (matchingControlBack (attachedOtherControl _ _ _ _ _ _ scoped) post)
+  · exact Or.inl (matchingControlBack (attachedOtherControl _ _ _ _ _ _ belongs) post)
 
 theorem drainingHasEarlierLedgerOrAlignedRow {s t : RuleRunner.State} {p event i ep limits}
     (step : RuleRunner.Step Original s p event t) (config : s.native.limits = some limits)
@@ -286,12 +286,13 @@ theorem drainingHasEarlierLedgerOrAlignedRow {s t : RuleRunner.State} {p event i
     cases step <;> try exact Or.inl (matchingControlBack rfl post)
     case fleet | admission | parent | acceptReady | recoverReady | eligibility =>
       cases (show some _ = (none : Option TimedFleet.Event) from captured)
-    case mode => exact attachedDrainBack _ _ _ _ _ _ config (by assumption) post
+    case mode => exact attachedDrainBack _ _ _ _ _ config (by assumption) post
     case drain => exact nativeDrainBack (by assumption) (by assumption) post
     case gap => exact Or.inl (matchingControlBack (congrFun (quietGapControl _ _ _ _ captured) i) post)
     case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl (matchingControlBack rfl post)
-    case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd at post ⊢; split at post <;>
-      exact Or.inl (matchingControlBack rfl post)
+    case releaseEndInput =>
+      unfold RuleRunner.NativeState.recordReleaseEnd at post
+      split at post <;> exact Or.inl post
 
 #print axioms drainingHasEarlierLedgerOrAlignedRow
 #print axioms keepsDrainingThrough
