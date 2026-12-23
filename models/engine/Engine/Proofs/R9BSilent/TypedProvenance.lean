@@ -50,9 +50,16 @@ private theorem concludeKeepsTypedOrigin (s : NativeDutyDrain.State) (f : TimedF
     | a1 =>
       cases duty with
       | work id =>
+        change s.legacyWorkerCuts (owner, epoch, .work id) = none at legacy
         simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor]
-        change ((s.legacyWorkerCuts (owner, epoch, .work id)).bind _) = none ∧ _
-        simp [legacy]
+        constructor
+        · change ((s.legacyWorkerCuts (owner, epoch, .work id)).bind _) = none
+          rw [legacy]
+          rfl
+        · intro result actual
+          change ((s.legacyWorkerCuts (owner, epoch, .work id)).bind _) = some result at actual
+          rw [legacy] at actual
+          cases actual
       | refusal _ | parent _ =>
         simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor]
         exact ⟨rfl, by intro _ impossible; cases impossible⟩
