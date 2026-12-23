@@ -26,7 +26,7 @@ lemmas, `ProgressRelease.lean`):
   agent (`Blocked`: a running step, or an earlier held start), and each task that holds that agent can move itself. A
   held start whose agent is free is no move: where the tree does not linger, the close's last `AgentAvailable` starts
   each eligible waiter (doc.go:415-419; `SettleFact`, `workflow/run_end.go`) and leaves none (`HeldBlocked`).
-- M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
+- M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's plugin ask).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
 - M6 `waitsOn`: it waits for another open task's milestone (R7, R24), and that task can move. `NextMove` is inductive,
