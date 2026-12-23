@@ -382,7 +382,8 @@ private theorem releaseObsolete {rules : Rules} {s : RuleRunner.State} {row : Is
     (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
     (stale : row.key 0 ≠ close.key) (held : (fleet s).occupied = [reservation])
-    (onlySlot : (world s).daemon.slots = [0]) :
+    (onlySlot : (world s).daemon.slots = [0])
+    (keepsRelease : rules.admission ≠ .dropsStoppedSlotRelease := by decide) :
     RuleRunner.Step rules s .daemon (.fleet slotRelease) (slotReleased s) := by
   have edge : Admission.Step (fleet s).admission .daemon (.release 3)
       { (fleet s).admission with world := (world (slotReleased s)), occupied := [] } := by
@@ -394,7 +395,7 @@ private theorem releaseObsolete {rules : Rules} {s : RuleRunner.State} {row : Is
     .base _ _ _ _ (.admission _ _ _ _ edge trivial trivial) trivial trivial
   refine .fleet _ (.native move) (by intro i attached; rw [unattached] at attached; cases attached)
     ungapped trivial (.inl parent) ?_ ?_
-  · rw [Rules.permitsNativeFleet, cfg]
+  · simp only [Rules.permitsNativeFleet, cfg, slotRelease, ite_eq_right keepsRelease]
     exact ⟨by simp [Rules.allowsNormal, unbuffered], trivial⟩
   · rw [Rules.permitsDrainFleet, cfg]
     refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
@@ -510,7 +511,7 @@ private def prefixSender (wrong : Bool) (n : Nat) : SenderState :=
 private theorem normalComposed {rules : Rules} {s t : RuleRunner.State} {p e mailbox}
     (move : RuleRunner.Step rules s p e t) (quiet : s.native.pendingInput = none) :
     ComposedStep rules s mailbox p e none t mailbox :=
-  ⟨move, rfl, .inr (.inl (by simp [Rules.allowsNormal, quiet]))⟩
+  CloseMail.normalLocalStep move (by simp [Rules.allowsNormal, quiet])
 
 private theorem closeMutantFleet {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p (.fleet e) t)
@@ -523,6 +524,7 @@ private theorem closeMutantFleet {s t : RuleRunner.State} {p e}
     exact .admission _ raw mode gap permit parent (timing _ native) drain
   | parent raw mode gap permit native drain =>
     exact .parent _ raw mode gap permit (timing _ native) drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem closeMutantGrant (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
     RuleRunner.Step mutant (grantLaunchState merge n) (grantLaunchOwner n) (grantLaunchEvent n)
@@ -612,7 +614,7 @@ private theorem closePrefixStep (merge : OpaqueMerge.State) (wrong : Bool) (n : 
   rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact normalComposed (configuredReadyIngress merge _) rfl
-  · exact ⟨configuredReadyHandler merge _ (by cases wrong <;> rfl), rfl, .inr (.inr ⟨_, rfl, .inl rfl⟩)⟩
+  · exact CloseMail.acceptReadyLocalStep (configuredReadyHandler merge _ (by cases wrong <;> rfl)) rfl
   · cases wrong
     · exact normalComposed (basisStep merge) rfl
     · exact normalComposed (closeMutantFleet (basisStep merge) (fun _ h => h)) rfl

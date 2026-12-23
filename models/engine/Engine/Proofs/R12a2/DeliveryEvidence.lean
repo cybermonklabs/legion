@@ -615,6 +615,7 @@ private theorem deliveredRetireRelease (merge : OpaqueMerge.State) (outside wron
     (by cases outside <;> cases wrong <;> rfl) (by cases outside <;> cases wrong <;> rfl)
     (by cases outside <;> cases wrong <;> exact Nat.zero_lt_succ _) (by cases outside <;> cases wrong <;> rfl)
     (by cases outside <;> cases wrong <;> rfl) (by cases outside <;> cases wrong <;> rfl)
+    (by cases wrong <;> decide)
 
 /-- The two close outcomes retain their exact replies after they both retire
 the previous epoch and release its slot. The cleanup introduces no new
@@ -829,6 +830,7 @@ private theorem deliveryMutantFleet {s t : RuleRunner.State} {part e}
     exact .admission _ raw mode gap permit parent (timing _ native) drain
   | parent raw mode gap permit native drain =>
     exact .parent _ raw mode gap permit (timing _ native) drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem deliveryGrantEdge (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) (within : n < 6) :
     RuleRunner.Step (deliveredPolicy wrong) (grantLaunchState merge n) (grantLaunchOwner n)
@@ -980,7 +982,7 @@ private theorem deliveredSubmitStopEdge (merge : OpaqueMerge.State) (outside wro
 private theorem deliveryLocal {rules : Rules} {s t : RuleRunner.State} {part e}
     (step : RuleRunner.Step rules s part e t) (quiet : s.native.pendingInput = none) :
     ComposedStep rules s {} part e none t {} :=
-  ⟨step, rfl, .inr (.inl (by simp [Rules.allowsNormal, quiet]))⟩
+  CloseMail.normalLocalStep step (by simp [Rules.allowsNormal, quiet])
 
 private theorem deliveryTapeStep (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat)
     (within : n < forkIndex outside + 4) :
@@ -999,7 +1001,7 @@ private theorem deliveryTapeStep (merge : OpaqueMerge.State) (outside wrong : Bo
   rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · cases outside <;> exact deliveryLocal (configuredReadyIngress merge _) rfl
   · cases outside <;>
-      exact ⟨configuredReadyHandler merge _ (by cases wrong <;> rfl), rfl, .inr (.inr ⟨_, rfl, .inl rfl⟩)⟩
+      exact CloseMail.acceptReadyLocalStep (configuredReadyHandler merge _ (by cases wrong <;> rfl)) rfl
   · cases outside <;> exact deliveryLocal (deliveredBasisEdge merge wrong) rfl
   · cases outside <;> exact deliveryLocal (deliveredCheckEdge merge wrong) rfl
   · cases outside <;> exact deliveryLocal (deliveredSelectionEdge merge wrong) rfl

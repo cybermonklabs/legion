@@ -78,6 +78,16 @@ theorem normalLocalStep {rules : Rules} {s t : RuleRunner.State} {p e mail}
 
 #print axioms normalLocalStep
 
+theorem acceptReadyLocalStep {rules : Rules} {s t : RuleRunner.State} {id mail}
+    (step : RuleRunner.Step rules s .daemon (.acceptReady id) t)
+    (buffered : s.native.pendingInput = some (.ready id)) :
+    ComposedStep rules s mail .daemon (.acceptReady id) none t mail := by
+  refine ⟨step, rfl, ?_⟩
+  unfold NativeUrgency.permits
+  split <;> exact .inr (.inr ⟨.ready id, buffered, .inl rfl⟩)
+
+#print axioms acceptReadyLocalStep
+
 
 #print axioms offered
 #print axioms arrived
