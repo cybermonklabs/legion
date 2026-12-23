@@ -877,6 +877,13 @@ func TestASearchAtACutProbesEachWindowOnceAtSmallScale(t *testing.T) {
 		reach := statement.Args[len(statement.Args)-(2*len(meaningVectorArmKinds)+1):]
 		for arm := range meaningVectorArmKinds {
 			walked, exact := reach[2*arm].([]string), reach[2*arm+1].([]string)
+			if arm >= len(searchMeaningVectorArms) {
+				// The document and comment arms never run at a cut (meaningVectorsMayRun).
+				if len(walked) != 0 || len(exact) != 0 {
+					t.Fatalf("the search at the cut walks %v and reads %v exactly for its arm %d, want no project", walked, exact, arm)
+				}
+				continue
+			}
 			if !slices.Contains(walked, planWalkedProject) || slices.Contains(exact, planWalkedProject) {
 				t.Fatalf("the search at the cut walks %v and reads %v exactly for its arm %d, want %s walked", walked, exact, arm, planWalkedProject)
 			}
