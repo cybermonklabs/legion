@@ -288,15 +288,27 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-bun_test(
-    name = "bun_test_controller_p0",
+_CONTROLLER_P0_TICK = "controller-p0 T36: "
+
+# Under Bazel the rig runs the prebuilt programs alone (SKILL_SCENARIOS_REQUIRE_PREBUILT), so these
+# lanes take no Go tool or source: the runner copies and git-indexes every declared file before Bun
+# starts, inside the lane's 60 s.
+[bun_test(
+    name = name,
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
+    bun_args = _CONTROLLER_P0_TESTS + [
+        "-t",
+        rows,
+    ],
+    data = _RIG_DATA + _RIG_BINARIES.values() + [":daemon_pane_programs"],
     deadline = 60,
-    env = _RIG_ENV,
+    env = dict(
+        _RIG_ENV,
+        BUN_RUNNER_RUNFILE_ONLY_SKILL_SCENARIOS_DAEMON_PANE = "$(rlocationpath :daemon_pane_programs)",
+        SKILL_SCENARIOS_DAEMON_PANE = "$(rlocationpath :daemon_pane_programs)",
+    ),
     git_index = "objects",
     overlay = API_GENERATED,
     script = None,
@@ -305,8 +317,11 @@ bun_test(
         "postgres_bun",
     ],
     tags = ["x86_64"],
-    tools = _GO_TOOLS + ["postgresql"],
-)
+    tools = _PLUGIN_TOOLS + ["postgresql"],
+) for name, rows in [
+    ("bun_test_controller_p0_tick", "'^%s'" % _CONTROLLER_P0_TICK),
+    ("bun_test_controller_p0", "'^(?!%s)'" % _CONTROLLER_P0_TICK),
+]]
 
 bun_test(
     name = "bun_test_replay",
