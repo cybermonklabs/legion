@@ -67,8 +67,11 @@ func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []confl
 }
 
 // Ask is a pass of e asking the conflict worker (ask) every question s needs, with token and the
-// deadline by, under ctx, and answers the answers it got, for those tests.
-func Ask(ctx context.Context, e *Evaluator, s Snapshot, token string, by time.Time) Answers {
+// deadline by, under a pass context made from parent as judge makes it (errPassDeadline), and
+// answers the answers it got, for those tests.
+func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time.Time) Answers {
+	ctx, cancel := e.clock().WithDeadlineCause(parent, by, errPassDeadline)
+	defer cancel()
 	answers, _ := e.ask(ctx, s.Repo, token, by, newWindow(s), &passCost{})
 	return answers
 }

@@ -7,7 +7,9 @@ body: |-
   admit them, within the worker's measured pace, then gives the pace left to the other pull
   requests, least recently served first, splitting only one larger than what is left. The pace is
   the number of answers the worker gave the last pass the deadline stopped; 64, one request,
-  sizes only the first pass, before any pace is known. A pull request's turn ends with its
+  sizes only the first pass, before any pace is known. Only the pass's own deadline sets the pace:
+  a parent context's cancellation or earlier deadline, a worker's error reply and a transport
+  failure leave it, however late the pass sees them. A pull request's turn ends with its
   attempt, whatever the answers: answers keep at the base, and its next turn sends only the
   questions still unanswered. A pull request with a conflict question unanswered is not judged:
   never held by fewer holders, never given another pull request's verdict at its head, and, under

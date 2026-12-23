@@ -56,6 +56,12 @@ type Clock interface {
 	WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc)
 	// WithDeadline is a context that ends with context.DeadlineExceeded at at.
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
+	// WithDeadlineCause is WithDeadline whose end at at carries cause (context.Cause), as
+	// context.WithDeadlineCause's does: its Err is context.DeadlineExceeded at at, with cause as its
+	// cause, or context.DeadlineExceeded when cause is nil, and context.Canceled, as error and cause
+	// both, once its cancel runs first. A parent that ends first gives it the parent's error and
+	// cause, so a cause tells the deadline that ended a context from its parent's.
+	WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc)
 }
 
 // Timer is one armed wait, as time.Timer is.
@@ -107,6 +113,10 @@ func (realClock) WithTimeoutCause(ctx context.Context, d time.Duration, cause er
 
 func (realClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(ctx, at)
+}
+
+func (realClock) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return context.WithDeadlineCause(ctx, at, cause)
 }
 
 // realTimer is a time.Timer as a Timer.

@@ -118,6 +118,10 @@ func (heldReadsOnFake) WithDeadline(ctx context.Context, at time.Time) (context.
 	return clock.Real().WithDeadline(ctx, at)
 }
 
+func (heldReadsOnFake) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return clock.Real().WithDeadlineCause(ctx, at, cause)
+}
+
 // sessionHiddenRig is a broker whose Dispatch holds PRIV, private and testApprover's with carol on
 // its list, and PUB, public, and these sessions: holder, testApprover's, naming PRIV, which asked
 // for SHARED_KEY with privReason (hiddenRequest, pending) and holds DEEL_API_KEY's grant asked

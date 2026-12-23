@@ -108,6 +108,12 @@ const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 
+// errPassDeadline is the cause a pass's worker context carries when its own deadline, askTimeout
+// after judge makes it, ends it (judge). Only a context whose cause it is was ended by the pass's
+// deadline: a parent's cancellation or a parent's deadline ends it with the parent's cause, and a
+// request's own transport timeout does not end it at all (ask).
+var errPassDeadline = errors.New("merge window: the pass's deadline")
+
 // Evaluator is the merge window's evaluator: each pass loads each repository's snapshot (Load,
 // delivery.Attributor.LoadWindowSnapshot in the server), asks the conflict worker the questions the
 // verdicts need, and posts the merge-window check run to each head whose verdict changed.
@@ -737,7 +743,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	started := e.clock().Now()
 	askBy := started.Add(askTimeout)
-	workerCtx, cancel := e.clock().WithDeadline(ctx, askBy)
+	workerCtx, cancel := e.clock().WithDeadlineCause(ctx, askBy, errPassDeadline)
 	defer cancel()
 	// With no base read (s.BaseSHA, before the reconcile's first complete read) the worker, which
 	// refuses a request with no base, is asked nothing, so no token is minted for it.
@@ -961,24 +967,25 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	slots := make(chan struct{}, requestsAtOnce)
 	// sent is the questions of the requests the pass sent, in the order it sent them (served).
 	var sent []conflicts.Question
-	// ownDeadline is whether the pass's own deadline, by, ended ctx: not a parent's cancellation,
-	// whose error is context.Canceled, and not a parent's earlier deadline, which ends ctx while the
-	// clock still reads before by.
-	ownDeadline := func() bool {
-		return errors.Is(ctx.Err(), context.DeadlineExceeded) && !e.clock().Now().Before(by)
-	}
-	// sendStop is whether the pass's own deadline stopped it sending: its clock ran out, or its
-	// send margin kept a request back. The send loop alone writes it. failed, under mu, is whether
-	// a request ended with an error; after wg.Wait, with ownDeadline, it says whether the pass's
-	// own deadline ended a request. Only that changes the budget (served): no worker, no token, a
-	// parent's cancellation or a request's own transport timeout does not.
-	sendStop, failed := false, false
+	// passDeadline is whether ctx has ended by the pass's own deadline at this moment: its cause is
+	// errPassDeadline (judge). A parent's cancellation or a parent's deadline ends ctx with the
+	// parent's cause, so neither reads as the pass's, whenever the pass looks.
+	passDeadline := func() bool { return errors.Is(context.Cause(ctx), errPassDeadline) }
+	// sendStop is whether the pass's own deadline stopped it sending, as the send loop saw it when
+	// it stopped: ctx ended by the pass's deadline, or the send margin kept a request back. The
+	// send loop alone writes it. requestCut, under mu, is whether a request ended with its
+	// context's error (the conflicts client gives it as context.DeadlineExceeded) because the
+	// pass's deadline had ended ctx, as the request saw it when its call returned. Any other
+	// failure, a worker's 503 among them, is no cut, however late the pass sees it.
+	// Only these change the budget (served); no worker, no token, a parent's cancellation, a
+	// parent's deadline and a request's own transport timeout do not.
+	sendStop, requestCut := false, false
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
 		if e.Worker == nil || token == "" {
 			break
 		}
 		if ctx.Err() != nil {
-			sendStop = ownDeadline()
+			sendStop = passDeadline()
 			break
 		}
 		select {
@@ -989,7 +996,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		// deadline at once, working on none of it, so the pass sends no such request: its
 		// questions stay unsent.
 		if ctx.Err() != nil {
-			sendStop = ownDeadline()
+			sendStop = passDeadline()
 			break
 		}
 		if !e.clock().Now().Before(by.Add(-conflicts.DeadlineMargin)) {
@@ -1000,10 +1007,11 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		wg.Go(func() {
 			defer func() { <-slots }()
 			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
+			cut := errors.Is(err, context.DeadlineExceeded) && passDeadline()
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				failed = true
+				requestCut = requestCut || cut
 				e.log().Warn("dispatch: merge window: ask the conflict worker", "repository", repo, "questions", len(batch), "error", err)
 				return
 			}
@@ -1034,7 +1042,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			cost.failed--
 		}
 	}
-	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || failed && ownDeadline())
+	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
 	return answers, cost.failed == 0
 }
 
@@ -1178,8 +1186,9 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 // questions only, at one base, from the place after the last question of its own the pass sent.
 // It keeps three things apart. An attempt, any answer but the deadline's, ends a turn (above). A
 // usable verdict, an answer that is no error, counts toward the pace. And evidence that the pass's
-// deadline cut it is what changes the budget: deadline, the pass's own record that its clock or its
-// send margin stopped it sending or a request ended when its context ran out (ask), or an answer
+// deadline cut it is what changes the budget: deadline, the pass's own record, made as each event
+// happened, that its deadline (errPassDeadline) or its send margin stopped it sending, or that a
+// request's call returned an error after its deadline had ended its context (ask), or an answer
 // that is the worker's deadline reply. On such a pass, and only on one, the next budget is the
 // number of usable verdicts the pass received, in any place among those sent, at least one. The
 // worker answers a pass's requests at once, four of them and sub-batches within each, so which

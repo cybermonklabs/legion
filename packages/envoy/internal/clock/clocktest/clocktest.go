@@ -612,6 +612,12 @@ func (c *Fake) WithDeadline(ctx context.Context, at time.Time) (context.Context,
 	return c.withDeadline(ctx, func(time.Time) time.Time { return at.Add(-c.stepped) }, context.DeadlineExceeded)
 }
 
+// WithDeadlineCause is WithDeadline whose end at its deadline carries cause, or
+// context.DeadlineExceeded when cause is nil, as context.WithDeadlineCause's does.
+func (c *Fake) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return c.withDeadline(ctx, func(time.Time) time.Time { return at.Add(-c.stepped) }, cmp.Or(cause, context.DeadlineExceeded))
+}
+
 // arm places t at the deadline due gives for the fake's present, read under the same hold of the
 // lock, so no move lands between the two.
 func (c *Fake) arm(t *timer, due func(now time.Time) time.Time) {
