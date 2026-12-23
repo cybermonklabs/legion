@@ -1154,6 +1154,7 @@ inductive Input where
   | heartbeat (attempt : SessionId)
   | implementation (issue : IssueId) (pr revision task author : Nat)
   | releaseBegin (episode : Nat) | releaseEnd (episode : Nat)
+  | releaseQueued (episode : Nat) (actor : ReleaseActor)
   | wireLoss (request : Nat)
   | replyLoss (request : RequestRef)
   | senderAccepted (request : RequestRef)
@@ -1177,6 +1178,7 @@ def InputTrace.at (input : InputTrace) (n : Nat) : Option Input :=
 /- Invalid and repeated intake has the same raw label as successful intake.
 The after-state, not this label, records whether the event took effect. -/
 def nativeInputAt : RuleRunner.Event → Option Input
+  | .queueRelease episode actor => some (.releaseQueued episode actor)
   | .dutyInput (.work id) attempt => some (.dutyTaken (.work id) attempt)
   | .dutyInput (.refusal id) attempt => some (.dutyTaken (.refusal id) attempt)
   | .dutyInput (.parent id) attempt => some (.dutyTaken (.parent id) attempt)
@@ -1192,7 +1194,7 @@ def nativeInputAt : RuleRunner.Event → Option Input
 
 def Input.isNativeIntake : Input → Prop
   | .dutyTaken .. | .trainResult .. | .implementation .. | .pass .. | .retract ..
-  | .trainCandidate .. | .selectedDelivery .. => True
+  | .trainCandidate .. | .selectedDelivery .. | .releaseQueued .. => True
   | _ => False
 
 def NativeInputsFit {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
@@ -1216,7 +1218,10 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) ∧
   (∀ n ask, Seen r n (.base (.engine (.engine (.answerAsk ask)))) →
     ∃ a, (world (r.state n)).dispatch.personAsks ask = some a ∧ input.at n = some (.personAnswer ask a.recipient)) ∧
-  (∀ n e, Seen r n (.beginRelease e) → input.at n = some (.releaseBegin e)) ∧
+  (∀ n e, Seen r n (.beginRelease e) → input.at n = some (.releaseBegin e) ∨
+    ∃ m < n, ∃ actor, input.at m = some (.releaseQueued e actor) ∧
+      (r.state n).native.pendingRelease = some (e, actor) ∧
+      (timed (r.state (n + 1))).releaseActor = some actor) ∧
   (∀ n e, Seen r n (.finishRelease e) → ∃ requested, input.at n = some (.releaseEnd requested) ∧ requested = e) ∧
   (∀ n id, r.event n = .request (.lose id) → input.at n = some (.wireLoss id)) ∧
   (∀ n, r.event n = .gap .disconnect → input.at n = some .disconnect) ∧
