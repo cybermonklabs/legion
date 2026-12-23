@@ -56,6 +56,7 @@ private theorem nativeSlots {s t : RuleRunner.State} {p e} (step : RuleRunner.St
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact timedSlots (by assumption) old
     | exact old
+    | (expose_names; cases successor <;> exact old)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact old
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

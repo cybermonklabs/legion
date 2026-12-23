@@ -68,7 +68,12 @@ theorem stepClockMonotone {rules : Rules} {s t : RuleRunner.State} {p e}
     by_cases reset : rules.fleet = .restartsWorkerProgressOnHeartbeat <;>
       simp [RuleRunner.Rules.afterWorkerClock, reset, NativeTiming.mapDaemon]
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Nat.le_refl _
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact Nat.le_refl _ | exact nativeClock (by assumption)
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact Nat.le_refl _
+    case fleet => exact nativeClock (by assumption)
+    case cancelWorkerReservation =>
+      expose_names
+      cases successor <;> exact Nat.le_refl _
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first | exact Nat.le_refl _ | exact dutyClock (by assumption)
   case trainInput =>
