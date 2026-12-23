@@ -416,7 +416,10 @@
       "payload": {
         "holds": false,
         "basis_revision": 3,
-        "unmet": [{ "condition": "check", "ref": "check-build" }],
+        "unmet": [
+          { "condition": "delivery", "ref": "acme/widgets#31" },
+          { "condition": "check", "ref": "dispatch://DEMO-1/artifact/verification#b-k1%2Estep" }
+        ],
         "work_record_revision": 2,
         "verification_version": 1
       }

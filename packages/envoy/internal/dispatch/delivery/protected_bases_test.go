@@ -80,6 +80,99 @@ func TestProtectedBasesSeedEveryConfiguredRepositoryThroughItsInstallation(t *te
 	}
 }
 
+func TestIssueInsertsDoNotRequeueParkedRepositoryReads(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "PNOA", "No installation", "acme/unreadable")
+	if _, err := pool.Exec(ctx, `update repository_protected_base_reads set retry_at=null,last_error='no installation'
+		where repo='acme/unreadable'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into issues (key,project_key,number,title,status,created_by,rank,repo)
+		values ('PNOA-1','PNOA',1,'Work in parked repository','todo','{"kind":"system","id":"test"}','PNOA-1','Acme/Unreadable')`); err != nil {
+		t.Fatal(err)
+	}
+	var refused bool
+	if err := pool.QueryRow(ctx, `select retry_at is null from repository_protected_base_reads
+		where repo='acme/unreadable'`).Scan(&refused); err != nil || !refused {
+		t.Fatalf("ordinary issue repository write requeued a parked read: parked=%t (%v)", refused, err)
+	}
+	if _, err := pool.Exec(ctx, `insert into merge_window_repositories
+		(repo,default_branch,base_sha,required_checks,read_at)
+		values ('acme/unreadable','trunk','head','{}',now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := processProtectedBaseSeed(ctx, pool, nil, events.NewBroker(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var branch string
+	if err := pool.QueryRow(ctx, `select base_ref from repository_protected_bases
+		where repo='acme/unreadable' and source='github_default'`).Scan(&branch); err != nil || branch != "trunk" {
+		t.Fatalf("providing a merge-window default did not wake the parked read: branch=%q (%v)", branch, err)
+	}
+}
+
+func TestProtectedMergePromotionReservesBothProjectSequences(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	first := seedHeadIssue(t, ctx, pool, 635)
+	second := seedGadgetsIssue(t, ctx, pool, 636)
+	if _, err := pool.Exec(ctx, `insert into work_pr_finalized
+		(issue_key,repo,number,outcome,base_ref,protected_base)
+		values ($1,'acme/widgets',635,'merged','main',false),($2,'acme/widgets',636,'merged','main',false)`,
+		first, second); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := PutProtectedBases(ctx, tx, events.NewBroker(), "acme/widgets", []string{"main"}); err != nil {
+		t.Fatal(err)
+	}
+	var projects, merges int
+	err = tx.QueryRow(ctx, `select
+		(select count(*) from project_event_seq where project in (select project_key from issues where key in ($1,$2)) and last=0),
+		(select count(*) from work_pr_finalized where repo='acme/widgets' and number in (635,636) and protected_base)`,
+		first, second).Scan(&projects, &merges)
+	if err != nil || projects != 2 || merges != 2 {
+		t.Fatalf("sequence reservations=%d promoted merges=%d (%v); want two of each", projects, merges, err)
+	}
+}
+
+func TestProtectedBasesRejudgesStoredBindings(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 635)
+	const repo = "acme/widgets"
+	broker := events.NewBroker()
+	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+		Repo: repo, Number: 635, HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		State: "merged", BaseRef: "main", MergeCommitSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue,claims_receipt)
+		values ($1,635,$2,'ship',$2,false)`, repo, issue); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := PutProtectedBases(ctx, tx, broker, repo, []string{"main"}); err != nil {
+		t.Fatal(err)
+	}
+	var task string
+	if err := tx.QueryRow(ctx, `select coalesce(task_id,'') from work_pr_finalized
+		where repo=$1 and number=635 and issue_key=$2 and protected_base`, repo, issue).Scan(&task); err != nil || task != "ship" {
+		t.Fatalf("promoted receipt task=%q (%v); want ship from the stored effective binding", task, err)
+	}
+}
+
 func TestProtectedBaseWorkerWakesOnMergeWindowWritesWithoutAnApp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

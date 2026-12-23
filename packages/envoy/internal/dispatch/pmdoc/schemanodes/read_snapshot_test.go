@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A migration that commits while a Read is under way is read whole by the next Read and not at
-// all by this one. A commit between the attribute-node and supertag-node queries would
-// otherwise show the newly added type but not its new attribute. The repeatable-read
-// transaction keeps both queries on the snapshot that answered the version query.
 func TestAMigrationCommittingDuringAReadIsReadWholeOrNotAtAll(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

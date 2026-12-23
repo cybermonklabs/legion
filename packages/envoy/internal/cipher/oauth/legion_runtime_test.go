@@ -20,7 +20,6 @@ func TestRuntimeScopeComesFromTheProjectsConfiguredWorkload(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = append(id.accounts, kubernetes.AccountEntry{Account: runtimeAccount, Person: person, Project: project, Session: runtimeSession})
 	})
-	// A worker on the same project cannot obtain the configured runtime identity by asking for it.
 	name := exchangeForm(f.podToken(t, "pod-uid-worker", nil), oauthwire.SubjectTokenTypeKubernetes, runtimeSession)
 	if status, body := f.exchange(t, name, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_request" {
 		t.Fatalf("worker asking for runtime session: status=%d body=%v", status, body)

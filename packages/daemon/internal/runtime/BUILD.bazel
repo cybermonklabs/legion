@@ -37,6 +37,7 @@ go_library(
 
 go_test(
     name = "runtime_test",
+    size = "small",
     srcs = [
         "backend_test.go",
         "drift_test.go",
@@ -55,7 +56,6 @@ go_test(
         "systemprompt_test.go",
         "variant_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":runtime"],
     tags = ["x86_64"],
     deps = [

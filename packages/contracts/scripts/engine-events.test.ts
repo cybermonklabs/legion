@@ -6,6 +6,7 @@ import fixtures from "../fixtures/engine-events/events.json";
 import { AskAnsweredEventPayloadSchema } from "../src/dispatch-api-asks";
 import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import { CheckStateChangedEventPayloadSchema } from "../src/dispatch-api-issues";
+import { renderArchitectEvents } from "./gen-go-engine";
 
 const source = "engine-events.schema.json";
 const file = Bun.file(new URL(`../schemas/${source}`, import.meta.url));
@@ -18,6 +19,24 @@ const schema = (await file.json()) as {
 const ajv = new Ajv2020({ allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema, source);
+
+test.each(["definition", "payload"] as const)(
+  "architect rendering rejects unsupported %s keywords",
+  (location) => {
+    const unsupported = { contains: { type: "string" } };
+    const shape = {
+      type: "object",
+      properties: {
+        type: { const: "work.report_recorded" },
+        payload: { type: "string", ...(location === "payload" ? unsupported : {}) },
+      },
+      ...(location === "definition" ? unsupported : {}),
+    };
+    expect(() => renderArchitectEvents({ "work.report_recorded.architect": shape })).toThrow(
+      "work.report_recorded.architect: unsupported keyword contains"
+    );
+  }
+);
 
 function validatorFor(definition: string) {
   const validate = ajv.getSchema(`${source}#/$defs/${definition}`);

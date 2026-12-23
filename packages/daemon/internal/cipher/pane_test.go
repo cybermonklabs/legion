@@ -21,15 +21,12 @@ import (
 	"time"
 )
 
-// paneMachineToken is the subject token the box's machine identity yields, and paneTokenType the
-// subject_token_type it yields it under, as envoy's cipherclient reads a projected token.
 const (
 	paneMachineToken = "eyJhbGciOiJSUzI1NiJ9.e30.box-machine-signature"
 	paneTokenType    = "urn:legion:params:oauth:token-type:kubernetes-service-account"
 	paneSession      = "01940a6e-7c1f-7d43-9b55-0d4c0e2b6f31"
 )
 
-// staticIdentity is a machine identity that yields one token, or err.
 type staticIdentity struct {
 	token, tokenType string
 	err              error
@@ -44,16 +41,11 @@ func (s *staticIdentity) Token(context.Context) (string, string, error) {
 	return s.token, s.tokenType, s.err
 }
 
-// paneCall is one call the stub broker received: its method, path, credential headers and body.
 type paneCall struct {
 	method, path, authorization, tokenType, proof, contentType string
 	body                                                       map[string]any
 }
 
-// paneBrokerStub serves the two pane-session routes as the contract writes them: a registration
-// is answered the row as stored, bound to the machine paneMachineSubject, the session, the
-// thumbprint and the generation the write sent, lasting until paneExpiry; a release is answered
-// {"session": <sent>, "released": 1}. A test replaces either answer with answer, status first.
 type paneBrokerStub struct {
 	t *testing.T
 
@@ -115,12 +107,10 @@ func (b *paneBrokerStub) received() []paneCall {
 	return slices.Clone(b.calls)
 }
 
-// answering is an answer of status and body whatever was sent.
 func answering(status int, body string) func(map[string]any) (int, http.Header, string) {
 	return func(map[string]any) (int, http.Header, string) { return status, nil, body }
 }
 
-// keysOf is the sorted keys of body.
 func keysOf(body map[string]any) []string {
 	keys := make([]string, 0, len(body))
 	for key := range body {
@@ -378,9 +368,6 @@ func parsePaneKey(t *testing.T, raw []byte) *ecdsa.PrivateKey {
 	return key
 }
 
-// rfc7638 is the RFC 7638 thumbprint of an EC P-256 public key: SHA-256 over the JSON of its
-// required members crv, kty, x and y, in that order with no white space, base64url with no
-// padding.
 func rfc7638(pub *ecdsa.PublicKey) string {
 	b64 := base64.RawURLEncoding.EncodeToString
 	x, y := pub.X.FillBytes(make([]byte, 32)), pub.Y.FillBytes(make([]byte, 32))

@@ -1,4 +1,11 @@
--- It carries no way back: the earlier image reads legacy phase waits, not this relation.
+-- Way back, with every daemon sharing this database stopped: drop the engine waits
+-- and their local delivery receipts. Settle outstanding waits and back up the
+-- database before running the way back. The release before E1 reads only legacy waits.
+--
+-- begin;
+-- drop table if exists declared_waits;
+-- delete from schema_version where version = 20261223075814;
+-- commit;
 
 create table declared_waits (
     attempt_id uuid not null references session_attempts (attempt_id),

@@ -589,7 +589,13 @@
     "EngineWorkDeliverySet": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["record_revision", "verification_version", "delivers", "pull_requests", "obsolete"],
+      "required": [
+        "record_revision",
+        "verification_version",
+        "delivers",
+        "pull_requests",
+        "obsolete"
+      ],
       "properties": {
         "record_revision": { "type": "integer", "minimum": 0 },
         "verification_version": { "type": "integer", "minimum": 1 },

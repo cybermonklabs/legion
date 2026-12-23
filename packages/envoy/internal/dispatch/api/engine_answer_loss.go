@@ -46,8 +46,6 @@ func (w *engineAnswerWriter) Write(body []byte) (int, error) {
 
 func (w *engineAnswerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// Let keyed writes settle normally. Aborting inside their handler would keep
-// the commit mark without the response that a retry needs.
 func withEngineAnswerLoss(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &engineAnswerWriter{ResponseWriter: w}
@@ -58,8 +56,6 @@ func withEngineAnswerLoss(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// Call maybeLoseEngineAnswer on the HTTP handler's goroutine after committing
-// a new answer and before writing its headers or body. A replay does not arm a loss.
 func (s *server) maybeLoseEngineAnswer(r *http.Request, kind string, committedNow bool) {
 	if !committedNow {
 		return

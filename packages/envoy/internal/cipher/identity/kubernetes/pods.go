@@ -194,7 +194,6 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
 	if entry.Project != "" && entry.Session == oauthwire.LegionRuntimeSessionPrefix+entry.Project {
-		// A previous verifier rejects a scoped named token with no person instead of treating it as a worker.
 		claims.LegionRuntime, claims.Person, claims.Service = true, "", account
 	}
 	if entry.IssueCreatePod != "" {

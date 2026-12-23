@@ -59,6 +59,7 @@ func storedWorkerRun(t *testing.T, c liveClaim) record.Run {
 }
 
 func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	before := storedWorkerRun(t, worker)
 	wait := declareWorkerWait(t, worker, "  the check result  ")
@@ -79,13 +80,15 @@ func TestADeclaredWaitBelongsToItsStoredRunAndSurvivesASameSessionRestart(t *tes
 }
 
 func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, text, wake, session, code, message string
+		ahead                                    time.Duration
 		status                                   int
 	}{
 		{name: "empty text", text: "  ", code: "WAIT_TEXT_REQUIRED", status: http.StatusBadRequest},
 		{name: "invalid time", text: "the check", wake: "tomorrow", code: "WAIT_TIME_INVALID", status: http.StatusBadRequest},
-		{name: "too far", text: "the check", wake: time.Now().UTC().Add(24*time.Hour + time.Minute).Format(time.RFC3339), code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
+		{name: "too far", text: "the check", ahead: 24*time.Hour + time.Minute, code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
 		{name: "another session", text: "the check", session: "another-session", message: claim.SameAgentRefusal.Message, status: claim.SameAgentRefusal.Status},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +96,9 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 			wake, session := tc.wake, tc.session
 			if wake == "" {
 				wake = time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			}
+			if tc.ahead != 0 {
+				wake = time.Now().UTC().Add(tc.ahead).Format(time.RFC3339)
 			}
 			if session == "" {
 				session = worker.session
@@ -116,9 +122,6 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 	}
 }
 
-// A wake time under a minute after the declaration is taken, and so is one that had passed by the
-// declaration: each is recorded on the worker's run with the wake time it names, and its timer is
-// due at that time, or at the declaration where the time had passed, so that its time comes at once.
 func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -163,6 +166,7 @@ func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
 }
 
 func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
+	t.Parallel()
 	h, engine, worker := newWaitWorker(t)
 	first := declareWorkerWait(t, worker, "the first result")
 	second := declareWorkerWait(t, worker, "the second result")
@@ -192,9 +196,8 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	}
 }
 
-// A wait id is matched whole, whatever it holds, a slash among it: news of the id's part before its
-// slash, or of the id and more, ends nothing, and news of the whole id ends exactly that wait.
 func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	run := storedWorkerRun(t, worker)
 	const id = "news/for-the-check"
@@ -234,14 +237,8 @@ func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
 	}
 }
 
-// An update ask reaches a waiting worker under the key the daemon publishes it with
-// (record.UpdateAskKey, the outbox's updateAsk), and the listener's role arbiter forwards it to the
-// holder under that key behind its own prefix (envoy.role.forward.). The worker's news report names
-// either form, and the route answers that it was the claim's own update ask without applying news:
-// the declared wait stays open on its stored run and in the owed answer. The forwarded key of
-// another claim, the role's second agent on the issue, is no update ask of this claim: the report
-// takes the ordinary news path, which ends the wait and answers no update ask.
 func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	wait := declareWorkerWait(t, worker, "the remote check")
 	other, err := claim.AgentToken(testProject, worker.issue, "implementer-2")
@@ -261,8 +258,6 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 		return answer
 	}
 
-	// The key names the claim, the row and the row's created_at, in microseconds since the epoch;
-	// an ask in flight across the upgrade to that form names the claim and the row alone.
 	own := "legion-update-ask:" + string(worker.token) + ":71:1797665400123456"
 	before := "legion-update-ask:" + string(worker.token) + ":71"
 	for _, key := range []string{own, "envoy.role.forward." + own, before, "envoy.role.forward." + before} {
@@ -290,6 +285,7 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 }
 
 func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T) {
+	t.Parallel()
 	h, engine, worker := newWaitWorker(t)
 	wait := declareWorkerWait(t, worker, "the result")
 	run := storedWorkerRun(t, worker)
@@ -313,6 +309,7 @@ func TestRunEndCancelsItsWaitWithoutChangingTheOriginalRunReference(t *testing.T
 }
 
 func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
 		ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check",
@@ -327,6 +324,7 @@ func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
 }
 
 func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{
 		Project: testProject, Repositories: testRepositories,
@@ -350,9 +348,6 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 		from outbox where kind = 'supervise' and payload->>'waitId' = $1`, wait.ID).Scan(&branch, &text); err != nil {
 		t.Fatal(err)
 	}
-	// A start names a branch only where it is a task's own (record.SuperviseRequest.Branch, which
-	// validateOutboxPayload refuses for the issue's own branch): a start that names none works on
-	// the issue's own branch, so that is the branch it queues.
 	if branch == "" {
 		branch = claim.IssueBranch(worker.issue)
 	}
@@ -361,11 +356,8 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 	}
 }
 
-// A worker that declares a wait in the turn of a task of no entry, such as the task a wait's time
-// sends, still works the entry its role last served, and the declaration records that entry beside
-// the task it took. So the level resume a relaunch queues for that entry, and that task sent again,
-// hand the worker no new work, and neither ends the wait.
 func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
@@ -414,12 +406,8 @@ func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
 	standing("the level resume of the entry the role serves")
 }
 
-// A worker that declares a wait while the daemon has queued its claim a task of a newer entry
-// still works the entry its role last served: the claim was given the newer entry
-// (supervise.Claim.GivenEntry), but no turn of the worker confirmed it. The declaration takes the
-// served entry, so the send of the queued task is new work, which ends the wait rather than being
-// held by it as a repeat of the work the declaration took.
 func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
@@ -467,13 +455,10 @@ func TestAWaitDeclaredWhileANewerTaskIsQueuedTakesOnlyTheEntryItsRoleServed(t *t
 	}
 }
 
-// Each refusal of a wait route that no workflow judges writes one log line, which names the route,
-// the claim, and the refusal's code or sentence, and never the secret. The workflow logs each
-// refusal of a declaration it judges itself.
 func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
+	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	idle := newLiveClaim(t, h, worker.issue, claim.RoleTester)
-	// A daemon that runs no workflow (no Options.Handlers) records no wait.
 	plain := newHarness(t)
 	alone := newLiveClaim(t, plain, worker.issue, claim.RoleImplementer)
 	wake := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
@@ -522,9 +507,6 @@ func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 	}
 }
 
-// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
-// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
-// and attempt, and its claim.
 func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id string, run record.Run) {
 	t.Helper()
 	want := WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
@@ -539,14 +521,8 @@ func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id strin
 	}
 }
 
-// A merger in merging whose merge waits on a hold it cannot move, such as the merge window,
-// declares its wait, and the wait is recorded on the run the merger works: the merge run of the
-// task that merges, which is the claim's stored run (record.Store.RunOfClaim) as a step's run is
-// its worker's. The owed answer, which the plugin reads before it sends a reminder, carries that
-// wait. The issue and its task stand unheld in merging with the pull request open, so the merger
-// owes its merge before and after the declaration: the hold is the wait's text, not a hold the
-// daemon records.
 func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Merging)
 	recordPullRequest(t, h, record.PullRequestOpen)
