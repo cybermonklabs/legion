@@ -143,6 +143,7 @@ go_module_proxy(
             "@com_github_bazelbuild_buildtools//buildozer",
             "@native_clock_inputs//:fixture.tar",
             "@native_clock_inputs//:go-sdk.txt",
+            "@native_clock_inputs//:repository-cache.txt",
             "@native_clock_inputs//:repository_cache",
         ],
         deadline = 900,
