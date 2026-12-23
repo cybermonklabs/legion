@@ -8106,9 +8106,11 @@ DISTURBED_PODS_FILE=disturbed-pods.json
 DISTURBED_POD_REASONS='["Preempting","Evicted","Preempted","TaintManagerEviction"]'
 # The jq program of disturbed_pods_json, over the run's listing ($listing: its pods and the
 # Deployments, StatefulSets and Jobs that own them) and the namespace's pod events ($events, none
-# where kubectl refused them). A pod of the run is one the listing names, or one whose name is the
-# name of an object of it and a hyphen and more, as the name of a pod its Deployment, StatefulSet or
-# Job made is; its Deployment is the one its dispatch-loadtest/deployment label names, else the
+# where kubectl refused them). A pod of the run is one the listing names, or one whose name is an
+# object's name, a hyphen and the suffix that object's kind gives its pods (a Deployment's ReplicaSet
+# and pod hashes, a StatefulSet's ordinal, a Job's pod hash after an indexed Job's index), so a pod of
+# another workload whose name only starts with an object's name is none of the run's; its Deployment
+# is the one its dispatch-loadtest/deployment label names, else the
 # longest such object, else its role. Its disturbances are each event of DISTURBED_POD_REASONS
 # that names it since the run was created ($since), timed by the event, a TaintManagerEviction only
 # where it marks the pod for deletion; and, for a pod no such
@@ -8121,8 +8123,10 @@ DISTURBED_PODS_JQ='def ts: if type == "string" then sub("\\.[0-9]+Z$"; "Z") else
   ($listing[0].items // []) as $items
   | [$items[] | select(.kind == "Pod")] as $pods
   | [$items[] | select(.kind == "Deployment" or .kind == "StatefulSet" or .kind == "Job")
-      | {prefix: (.metadata.name + "-"), name: (.metadata.labels[$dl] // .metadata.name)}] as $owners
-  | def owner($pod): [$owners[] | select(.prefix as $p | $pod | startswith($p))] | max_by(.prefix | length) | .name;
+      | {prefix: (.metadata.name + "-"), name: (.metadata.labels[$dl] // .metadata.name),
+         suffix: {Deployment: "^[a-z0-9]{1,10}-[a-z0-9]{5}$", StatefulSet: "^[0-9]+$", Job: "^([0-9]+-)?[a-z0-9]{5}$"}[.kind]}] as $owners
+  | def owner($pod): [$owners[] | select(.prefix as $p | .suffix as $s | $pod | startswith($p) and (.[($p | length):] | test($s)))]
+      | max_by(.prefix | length) | .name;
     def deployment($p; $pod): $p.metadata.labels[$dl] // owner($pod) // $p.metadata.labels[$rl];
   [($events[0].items // [])[] | select(.involvedObject.kind == "Pod" and (.reason as $r | any($reasons[]; . == $r))
       and (.reason != "TaintManagerEviction" or ((.message // "") | startswith("Marking for deletion"))))

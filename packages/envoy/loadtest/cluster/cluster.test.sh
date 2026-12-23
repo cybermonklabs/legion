@@ -6716,7 +6716,8 @@ at_other=$(date -u -d "@$((t0 + 100))" +%Y-%m-%dT%H:%M:%SZ)
 # Job's pod ends; and the Deployment dispatch-worker and the StatefulSet nats. The namespace's pod
 # events: that pod's Preempting; a TaintManagerEviction of a pod of dispatch-worker deleted outright,
 # timed to the microsecond; the taint manager's cancel of the deletion it had scheduled of another
-# pod of dispatch-worker, which stays; an eviction of a pod of no object of the run; a Preempted of
+# pod of dispatch-worker, which stays; an eviction of a pod of no object of the run; a taint
+# eviction of a CronJob's pod whose name only starts with dispatch-worker's; a Preempted of
 # nats-0 from an hour before the run was created; and the kubelet's Killing of nats-0, a stop of no
 # loss.
 jq --arg s "$at_status" '{kind: "List", items: ([.items[] | . + {kind: "Pod"}] + [
@@ -6735,6 +6736,8 @@ jq -n --arg p "$at_preempt" --arg e "${at_evict%Z}.123456Z" --arg o "$at_old" --
   {involvedObject: {kind: "Pod", name: "dispatch-worker-7c9d-m4n5p"}, reason: "TaintManagerEviction",
    message: "Cancelling deletion of Pod \($ns)/dispatch-worker-7c9d-m4n5p", eventTime: $e, source: {component: "taint-eviction-controller"}},
   {involvedObject: {kind: "Pod", name: "other-7f8g-k2j4x"}, reason: "Evicted", message: "The node was low on resource: memory.", lastTimestamp: $x},
+  {involvedObject: {kind: "Pod", name: "dispatch-worker-sweep-29966550-h8dlx"}, reason: "TaintManagerEviction",
+   message: "Marking for deletion Pod \($ns)/dispatch-worker-sweep-29966550-h8dlx", eventTime: $e, source: {component: "taint-eviction-controller"}},
   {involvedObject: {kind: "Pod", name: "nats-0"}, reason: "Preempted", message: "Preempted by a pod of an earlier run", lastTimestamp: $o},
   {involvedObject: {kind: "Pod", name: "nats-0"}, reason: "Killing", message: "Stopping container nats", lastTimestamp: $x}]}' >"$fake/events.json"
 want=$(jq -nc --arg p "$at_preempt" --arg e "$at_evict" --arg ns "$ns" '[

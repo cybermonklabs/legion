@@ -6,7 +6,9 @@ body: |-
   `versions.MapInserts`, which keeps each delta's copies and records each version's SHA-256 anew. A
   replay step gives the runner a snapshot of the run's cgroup samples, which the sampler still
   appends to, so `kubectl cp` no longer fails on a file that grows; and the run's disturbed pods
-  count a taint-manager event only where it marks the pod for deletion, not where it cancels one.
+  count a taint-manager event only where it marks the pod for deletion, not where it cancels one,
+  and only for a pod whose name is a run object's name and the suffix that object's kind gives its
+  pods, so another workload's pod whose name merely starts with it is not the run's.
   The load test's TestMains run their tests through `testwait.Run`, and its stand-ins serve the
   route constants their owners export (`conflicts.ConflictsPath`, `conflicts.ForwardMergesPath`,
   `agentloop.AnthropicMessagesPath`).
