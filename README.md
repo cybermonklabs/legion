@@ -204,6 +204,11 @@ children that leave the group. A warm resume keeps memory while that local proce
 Once the process dies, the fake can start a new process with the same volume, but it cannot
 restore a dead process's memory. Egress policies are recorded, not enforced.
 
+`ctl drain --worker NAME` stops new placement on that worker without signaling its actors.
+Use `ctl terminate --worker NAME` to simulate worker shutdown.
+It sends `SIGTERM` to the worker's actors and stops any that remain assigned when the shutdown budget expires.
+Use `serve --termination-budget` to shorten the budget in a test.
+
 Tests in another Go workspace can import `github.com/sjawhar/legion/atefake`. Add the fork
 replacement from `packages/atefake/go.mod` to the consuming module or workspace: Go does not
 apply a dependency's replacements.

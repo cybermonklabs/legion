@@ -96,6 +96,33 @@ func (a *localActor) stop() error {
 	return nil
 }
 
+func (a *localActor) hasLiveExecution() bool {
+	st := a.record.Status
+	return a.proc != nil && (st.WorkerAssignment != nil || st.Crash != nil)
+}
+
+func (s *Server) orphanActor(a *localActor) {
+	s.orphans[a.proc] = a
+	a.proc = nil
+}
+
+func (s *Server) hasOrphans(a *localActor) bool {
+	for _, owner := range s.orphans {
+		if owner == a {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) forgetOrphan(p *process, a *localActor) error {
+	delete(s.orphans, p)
+	if s.actors[metaID(a.record.Metadata)] != a && !s.hasOrphans(a) {
+		return os.RemoveAll(filepath.Dir(a.paths.Share))
+	}
+	return nil
+}
+
 func (s *Server) observeExit(a *localActor, p *process) {
 	go func() {
 		_ = p.cmd.Wait()
@@ -104,8 +131,8 @@ func (s *Server) observeExit(a *localActor, p *process) {
 		defer s.mu.Unlock()
 		if a.proc == p {
 			_ = a.crash("PID 1 exited")
-		} else if _, orphan := s.orphans[p]; orphan && p.stop() == nil {
-			delete(s.orphans, p)
+		} else if orphan := s.orphans[p]; orphan != nil && p.stop() == nil {
+			_ = s.forgetOrphan(p, orphan)
 		}
 	}()
 }

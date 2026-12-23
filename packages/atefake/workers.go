@@ -29,11 +29,18 @@ type nodeState struct {
 
 func (n nodeState) answering() bool { return n.err == nil && !n.gone }
 
+func (n nodeState) dialError() error {
+	if n.gone {
+		return ErrNoWorkerOnNode
+	}
+	return n.err
+}
+
 func (s *Server) chooseWorker(a *localActor) *worker {
 	tmpl, _ := s.template(a.record.ActorTemplate)
 	var chosen *worker
 	for name, w := range s.workers {
-		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_ACTIVE || !s.nodes[w.record.NodeName].answering() ||
+		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_ACTIVE || s.nodes[w.record.NodeName].gone ||
 			!labelsMatch(w.record.Labels, tmpl.WorkerSelector) || !labelsMatch(w.record.Labels, a.record.GetWorkerSelector().GetMatchLabels()) {
 			continue
 		}
@@ -134,25 +141,48 @@ func (s *Server) DrainWorker(ctx context.Context, r *ateapi.DrainWorkerRequest) 
 		if err != nil {
 			return nil, err
 		}
-		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_DRAINING {
-			for _, a := range s.actors {
-				if !a.assignedTo(w) || a.proc == nil {
-					continue
-				}
-				if err := a.proc.signalLeader(syscall.SIGTERM); err != nil {
-					return nil, status.Error(codes.Internal, err.Error())
-				}
-			}
-			w.record.Status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
-			bump(w.record.Metadata)
-			s.drains.Go(func() { s.finishDrain(w) })
-		}
+		markDraining(w)
 		return &ateapi.DrainWorkerResponse{Worker: proto.CloneOf(w.record)}, nil
 	})
 }
 
-func (s *Server) finishDrain(w *worker) {
-	timer := time.NewTimer(s.cfg.DrainBudget)
+func markDraining(w *worker) {
+	if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_DRAINING {
+		w.record.Status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
+		bump(w.record.Metadata)
+	}
+}
+
+// TerminateWorker simulates shutting down the worker pod. DrainWorker only
+// blocks placement; shutdown signals the programs that are already assigned.
+func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkContext(context.Background()); err != nil {
+		return nil, err
+	}
+	w, err := s.getWorker(&ateapi.ObjectRef{Name: name})
+	if err != nil {
+		return nil, err
+	}
+	if !w.terminating {
+		for _, a := range s.actors {
+			if !a.assignedTo(w) || a.proc == nil {
+				continue
+			}
+			if err := a.proc.signalLeader(syscall.SIGTERM); err != nil {
+				return nil, status.Error(codes.Internal, err.Error())
+			}
+		}
+		markDraining(w)
+		w.terminating = true
+		s.drains.Go(func() { s.finishTermination(w) })
+	}
+	return proto.CloneOf(w.record), nil
+}
+
+func (s *Server) finishTermination(w *worker) {
+	timer := time.NewTimer(s.cfg.TerminationBudget)
 	defer timer.Stop()
 	select {
 	case <-s.closed:
@@ -162,12 +192,11 @@ func (s *Server) finishDrain(w *worker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.workers[w.record.Metadata.Name] == w {
-		_ = s.crashAssignedActors(w)
+		_ = s.crashAssignedActors(w, true)
 	}
 }
 
-func (s *Server) crashAssignedActors(w *worker) error {
-	terminate := s.nodes[w.record.NodeName].answering()
+func (s *Server) crashAssignedActors(w *worker, terminate bool) error {
 	for _, a := range s.actors {
 		if !a.assignedTo(w) {
 			continue
@@ -196,7 +225,7 @@ func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest
 		if err := guard(w.record.Metadata, r.GetOptions().GetUid(), r.GetOptions().GetVersion()); err != nil {
 			return nil, err
 		}
-		if err := s.crashAssignedActors(w); err != nil {
+		if err := s.crashAssignedActors(w, s.nodes[w.record.NodeName].answering()); err != nil {
 			return nil, err
 		}
 		delete(s.workers, w.record.Metadata.Name)

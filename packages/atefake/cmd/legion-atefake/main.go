@@ -22,7 +22,7 @@ import (
 )
 
 const defaultAddr = "127.0.0.1:8543"
-const usage = "usage: legion-atefake serve --listen ADDR --state DIR [--config FILE] | ctl create|get|suspend|resume|revert|delete|crash|drain [flags]"
+const usage = "usage: legion-atefake serve --listen ADDR --state DIR [--config FILE] | ctl create|get|suspend|resume|revert|delete|crash|drain|terminate [flags]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -86,7 +86,7 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) (err error
 	addr := fs.String("listen", defaultAddr, "loopback address to listen on")
 	state := fs.String("state", "", "directory for local actor files")
 	config := fs.String("config", "", "JSON template and worker configuration")
-	budget := fs.Duration("drain-budget", 30*time.Minute, "how long a draining worker gives its actors to suspend")
+	budget := fs.Duration("termination-budget", 0, "actor shutdown grace period (default 30m)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) (err error
 	if err != nil {
 		return err
 	}
-	cfg.StateDir, cfg.DrainBudget = *state, *budget
+	cfg.StateDir, cfg.TerminationBudget = *state, *budget
 	s, err := atefake.New(cfg)
 	if err != nil {
 		return err
@@ -130,7 +130,7 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	op := args[0]
 	switch op {
-	case "create", "get", "suspend", "resume", "revert", "delete", "crash", "drain":
+	case "create", "get", "suspend", "resume", "revert", "delete", "crash", "drain", "terminate":
 	case "-h", "--help":
 		fmt.Fprintln(out, usage)
 		return nil
@@ -144,13 +144,14 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	name := fs.String("actor", "", "actor name")
 	uid := fs.String("uid", "", "expected actor UID (reads the current UID if omitted)")
 	template := fs.String("template", "local", "template name for create")
-	worker := fs.String("worker", "local", "worker name for drain")
+	worker := fs.String("worker", "local", "worker name for drain or terminate")
 	deadline := fs.Duration("timeout", 10*time.Second, "RPC deadline")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || op != "drain" && *name == "" {
-		return errors.New("actor operations require --actor NAME; drain uses --worker NAME")
+	workerOp := op == "drain" || op == "terminate"
+	if fs.NArg() != 0 || !workerOp && *name == "" {
+		return errors.New("actor operations require --actor NAME; worker operations use --worker NAME")
 	}
 	if err := loopback(*addr); err != nil {
 		return err
@@ -164,7 +165,7 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	defer cancel()
 	c := ateapi.NewControlClient(conn)
 	ref := &ateapi.ObjectRef{Atespace: *space, Name: *name}
-	if *uid == "" && op != "drain" && op != "create" && op != "get" {
+	if *uid == "" && !workerOp && op != "create" && op != "get" {
 		a, err := c.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref})
 		if err != nil {
 			return err
@@ -193,6 +194,8 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	case "drain":
 		r, e := c.DrainWorker(ctx, &ateapi.DrainWorkerRequest{Worker: &ateapi.ObjectRef{Name: *worker}})
 		result, err = r.GetWorker(), e
+	case "terminate":
+		result, err = atefake.TerminateWorkerRemote(ctx, conn, *worker)
 	}
 	if err != nil {
 		return err

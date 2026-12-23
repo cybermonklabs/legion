@@ -7,7 +7,9 @@ import (
 	"google.golang.org/grpc"
 )
 
-const crashMethod = "/legion.atefake.Admin/Crash"
+const adminService = "legion.atefake.Admin"
+const crashMethod = "/" + adminService + "/Crash"
+const terminateMethod = "/" + adminService + "/TerminateWorker"
 
 // CrashRemote uses the fake-only admin service, not the upstream Control API.
 func CrashRemote(ctx context.Context, conn grpc.ClientConnInterface, actor *ateapi.ObjectRef, uid string) (*ateapi.Actor, error) {
@@ -19,28 +21,46 @@ func CrashRemote(ctx context.Context, conn grpc.ClientConnInterface, actor *atea
 	return result, nil
 }
 
-type admin interface {
-	Crash(*ateapi.ObjectRef, string) (*ateapi.Actor, error)
+// TerminateWorkerRemote triggers the fake's worker shutdown hook.
+func TerminateWorkerRemote(ctx context.Context, conn grpc.ClientConnInterface, name string) (*ateapi.Worker, error) {
+	result := new(ateapi.Worker)
+	if err := conn.Invoke(ctx, terminateMethod, &ateapi.ObjectRef{Name: name}, result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
-func registerCrash(g *grpc.Server, s *Server) {
+type admin interface {
+	Crash(*ateapi.ObjectRef, string) (*ateapi.Actor, error)
+	TerminateWorker(string) (*ateapi.Worker, error)
+}
+
+func registerAdmin(g *grpc.Server, s *Server) {
 	g.RegisterService(&grpc.ServiceDesc{
-		ServiceName: "legion.atefake.Admin", HandlerType: (*admin)(nil),
-		Methods: []grpc.MethodDesc{{MethodName: "Crash", Handler: crashHandler}},
+		ServiceName: adminService, HandlerType: (*admin)(nil),
+		Methods: []grpc.MethodDesc{
+			{MethodName: "Crash", Handler: adminHandler(crashMethod, func(a admin, req *ateapi.DeleteActorRequest) (any, error) {
+				return a.Crash(req.GetActor(), req.GetOptions().GetUid())
+			})},
+			{MethodName: "TerminateWorker", Handler: adminHandler(terminateMethod, func(a admin, req *ateapi.ObjectRef) (any, error) {
+				return a.TerminateWorker(req.GetName())
+			})},
+		},
 	}, s)
 }
 
-func crashHandler(s any, ctx context.Context, decode func(any) error, intercept grpc.UnaryServerInterceptor) (any, error) {
-	r := new(ateapi.DeleteActorRequest)
-	if err := decode(r); err != nil {
-		return nil, err
+func adminHandler[T any](method string, invoke func(admin, *T) (any, error)) grpc.MethodHandler {
+	return func(s any, ctx context.Context, decode func(any) error, intercept grpc.UnaryServerInterceptor) (any, error) {
+		r := new(T)
+		if err := decode(r); err != nil {
+			return nil, err
+		}
+		call := func(_ context.Context, raw any) (any, error) {
+			return invoke(s.(admin), raw.(*T))
+		}
+		if intercept == nil {
+			return call(ctx, r)
+		}
+		return intercept(ctx, r, &grpc.UnaryServerInfo{Server: s, FullMethod: method}, call)
 	}
-	call := func(_ context.Context, raw any) (any, error) {
-		req := raw.(*ateapi.DeleteActorRequest)
-		return s.(admin).Crash(req.GetActor(), req.GetOptions().GetUid())
-	}
-	if intercept == nil {
-		return call(ctx, r)
-	}
-	return intercept(ctx, r, &grpc.UnaryServerInfo{Server: s, FullMethod: crashMethod}, call)
 }

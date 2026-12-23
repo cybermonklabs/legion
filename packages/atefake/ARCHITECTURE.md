@@ -14,6 +14,9 @@ If the Node object is missing when a running or crashed actor reverts, the fake 
 This lets recovery tests detect a second execution when an owner mistakes a missing Kubernetes record for a stopped machine.
 A suspended actor's frozen process represents its memory snapshot, so a revert keeps it only when its durable upload completed.
 
+Draining changes placement, not the lifetime of assigned actors.
+Tests that need the worker shutdown signals call `TerminateWorker` separately.
+
 The fixture runs commands as local processes, not as virtual machines.
 It can freeze live memory, but it cannot restore the memory of a dead process.
 Egress policies are stored for read-back, not enforced.

@@ -52,12 +52,45 @@ func (a *localActor) begin(from, interim, to ateapi.ActorState) error {
 	return nil
 }
 
+type actorLease struct {
+	generation uint64
+	canceled   <-chan struct{}
+	active     bool
+}
+
+func (l *actorLease) acquire(ctx context.Context) (uint64, error) {
+	if l.active {
+		select {
+		case <-l.canceled:
+		default:
+			return 0, status.Error(codes.Aborted, "another operation is in progress for this actor")
+		}
+	}
+	l.generation++
+	l.canceled, l.active = ctx.Done(), true
+	return l.generation, nil
+}
+
 func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID, uid string, version int64, prepare func(*localActor) error, commit func(*localActor) (T, error)) (T, error) {
 	var a *localActor
 	var rev int64
+	var lease uint64
+	defer func() {
+		if lease != 0 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if a.lease.generation == lease {
+				a.lease.canceled, a.lease.active = nil, false
+			}
+		}
+	}()
 	return call(ctx, s, method, func() error {
 		var err error
 		a, err = s.checkedActor(id, uid, version)
+		if err != nil {
+			return err
+		}
+		lease, err = a.lease.acquire(ctx)
 		if err != nil {
 			return err
 		}
@@ -68,7 +101,7 @@ func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID,
 		return nil
 	}, func() (T, error) {
 		var zero T
-		if s.actors[id] != a || a.record.Metadata.Version != rev {
+		if s.actors[id] != a || a.lease.generation != lease || a.record.Metadata.Version != rev {
 			return zero, status.Error(codes.Aborted, "actor changed during lifecycle call")
 		}
 		return commit(a)
@@ -91,6 +124,9 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		if slot == nil {
 			a.setState(suspended)
 			return nil, status.Error(codes.ResourceExhausted, "no active worker matches both selectors")
+		}
+		if err := s.prepareResumeOnNode(ctx, a, slot.record.NodeName); err != nil {
+			return nil, err
 		}
 		activation := newUID()
 		if err := a.writeMetadata(activation); err != nil {
@@ -131,12 +167,36 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 	})
 }
 
+func (s *Server) prepareResumeOnNode(ctx context.Context, a *localActor, target string) error {
+	st := a.record.Status
+	if prior := st.AssignedNode; prior != "" && prior != target {
+		node := s.nodes[prior]
+		snapshot := latestLocal(st)
+		switch {
+		case node.gone && snapshot != nil && !isDurable(snapshot):
+			if err := a.stop(); err != nil {
+				return status.Error(codes.Internal, err.Error())
+			}
+			st.AssignedNode = ""
+			a.markCrashed("local snapshot node gone")
+			return status.Error(codes.FailedPrecondition, "local snapshot unavailable after node loss")
+		case node.err != nil && !canDetachWithoutWorker(ctx, st, node.err):
+			a.setState(suspended)
+			return node.err
+		}
+	}
+	return s.nodes[target].dialError()
+}
+
 func (s *Server) SuspendActor(ctx context.Context, r *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
 	return lifecycle(ctx, s, "SuspendActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		return a.begin(running, suspending, suspended)
 	}, func(a *localActor) (*ateapi.SuspendActorResponse, error) {
 		st := a.record.Status
 		if st.State != suspended {
+			if err := s.nodes[st.AssignedNode].dialError(); err != nil {
+				return nil, err
+			}
 			if a.proc == nil {
 				return nil, status.Error(codes.FailedPrecondition, "actor has no live process")
 			}
@@ -200,9 +260,8 @@ func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) 
 		switch {
 		case keepMemory:
 			// The frozen process represents the completed memory snapshot.
-		case node.gone && a.proc != nil && (st.WorkerAssignment != nil || st.Crash != nil):
-			s.orphans[a.proc] = struct{}{}
-			a.proc = nil
+		case node.gone && a.hasLiveExecution():
+			s.orphanActor(a)
 		default:
 			if err := a.stop(); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
@@ -267,11 +326,19 @@ func (s *Server) DeleteActor(ctx context.Context, r *ateapi.DeleteActorRequest) 
 		a.setState(deleting)
 		return nil
 	}, func(a *localActor) (*ateapi.Actor, error) {
-		if err := a.stop(); err != nil {
+		node := s.nodes[a.record.Status.AssignedNode]
+		if node.err != nil {
+			return nil, node.err
+		}
+		if node.gone && a.hasLiveExecution() {
+			s.orphanActor(a)
+		} else if err := a.stop(); err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
 		}
-		if err := os.RemoveAll(filepath.Dir(a.paths.Share)); err != nil {
-			return nil, status.Error(codes.Internal, err.Error())
+		if !s.hasOrphans(a) {
+			if err := os.RemoveAll(filepath.Dir(a.paths.Share)); err != nil {
+				return nil, status.Error(codes.Internal, err.Error())
+			}
 		}
 		a.record.Status.WorkerAssignment = nil
 		a.record.Status.AssignedNode = ""

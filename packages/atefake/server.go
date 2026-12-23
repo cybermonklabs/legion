@@ -32,8 +32,8 @@ type Config struct {
 	Templates  map[string]Template `json:"templates"`
 	// Workers maps a slot name to its labels. Nil supplies the slot "local";
 	// an empty map supplies no workers.
-	Workers     map[string]map[string]string `json:"workers"`
-	DrainBudget time.Duration                `json:"-"`
+	Workers           map[string]map[string]string `json:"workers"`
+	TerminationBudget time.Duration                `json:"-"`
 }
 
 type Template struct {
@@ -53,10 +53,12 @@ type localActor struct {
 	paths               Paths
 	proc                *process
 	processBootTemplate *ateapi.ObjectRef
+	lease               actorLease
 }
 
 type worker struct {
-	record *ateapi.Worker
+	record      *ateapi.Worker
+	terminating bool
 }
 
 type Server struct {
@@ -67,7 +69,7 @@ type Server struct {
 	actors  map[actorID]*localActor
 	workers map[string]*worker
 	nodes   map[string]nodeState
-	orphans map[*process]struct{}
+	orphans map[*process]*localActor
 	faults  map[string]fault
 	closed  chan struct{}
 	drains  sync.WaitGroup
@@ -79,11 +81,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.StateDir == "" {
 		return nil, errors.New("state directory is required")
 	}
-	if cfg.DrainBudget < 0 {
-		return nil, errors.New("drain budget cannot be negative")
+	if cfg.TerminationBudget < 0 {
+		return nil, errors.New("termination budget cannot be negative")
 	}
-	if cfg.DrainBudget == 0 {
-		cfg.DrainBudget = 30 * time.Minute
+	if cfg.TerminationBudget == 0 {
+		cfg.TerminationBudget = 30 * time.Minute
 	}
 	root, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
@@ -108,7 +110,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{})}
 	s.nodes = make(map[string]nodeState, len(workers))
-	s.orphans = make(map[*process]struct{})
+	s.orphans = make(map[*process]*localActor)
 	for name, labels := range workers {
 		if !label.MatchString(name) {
 			return nil, fmt.Errorf("invalid worker name %q", name)
@@ -125,7 +127,7 @@ func New(cfg Config) (*Server, error) {
 
 func (s *Server) Register(g *grpc.Server) {
 	ateapi.RegisterControlServer(g, s)
-	registerCrash(g, s)
+	registerAdmin(g, s)
 }
 
 func (s *Server) Close() error {
@@ -139,11 +141,11 @@ func (s *Server) Close() error {
 	for _, a := range s.actors {
 		err = errors.Join(err, a.stop())
 	}
-	for p := range s.orphans {
+	for p, a := range s.orphans {
 		if stopErr := p.stop(); stopErr != nil {
 			err = errors.Join(err, stopErr)
 		} else {
-			delete(s.orphans, p)
+			err = errors.Join(err, s.forgetOrphan(p, a))
 		}
 	}
 	s.mu.Unlock()
