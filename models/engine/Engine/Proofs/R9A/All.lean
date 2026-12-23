@@ -29,3 +29,4 @@ import Engine.Proofs.R9A.DutyClockFrame
 import Engine.Proofs.R9A.QuietJoint
 import Engine.Proofs.R9A.OlderSupport
 import Engine.Proofs.R9A.OlderService
+import Engine.Proofs.R9A.CursorCoherence
