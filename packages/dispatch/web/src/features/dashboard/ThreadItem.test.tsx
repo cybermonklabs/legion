@@ -163,7 +163,11 @@ test("an ask thread draws the ask body and the unread reply, and links the ask",
   const ask = { ...asksOpenBody[0], issue_key: KEY } as unknown as AskWithTrees;
   const read = {
     ask,
-    replies: [comment("r-new", "Which thread do you mean?", AFTER, PLANNER)],
+    replies: [
+      comment("r-old", "Earlier reply already read", BEFORE, PLANNER),
+      comment("r-new", "Which thread do you mean?", AFTER, PLANNER),
+      comment("r-own", "My own reply", AFTER, { id: READER, kind: "user" }),
+    ],
   } as unknown as AskRead;
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(read);
   spies.push(getAsk);
@@ -171,6 +175,9 @@ test("an ask thread draws the ask body and the unread reply, and links the ask",
   try {
     await screen.findByText("Which thread do you mean?");
     expect(view.container.querySelector("[data-ask-body]")).not.toBeNull();
+    expect(view.container.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
+    expect(screen.queryByText("Earlier reply already read")).toBeNull();
+    expect(screen.queryByText("My own reply")).toBeNull();
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
     ).toBe(`/issues/${KEY}/asks/${ask.id}`);

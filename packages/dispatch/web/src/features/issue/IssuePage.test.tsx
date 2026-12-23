@@ -39,7 +39,7 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import { issueCoverageQuery } from "../../api/queries";
+import { issueAsksQuery, issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
   ApprovalGateLine,
@@ -55,7 +55,6 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
-import { openAsksQuery } from "../dashboard/useWaitingItems";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -3742,9 +3741,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
       expect.arrayContaining(["size-2", "rounded-full", "bg-current"])
     );
     act(() => {
-      // The reader answered: the ask waits on the agent now, in the issue read the header's
-      // "Waiting on agents" counts and in the open asks read its "Waiting on you" counts
-      // (`openAsksQuery`), as one answer leaves both; the page's whole asks read moves with them.
+      // The answer moves the turn to the agent in both the issue summary and its shared ask list.
       const answered = {
         ...openIssueAsk,
         last_reply: {
@@ -3757,8 +3754,7 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
         ...waitingIssue,
         open_asks: [answered],
       });
-      queryClient.setQueryData(["asks", "CORE-1"], [answered]);
-      queryClient.setQueryData(openAsksQuery("CORE-1").queryKey, [answered]);
+      queryClient.setQueryData(issueAsksQuery("CORE-1").queryKey, [answered]);
     });
     expect(await screen.findByText("Waiting on agents · 1")).not.toBeNull();
   } finally {

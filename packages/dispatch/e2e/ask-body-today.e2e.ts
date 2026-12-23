@@ -992,7 +992,9 @@ test("the reading pane keeps its approval view and the block draws the body with
   }
   await selectRow(page, data.records.block);
   const decision = ask(pane, data.records.block);
-  const head = decision.locator(HEAD);
+  await expect(decision).toHaveAttribute("data-ask-card", data.records.block);
+  const head = decision.locator(`:scope > div > ${HEAD}`);
+  await expect(head).toHaveCount(1);
   const frame = block(decision);
   const question = frame.getByText(ASK_TODAY.blockQuestion, { exact: true });
   await expect(question).toBeVisible();
@@ -1013,7 +1015,9 @@ test("the reading pane keeps its approval view and the block draws the body with
 
   const copyName = `Copy reference dispatch://${data.key}/ask/${data.records.block}`;
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-  await head.locator("[data-ask-more]").click();
+  const paneMore = head.locator("[data-ask-more]");
+  await expect(paneMore).toHaveCount(1);
+  await paneMore.click();
   const paneCopy = head.getByRole("menuitem", { name: copyName, exact: true });
   await expect(
     decision.getByRole("menuitem", { name: copyName, exact: true }).or(button(decision, copyName))
@@ -1021,23 +1025,36 @@ test("the reading pane keeps its approval view and the block draws the body with
   await paneCopy.click();
   await expect(paneCopy.locator("[data-copy-mark]")).toBeVisible();
 
-  // The standalone document keeps urgency, the copy control and the byline in the block header.
-  // The editor draws the question; the footer draws the answer body.
+  // The standalone block's header owns its shared head and byline. The editor draws the
+  // question, and the footer holds the answer body.
   await page.goto(data.blockPath);
   const documentBlock = block(documentEditor(page));
   const documentBody = ask(documentBlock, data.records.block).locator(BODY);
   await expect(documentBlock.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  await expect(documentBlock.locator("[data-dispatch-ask-pill]")).toHaveText("High");
+  const documentHeader = documentBlock.locator(
+    ":scope > [data-dispatch-ask-header] > header[data-ask-header]"
+  );
+  const documentHead = documentHeader.locator(`:scope > div > div > ${HEAD}`);
+  const documentByline = documentHeader.locator(`:scope > [data-ask-block-byline] > ${BYLINE}`);
+  await expect(documentHead.locator("[data-ask-head-urgency]")).toHaveText("High");
   await expect(documentBody).toBeVisible();
   await expect(documentBody).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(documentBody.getByText(KIND)).toHaveCount(0);
-  const documentHeader = documentBlock.locator(":scope > [data-dispatch-ask-header]");
-  const documentByline = documentHeader.locator(`:scope > [data-ask-block-byline] > ${BYLINE}`);
+  await expect(documentHead).toHaveCount(1);
+  await expect(documentBlock.locator(HEAD)).toHaveCount(1);
   await expect(documentByline).toHaveCount(1);
+  await expect(documentBody.locator(BYLINE)).toHaveCount(0);
   await expect(documentByline.getByText(data.plannerName, { exact: true })).toBeVisible();
   await expect(documentByline.locator("time")).toHaveAttribute("datetime", /.+/);
-  const blockCopy = button(documentHeader, copyName);
-  await expect(button(documentBlock, copyName)).toHaveCount(1);
+  const documentMore = documentHead.locator("[data-ask-more]");
+  await expect(documentMore).toHaveCount(1);
+  await documentMore.click();
+  const blockCopy = documentHead.getByRole("menuitem", { name: copyName, exact: true });
+  await expect(
+    documentBlock
+      .getByRole("menuitem", { name: copyName, exact: true })
+      .or(button(documentBlock, copyName))
+  ).toHaveCount(1);
   await blockCopy.click();
   await expect(blockCopy.locator("[data-copy-mark]")).toBeVisible();
 
@@ -1657,6 +1674,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const issueAskThreads = `${issue}/asks?state=all&thread=1`;
   // The person's decision is an answered ask block of the spec (the seed's `person` case), which
   // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
   // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
@@ -1716,6 +1734,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       );
     }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
+    if (decisionsTab && path === issueAskThreads) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
@@ -1744,7 +1763,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
+      (path === issueAskThreads ||
         path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
@@ -1767,6 +1786,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     });
     expect(threadReads, "the drawer reads the seeded comment thread exactly once").toHaveLength(1);
     expect(threadReads[0], "the drawer reads its comment thread directly").toBe(commentThreadRead);
+  }
+  if (decisionsTab) {
+    expect(paths.filter((path) => path === issueAskThreads).length).toBeLessThanOrEqual(1);
   }
   // R21: a list of decision cards reads the first lines of the statements its decisions shaped
   // in one batch, so a surface that draws one sends that read at most once on its load, naming

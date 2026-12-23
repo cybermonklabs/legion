@@ -114,12 +114,10 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
  * top-right corner, out of the flow, as a completed record's urgency notch hangs over its
  * top-left (`RecordAskHeader`). The read mark clears about a second after the card is on screen.
  * A mark with a block of its own would drop every card under it by that block's height as it went,
- * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
- * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
- * positioned itself (`AskCard`) while staying under the docked composer's `z-[8]`, which
- * the list scrolls behind on a phone.
+ * under a finger already reaching for one. The mark paints over a positioned card (`AskCard`)
+ * but under the docked composer, and does not take presses from the card's controls.
  */
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
+const CORNER_MARK = "pointer-events-none absolute -top-2 right-2 z-[1]";
 
 /** The mark an unread conversation carries: its newest activity, `at`, is at or after the
  *  reader's watermark (`user_issue_state.last_read_seq`, as the tab's unread boundary: `useUnread`,

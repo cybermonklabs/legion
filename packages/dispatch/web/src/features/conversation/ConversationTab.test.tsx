@@ -620,6 +620,40 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   }
 });
 
+test("an ask's Pin and Unpin stay in its card head and write its conversation id", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({ asks: [askRow()] });
+  const queryClient = newQueryClient();
+  let saved: string[] = [];
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  queryClient.setQueryData(["user-state"], { "CORE-1": issueState() });
+  const stateRead = spyOn(api, "getMyState").mockImplementation(async () => ({
+    "CORE-1": issueState(saved),
+  }));
+  const write = spyOn(api, "putIssueState").mockImplementation(async (_key, input) => {
+    saved = input.dismissed ?? [];
+    return issueState(saved);
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    await screen.findByText("Ship it?");
+    const turn = view.container.querySelector('[data-turn="ask:ask-1"]');
+    if (turn === null) throw new Error("the ask's conversation turn is missing");
+    const head = turn.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the ask has no card head");
+    await user.click(within(head).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(saved).toEqual(["pinned_items:ask:ask-1"]));
+    view.rerender(tab({ "CORE-1": issueState(saved) }, true, queryClient));
+    await user.click(within(head).getByRole("button", { name: "Unpin" }));
+    await waitFor(() => expect(saved).toEqual([]));
+  } finally {
+    view.unmount();
+    write.mockRestore();
+    stateRead.mockRestore();
+    stub.restore();
+  }
+});
+
 /** How tall each card stands in `readsOfOneScroll`. */
 const STACKED_CARD_HEIGHT = 100;
 

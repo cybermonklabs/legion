@@ -1,37 +1,39 @@
 {
   "baseline": {
-    "askId": "99fac8f2-e396-49ac-9034-c00824e911c4",
+    "askId": "c49715bf-0981-495c-9a61-abbb35b4cfdc",
     "issueKey": "HEAD-1",
     "title": "Head measurement issue"
   },
   "approval": {
-    "askId": "8e88d91b-fab3-44fb-8a50-232a5041d80a",
+    "askId": "d860474f-bc85-49a3-b4e6-4199e3abab13",
     "issueKey": "LAYOUT-2",
+    "kind": "approval",
     "title": "Review the mirror plan"
   },
   "block": {
-    "askId": "ac2c766e-d9f8-4ea1-b27a-c6f4d7bb25b6",
+    "askId": "3e9e1ee0-a6f3-4ea1-9347-182ccef8fd66",
+    "documentSlug": "mirror-decision-md",
     "issueKey": "LAYOUT-1",
     "title": "The mirror keeps its reading window"
   },
   "loaded": {
-    "askId": "b1afa988-9100-408d-bbeb-42adae984112",
+    "askId": "b4a24e26-37ac-4b82-b891-b9d53e652d60",
     "issueKey": "LAYOUT-1",
     "title": "The mirror keeps its reading window"
   },
   "question": {
-    "askId": "9a41eeee-1637-45b9-b718-962799e2ce33",
+    "askId": "ce631c5d-1185-40a3-89a3-acbecc687cae",
     "issueKey": "LAYOUT-1",
     "title": "The mirror keeps its reading window"
   },
   "titled": [
     {
-      "askId": "08edcf90-f797-4c61-b844-3c65aa729dcd",
+      "askId": "c80e3408-a40e-4e3f-a161-0edc0f74fdee",
       "issueKey": "LAYOUT-3",
       "title": "Ledger cap"
     },
     {
-      "askId": "311940ae-ca91-4161-bd9c-1962be5c123a",
+      "askId": "afc5d40e-0f98-4db6-821a-b393a3dabb28",
       "issueKey": "LAYOUT-4",
       "title": "ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger ledger window"
     }
