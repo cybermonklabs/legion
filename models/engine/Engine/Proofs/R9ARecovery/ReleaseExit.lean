@@ -1,4 +1,8 @@
 import Engine.Proofs.R9A.ReleaseService
+import Engine.Proofs.R9A.LaunchFrame
+import Engine.Proofs.R9A.StartOrigin
+import Engine.Proofs.R9A.WorkerClaimFrame
+import Engine.Proofs.R9ARecovery.WorkerOutcome
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -52,5 +56,43 @@ theorem availableSubmittedTicketReachesSettlement (r : Runner Original) (b : Bou
 
 #print axioms availableWorkerReachesTicketOrClearance
 #print axioms availableSubmittedTicketReachesSettlement
+
+/-- The send premise belongs to the exact worker that the request reserved.
+A different request in the same run cannot provide the stored WorkerTurn. -/
+theorem exactSubmittedWorkerReachesSettlement (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (temporal : Temporal r) (limits : Limits)
+    (configuration : (r.state 0).native.limits = some limits)
+    (progress : StartProgress r (project r input)) (origin launch issue : Nat)
+    (req : V3.RequestKey) (work : V3.WorkRequest) (ticket : StartClock)
+    (later : origin ≤ launch) (registered : (world (r.state origin)).dispatch.work issue req = some work)
+    (scope : ticket.key = ⟨issue, req.runEpoch⟩) (role : ticket.role = .worker)
+    (submitted : SubmittedStart r (project r input) launch work.worker ticket)
+    (available : RecoveryActionLaunchAvailable r (project r input) origin issue (.worker req)) :
+    (Seen r launch (.worker ⟨issue, req.runEpoch⟩ work.worker) ∧
+      ∃ mode, (world (r.state (launch+1))).daemon.workerTickets work.worker =
+        some ⟨⟨issue, req.runEpoch⟩, req, work, work.worker, mode⟩) ∧
+    ∃ m > launch, StartSettled r (project r input) m work.worker ticket := by
+  have seen : Seen r launch (.worker ⟨issue, req.runEpoch⟩ work.worker) := by
+    rcases R9A.startWrittenHasLabel r launch work.worker ticket submitted.1 with architect | worker
+    · have other := R9A.architectLabelWritesExactTicket r launch work.worker ticket.key architect
+      have impossible := Option.some.inj (submitted.1.2.1.symm.trans other.2.1)
+      have notWorker := congrArg StartClock.role impossible
+      rw [role] at notWorker
+      cases notWorker
+    · simpa only [scope] using worker
+  obtain ⟨row, request, actual, _, stored, _, sameWorker, turn⟩ :=
+    workerAllocationWritesExactTurn r launch work.worker ⟨issue, req.runEpoch⟩ seen
+  have claimed := R9A.committedWorkerClaimPersists r origin issue req work registered launch later
+  have sameRequest := (R9A.acceptedWorkerClaimUnique r boot launch issue req work issue request actual
+    claimed stored sameWorker.symm).2
+  subst request
+  have payload := Option.some.inj (claimed.symm.trans stored)
+  subst actual
+  refine ⟨⟨seen, row.modeEpoch, turn⟩, ?_⟩
+  have sendAvailable := (available work registered).2 launch later ticket scope role seen ⟨row.modeEpoch, turn⟩ submitted
+  exact availableSubmittedTicketReachesSettlement r (project r input) boot temporal limits configuration
+    progress launch work.worker ticket submitted sendAvailable
+
+#print axioms exactSubmittedWorkerReachesSettlement
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

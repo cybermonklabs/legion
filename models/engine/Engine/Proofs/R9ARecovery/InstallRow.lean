@@ -10,7 +10,7 @@ private theorem nativeReflectionKeepsKey (f : TimedFleet.State) (key : Escalatio
     ∃ installed, (NativeDrain.world (NativeDrain.reflect f key.issue row mode epoch)).dispatch.issues key.issue =
         some installed ∧ installed.key key.issue = key ∧ installed.modeEpoch = epoch ∧
       NativeDrain.issueMode installed = mode := by
-  let installed := { row with stepless := decide (mode = .a2), modeEpoch := epoch }
+  let installed := { row with stepless := decide (mode = Mode.a2), modeEpoch := epoch }
   refine ⟨installed, ?_, scope, rfl, ?_⟩
   · change put (NativeDrain.world f).dispatch.issues key.issue (some installed) key.issue = _
     simp [put]

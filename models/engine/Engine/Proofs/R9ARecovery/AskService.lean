@@ -4,6 +4,7 @@ import Engine.Proofs.R9A.ReceiptProgress
 import Engine.Proofs.R9ARecovery.ActionHistory
 import Engine.Proofs.Ownership.AuthorHistory
 import Engine.Proofs.Outbox.WorkReceipts
+import Engine.Proofs.R9.TerminalLifetime
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -246,8 +247,10 @@ theorem askIntentCapturesExactNativeStamp (r : Runner Original) (input : InputTr
     (intent : (project r input).actionIntent n issue (.ask id)) :
     ∃ ask prior, (world (r.state (n+1))).agents.personAskIntents id = some ask ∧ ask.key.issue = issue ∧
       (world (r.state n)).dispatch.issues issue = some prior ∧
-      ((r.state (n+1)).native.drain.rows issue).effects (.personAsk, id) =
-        some ⟨id, .personAsk, NativeDrain.issueMode prior, prior.modeEpoch⟩ := by
+      let stamp : OpaqueModeDrain.Effect := ⟨id, .personAsk, NativeDrain.issueMode prior, prior.modeEpoch⟩
+      ((r.state n).native.drain.rows issue).effects (.personAsk, id) = none ∧
+      ((r.state n).native.drain.ledger (timed (r.state n)) issue).activeAt prior stamp ∧
+      ((r.state (n+1)).native.drain.rows issue).effects (.personAsk, id) = some stamp := by
   change (world (r.state n)).agents.personAskIntents id = none ∧
     ∃ ask, (world (r.state (n+1))).agents.personAskIntents id = some ask ∧ ask.key.issue = issue at intent
   obtain ⟨absent, ask, authored, scope⟩ := intent
@@ -272,8 +275,13 @@ theorem askIntentCapturesExactNativeStamp (r : Runner Original) (input : InputTr
       else none) = _
     simp [absent, authored, scope, found, mark]
   have step := r.nativeStepAt n _ rfl (by intro a wrong; rw [wrong] at selected; cases selected)
-  have effect := (step.captureEdge configured selected).2.1
-  refine ⟨ask, row, authored, scope, found, ?_⟩
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  rw [policy] at step
+  obtain ⟨permits, effect, _⟩ := step.captureEdge configured selected
+  obtain ⟨_, empty, prior, known, active⟩ := permits.2.1 issue (.personAsk, id) mark captured
+  have exactRow := Option.some.inj (found.symm.trans known)
+  subst prior
+  refine ⟨ask, row, authored, scope, found, empty, active, ?_⟩
   rw [effect]
   change (NativeDrain.captureQueue _ _ _ event issue (.personAsk, id)).orElse _ = some mark
   rw [captured]
@@ -371,5 +379,65 @@ theorem survivingAskWindowHasDisposition (r : Runner Original) (input : InputTra
     exact ⟨m, Nat.le_trans (Nat.le_succ n) later, receipt⟩
 
 #print axioms survivingAskWindowHasDisposition
+
+/-- Without a mode-epoch change, the issued native stamp remains serviceable.
+A real run replacement is credited separately from ask publication. -/
+theorem askRecordsOutcomeWithoutFence (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (service : DispatchService r) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits) (n issue id : Nat) (initial : Issue)
+    (intent : (project r input).actionIntent n issue (.ask id))
+    (known : (world (r.state n)).dispatch.issues issue = some initial)
+    (sameEpoch : ∀ m ≥ n, ∀ row, (world (r.state m)).dispatch.issues issue = some row →
+      row.modeEpoch = initial.modeEpoch) :
+    ∃ m ≥ n, ∃ disposition, DispositionAt r (project r input) (n+1) m issue (.ask id) disposition := by
+  have cfg : (r.state n).native.limits.isSome = true := by
+    rw [r.configurationIsImmutable, configured]
+    rfl
+  obtain ⟨ask, prior, authored, scope, original, empty, active, written⟩ :=
+    askIntentCapturesExactNativeStamp r input boot n issue id cfg intent
+  have same := Option.some.inj (known.symm.trans original)
+  subst prior
+  by_cases replaced : ∃ m ≥ n+1, IssueReplaced r m ask.key
+  · obtain ⟨m, later, moved⟩ := replaced
+    exact ⟨m, by omega, .obsolete, ask.key, ⟨ask, authored, rfl, scope⟩, moved⟩
+  · let stamp : OpaqueModeDrain.Effect := ⟨id, .personAsk, NativeDrain.issueMode initial, initial.modeEpoch⟩
+    let address : NativeDrain.Addr := (.personAsk, id)
+    have rowAt (m : Nat) (later : n ≤ m) :
+        ∃ row, (world (r.state m)).dispatch.issues issue = some row ∧ row.modeEpoch = stamp.epoch := by
+      obtain ⟨row, present, _⟩ :=
+        R9.issueModeEpochNeverBackwards r limits configured n issue initial known m later
+      exact ⟨row, present, sameEpoch m later row present⟩
+    have untouched := (R9.nativeRowsHaveProvenance r boot n issue address empty).2
+    have window (k : Nat) :
+        let s := r.state (n+k)
+        (s.native.drain.rows issue).dispositions address = none ∧
+        (s.native.drain.ledger s.fleet issue).phase = .active stamp.mode ∧
+        (s.native.drain.ledger s.fleet issue).epoch = stamp.epoch ∧
+        ∃ row, (world s).dispatch.issues issue = some row ∧ row.modeEpoch = stamp.epoch ∧
+          NativeDrain.issueMode row = stamp.mode := by
+      induction k with
+      | zero => exact ⟨untouched, active.2.1, active.2.2.1, initial, known, rfl, rfl⟩
+      | succ k previous =>
+        obtain ⟨missing, phase, epoch, row, before, modeEpoch, mode⟩ := previous
+        obtain ⟨next, after, same⟩ := rowAt (n+(k+1)) (by omega)
+        have equal : next.modeEpoch = row.modeEpoch := same.trans modeEpoch.symm
+        have step := R9.composedWindow configured address stamp.mode (by intro _ impossible; cases impossible)
+          phase before after equal
+        exact ⟨step.1.2.2.trans missing, step.1.1.trans phase, step.1.2.1.trans epoch,
+          next, after, same, step.2.trans mode⟩
+    obtain ⟨m, later, disposition⟩ := survivingAskWindowHasDisposition r input boot service limits
+      configured n issue id ask stamp intent authored (by
+        intro cut after
+        obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show n ≤ cut by omega)
+        obtain ⟨missing, phase, epoch, row, present, rowEpoch, mode⟩ := window k
+        have rowKey : ask.key = row.key ask.key.issue := Classical.byContradiction fun different => by
+          apply replaced
+          refine ⟨n+k, after, row, ?_, Or.inr (Or.inr different)⟩
+          simpa only [scope] using present
+        have saved := R9.queuedEffectPersists r (n+1) issue address stamp written (n+k) after
+        simpa only [scope] using ⟨saved, missing, row, present, rowKey, phase, epoch, rowEpoch, mode⟩)
+    exact ⟨m, later, .committed, disposition⟩
+
+#print axioms askRecordsOutcomeWithoutFence
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
