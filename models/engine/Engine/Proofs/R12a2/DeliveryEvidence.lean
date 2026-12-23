@@ -2,6 +2,8 @@ import Engine.Proofs.R12a2.CloseCleanup
 import Engine.Proofs.R12a2.CloseReceiptTail
 import Engine.Proofs.R12a2.SettledTail
 import Engine.Proofs.R12a2.ReadyFork
+import Engine.Proofs.FairContinuation.Script
+import Engine.Proofs.R12a2.OriginalClose
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -1020,6 +1022,402 @@ noncomputable def undeliveredEnginePrefix (merge : OpaqueMerge.State) (outside w
   valid := deliveryTapeStep merge outside wrong
 
 #print axioms undeliveredEnginePrefix
+
+private theorem deliveredQuietStarts (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    (undeliveredQuietTail merge outside wrong).originalUntil = 0 ∧
+    (undeliveredQuietTail merge outside wrong).state 0 = (undeliveredReplyPrefix merge outside wrong).state 9 ∧
+    (undeliveredQuietTail merge outside wrong).sender 0 = (undeliveredReplyPrefix merge outside wrong).sender 9 := by
+  cases outside <;> cases wrong <;> exact ⟨rfl, rfl, rfl⟩
+
+private noncomputable def deliveryReceiptRun (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    Runner (deliveredPolicy wrong) :=
+  let init := deliveredQuietStarts merge outside wrong
+  (undeliveredReplyPrefix merge outside wrong).join (undeliveredQuietTail merge outside wrong)
+    init.1 init.2.1 init.2.2
+
+private theorem deliveredReceiptsCarry (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    (undeliveredReplyPrefix merge outside wrong).ReleaseCarry := by
+  intro n _ ep act _
+  change (fleet (deliveredClean merge outside wrong)).release = .active ep at act
+  cases outside <;> cases wrong <;> cases act
+
+private theorem deliveryReceiptFair (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    Temporal (deliveryReceiptRun merge outside wrong) := by
+  let init := deliveredQuietStarts merge outside wrong
+  exact (undeliveredReplyPrefix merge outside wrong).temporalJoin (undeliveredQuietTail merge outside wrong)
+    init.1 init.2.1 init.2.2 (deliveredReceiptsCarry merge outside wrong)
+    (undeliveredQuietTailFair merge outside wrong)
+
+private theorem deliveryReceiptStarts (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    (deliveryReceiptRun merge outside wrong).originalUntil = 0 ∧
+    (deliveryReceiptRun merge outside wrong).state 0 =
+      (undeliveredEnginePrefix merge outside wrong).state (forkIndex outside + 4) ∧
+    (deliveryReceiptRun merge outside wrong).sender 0 = {} := by
+  cases outside <;> cases wrong <;> exact ⟨rfl, rfl, rfl⟩
+
+private noncomputable def undeliveredRun (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    Runner (deliveredPolicy wrong) :=
+  let init := deliveryReceiptStarts merge outside wrong
+  (undeliveredEnginePrefix merge outside wrong).join (deliveryReceiptRun merge outside wrong)
+    init.1 init.2.1 init.2.2
+
+private theorem engineTapeHasNoRelease (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat)
+    (within : n < forkIndex outside + 4) : (fleet (deliveryTape merge outside wrong n)).release = .ready 0 := by
+  have bound : n < 20 := by cases outside <;> simp [forkIndex] at within <;> omega
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | (cases outside <;> cases wrong <;> rfl)
+
+private theorem undeliveredFair (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    Temporal (undeliveredRun merge outside wrong) := by
+  let init := deliveryReceiptStarts merge outside wrong
+  refine (undeliveredEnginePrefix merge outside wrong).temporalJoin (deliveryReceiptRun merge outside wrong)
+    init.1 init.2.1 init.2.2 ?_ (deliveryReceiptFair merge outside wrong)
+  intro n within ep act _
+  change (fleet (deliveryTape merge outside wrong n)).release = .active ep at act
+  rw [engineTapeHasNoRelease merge outside wrong n within] at act
+  cases act
+
+private theorem undeliveredBefore (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    (∀ n ≤ forkIndex outside + 4, (undeliveredRun merge outside wrong).state n = deliveryTape merge outside wrong n ∧
+      (undeliveredRun merge outside wrong).sender n = {}) ∧
+    (∀ n < forkIndex outside + 4, (undeliveredRun merge outside wrong).owner n = deliveryTapeOwner outside n ∧
+      (undeliveredRun merge outside wrong).event n = deliveryTapeEvent outside n ∧
+      (undeliveredRun merge outside wrong).senderEvent n = none) := by
+  let init := deliveryReceiptStarts merge outside wrong
+  exact (undeliveredEnginePrefix merge outside wrong).joinBefore (deliveryReceiptRun merge outside wrong)
+    init.1 init.2.1 init.2.2
+
+private theorem undeliveredBoots (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    Boots (undeliveredRun merge outside wrong) := by
+  have ⟨state, sender⟩ := (undeliveredBefore merge outside wrong).1 0 (Nat.zero_le _)
+  unfold Boots
+  dsimp only
+  rw [state, sender]
+  exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
+    (by intro _ impossible; cases impossible), rfl, rfl⟩
+
+private theorem undeliveredCut (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    (undeliveredRun merge outside wrong).state (forkIndex outside) = submittedBoth merge outside := by
+  rw [((undeliveredBefore merge outside wrong).1 _ (by omega)).1]
+  cases outside <;> rfl
+
+private theorem undeliveredOutcome (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    (fleet ((undeliveredRun merge outside wrong).state (forkIndex outside + 1))).finalReplies close.request =
+      some (if wrong then .committed else .refused) := by
+  rw [((undeliveredBefore merge outside wrong).1 _ (by omega)).1]
+  cases outside <;> cases wrong <;> rfl
+
+#print axioms undeliveredFair
+#print axioms undeliveredBoots
+
+private def fullEvent (outside : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < forkIndex outside + 4 then deliveryTapeEvent outside n
+  else if n < forkIndex outside + 13 then .sender (CloseReceiptTail.senderLabel 2 (n - (forkIndex outside + 4)))
+  else .fleet .tick
+
+private def fullOwner (outside : Bool) (n : Nat) : Part :=
+  if n < forkIndex outside + 4 then deliveryTapeOwner outside n
+  else if n < forkIndex outside + 13 then CloseReceiptTail.owner 2 (n - (forkIndex outside + 4)) else .daemon
+
+private def fullSenderEvent (outside : Bool) (n : Nat) : Option SenderAction :=
+  if forkIndex outside + 4 ≤ n ∧ n < forkIndex outside + 13 then
+    some (CloseReceiptTail.senderLabel 2 (n - (forkIndex outside + 4))) else none
+
+private theorem receiptMetadata (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) :
+    (deliveryReceiptRun merge outside wrong).owner n = (if n < 9 then CloseReceiptTail.owner 2 n else .daemon) ∧
+    (deliveryReceiptRun merge outside wrong).event n =
+      (if n < 9 then .sender (CloseReceiptTail.senderLabel 2 n) else .fleet .tick) ∧
+    (deliveryReceiptRun merge outside wrong).senderEvent n =
+      (if n < 9 then some (CloseReceiptTail.senderLabel 2 n) else none) := by
+  let init := deliveredQuietStarts merge outside wrong
+  let p := undeliveredReplyPrefix merge outside wrong
+  let t := undeliveredQuietTail merge outside wrong
+  by_cases before : n < 9
+  · simpa only [before, ite_true] using (p.joinBefore t init.1 init.2.1 init.2.2).2 n before
+  · simp only [before, ite_false]
+    let k := n - 9
+    have shift : n = 9 + k := by dsimp [k]; omega
+    rw [shift]
+    exact ⟨(p.joinOwnerAtTail t init.1 init.2.1 init.2.2 k).trans (by cases wrong <;> rfl),
+      (p.joinEventAtTail t init.1 init.2.1 init.2.2 k).trans (by cases wrong <;> rfl),
+      (p.joinSenderEventAtTail t init.1 init.2.1 init.2.2 k).trans (by cases wrong <;> rfl)⟩
+
+private theorem undeliveredMetadata (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) :
+    (undeliveredRun merge outside wrong).owner n = fullOwner outside n ∧
+    (undeliveredRun merge outside wrong).event n = fullEvent outside n ∧
+    (undeliveredRun merge outside wrong).senderEvent n = fullSenderEvent outside n := by
+  by_cases before : n < forkIndex outside + 4
+  · have noMail : ¬ (forkIndex outside + 4 ≤ n ∧ n < forkIndex outside + 13) := by omega
+    simpa only [fullOwner, fullEvent, fullSenderEvent, before, noMail, ite_true, ite_false] using
+      (undeliveredBefore merge outside wrong).2 n before
+  · let p := undeliveredEnginePrefix merge outside wrong
+    let t := deliveryReceiptRun merge outside wrong
+    let init := deliveryReceiptStarts merge outside wrong
+    let k := n - (forkIndex outside + 4)
+    have shift : n = forkIndex outside + 4 + k := by dsimp [k]; omega
+    have beforeReceipt : (k < 9) = (n < forkIndex outside + 13) :=
+      propext ⟨fun _ => by omega, fun _ => by omega⟩
+    have mailFlag : (forkIndex outside + 4 ≤ n ∧ n < forkIndex outside + 13) = (k < 9) :=
+      propext ⟨fun _ => by omega, fun _ => by omega⟩
+    obtain ⟨pOwner, pEvent, pSender⟩ := receiptMetadata merge outside wrong k
+    have stateEvent : (undeliveredRun merge outside wrong).event n = t.event k := by
+      rw [shift]
+      exact p.joinEventAtTail t init.1 init.2.1 init.2.2 k
+    have stateOwner : (undeliveredRun merge outside wrong).owner n = t.owner k := by
+      rw [shift]
+      exact p.joinOwnerAtTail t init.1 init.2.1 init.2.2 k
+    have stateSender : (undeliveredRun merge outside wrong).senderEvent n = t.senderEvent k := by
+      rw [shift]
+      exact p.joinSenderEventAtTail t init.1 init.2.1 init.2.2 k
+    refine ⟨stateOwner.trans (pOwner.trans ?_), stateEvent.trans (pEvent.trans ?_), stateSender.trans (pSender.trans ?_)⟩
+    · simp only [fullOwner, before, ite_false, beforeReceipt] <;> rfl
+    · simp only [fullEvent, before, ite_false, beforeReceipt] <;> rfl
+    · simp only [fullSenderEvent, mailFlag] <;> rfl
+
+private def engineCommands (outside : Bool) (n : Nat) : Option Input :=
+  match n with
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 10 => some (.selectedDelivery 0 7 3)
+  | 11 => if outside then some (.trainResult 0 7 3 (TrainResult.ofNative .landedOutsideProtected))
+          else some (.observedOpenDelivery 0 7 3)
+  | _ =>
+    if n = forkIndex outside - 2 then some (.agent submit)
+    else if n = forkIndex outside - 1 then some (.agent stopSubmission)
+    else if n = forkIndex outside + 5 then some (.senderAccepted (.grant 3))
+    else if n = forkIndex outside + 8 then some (.senderAccepted (.terminal 2))
+    else if n = forkIndex outside + 11 then some (.senderAccepted (.terminal 8))
+    else none
+
+private def undeliveredInputs (outside : Bool) : InputTrace :=
+  FairContinuation.sampleScript (engineCommands outside) (fun _ => true) {}
+
+@[local simp] private theorem undeliveredInputAt (outside : Bool) (n : Nat) :
+    (undeliveredInputs outside).at n = engineCommands outside n := by simp [undeliveredInputs]
+
+@[local simp] private theorem fullEngineOwner (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) :
+    (undeliveredRun merge outside wrong).owner n = fullOwner outside n :=
+  (undeliveredMetadata merge outside wrong n).1
+
+@[local simp] private theorem fullEngineEvent (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) :
+    (undeliveredRun merge outside wrong).event n = fullEvent outside n :=
+  (undeliveredMetadata merge outside wrong n).2.1
+
+@[local simp] private theorem fullEngineSender (merge : OpaqueMerge.State) (outside wrong : Bool) (n : Nat) :
+    (undeliveredRun merge outside wrong).senderEvent n = fullSenderEvent outside n :=
+  (undeliveredMetadata merge outside wrong n).2.2
+
+@[local simp] private theorem deliveredTailInputs (outside : Bool) (i : Nat) (later : 29 ≤ i) :
+    engineCommands outside i = none := by
+  have high : i ≠ 0 ∧ i ≠ 1 ∧ i ≠ 6 ∧ i ≠ 10 ∧ i ≠ 11 := by omega
+  unfold engineCommands
+  split <;> try omega
+  cases outside <;> simp [forkIndex, show i ≠ 12 by omega, show i ≠ 13 by omega, show i ≠ 14 by omega,
+    show i ≠ 15 by omega, show i ≠ 19 by omega, show i ≠ 21 by omega, show i ≠ 22 by omega,
+    show i ≠ 24 by omega, show i ≠ 25 by omega, show i ≠ 27 by omega]
+
+attribute [local simp] fullOwner fullEvent fullSenderEvent deliveryTapeOwner deliveryTapeEvent forkIndex
+attribute [local simp] CloseReceiptTail.owner CloseReceiptTail.senderLabel
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
+attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand
+attribute [local simp] submit stopSubmission answer basisEvent CloseCleanup.releaseEvent
+attribute [local simp] RuleRunner.EligibilityVerdict.event grantLaunchOwner
+
+@[local simp] private theorem stillCreate :
+    grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
+@[local simp] private theorem stillEligibility : grantLaunchEvent 1 = .eligibility grantLaunchVerdict := rfl
+@[local simp] private theorem stillReserve : grantLaunchEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+@[local simp] private theorem stillGrant : grantLaunchEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+@[local simp] private theorem stillIntent : grantLaunchEvent 4 = .fleet (.start close.key 3) := rfl
+@[local simp] private theorem stillSend : grantLaunchEvent 5 = .fleet (.send 3) := rfl
+
+local macro "delivery_index " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
+
+@[local simp] private theorem beyondDeliveryTape (i : Nat) (bound : 29 ≤ i) :
+    ¬ i < 18 ∧ ¬ i < 20 ∧ ¬ i < 27 ∧ ¬ i < 29 := by omega
+
+private theorem undeliveredSampleBootLimits (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    ((undeliveredRun merge outside wrong).state 0).native.limits = some (undeliveredInputs outside).limits := by
+  rw [((undeliveredBefore merge outside wrong).1 0 (Nat.zero_le _)).1]
+  rfl
+
+local macro "delivery_cases " n:Lean.Parser.Tactic.elimTarget b:ident : tactic =>
+  `(tactic| delivery_index $n <;> cases $b <;>
+    simp (disch := omega) [Nat.add_assoc, engineCommands, key, Seen])
+
+set_option maxHeartbeats 1400000 in
+private theorem undeliveredFits (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    FitsInputs (undeliveredRun merge outside wrong) (undeliveredInputs outside) := by
+  unfold FitsInputs NativeInputsFit
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl),
+    FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered,
+    undeliveredSampleBootLimits merge outside wrong⟩
+  · intro n entry; delivery_cases n outside
+  · intro n entry
+    delivery_cases n outside <;> (intro _ same; cases same <;> simp_all)
+  · intro n id; delivery_cases n outside
+  · intro n stop; delivery_cases n outside
+  · intro n id
+    delivery_cases n outside
+    all_goals
+      intro same
+      subst id
+      exact ⟨6, by decide, rfl⟩
+  · intro n ask; delivery_cases n outside
+  · intro n episode; delivery_cases n outside
+  · intro n episode; delivery_cases n outside
+  · intro n id; delivery_cases n outside
+  · intro n; delivery_cases n outside
+  · intro n e; delivery_cases n outside
+  · intro n req; delivery_cases n outside
+  · intro n req; delivery_cases n outside
+  · intro n req; delivery_cases n outside
+  · intro n e; delivery_cases n outside
+  · intro n e
+    delivery_cases n outside <;> (intro same; cases same; trivial)
+
+private theorem sameDeliveryReceiptState (merge : OpaqueMerge.State) (outside wrong : Bool) (k : Nat)
+    (within : k ≤ 9) :
+    (undeliveredRun merge outside wrong).state (forkIndex outside + 4 + k) = deliveredClean merge outside wrong := by
+  let p := undeliveredEnginePrefix merge outside wrong
+  let t := deliveryReceiptRun merge outside wrong
+  let init := deliveryReceiptStarts merge outside wrong
+  rw [show (undeliveredRun merge outside wrong).state (forkIndex outside + 4 + k) = t.state k
+    from p.joinStateAtTail t init.1 init.2.1 init.2.2 k]
+  let ready := deliveredQuietStarts merge outside wrong
+  exact (((undeliveredReplyPrefix merge outside wrong).joinBefore (undeliveredQuietTail merge outside wrong)
+    ready.1 ready.2.1 ready.2.2).1 k within).1
+
+private theorem deliveryCausalReply (merge : OpaqueMerge.State) (outside wrong : Bool) (k : Nat)
+    (within : k ≤ 9) (req : RequestRef) (known : DurableReply (deliveredClean merge outside wrong) req ≠ none) :
+    ∃ m ≤ forkIndex outside + 4 + k, DurableReply ((undeliveredRun merge outside wrong).state m) req ≠ none := by
+  refine ⟨forkIndex outside + 4 + k, Nat.le_refl _, ?_⟩
+  rw [sameDeliveryReceiptState merge outside wrong k within]
+  exact known
+
+set_option maxHeartbeats 500000 in
+private theorem undeliveredCausal (merge : OpaqueMerge.State) (outside wrong : Bool) :
+    CausalInputs (undeliveredRun merge outside wrong) (undeliveredInputs outside) := by
+  refine ⟨undeliveredFits merge outside wrong, ?_, ?_, ?_⟩
+  · intro n id
+    delivery_cases n outside
+    all_goals
+      intro same
+      subst id
+      exact ⟨5, by decide, close.key, rfl, rfl, rfl⟩
+  · intro n stop; delivery_cases n outside
+  · intro n req
+    delivery_cases n outside
+    all_goals
+      intro same
+      subst req
+      first
+      | exact deliveryCausalReply merge false wrong 1 (by decide) _
+          (by rw [(deliveredReplies merge false wrong).grantReply]; intro h; cases h)
+      | exact deliveryCausalReply merge false wrong 4 (by decide) _
+          (by rw [(deliveredReplies merge false wrong).closeReply]; intro h; cases h)
+      | exact deliveryCausalReply merge false wrong 7 (by decide) _
+          (by rw [(deliveredReplies merge false wrong).stopReply]; intro h; cases h)
+      | exact deliveryCausalReply merge true wrong 1 (by decide) _
+          (by rw [(deliveredReplies merge true wrong).grantReply]; intro h; cases h)
+      | exact deliveryCausalReply merge true wrong 4 (by decide) _
+          (by rw [(deliveredReplies merge true wrong).closeReply]; intro h; cases h)
+      | exact deliveryCausalReply merge true wrong 7 (by decide) _
+          (by rw [(deliveredReplies merge true wrong).stopReply]; intro h; cases h)
+
+#print axioms undeliveredCausal
+
+private def deliveryMerge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+
+private theorem deliverySingleFault : SingleFault closeRules := by
+  unfold SingleFault
+  left
+  refine ⟨by decide, ?_⟩
+  intro property member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with same | same | same | same | same | same | same <;>
+    subst property <;> exact fun mismatch => mismatch rfl
+
+private theorem undeliveredSharedStates (outside : Bool) :
+    ∀ n ≤ forkIndex outside,
+      (undeliveredRun deliveryMerge outside false).state n = (undeliveredRun deliveryMerge outside true).state n ∧
+      (undeliveredRun deliveryMerge outside false).sender n = (undeliveredRun deliveryMerge outside true).sender n := by
+  intro n before
+  have within : n ≤ forkIndex outside + 4 := by omega
+  obtain ⟨stateG, mailG⟩ := (undeliveredBefore deliveryMerge outside false).1 n within
+  obtain ⟨stateB, mailB⟩ := (undeliveredBefore deliveryMerge outside true).1 n within
+  refine ⟨stateG.trans (?_ : deliveryTape deliveryMerge outside false n = _), mailG.trans mailB.symm⟩
+  rw [stateB]
+  delivery_index n <;> cases outside <;> first | rfl | (simp [forkIndex, Nat.add_assoc] at before; omega)
+
+private theorem undeliveredSharedEvents (outside : Bool) :
+    ∀ n < forkIndex outside,
+      (undeliveredRun deliveryMerge outside false).owner n = (undeliveredRun deliveryMerge outside true).owner n ∧
+      (undeliveredRun deliveryMerge outside false).event n = (undeliveredRun deliveryMerge outside true).event n ∧
+      (undeliveredRun deliveryMerge outside false).senderEvent n =
+        (undeliveredRun deliveryMerge outside true).senderEvent n := by
+  intro n _
+  obtain ⟨oG,eG,sG⟩ := undeliveredMetadata deliveryMerge outside false n
+  obtain ⟨oB,eB,sB⟩ := undeliveredMetadata deliveryMerge outside true n
+  exact ⟨oG.trans oB.symm, eG.trans eB.symm, sG.trans sB.symm⟩
+
+private theorem undeliveredSameArrivals (outside : Bool) :
+    CausalArrivals (undeliveredRun deliveryMerge outside false) (undeliveredRun deliveryMerge outside true)
+      (undeliveredInputs outside) (undeliveredInputs outside) :=
+  ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+    fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+
+private theorem undeliveredAnswerSeen (outside wrong : Bool) :
+    Seen (undeliveredRun deliveryMerge outside wrong) (forkIndex outside) answer := by
+  change timedEvent ((undeliveredRun deliveryMerge outside wrong).event (forkIndex outside)) = some answer
+  rw [((undeliveredBefore deliveryMerge outside wrong).2 _ (by omega)).2.1]
+  cases outside <;> rfl
+
+private theorem undeliveredCloseEffect (outside : Bool) :
+    TerminalEffect close.payload (world ((undeliveredRun deliveryMerge outside true).state (forkIndex outside + 1))) := by
+  rw [((undeliveredBefore deliveryMerge outside true).1 _ (by omega)).1]
+  cases outside <;> exact ⟨_, rfl, rfl, rfl⟩
+
+private theorem undeliveredRefutation (outside : Bool) : ¬ r9C (undeliveredRun deliveryMerge outside true) :=
+  undeliveredCloseBreaksR9C (r := undeliveredRun deliveryMerge outside true) (n := forkIndex outside)
+    (w := close) (by cases outside <;> intro h <;> cases h)
+    (exactUndeliveredTrigger _ _ _ _ (undeliveredCut deliveryMerge outside true))
+    (undeliveredOutcome deliveryMerge outside true)
+
+private theorem proveUndelivered (outside : Bool) : UndeliveredCloseControl (observed outside) := by
+  let good : Runner Original := undeliveredRun deliveryMerge outside false
+  let bad : Runner closeRules := undeliveredRun deliveryMerge outside true
+  let inputs := undeliveredInputs outside
+  let cut := forkIndex outside
+  have goodBoot : Boots good := undeliveredBoots deliveryMerge outside false
+  have badBoot : Boots bad := undeliveredBoots deliveryMerge outside true
+  have goodCausal : CausalInputs good inputs := undeliveredCausal deliveryMerge outside false
+  have badCausal : CausalInputs bad inputs := undeliveredCausal deliveryMerge outside true
+  have fairG : Temporal good := undeliveredFair deliveryMerge outside false
+  have fairB : Temporal bad := undeliveredFair deliveryMerge outside true
+  exact ⟨deliverySingleFault, originalClose, good, bad, inputs, inputs, cut, close,
+    goodBoot, badBoot, goodCausal, badCausal, rfl, ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => Iff.rfl⟩,
+    undeliveredSameArrivals outside, undeliveredSharedStates outside, undeliveredSharedEvents outside,
+    fairG, fairB, exactUndeliveredTrigger _ _ _ _ (undeliveredCut deliveryMerge outside false),
+    exactUndeliveredTrigger _ _ _ _ (undeliveredCut deliveryMerge outside true),
+    ⟨undeliveredAnswerSeen outside false, undeliveredOutcome deliveryMerge outside false⟩,
+    ⟨undeliveredAnswerSeen outside true, undeliveredOutcome deliveryMerge outside true, undeliveredCloseEffect outside⟩,
+    originalClose good inputs goodBoot goodCausal fairG, undeliveredRefutation outside⟩
+
+theorem undeliveredOpenExactControl : r12_08_openPullRequest := proveUndelivered false
+
+theorem undeliveredIntermediateExactControl : r12_08_intermediateOnly := proveUndelivered true
+
+#print axioms undeliveredOpenExactControl
+#print axioms undeliveredIntermediateExactControl
+
+#print axioms undeliveredMetadata
 
 #print axioms configuredUndeliveredClearsBothSlots
 
