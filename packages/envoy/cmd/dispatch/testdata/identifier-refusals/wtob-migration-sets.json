@@ -1,6 +1,6 @@
 {
  "b": {
-  "commit": "298a7f84cee49e726c8f0e7f85faaa7d3b083517",
+  "commit": "d00d0711341df8d9c0551ca3261a506646c8ac75",
   "migrations": {
    "20261110214252_issue_design_gates.up.sql": {
     "creates": [
@@ -468,6 +468,11 @@
     "creates": [
      "merge_window_base_force_pushes",
      "merge_window_file_bootstrap_budget"
+    ]
+   },
+   "20261222213930_merge_bot_groups_verdicts.up.sql": {
+    "adds": [
+     "merge_bot_groups.verdicts"
     ]
    }
   }

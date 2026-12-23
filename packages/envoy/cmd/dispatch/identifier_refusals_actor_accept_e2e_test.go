@@ -59,7 +59,7 @@ const (
 	// The commits the W and B lines above were read at; the qualification record says whether its
 	// stacks run them.
 	actorAcceptWLinesAt = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
-	actorAcceptBLinesAt = "298a7f84cee49e726c8f0e7f85faaa7d3b083517"
+	actorAcceptBLinesAt = "d00d0711341df8d9c0551ca3261a506646c8ac75"
 )
 
 func init() {
