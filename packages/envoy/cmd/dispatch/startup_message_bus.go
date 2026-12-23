@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -37,7 +36,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		clk, logger := clock.Real(), slog.Default()
 		streamState, notFound := checkStreamAtStart(state.ctx, natsClient, clk, logger)
@@ -45,7 +44,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			// Dispatch's client (bus.Connect) owns no stream, so Dispatch never makes it.
 			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, notFound))
 			natsClient.Close()
-			os.Exit(1)
+			state.exitBoot()
 		}
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
@@ -58,7 +57,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	// start before any port binds. It still binds before migrations and the rest of boot.
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
 		slog.Error("dispatch: pprof", "error", err)
-		os.Exit(1)
+		state.exitBoot()
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -77,7 +76,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
 		agentStream = agentstream.NewNATS(streamConn)
