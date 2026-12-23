@@ -6,10 +6,12 @@
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
 // net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
 // the package), the scopes, the versions, the test-hook, INFRA-979 and fence-raise marks, the
-// query and body types, the write class (a routeDecl's WriteClass, a routeRow's Scope) and a
-// routeRow's Replay. The routes the server mounts with its test hooks in, which of them register
-// keys, and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
-// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
+// query and body types, the write class (a routeDecl's WriteClass, a routeRow's Scope) and the
+// functions a routeRow's keyed write runs beside its handler (Replay, Reread, RefuseKey,
+// KeyedFor); and the methods each table of MethodTables names. The routes the server mounts with
+// its test hooks in, which of them register keys, and which the rules of /api/v2 bind, are
+// derived from them as routes(), keyedMethod (request_keys.go) and apiRoute.v2Bound
+// (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -61,6 +63,9 @@ const (
 	FieldWriteClass   = "WriteClass"
 	FieldScope        = "Scope"
 	FieldReplay       = "Replay"
+	FieldReread       = "Reread"
+	FieldRefuseKey    = "RefuseKey"
+	FieldKeyedFor     = "KeyedFor"
 	FieldRaisesFence  = "RaisesFence"
 )
 
@@ -70,16 +75,23 @@ const FieldOAuthAlternative = "OAuthAlternative"
 var readFields = map[string][]string{
 	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldShape, FieldTestHook, FieldWriteClass},
 	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody,
-		FieldNoRequestKey, FieldScope, FieldReplay, FieldRaisesFence},
+		FieldNoRequestKey, FieldScope, FieldReplay, FieldReread, FieldRefuseKey, FieldKeyedFor, FieldRaisesFence},
 }
+
+// MethodTables are the package-level variables of package api whose map literal names, as each
+// value, a method of the package that a route runs beside its handler, for routes whose
+// declarations cannot name one: keyedRereads, the reread of each /api/v1 route it lists, which
+// v1Route puts on that route's row.
+var MethodTables = []string{"keyedRereads"}
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
 // why no rule about routes depends on it: none changes a route's method, pattern, handler or
 // scopes, the versions that serve it, whether the decoder reads it, its query and body types,
-// whether register keys it, its write class, the Replay a repeat of its key runs, or whether it is
-// the raise of the Legion fence. The reader lists as unreadable each field of either struct that it
-// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
-// decides keyedMethod, is reported by every rule about routes until the reader reads it.
+// whether register keys it, its write class, the functions its keyed write runs beside its
+// handler (Replay, Reread, RefuseKey, KeyedFor), or whether it is the raise of the Legion fence.
+// The reader lists as unreadable each field of either struct that it neither reads nor names
+// here, so a field that comes to decide one of those, as NoRequestKey decides keyedMethod, is
+// reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
 		"Auth":                "who may call the route, which its handler checks",
@@ -124,10 +136,7 @@ var Unmodelled = map[string]map[string]string{
 		"DataChecks":              "the checks its handler makes on the data, for clients",
 		"BodyLimit":               "the largest body it reads",
 		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
-		"Reread":                  "how a repeat of its keyed write is read again",
 		"Resumes":                 "that its keyed write commits its steps one by one",
-		"RefuseKey":               "how its keyed write refuses a key",
-		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
@@ -152,22 +161,45 @@ var Analyzer = &analysis.Analyzer{
 // and the pass of each package that imports a package carrying it carries it in turn.
 type Table struct {
 	Declarations []Declaration
+	Methods      []Methods
 	Unreadable   []Unread
 }
 
 func (*Table) AFact() {}
 
-// String lists the table's declarations and its unreadable calls, one after another, so a fact
-// row of a test names what the table holds.
+// String lists the table's declarations, what the reader could not read (Unreadable) and what each
+// table of MethodTables names, one after another, so a fact row of a test names what the table
+// holds.
 func (t *Table) String() string {
-	parts := make([]string, 0, len(t.Declarations)+len(t.Unreadable))
+	parts := make([]string, 0, len(t.Declarations)+len(t.Unreadable)+len(t.Methods))
 	for index := range t.Declarations {
 		parts = append(parts, t.Declarations[index].String())
 	}
 	for _, unread := range t.Unreadable {
 		parts = append(parts, "unreadable at "+unread.Site.String())
 	}
+	for _, methods := range t.Methods {
+		parts = append(parts, methods.Var+" names "+strings.Join(methods.Names, ", "))
+	}
 	return fmt.Sprintf("%d declarations: %s", len(t.Declarations), strings.Join(parts, "; "))
+}
+
+// Methods is what one table of MethodTables names: each method, by its full name
+// (types.Func.FullName), in the order of the literal.
+type Methods struct {
+	Var   string
+	Names []string
+}
+
+// MethodsOf is the methods the table of MethodTables named name names; nil where package api
+// declares no such variable.
+func (t *Table) MethodsOf(name string) []string {
+	for _, methods := range t.Methods {
+		if methods.Var == name {
+			return methods.Names
+		}
+	}
+	return nil
 }
 
 // Declaration is one route as its file declares it.
@@ -187,6 +219,9 @@ type Declaration struct {
 	Scope          string
 	Replay         string
 	ReplaySite     report.Site
+	Reread         string
+	RefuseKey      string
+	KeyedFor       string
 	Query          string
 	BodyKind       string
 	Request        string
@@ -248,7 +283,10 @@ func (d *Declaration) String() string {
 			text.WriteString(" " + mark.name)
 		}
 	}
-	for _, named := range []struct{ name, value string }{{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}, {"scope", d.Scope}, {"replay", d.Replay}} {
+	for _, named := range []struct{ name, value string }{
+		{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}, {"scope", d.Scope},
+		{"replay", d.Replay}, {"reread", d.Reread}, {"refusekey", d.RefuseKey}, {"keyedfor", d.KeyedFor},
+	} {
 		if named.value != "" {
 			fmt.Fprintf(&text, " %s=%s", named.name, short(named.value))
 		}
@@ -484,9 +522,41 @@ func (r *reader) table() {
 	for index := range r.result.Declared {
 		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
+	for _, name := range MethodTables {
+		r.methodTable(name)
+	}
 	for _, name := range []string{"routeDecl", "routeRow"} {
 		r.coverFields(name)
 	}
+}
+
+// methodTable reads the methods the table of MethodTables named name names, each value of its map
+// literal that is no method of package api unreadable.
+func (r *reader) methodTable(name string) {
+	variable, ok := r.pass.Pkg.Scope().Lookup(name).(*types.Var)
+	if !ok {
+		return
+	}
+	literal, ok := ast.Unparen(r.values[variable]).(*ast.CompositeLit)
+	if !ok {
+		r.unreadable(variable.Pos(), fmt.Sprintf("a %s that is no map literal, whose methods the reader reads as what a route runs beside its handler", name))
+		return
+	}
+	methods := Methods{Var: name}
+	for _, element := range literal.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			r.unreadable(element.Pos(), fmt.Sprintf("an element of %s that is no key and value", name))
+			continue
+		}
+		method := r.handler(pair.Value)
+		if method == nil {
+			r.unreadable(pair.Value.Pos(), fmt.Sprintf("a value of %s that is no method of package api, as (*server).name writes one", name))
+			continue
+		}
+		methods.Names = append(methods.Names, method.FullName())
+	}
+	r.result.Table.Methods = append(r.result.Table.Methods, methods)
 }
 
 func (r *reader) coverFields(name string) {
@@ -664,6 +734,20 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 				} else {
 					unread(FieldReplay, replay, "a Replay that is no method of package api, as s.name writes one, no call that builds one and no function literal")
 				}
+			}
+		}
+		for _, method := range []struct {
+			field string
+			into  *string
+		}{{FieldReread, &declaration.Reread}, {FieldRefuseKey, &declaration.RefuseKey}, {FieldKeyedFor, &declaration.KeyedFor}} {
+			value, ok := fields[method.field]
+			if !ok || r.isNil(value) {
+				continue
+			}
+			if named := r.handler(value); named != nil {
+				*method.into = named.FullName()
+			} else {
+				unread(method.field, value, "a "+method.field+" that is no method of package api, as (*server).name or s.name writes one")
 			}
 		}
 		if query, ok := fields[FieldQuery]; ok {

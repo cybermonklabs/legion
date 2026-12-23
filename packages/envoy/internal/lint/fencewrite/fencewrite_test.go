@@ -41,7 +41,10 @@ func at(file string, line int, function, what string) string {
 // reported where it is made: in a handler; in the work a handler hands
 // the server's background tracker; in the Replay a call in a row's declaration builds, and in the
 // callback a call that call is handed returns (replayUpload's), and so in each replay keyedReplays
-// builds (replayKeptUpload's), which no route's declaration names; in a layer
+// builds (replayKeptUpload's), which no route's declaration names; in the Reread, the RefuseKey
+// and the KeyedFor a row's declaration names (rereadCommentReply, refuseClaimKey,
+// patchIssueKeyedRoute); in a function written into a field of keyedRoute that no call reaches
+// (refuseStatusKey); in a layer
 // routeLayers puts inside fenceDaemonWrites, in one whose call's result is only handed to such a
 // layer (reportsContextEnd), and in one handed in turn to that one (routeOwnHandler's
 // timesHandler); in a function a call returns that a struct field of another package holds
@@ -82,7 +85,11 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/mentions.go", 144, "api.server.sendCalledMention", "a bare write: update mention_attempts set called = true"),
 		at("api/mentions.go", 186, "api.server.sendExpressedMention", "a bare write: update mention_attempts set expressed = true"),
 		at("api/uploads.go", 18, "the function literal at internal/dispatch/api/uploads.go:14 in api.server.replayUpload", "a bare write: update uploads set replayed = true"),
-		at("api/keyed.go", 28, "the function literal at internal/dispatch/api/keyed.go:24 in api.server.replayKeptUpload", "a bare write: update uploads set kept = true"),
+		at("api/keyed.go", 30, "the function literal at internal/dispatch/api/keyed.go:26 in api.server.replayKeptUpload", "a bare write: update uploads set kept = true"),
+		at("api/rereads.go", 21, "api.server.rereadCommentReply", "a bare write: update comments set reread = true"),
+		at("api/refusals.go", 13, "api.server.refuseClaimKey", "a bare write: update claims set refused = true"),
+		at("api/refusals.go", 24, "api.server.patchIssueKeyedRoute", "a bare write: update issues set keyed = true"),
+		at("api/refusals.go", 35, "api.server.refuseStatusKey", "a bare write: update issues set refused = true"),
 		at("api/server.go", 47, "the function literal at internal/dispatch/api/server.go:45 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
 		at("api/server.go", 104, "the function literal at internal/dispatch/api/server.go:102 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
 		at("api/server.go", 111, "the function literal at internal/dispatch/api/server.go:109 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
@@ -102,9 +109,10 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // a field (mentionSender.serve's), in each callback a constructor's parameter fills its field
 // with; a struct literal whose embedded context is made from nothing; a function handed a
 // context made in a function fencewrite.Allowed names and one made in another, which is judged by
-// the other (refreshStats); and context.Background() handed through a method expression, whose
+// the other (refreshStats); context.Background() handed through a method expression, whose
 // receiver is its first argument, to a method that begins a transaction on it (server.begin) and
-// to a function of another package that derives the context it returns (docs.Service.Derive).
+// to a function of another package that derives the context it returns (docs.Service.Derive);
+// and context.Background() in a reread keyedRereads names (rereadMessageReply).
 // Not reported: the request's context, through a method value or a method expression, one derived
 // from it in another package (docs.Service.Derive), through store.WithoutBeforeCommit or by a
 // struct literal that embeds it, store.WithFenceStep with legion.TransactionStep's step or with the
@@ -122,6 +130,7 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	want := []string{
 		tx("api/derived.go", 17, "api.server.postDerived", background("api/derived.go", 17)),
 		tx("api/expressed.go", 17, "api.server.postExpressed", background("api/expressed.go", 17)),
+		tx("api/rereads.go", 27, "api.server.rereadMessageReply", background("api/rereads.go", 27)),
 		tx("api/expressed.go", 23, "api.server.begin", "the parameter ctx, which api.server.postExpressed's call at internal/dispatch/api/expressed.go:15, which hands it "+background("api/expressed.go", 15)),
 		tx("api/mentions.go", 48, "api.server.sendCommentMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
 			"which hands it the field ctx, which no reached function fills at internal/dispatch/api/mentions.go:42"),

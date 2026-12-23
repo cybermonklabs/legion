@@ -5,9 +5,11 @@ import (
 	"net/http"
 )
 
-// keyedRoute is what the keyed layer holds of a route whose declaration names no Replay.
+// keyedRoute is what the keyed layer holds of a route whose declaration names no Replay, and how
+// it answers a refusal it decides itself.
 type keyedRoute struct {
 	replay keyedReplay
+	refuse func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 // keyedReplays builds the replay of each keyed route whose declaration names none: the upload's

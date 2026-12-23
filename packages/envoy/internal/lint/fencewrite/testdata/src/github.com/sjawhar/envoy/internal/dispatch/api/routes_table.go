@@ -23,6 +23,8 @@ const (
 
 type keyedReplay func(w http.ResponseWriter, r *http.Request, stored []byte)
 
+type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string)
+
 type routeDecl struct {
 	Method      string
 	Pattern     string
@@ -41,6 +43,9 @@ type routeRow struct {
 	OAuthAlternative scopeRule
 	Scope            writeScope
 	Replay           keyedReplay
+	Reread           keyedReread
+	RefuseKey        func(http.ResponseWriter, *http.Request, error)
+	KeyedFor         func(*http.Request) (keyedRoute, bool)
 	RaisesFence      bool
 }
 
@@ -129,4 +134,17 @@ var _ = declareRow(func(s *server) routeRow {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/expressed", Handler: s.postExpressed, Scope: scopeProject, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/comments/{id}/replies", Handler: s.postCommentReply, Scope: scopeProject, Versions: onlyV2,
+		Reread: (*server).rereadCommentReply}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/claims", Handler: s.postClaim, Scope: scopeProject, Versions: onlyV2, RefuseKey: s.refuseClaimKey}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPatch, Pattern: "/issues/{key}", Handler: s.patchIssue, Scope: scopeProject, Versions: onlyV2, KeyedFor: s.patchIssueKeyedRoute}
 })

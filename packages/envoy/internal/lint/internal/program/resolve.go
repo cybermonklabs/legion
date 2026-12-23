@@ -486,6 +486,38 @@ func (p *Program) Package(path string) *Package {
 	return p.Packages[index]
 }
 
+// Fields is what the closure stores in the fields of the struct type typ ("<package path>.<type
+// name>"), and in the fields of each unnamed struct type one of them has: each function a field
+// holds, written in place or named, returned by a call stored there or handed to a parameter that
+// fills it; and each call stored in a field of a function type, whose arguments a rule can read
+// too.
+func (p *Program) Fields(typ string) (funcs []*Func, calls []*CallSite) {
+	prefix := typ + "."
+	var keys []string
+	for key := range p.stored {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		funcs = appendNew(funcs, p.stored[key]...)
+	}
+	for _, pkg := range p.Packages {
+		for _, store := range pkg.Stores {
+			if !strings.HasPrefix(pkg.Strings[store.Var], prefix) {
+				continue
+			}
+			for _, ref := range store.Calls {
+				if site := p.site(pkg, ref); site != nil {
+					calls = append(calls, site)
+				}
+			}
+		}
+	}
+	return funcs, calls
+}
+
 func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
 	switch {
 	case value.Func > 0 && value.Func <= len(pkg.Functions):
