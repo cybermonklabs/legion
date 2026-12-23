@@ -209,20 +209,12 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	return f
 }
 
-// publishedKeys is the id of the key each issuer the fixture reads before a test's first proof
-// publishes, by the issuer's URL: the cluster's, GitHub's and each a change added (warmedToo).
 func (f *exchangeFixture) publishedKeys() map[string]string {
 	published := map[string]string{f.cluster.URL(): f.clusterKey.KeyID(), f.githubIssuer.URL(): f.githubKey.KeyID()}
 	maps.Copy(published, f.identities.warmed)
 	return published
 }
 
-// warmKeys reads the key of each issuer published names (an issuer's URL to the id of the key it
-// publishes) through every configured token type of f's registry that takes that issuer's tokens,
-// as a token's check reads it, unless a change kept the sets cold (keptCold). A trade checks its
-// DPoP proof's age only after it has read its subject token's key, so a first read of a key set
-// inside a request ages the proof by however long the issuer takes to answer; a set read here
-// answers the request's read from its cache.
 func (f *exchangeFixture) warmKeys(t *testing.T, published map[string]string) {
 	t.Helper()
 	if f.identities.coldReason != "" {
