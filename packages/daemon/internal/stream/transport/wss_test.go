@@ -55,6 +55,45 @@ func TestWorkerStreamRefusesAnotherAuthority(t *testing.T) {
 	}
 }
 
+func TestWorkerStreamPreservesDeadlineErrors(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := Upgrade(w, r, clock.Real())
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	address := "wss" + strings.TrimPrefix(server.URL, "https") + "/stream"
+	d := writeCA(t, server.Certificate().Raw)
+	for _, tc := range []struct {
+		name string
+		op   func(net.Conn, []byte) (int, error)
+		set  func(net.Conn, time.Time) error
+	}{
+		{"read", net.Conn.Read, net.Conn.SetReadDeadline},
+		{"write", net.Conn.Write, net.Conn.SetWriteDeadline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := d.DialContext(t.Context(), address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if err := tc.set(c, time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tc.op(c, []byte{0}); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("expired worker-stream %s: got %v, want os.ErrDeadlineExceeded", tc.name, err)
+			}
+		})
+	}
+}
+
 func TestWorkerStreamPingsSurviveAnIdleProxy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

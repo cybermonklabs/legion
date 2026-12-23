@@ -7,11 +7,13 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 func TestWorkerStreamOverTLS(t *testing.T) {
@@ -47,10 +50,7 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	})
 	server.Config = api.NewServer("127.0.0.1", 0, api.Options{WorkerStream: l, Project: "test", DispatchProject: "TEST"})
 	server.StartTLS()
-	ca := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	ca := writeWorkerTestCA(t, server.Certificate().Raw)
 	privateDir := t.TempDir()
 	launchDone := make(chan error, 1)
 	go func() {
@@ -96,6 +96,55 @@ func TestWorkerStreamOverTLS(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || health.Project != "test" {
 		t.Fatalf("daemon API health = %+v, %v", health, err)
 	}
+}
+
+func TestWSSHelloTimeoutLogsRefusal(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
+	defer cancel()
+	server := httptest.NewUnstartedServer(nil)
+	defer server.Close()
+	address := "wss://" + server.Listener.Addr().String() + "/stream"
+	logs := &logRecorder{}
+	l, err := Listen(ctx, address, defaultResolver().resolve, Options{
+		RPCTimeout: 50 * time.Millisecond,
+		Log:        slog.New(logs),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Config.Handler = l
+	server.StartTLS()
+	dial, err := transport.NewDial("wss", writeWorkerTestCA(t, server.Certificate().Raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := dial(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	deadline, _ := ctx.Deadline()
+	if err := peer.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1]byte
+	if _, err := peer.Read(buf[:]); err == nil {
+		t.Fatal("the silent peer was not refused")
+	}
+	want := []string{"worker-stream: rejected hello (hello timeout)"}
+	if got := logs.Lines(); !slices.Equal(got, want) {
+		t.Fatalf("logs = %q, want %q", got, want)
+	}
+}
+
+func writeWorkerTestCA(t *testing.T, certificate []byte) string {
+	t.Helper()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return ca
 }
 
 type readLauncherState struct{ done chan<- error }

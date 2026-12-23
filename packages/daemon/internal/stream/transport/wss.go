@@ -24,10 +24,9 @@ import (
 )
 
 const (
-	Path             = "/stream"
-	CAFileEnv        = "LEGION_WORKER_STREAM_CA_FILE"
-	pingInterval     = 4 * time.Minute
-	pingWriteTimeout = 5 * time.Second
+	Path         = "/stream"
+	CAFileEnv    = "LEGION_WORKER_STREAM_CA_FILE"
+	pingInterval = 4 * time.Minute
 )
 
 // ValidateAddress accepts only the TLS endpoint; it cannot carry credentials or change the path.
@@ -146,8 +145,12 @@ type writeBound struct {
 
 func (b *writeBound) setWriting(writing bool) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.writing = writing
-	b.mu.Unlock()
+	if writing && !b.rpc.IsZero() {
+		// A data write can wait behind an in-flight control frame in Gorilla.
+		_ = b.apply()
+	}
 }
 
 func (b *writeBound) setRPCDeadline(t time.Time) error {
@@ -199,13 +202,23 @@ func (c *conn) ping(clk clock.Clock) {
 		case <-c.done:
 			return
 		case <-t.C():
-			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(pingWriteTimeout)); err != nil {
+			// Gorilla also uses this deadline to wait for a data write already in progress.
+			if err := c.ws.WriteControl(websocket.PingMessage, nil, time.Time{}); err != nil {
 				c.Close()
 				return
 			}
 			t.Reset(pingInterval)
 		}
 	}
+}
+
+// Gorilla's temporary network error wrapper drops the cause net.Conn promises for deadlines.
+func deadlineError(err error) error {
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() && !errors.Is(err, os.ErrDeadlineExceeded) {
+		return fmt.Errorf("%w: %w", os.ErrDeadlineExceeded, err)
+	}
+	return err
 }
 
 func (c *conn) Read(p []byte) (int, error) {
@@ -216,7 +229,7 @@ func (c *conn) Read(p []byte) (int, error) {
 		if c.reader == nil {
 			kind, reader, err := c.ws.NextReader()
 			if err != nil {
-				return 0, err
+				return 0, deadlineError(err)
 			}
 			if kind != websocket.BinaryMessage {
 				return 0, errors.New("worker stream needs binary WebSocket messages")
@@ -224,8 +237,11 @@ func (c *conn) Read(p []byte) (int, error) {
 			c.reader = reader
 		}
 		n, err := c.reader.Read(p)
+		if err == nil {
+			return n, nil
+		}
 		if err != io.EOF {
-			return n, err
+			return n, deadlineError(err)
 		}
 		c.reader = nil
 		if n != 0 {
@@ -239,7 +255,7 @@ func (c *conn) Write(p []byte) (int, error) {
 	err := c.ws.WriteMessage(websocket.BinaryMessage, p)
 	c.raw.setWriting(false)
 	if err != nil {
-		return 0, err
+		return 0, deadlineError(err)
 	}
 	return len(p), nil
 }
