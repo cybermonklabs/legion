@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -168,16 +167,12 @@ func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
 		!c.CountsFor(issue.Generation, issue.Merge) || !sameCommit(c.MergeSHA, issue.Merge.SHA) {
 		return nil
 	}
-	// Decode only the carry: other stored-wait sections can contain many unrelated checks.
-	var wait struct {
-		NextChange *WaitChange `json:"nextChange"`
-	}
-	if json.Unmarshal(issue.CloseWait, &wait) != nil || wait.NextChange == nil ||
-		wait.NextChange.Generation != issue.NextChange {
+	change, err := DecodeWaitChange(issue.CloseWait, issue.NextChange)
+	if err != nil || change == nil {
 		return nil
 	}
-	reasons := wait.NextChange.Reasons[:0]
-	for _, reason := range wait.NextChange.Reasons {
+	reasons := change.Reasons[:0]
+	for _, reason := range change.Reasons {
 		if reason.ID > 0 && reason.Kind == DefectKindProduction && sameCommit(reason.Head, c.MergeSHA) {
 			reasons = append(reasons, reason)
 		}
