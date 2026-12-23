@@ -39,9 +39,7 @@ Change the source and regenerate; never edit these by hand.
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
   (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
-  in `packages/daemon` `internal/core/lean/Cores/CommitId.lean` (the commit-id form of the
-  workflow core's Lean copy, from `src/commit-id.ts`), and here `src/block-schema.generated.ts`
-  and `src/envelope.generated.ts`.
+  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

@@ -47,7 +47,7 @@ import (
 // band holds back all four fields without a separate value strip. The role of each asked claim of
 // a Sandbox line (`projectRelease.result.sandboxes.*.asked.*.role`) and of each stopped claim
 // (`projectRelease.result.claims.*.role`) is no enumerated field: the release asks and stops the
-// claims of every role its pods run, a role the deployment defines among them (claim.IsRole), and
+// claims of every role its pods run, a role of the issue's plan among them (claim.IsRole), and
 // a stopped claim may be the controller's (`controller`). This entry follows
 // deploymentRolesContract's, whose readers read a claim's role by the role grammar, so no reader of
 // `projectRelease` enumerates either field: `packages/contracts/src/legion-api.ts` reads an asked
