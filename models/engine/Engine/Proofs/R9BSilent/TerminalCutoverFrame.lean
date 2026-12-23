@@ -85,17 +85,59 @@ private theorem firstSomeDisposition (records : Nat → Option OpaqueModeDrain.D
       obtain ⟨k, lower, upper, before, after⟩ := ih after earlier
       exact ⟨k, lower, Nat.lt_trans upper (Nat.lt_succ_self _), before, after⟩
 
-/-- Eventual settlement on one continuing terminal drain names its first
-actual writer. This excludes a handover written by a compare-and-set. -/
+private theorem terminalQueueFrozenThrough (r : Runner Original) (limits : Limits)
+    (config : ∀ k, (r.state k).native.limits = some limits) (first last issue : Nat)
+    (old target : OpaqueModeDrain.Mode) (later : first ≤ last)
+    (phase : ∀ j, first ≤ j → j < last → IssueDrainPhase (r.state j) issue old target)
+    (noExit : ∀ j, first ≤ j → j < last → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) issue) :
+    ((r.state last).native.drain.rows issue).effects = ((r.state first).native.drain.rows issue).effects := by
+  obtain ⟨len, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction len with
+  | zero => rfl
+  | succ len prior =>
+    let j := first + len
+    have after : first ≤ j := Nat.le_add_right ..
+    have before : j < first + (len + 1) := by dsimp [j]; omega
+    have unchanged := prior
+      (fun k lower upper => phase k lower (Nat.lt_trans upper before))
+      (fun k lower upper => noExit k lower (Nat.lt_trans upper before))
+    cases sender : r.senderEvent j with
+    | some a =>
+      change ((r.state (j+1)).native.drain.rows issue).effects = _
+      rw [((r.senderMoveAt j a).mp sender).2.1]
+      exact unchanged
+    | none =>
+      have step := r.valid j
+      rw [sender] at step
+      have move : RuleRunner.Step Original (r.state j) (r.owner j) (r.event j) (r.state (j+1)) :=
+        by simpa only [Runner.policy, ite_self] using step.1
+      cases captured : (r.event j).capturedFleet with
+      | none => exact (Outbox.withoutCaptureFreezesQueue move captured (noExit j after before)).trans unchanged
+      | some label =>
+        obtain ⟨guards, wrote, _⟩ := move.captureEdge (by rw [config j]; rfl) captured
+        change ((r.state (j+1)).native.drain.rows issue).effects = _
+        rw [wrote, ← unchanged]
+        funext addr
+        cases found : NativeDrain.captureQueue (r.state j).native.drain (r.state j).fleet
+            (r.state (j+1)).fleet label issue addr with
+        | none => simp [NativeDrain.State.afterFleet, found]
+        | some effect =>
+          obtain ⟨_, _, row, _, eligible⟩ := guards.2.1 issue addr effect found
+          change ((r.state j).native.drain.ledger (r.state j).fleet issue).activeAt row effect at eligible
+          cases (phase j after before).symm.trans eligible.2.1
+
+/-- A settlement recorded by the end of an uninterrupted terminal drain
+names its first ordinary writer, even if that end sample selects a switch. -/
 theorem terminalDrainSettlementNamesFirstWriter (r : Runner Original) (limits : Limits)
-    (config : ∀ j, (r.state j).native.limits = some limits) (terminal issue epoch : Nat)
+    (config : ∀ j, (r.state j).native.limits = some limits) (terminal bound issue epoch : Nat)
     (old target : OpaqueModeDrain.Mode) (address : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
     (queued : ((r.state terminal).native.drain.rows issue).effects address = some effect)
     (vacant : ((r.state (terminal+1)).native.drain.rows issue).dispositions address = none)
-    (phase : ∀ k ≥ terminal, IssueDrainPhase (r.state k) issue old target)
-    (era : ∀ k ≥ terminal, ((r.state k).native.drain.ledger (timed (r.state k)) issue).epoch = epoch)
-    (noExit : ∀ k ≥ terminal, ¬ Outbox.DrainExitLabel (r.state k) (r.event k) issue)
-    (settled : ∃ bound > terminal+1, ((r.state bound).native.drain.rows issue).dispositions address ≠ none) :
+    (phase : ∀ k, terminal ≤ k → k < bound → IssueDrainPhase (r.state k) issue old target)
+    (era : ∀ k, terminal ≤ k → k < bound → ((r.state k).native.drain.ledger (timed (r.state k)) issue).epoch = epoch)
+    (noExit : ∀ k, terminal ≤ k → k < bound → ¬ Outbox.DrainExitLabel (r.state k) (r.event k) issue)
+    (later : terminal+1 < bound) (settled : ((r.state bound).native.drain.rows issue).dispositions address ≠ none) :
     ∃ k > terminal, ∃ outcome,
       let ledger := (r.state k).native.drain.ledger (timed (r.state k)) issue
       ledger.epoch = epoch ∧ ledger.effects address = some effect ∧ ledger.dispositions address = none ∧
@@ -103,22 +145,22 @@ theorem terminalDrainSettlementNamesFirstWriter (r : Runner Original) (limits : 
         (address = (.start, effect.id) ∧ r.event k = .drain (.cancelStart issue effect.id))) ∧
       ((r.state (k+1)).native.drain.rows issue).dispositions address = some outcome ∧
       (outcome = .completed → ∃ stamp, ((r.state terminal).native.drain.rows issue).receipts address = some stamp) := by
-  obtain ⟨bound, later, final⟩ := settled
-  obtain ⟨k, first, _, empty, didWrite⟩ := firstSomeDisposition
-    (fun j => ((r.state j).native.drain.rows issue).dispositions address) (terminal+1) bound vacant later final
+  obtain ⟨k, first, before, empty, didWrite⟩ := firstSomeDisposition
+    (fun j => ((r.state j).native.drain.rows issue).dispositions address) (terminal+1) bound vacant later settled
   have lower : terminal ≤ k := by omega
   cases saved : ((r.state (k+1)).native.drain.rows issue).dispositions address with
   | none => exact (didWrite saved).elim
   | some outcome =>
-    have sameQueue := Outbox.drainQueueStaysFrozen r limits config terminal issue
-      (fun j after => ⟨old, target, phase j after⟩) noExit k lower
+    have sameQueue := terminalQueueFrozenThrough r limits config terminal k issue old target lower
+      (fun j after earlier => phase j after (Nat.lt_trans earlier before))
+      (fun j after earlier => noExit j after (Nat.lt_trans earlier before))
     have stored := (congrFun sameQueue address).trans queued
     have selected := firstOrdinaryDispositionNamesWriter r k issue epoch address effect outcome
-      ⟨old, target, phase k lower⟩ (era k lower) stored (noExit k lower) empty saved
-    refine ⟨k, first, outcome, era k lower, stored, empty, selected, saved, ?_⟩
+      ⟨old, target, phase k lower before⟩ (era k lower before) stored (noExit k lower before) empty saved
+    refine ⟨k, first, outcome, era k lower before, stored, empty, selected, saved, ?_⟩
     rcases selected with disposition | ⟨atAddress, cancelled⟩
     · have receipts := drainReceiptsStayFrozen r limits config terminal k issue old target lower
-        (fun j after _ => phase j after)
+        (fun j after earlier => phase j after (Nat.lt_trans earlier before))
       obtain ⟨same, written, justified⟩ :=
         selectedTerminalDispositionReadsOldReceipt r terminal k issue epoch address effect disposition (congrFun receipts address)
       have eq := Option.some.inj (written.symm.trans saved)

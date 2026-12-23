@@ -8,10 +8,6 @@ private theorem quietStepChangesWorld {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) (quiet : s.native.pendingInput = none) :
     t.native.pendingInput = none ∨ world t = world s := by
   cases move <;> try exact Or.inl quiet <;> try exact Or.inl rfl <;> try exact Or.inr rfl
-  case mode =>
-    left
-    unfold RuleRunner.NativeState.afterAttachedMode
-    split <;> exact quiet
   case gap =>
     left
     unfold RuleRunner.NativeState.captureGap
@@ -22,28 +18,39 @@ private theorem quietStepChangesWorld {s t : RuleRunner.State} {p e}
     unfold RuleRunner.NativeState.recordReleaseEnd
     split <;> exact quiet
 
+private theorem consumedExit {rules : RuleRunner.Rules} {s t : RuleRunner.State} {p event input}
+    (move : RuleRunner.Step rules s p event t) (handles : RuleRunner.NativeUrgency.handles input event) :
+    t.native.pendingInput = none := by
+  cases input with
+  | ready id => rcases handles with rfl | rfl | rfl <;> cases move <;> rfl
+  | stopFeed receipt =>
+    change event = .applyStop receipt at handles
+    subst event
+    cases move
+    rfl
+
+theorem bufferedSampleIsConsumed (r : Runner Original) (m : Nat) (limits : Limits)
+    (configured : (r.state m).native.limits = some limits) (input : RuleRunner.Ingress)
+    (buffered : (r.state m).native.pendingInput = some input) :
+    (r.state (m+1)).native.pendingInput = none := by
+  have handles := r.originalHandlesBuffered m configured buffered
+  have move := r.nativeStepAt m (r.event m) rfl (by
+    intro action impossible
+    rw [impossible] at handles
+    cases input with
+    | ready id => rcases handles with nope | nope | nope <;> cases nope
+    | stopFeed receipt => cases handles)
+  exact consumedExit move handles
+
+#print axioms bufferedSampleIsConsumed
+
 private theorem parentExpirySample (r : Runner Original) (limits : Limits)
     (configured : ∀ n, (r.state n).native.limits = some limits) (m : Nat)
     (key : ParentDutyKey) (present : key.current (world (r.state m)))
     (stale : ¬ key.current (world (r.state (m+1)))) :
     (r.state (m+1)).native.pendingInput = none := by
   cases buffered : (r.state m).native.pendingInput with
-  | some input =>
-    have handles := r.originalHandlesBuffered m (configured m) buffered
-    have move := r.nativeStepAt m (r.event m) rfl (by
-      intro action impossible
-      rw [impossible] at handles
-      cases input with
-      | ready id => rcases handles with nope | nope | nope <;> cases nope
-      | stopFeed receipt => cases handles)
-    cases input with
-    | ready id =>
-      rcases handles with selected | selected | selected <;> rw [selected] at move <;> cases move <;> rfl
-    | stopFeed receipt =>
-      change r.event m = .applyStop receipt at handles
-      rw [handles] at move
-      cases move
-      rfl
+  | some input => exact bufferedSampleIsConsumed r m limits (configured m) input buffered
   | none =>
     have valid := r.valid m
     cases sender : r.senderEvent m with
