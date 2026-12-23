@@ -297,72 +297,6 @@ export function AgentTokensSection(): ReactNode {
         </button>
       </div>
 
-      {shownToken === undefined ? null : (
-        <div
-          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
-          role="status"
-        >
-          <h3
-            className={`font-medium outline-none ${textPrimaryOnSurface}`}
-            ref={shownHeading}
-            tabIndex={-1}
-          >
-            Copy this token now. It will not be shown again.
-          </h3>
-          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
-            <code
-              className={`break-all rounded-md px-3 py-2 select-text ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-            >
-              {shownToken.token}
-            </code>
-            <button
-              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              onClick={copyToken}
-              type="button"
-            >
-              Copy token
-            </button>
-          </div>
-          {copyStatus === "idle" ? null : (
-            <p
-              aria-live="polite"
-              className={`mt-2 text-sm ${copyStatus === "copied" ? successText : dangerText}`}
-            >
-              {copyStatus === "copied" ? "Copied" : "Copy failed - select the text"}
-            </p>
-          )}
-          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
-            Put this in <code>~/.config/legion/envoy.json</code>:
-          </p>
-          <ScrollingText className={COPY_BLOCK}>
-            <code>
-              {JSON.stringify(
-                {
-                  dispatch: {
-                    enabled: true,
-                    serverUrl: window.location.origin,
-                    token: shownToken.token,
-                  },
-                },
-                null,
-                2
-              )}
-            </code>
-          </ScrollingText>
-          <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
-            If the file exists, replace its <code>dispatch</code> section with this one and keep the
-            rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
-            reads the <code>envoy.json</code> in that directory instead; any other session reads the
-            file <code>ENVOY_CONFIG_FILE</code> names when it is set.
-          </p>
-          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
-            Or set these environment variables:
-          </p>
-          <ScrollingText className={COPY_BLOCK}>
-            <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
-          </ScrollingText>
-        </div>
-      )}
 
       {tokens.isPending ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
@@ -494,6 +428,72 @@ export function AgentTokensSection(): ReactNode {
           saving={setTokenScopes.isPending}
           token={edited}
         />
+      )}
+      {shownToken === undefined ? null : (
+        <div
+          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          role="status"
+        >
+          <h3
+            className={`font-medium outline-none ${textPrimaryOnSurface}`}
+            ref={shownHeading}
+            tabIndex={-1}
+          >
+            Copy this token now. It will not be shown again.
+          </h3>
+          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <code
+              className={`break-all rounded-md px-3 py-2 select-text ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+            >
+              {shownToken.token}
+            </code>
+            <button
+              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              onClick={copyToken}
+              type="button"
+            >
+              Copy token
+            </button>
+          </div>
+          {copyStatus === "idle" ? null : (
+            <p
+              aria-live="polite"
+              className={`mt-2 text-sm ${copyStatus === "copied" ? successText : dangerText}`}
+            >
+              {copyStatus === "copied" ? "Copied" : "Copy failed - select the text"}
+            </p>
+          )}
+          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
+            Put this in <code>~/.config/legion/envoy.json</code>:
+          </p>
+          <ScrollingText className={COPY_BLOCK}>
+            <code>
+              {JSON.stringify(
+                {
+                  dispatch: {
+                    enabled: true,
+                    serverUrl: window.location.origin,
+                    token: shownToken.token,
+                  },
+                },
+                null,
+                2
+              )}
+            </code>
+          </ScrollingText>
+          <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
+            If the file exists, replace its <code>dispatch</code> section with this one and keep the
+            rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
+            reads the <code>envoy.json</code> in that directory instead; any other session reads the
+            file <code>ENVOY_CONFIG_FILE</code> names when it is set.
+          </p>
+          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
+            Or set these environment variables:
+          </p>
+          <ScrollingText className={COPY_BLOCK}>
+            <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
+          </ScrollingText>
+        </div>
       )}
     </section>
   );
