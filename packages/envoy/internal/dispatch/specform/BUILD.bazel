@@ -1,5 +1,5 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
 # The test that builds this package's tests again with coverage counters, with the declared Go SDK
@@ -88,10 +88,18 @@ go_test_part(
 )
 
 # keep
+go_tagged_inner(
+    name = "specform_compile_inputs",
+    of = "specform_test",
+    data = [],
+    standalone = True,
+)
+
+# keep
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":specform_test"],
+    deps = [":specform_compile_inputs"],
 )
 
 # keep

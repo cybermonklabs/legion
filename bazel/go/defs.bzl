@@ -684,21 +684,21 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
-def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
-    """Compile `of`'s test sources and dependencies with the selected build tag.
+def go_tagged_inner(name, of, tag = None, data = None, visibility = None, x_defs = {}, standalone = False):
+    """Compile `of`'s test sources and dependencies with its tags or the selected build tag.
 
-    A Bazel test wrapper holds the executable in its data and owns the run.
-    A standalone fixture instead runs through its caller, such as the skill-scenario rig.
+    A Bazel test wrapper can hold the executable in its data. A standalone
+    fixture can instead supply an executable or its Go sources to another rule.
 
     Args:
       name: the inner go_test's name.
       of: the go_test whose package's tests it compiles.
-      tag: the build tag.
+      tag: a build tag to use instead of `of`'s tags, or None to keep them.
       data: None inherits `of`'s data. A nonempty list adds the package's all_files.
         Use [] when the wrapper supplies the runtime inputs.
       visibility: the packages allowed to use the inner directly.
       x_defs: linker variable overrides for this driver.
-      standalone: the caller runs this binary directly, not through a Bazel test wrapper.
+      standalone: the caller uses the fixture without a Bazel test wrapper.
     """
     _, build = _of(name, of)
     if data == None:
@@ -715,7 +715,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         data = data,
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = [tag],
+        gotags = build.get("gotags", []) if tag == None else [tag],
         target_compatible_with = build.get("target_compatible_with", []),
         tags = [] if standalone else ["ci-inner"],
         testonly = True,
