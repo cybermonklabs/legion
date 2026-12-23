@@ -242,10 +242,10 @@ func (p ImageProbe) startupBudgetDuration() time.Duration {
 
 // ProbeImage proves the runtime's image (Options.Image) on the cluster before any claim runs on
 // it, answering what the probe's OK line reported of the image and how the run went
-// (bootprobe.ImageReport), or refuses naming why. Every boot probes: no pass is remembered, because
-// the probe pod's spec cannot show the contents of the operator's ConfigMaps and Secrets, which
-// decide whether the prompt-named agents' models resolve (the LEGION-270 plan, decision 5). An
-// attempt's verdict is definitive — the API refusing what was sent (400, 401, 403, 422, or a
+// (bootprobe.ImageReport), or refuses naming why. Without a verified deployment preflight, the
+// daemon runs this probe on each boot: the Pod spec does not name the contents of the operator's
+// ConfigMaps and Secrets, which can affect the image's behavior. An attempt's verdict is
+// definitive — the API refusing what was sent (400, 401, 403, 422, or a
 // create's 404), an image the kubelet cannot use, a pod whose probe container exited on its own
 // and Failed with any exit but bootprobe.NoVerdictExit, a log without the OK line or confirming
 // another contract, or not resolving the agents' models, or not checking the capability list, a
@@ -354,14 +354,21 @@ func (p *Prober) ProbeImage(ctx context.Context, probe ImageProbe) (bootprobe.Im
 	return p.r.ProbeImage(ctx, probe)
 }
 
-// ProbeInputDigest binds a verdict to the rendered Pod and to the daemon's verdict requirement.
+// ProbeInputDigest binds a verdict to the rendered Pod and the daemon's log checks.
 // The Sandbox name and deadline differ between a preflight and boot and are not probe inputs.
 func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
 	p.CommandBudget = p.commandBudget()
 	in := struct {
 		Pod                podTemplate
+		PaneNATSUser       string
+		RequireSessionID   bool
 		RequireResumeInCWD bool
-	}{r.probeManifest("", p, time.Time{}).Spec.PodTemplate, p.RequireResumeInCWD}
+	}{
+		Pod:                r.probeManifest("", p, time.Time{}).Spec.PodTemplate,
+		PaneNATSUser:       r.natsUser,
+		RequireSessionID:   r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "",
+		RequireResumeInCWD: p.RequireResumeInCWD,
+	}
 	data, err := json.Marshal(in)
 	if err != nil {
 		return "", fmt.Errorf("encode boot probe inputs: %w", err)

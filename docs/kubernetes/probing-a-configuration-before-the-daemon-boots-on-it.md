@@ -64,10 +64,14 @@ incumbent. Mount that file read-only in the replacement and set `LEGION_BOOT_PRO
 to its path. Only the trusted deployment job may write the mounted verdict.
 
 The replacement checks the exact configuration bytes, daemon revision, worker image digest,
-cluster, namespace, contract and rendered probe inputs. It accepts a verdict for at most 30
-minutes. If the file is absent, invalid, expired or belongs to another boot, the replacement must
-run and pass its own image probe before serving. The verdict does not replace the daemon's other
-boot checks.
+cluster, namespace, contract, rendered probe inputs and expected pane NATS public user. It
+accepts a verdict for at most 30 minutes. If the file is absent, invalid, expired or belongs to
+another boot, the replacement must run and pass its own image probe before serving. The verdict
+does not replace the daemon's other boot checks.
+
+Keep database credentials and App private keys outside the YAML. A preflight cannot write a
+verdict for a configuration with an inline database URL or App private key, or for a daemon
+binary that does not identify its source revision.
 
 Run the job with the same environment and projected files as the replacement. Do not reuse a
 verdict after changing a referenced ConfigMap, Secret or volume: the file binds the rendered

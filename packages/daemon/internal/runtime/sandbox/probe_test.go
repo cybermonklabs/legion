@@ -2214,6 +2214,15 @@ func TestPreflightAndBootFingerprintTheSameEffectiveProbe(t *testing.T) {
 	if got, err := changed.ProbeInputDigest(input); err != nil || got == want {
 		t.Fatalf("changed container environment digest = %q, %v; want a distinct digest", got, err)
 	}
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-a.toml"}
+	opts.NATSUser = "U_OTHER_PANE_IDENTITY"
+	changed, err = configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := changed.ProbeInputDigest(input); err != nil || got == want {
+		t.Fatalf("changed pane NATS identity digest = %q, %v; want a distinct digest", got, err)
+	}
 }
 
 // The probe container is told the operator's variables as written, as a worker's container is,
