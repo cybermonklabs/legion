@@ -8,7 +8,7 @@ import { sqlLiteral } from "./seed";
 // a pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where
 // an earlier scenario moved it, it would pass over every event of the next one below that id. Its
 // pass needs the row, so it is written back rather than deleted. Search upkeep's one state row
-// (migration 20261222060000_search_upkeep_tables) says whether the base counts, the issue classes
+// (migration 20261222214000_search_upkeep_tables) says whether the base counts, the issue classes
 // and the windows' write times the reset empties (`tables`) were filled: left activated, it would
 // let the worker add the next scenario's marks to counts and classes that hold none of the rows
 // they stand for, so its marking and its activation go back to a fresh migration's, marking on and

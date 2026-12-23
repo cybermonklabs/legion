@@ -21,7 +21,7 @@ type Gate struct {
 }
 
 // keptTrigger reads whether the release before's issue enqueue trigger still stands, through the
-// one probe of pg_trigger the window writes make too (migration 20261222060234).
+// one probe of pg_trigger the window writes make too (migration 20261222214234).
 const keptTrigger = `public.search_upkeep_kept_triggers_stand()`
 
 // KeptTriggers reports whether the issue enqueue trigger of the release before still stands.

@@ -32,7 +32,7 @@
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); server_process_search_upkeep records whether it
-// does search upkeep after the writer's commit (Process.SearchUpkeep, migration 20261222060139),
+// does search upkeep after the writer's commit (Process.SearchUpkeep, migration 20261222214139),
 // which the search upkeep's fleet gate reads, so the upkeep queue and counts activate only once
 // the release before, which writes only the old shape, is gone; and server_process_version_forms
 // records the highest version form the process reads (VersionForms, migration 20261222010750).
@@ -192,7 +192,7 @@ type Process struct {
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
 	// SearchUpkeep is whether the process registered a row in server_process_search_upkeep
-	// (migration 20261222060139): true for a process of this build, for which admit writes it, and
+	// (migration 20261222214139): true for a process of this build, for which admit writes it, and
 	// false for a process with no such row: the release before writes none, so the search
 	// upkeep's fleet gate counts such a live process as one of the release before
 	// (upkeep.ReadGateInTx).
@@ -697,7 +697,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // The search upkeep row must be written by this statement and not a later one: the trigger
 // server_processes_search_upkeep_off fires after each row this statement inserts into
 // server_processes, once the whole statement has run, and turns search upkeep's marking off unless
-// it finds the inserted process's row in server_process_search_upkeep (migration 20261222060651).
+// it finds the inserted process's row in server_process_search_upkeep (migration 20261222214651).
 // A stamped heartbeat is an update, which fires no insert trigger.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)

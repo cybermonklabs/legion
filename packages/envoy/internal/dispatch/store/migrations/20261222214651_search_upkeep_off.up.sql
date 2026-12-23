@@ -2,7 +2,7 @@
 -- deactivate upkeep counts in the same transaction as that process's registration.
 --
 -- The trigger fires after each insert into server_processes and returns at once when the
--- registering instance has a row in server_process_search_upkeep (migration 20261222060139),
+-- registering instance has a row in server_process_search_upkeep (migration 20261222214139),
 -- which processes.admit writes in the same statement as the process row. A per-row AFTER trigger
 -- fires once the statement that fired it has run and sees every change of that statement, so this
 -- build's admission finds its row, and the release before's, which writes no such row, turns

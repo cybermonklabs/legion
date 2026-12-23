@@ -4,7 +4,7 @@
 -- statement as server_processes. Deregistration and prune delete it with the process row in one
 -- statement. A live server_processes row with no row here belongs to the release before, which
 -- writes only the old shape: while one lives, the fleet gate holds the upkeep queue and counts off
--- (upkeep.ReadGateInTx), and the trigger of migration 20261222060651 turns marking off when such a
+-- (upkeep.ReadGateInTx), and the trigger of migration 20261222214651 turns marking off when such a
 -- process registers.
 --
 -- The table has no foreign key to server_processes. Adding one takes SHARE ROW EXCLUSIVE on
