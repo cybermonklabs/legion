@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/force-start-requests/{request_id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Read the original authorized Force start request and its durable daemon result under this issue's read access. " +
 			"result is null while pending, including after the deadline when no decision has been published. " +
 			"An existing result is returned unchanged after the deadline and in later generations. This read creates no operation and writes nothing. " +

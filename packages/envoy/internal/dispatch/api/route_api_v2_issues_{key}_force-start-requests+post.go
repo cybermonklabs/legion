@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/force-start-requests", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Create a Force start request using the force-start scope alone. Dispatch records authorization and an issue.force_start_requested event together. " +
 			"Only the configured project daemon decides whether the run may start. No configured daemon is 404 LEGION_NOT_CONFIGURED and creates no request. " +
 			"A cookie records its person, a personal token its owner and token attribution, and a broker token its owner and proven session. " +

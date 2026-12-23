@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/force-start-requests/{request_id}/state", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Publish the daemon's committed Force start decision, with a body selected by state: started or refused. " +
 			"Requires the broker-proven legion-daemon:<PROJECT> session for this issue's own project, callerProject equal to that project, " +
 			"and legion-status, regardless of compatibility settings. Refused requires a prerequisite code and message. " +

@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/force-start-grants", Auth: authAny, Versions: onlyV2,
+		Sight: sightDeployment,
 		Description: "List every stored explicit Force start grant. Any authenticated credential may read, including read-only credentials " +
 			"and credentials without force-start. A read-only token that carries a cut is 403 AS_OF_TOKEN_NOT_SERVED and reads nothing: " +
 			"the inventory holds no past answer. Each entry carries only holder, granted_by and granted_at. " +
