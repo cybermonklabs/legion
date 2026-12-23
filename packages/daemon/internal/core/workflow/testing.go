@@ -62,7 +62,6 @@ func judgeStates(ts TestedStates, leavesCI bool, movedTo string) (waiting []stri
 		case state.State == stateYes:
 		case state.CICase != "" && !state.Ended && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
 			if movedTo == "" {
-				waiting = append(waiting, check)
 			} else {
 				failing = append(failing, FailingCheck{Check: check, State: state.State, Reason: state.Reason, MovedTo: movedTo})
 			}
