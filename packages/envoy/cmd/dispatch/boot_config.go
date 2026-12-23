@@ -137,6 +137,7 @@ type bootConfig struct {
 	NATSReplicas     int
 	TestHooksEnabled bool
 
+	// TestCutoverHoldDirectory lets the proof observe blocked reads while the cutover holds its lock.
 	TestCutoverHoldDirectory string
 
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
