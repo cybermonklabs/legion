@@ -391,7 +391,7 @@ private theorem handlerDemand {label} (handler : DaemonHandler label ∨ Dispatc
   cases label <;> simp_all
   case base e =>
     unfold DemandedBase
-    cases e <;> simp_all
+    cases e <;> try simp_all
     case admission action => cases action <;> simp_all
     case work action => cases action <;> simp_all
     case terminal action => cases action <;> simp_all
