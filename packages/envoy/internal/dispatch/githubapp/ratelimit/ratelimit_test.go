@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -515,4 +517,117 @@ func within(got, want time.Duration) bool {
 		return got == 0
 	}
 	return got <= want && got > want-time.Minute
+}
+
+// rateLimitApplication names the pool of the store whose write a test holds a scope's row against.
+const rateLimitApplication = "github-rate-limits"
+
+// heldScopeRow is another process's write of the scope's row, not yet committed.
+var heldScopeRow = storetest.InvocationRows(`update github_rate_limits set updated_at = now() where scope = '` + scope + `'`)
+
+// Each write of a scope's row - a record, a REST primary limit's record, a strike, a strike's
+// preview and a clear - beside another process's write of that row held uncommitted for 6 s, waits
+// for the row outside its transaction: its statement is a try (store.TryRow, store.TryWrite) whose
+// refusal rolls it back, and the row is waited for in rolled-back tries (store.Pool.RunHolding).
+// From before the wait until the write commits every transaction of the store's ends within 5 s,
+// no transaction that waited is the one that wrote, that one began after the holder let go, and
+// the write lands; the preview, which keeps no write, waits the same way and commits nothing.
+func TestEveryWriteOfAScopesRowWaitsForAHeldRowOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
+	for _, site := range []struct {
+		name  string
+		call  func(ctx context.Context, store *Store, read Limit) error
+		judge func(storetest.Invocation) error
+		wrote func(t *testing.T, row Limit, found bool)
+	}{{
+		name: "record",
+		call: func(ctx context.Context, store *Store, _ Limit) error {
+			_, err := store.Record(ctx, scope, time.Hour, githubrate.CauseSecondaryLimit)
+			return err
+		},
+		judge: storetest.Invocation.MovedWait,
+		wrote: requireHeldAnHour,
+	}, {
+		name: "record a REST primary limit",
+		call: func(ctx context.Context, store *Store, _ Limit) error {
+			_, err := store.RecordRESTPrimary(ctx, scope, time.Hour, githubrate.CausePrimaryLimit)
+			return err
+		},
+		judge: storetest.Invocation.MovedWait,
+		wrote: requireHeldAnHour,
+	}, {
+		name: "strike",
+		call: func(ctx context.Context, store *Store, _ Limit) error {
+			_, err := store.Strike(ctx, scope, 0, githubrate.CauseOwnBackoff)
+			return err
+		},
+		judge: storetest.Invocation.MovedWait,
+		wrote: func(t *testing.T, row Limit, found bool) {
+			if !found || row.Strikes != 2 {
+				t.Errorf("after the strike %s holds %d strikes (found %t), want 2", scope, row.Strikes, found)
+			}
+		},
+	}, {
+		name: "preview a strike",
+		call: func(ctx context.Context, store *Store, _ Limit) error {
+			preview, err := store.PreviewStrike(ctx, scope, 0, githubrate.CauseOwnBackoff)
+			if err == nil && preview.Strikes != 2 {
+				err = fmt.Errorf("the preview answered %d strikes, want 2", preview.Strikes)
+			}
+			return err
+		},
+		judge: storetest.Invocation.WaitedOutside,
+		wrote: func(t *testing.T, row Limit, found bool) {
+			if !found || row.Strikes != 1 {
+				t.Errorf("after the preview %s holds %d strikes (found %t), want the 1 it held", scope, row.Strikes, found)
+			}
+		},
+	}, {
+		name: "clear",
+		call: func(ctx context.Context, store *Store, read Limit) error {
+			return store.Clear(ctx, read)
+		},
+		judge: storetest.Invocation.MovedWait,
+		wrote: func(t *testing.T, _ Limit, found bool) {
+			if found {
+				t.Errorf("after the clear %s still has its row", scope)
+			}
+		},
+	}} {
+		t.Run(site.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			base := New(database.Pool)
+			strikeNow(t, base)
+			read, found, err := base.Get(t.Context(), scope)
+			if err != nil || !found {
+				t.Fatalf("read the row of %s: found %t, %v", scope, found, err)
+			}
+			storetest.RecordInvocationWrites(t, database, "github_rate_limits")
+			named := New(storetest.InvocationStore(t, database, rateLimitApplication).Pool)
+			err, invocation := storetest.WitnessInvocation(t, database, rateLimitApplication, heldScopeRow, func(ctx context.Context) error {
+				return site.call(ctx, named, read)
+			})
+			if err != nil {
+				t.Fatalf("%s beside the held row: %v", site.name, err)
+			}
+			t.Logf("%s", invocation)
+			if err := site.judge(invocation); err != nil {
+				t.Error(err)
+			}
+			row, found, err := base.Get(t.Context(), scope)
+			if err != nil {
+				t.Fatalf("read the row of %s: %v", scope, err)
+			}
+			site.wrote(t, row, found)
+		})
+	}
+}
+
+// requireHeldAnHour fails t unless row holds its scope for about an hour from now.
+func requireHeldAnHour(t *testing.T, row Limit, found bool) {
+	t.Helper()
+	if !found || !within(row.Wait, time.Hour) {
+		t.Errorf("after the record %s waits %v (found %t), want about an hour", scope, row.Wait, found)
+	}
 }

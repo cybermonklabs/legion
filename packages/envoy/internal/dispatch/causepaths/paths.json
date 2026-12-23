@@ -1198,6 +1198,8 @@
       "processes.Registration.renew",
       "processes.RunPrune",
       "processes.tryRegister",
+      "ratelimit.Store.Clear",
+      "ratelimit.Store.write",
       "refs.BeginUnderSourceOwner",
       "refs.markStaleExcerptsBatchOnce",
       "store.Store.DrainSearchItemsQueue",

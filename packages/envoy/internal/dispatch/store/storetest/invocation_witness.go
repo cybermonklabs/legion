@@ -228,6 +228,27 @@ func (i Invocation) NoWait() error {
 	return nil
 }
 
+// WaitedOutside is the proof of a moved wait of a call that keeps no write, as one that rolls its
+// write back to read what it would leave: every transaction of the call ended within 5 s, the
+// bounded tries included; the call was seen waiting; it answered only after the holder let go;
+// and it committed no write of a protected table. It answers every check that fails, joined.
+func (i Invocation) WaitedOutside() error {
+	var faults []error
+	if err := i.covered(); err != nil {
+		faults = append(faults, err)
+	}
+	if len(i.Waiting) == 0 {
+		faults = append(faults, fmt.Errorf("no sample saw a backend of %s wait for the held lock", i.Application))
+	}
+	if i.Answered {
+		faults = append(faults, fmt.Errorf("%s answered before the holder let go at %s: it waited for nothing", i.Application, i.Released.Format(time.RFC3339Nano)))
+	}
+	if len(i.Writes) > 0 {
+		faults = append(faults, fmt.Errorf("%s committed %+v, want no write kept", i.Application, i.Writes))
+	}
+	return errors.Join(faults...)
+}
+
 // RequireMovedWait logs what the witness saw and fails t unless MovedWait holds.
 func (i Invocation) RequireMovedWait(t testing.TB) {
 	t.Helper()

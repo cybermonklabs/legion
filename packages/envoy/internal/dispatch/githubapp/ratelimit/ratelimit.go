@@ -308,24 +308,36 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 }
 
 // record runs statement, one write of a limit that returns its row, for Record and
-// RecordRESTPrimary. The rate limit is independent of the settings write, so the controller
-// binding's request-write check does not apply to it; the ordinary keyed-write commit step still
-// does.
+// RecordRESTPrimary.
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause Cause, statement string) (Limit, error) {
-	ctx = store.WithoutRequestWriteCommit(ctx)
-	tx, err := s.pool.Begin(ctx)
+	limit, err := s.write(ctx, true, statement, scope, wait.Seconds(), cause, s.setBy)
 	if err != nil {
-		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
-	}
-	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, statement, scope, wait.Seconds(), cause, s.setBy))
-	if err != nil {
-		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	return limit, nil
+}
+
+// write runs statement, one write of a scope's row that returns the row, as a try in a
+// transaction of its own (store.TryRow), and answers the row: another process's write of the
+// scope not yet committed is waited for outside the transaction, in tries that roll back
+// (store.Pool.RunHolding), and the write then runs again. Where keep is false the transaction
+// rolls back, and the row is what the write would have left. The rate limit is independent of
+// the settings write, so the controller binding's request-write check does not apply to it; the
+// ordinary keyed-write commit step still does.
+func (s *Store) write(ctx context.Context, keep bool, statement string, args ...any) (Limit, error) {
+	var limit Limit
+	err := s.pool.RunHolding(store.WithoutRequestWriteCommit(ctx), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		err := store.TryRow(ctx, tx, func(row pgx.Row) error {
+			var err error
+			limit, err = scan(row)
+			return err
+		}, statement, args...)
+		if err != nil || keep {
+			return err
+		}
+		return tx.Rollback(ctx)
+	})
+	return limit, err
 }
 
 // StrikeReset is how long a scope must go without a strike before its count starts again at one.
@@ -390,7 +402,7 @@ const strikeEnd = `now() + greatest(make_interval(secs => $2),
 // keeps failing on a secondary limit. It returns the row it wrote, with the end that holds every
 // transport, whose hold its caller reports (HoldOf, with the row's Strikes).
 func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration, cause Cause) (Limit, error) {
-	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy))
+	limit, err := s.write(ctx, true, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy)
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -400,12 +412,7 @@ func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration, ca
 // PreviewStrike returns the row Strike would write, and writes nothing: Strike's own statement in
 // a transaction it rolls back, so the two never differ.
 func (s *Store) PreviewStrike(ctx context.Context, scope string, wait time.Duration, cause Cause) (Limit, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
-	}
-	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy))
+	limit, err := s.write(ctx, false, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy)
 	if err != nil {
 		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -414,9 +421,14 @@ func (s *Store) PreviewStrike(ctx context.Context, scope string, wait time.Durat
 
 // Clear deletes limit's row only if nothing has written it since it was read: a limit another
 // process recorded meanwhile stands. It matches the row's revision, which every write of any
-// release moves, and not updated_at, which two writes can share.
+// release moves, and not updated_at, which two writes can share. The delete is a try, as write's
+// statement is (store.TryWrite).
 func (s *Store) Clear(ctx context.Context, limit Limit) error {
-	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where scope = $1 and coalesce(revision, 0) = $2`, limit.Scope, limit.revision); err != nil {
+	err := s.pool.RunHolding(store.WithoutRequestWriteCommit(ctx), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		_, err := store.TryWrite(ctx, tx, `delete from github_rate_limits where scope = $1 and coalesce(revision, 0) = $2`, limit.Scope, limit.revision)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("clear the GitHub rate limit of %s: %w", limit.Scope, err)
 	}
 	return nil
