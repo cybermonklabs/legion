@@ -44,15 +44,33 @@ func logRecord(ctx context.Context, record modelrun.Record) {
 }
 
 // Stop ends the owner's run. An already terminal run stays unchanged, with no second frame or
-// record. Wrong-owner, missing, and expired runs all return pgx.ErrNoRows.
+// record. Wrong-owner, missing, and expired runs all return pgx.ErrNoRows. The lock of the run's
+// row is a try (store.TryRow, lock_timeout 1 ms): where the recovery, the sweep or a worker's end
+// holds the row, the attempt rolls back, waits for the row outside any transaction
+// (store.Pool.WaitForRefusedTry), and stops again.
 func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error {
+	for {
+		err := stopOnce(ctx, pool, id, login, reason)
+		if refused, waitErr := pool.WaitForRefusedTry(ctx, err); refused {
+			if waitErr != nil {
+				return waitErr
+			}
+			continue
+		}
+		return err
+	}
+}
+
+// stopOnce is one attempt of Stop, in a transaction of its own.
+func stopOnce(ctx context.Context, pool *store.Pool, id, login, reason string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	var state string
-	if err := tx.QueryRow(ctx, `select r.state from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state); err != nil {
+	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&state) },
+		`select r.state from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()); err != nil {
 		return err
 	}
 	if Ended(state) {
