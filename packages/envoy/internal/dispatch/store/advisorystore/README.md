@@ -160,7 +160,7 @@ The test changes the fact while the write waits for its lock, and sees the write
   In its transaction it reads the result, takes the owner lock of the check's issue, and reads that project again (`refuseRetractionOfUncoveredCheck`).
 
 - A result record reads the project of the check's issue on the pool (`resolveCheck` and `refuseUncoveredCheck` in `readResultRequest`).
-  It reads that project again under both issues' owner locks (`refuseUncoveredCheck` in `recordResultUnderOwnerLocks`).
+  It reads that project again under both issues' owner locks (`refuseHiddenResultCheck` in `recordResultUnderOwnerLocks`).
 
 - A status change reads the project of the issue that its address names at admission (`withinProjectScope`).
   It reads that project again under the issue's owner lock (`issueProject` in `planStatusChangeUnderLocks`).
