@@ -1,6 +1,7 @@
 # Legion's event store in ClickHouse
 
-Dispatch's server applies the store's migrations (`schema/`) at boot when `DISPATCH_CLICKHOUSE_URL` is set.
+Dispatch's server applies the store's migrations (`schema/`) in the background when `DISPATCH_CLICKHOUSE_URL` is set: a step-off server once its Postgres migrations have run, a step-on server once its readiness gate has opened.
+`envoy-dispatch migrate` does not apply them, and no ClickHouse fact is a readiness prerequisite.
 The reader, Redpanda Connect, reads the bus and inserts each message into `events.bus_in`, whose materialized view writes it into `events.bus`.
 A view on `events.bus` fills each typed table as rows arrive.
 
@@ -1795,7 +1796,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `created_at` | `Nullable(DateTime64(3, 'UTC'))` | Its filing, in a whole event. |
 | `closed_at` | `Nullable(DateTime64(3, 'UTC'))` | Its close, in a whole event. |
 | `record_id` | `String` | The comment's id (`comment.created`, `comment.deleted`), the hand-off's (`handoff.recorded`) or the ask's (`ask.*`). |
-| `body` | `String` | A `comment.created`'s body: whole for a `Stage started:`, `Stage ended:` or `Return <n>:` comment, else its first line, at most 200 characters. |
+| `body` | `String` | A `comment.created`'s body: whole for a `Stage started:`, `Stage ended:`, `Return <n>:` or `Affected at merge <commit>:` comment, else its first line, at most 200 characters. A row stored before `20261222055928_issue_facts_repair_bodies` keeps an `Affected at merge` comment's first line alone until an agent fills the table again with the timeline migration's statements on this page. |
 | `phase` | `LowCardinality(String)` | A hand-off's phase. |
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
@@ -2023,7 +2024,7 @@ Each span of a Legion daemon's state of an issue, from its state lane's `change`
 
 ### events.issue_pull_requests
 
-Each pull request credited to an issue (`events.pull_request_credits`), with the waits no agent controls (LINUX-2194 R32: a code owner's approval and the merge queue). Its events are GitHub's deliveries of it (`events.pull_request_deliveries`), each kept once by its fact key: its opening, each submitted review, each entry into the merge queue (`enqueued`) and exit (`dequeued`), and its close. A review is dated by its `submitted_at`, a merge by its `merged_at`, and every other delivery by its earliest delivery time: GitHub leaves `updated_at` as it is when a pull request enters or leaves the queue. A `dequeued` with GitHub's reason `MERGE`, or delivered within a second before the merge, is the merge leaving the queue.
+Each pull request credited to an issue (`events.pull_request_credits`), with the waits no agent controls (LINUX-2194 R32: a code owner's approval and the merge queue). Every credit is a row, whether or not the store holds a delivery of the pull request (INFRA-979 R62; migration `20261222061837_issue_pull_requests_every_credit`): one with no delivery the rules read, such as a pull request GitHub last sent before the store took deliveries, has every time and wait NULL, `queue_removals` 0 and `queue_stays` empty. Its events are GitHub's deliveries of it (`events.pull_request_deliveries`), each kept once by its fact key: its opening, each submitted review, each entry into the merge queue (`enqueued`) and exit (`dequeued`), and its close. A review is dated by its `submitted_at`, a merge by its `merged_at`, and every other delivery by its earliest delivery time: GitHub leaves `updated_at` as it is when a pull request enters or leaves the queue. A `dequeued` with GitHub's reason `MERGE`, or delivered within a second before the merge, is the merge leaving the queue.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
