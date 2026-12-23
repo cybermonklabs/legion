@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A degraded search answer names its reason and cause on the request line
+  (`search_degraded=<reason>`, and `search_<reason>=<cause>` for a reason that takes one), in its
+  search record (`degraded` and `degraded_cause`, migration `20261223070200`, read through
+  `GET /api/v1/search-records` and `GET /api/v2/search-records`) and in
+  `envoy_dispatch_search_degraded_total{reason,cause}`, which counts each degraded answer once.
+  `meaning_partial`, which a search answers where its meaning half left a slice out, takes
+  `graph_missing`, `graph_cold`, `reach_failed` or `graph_held`, the first in that order where
+  several apply; `embedder_unavailable` takes `slots_busy` or `embed_failed`.
+time: 2026-12-23T08:00:03Z
+custom:
+  Issue: INFRA-7302

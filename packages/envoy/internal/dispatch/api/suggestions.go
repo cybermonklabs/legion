@@ -1253,13 +1253,19 @@ func relatedMatchArguments(project string, viewer model.Viewer, picked relatedTe
 // needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
 // sets the bound the server holds on the statement (searchStatementBound) ahead of those
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
-// meaning search not answering. The arms read the projects the vector arms' reach gives, of the
-// check's project, under the lock and graph check search's own arms take (runMeaningSearch). The
-// reach and the statement bind what the check's caller sees read first in this transaction
-// (snapshotViewerOf; beginSearchScan says why), never the read the check made before it began
-// (relatedInput.viewer), and it answers that read with the response. The keyword arms read
-// matches, the rows stage 1 matched under the grants its own transaction read
+// meaning search not answering. The reads and the statement bind what the check's caller sees
+// read first in this transaction (snapshotViewerOf; beginSearchScan says why), never the read the
+// check made before it began (relatedInput.viewer), and it answers that read with the response. The
+// keyword arms read matches, the rows stage 1 matched under the grants its own transaction read
 // (relatedKeywordSearch), and test no access of their own.
+//
+// Once the meaning_vectors fill is done with DISPATCH_MEANING_VECTOR_ARMS on, the issue, ask and
+// message arms read the check's project as a search of that one project reads it: as a meaning
+// queue of its slices, each read exactly below its kind's crossover and walked above it with the
+// walk forced, at the one-project depths, and the statement binds the rows their candidate
+// statements answered (relatedMeaningBoundStatement). The queue runs on this transaction alone
+// (runRelatedMeaningQueue). Otherwise the arms read the project exactly from embeddings inside the
+// statement (relatedMeaningStatementFor), as before the fill.
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
@@ -1282,92 +1288,92 @@ func (s *server) relatedMeaningSearch(
 	if !viewerReads(viewer, project) {
 		matches = relatedMatches{}
 	}
-	// The flag is read only where it can change the statement, as search reads it
-	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := false
-	if project != "" {
-		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+	identity := s.deps.Embedder.Identity()
+	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
+	// The check's vector arms reach the check's project, where viewer may read it, as a search's
+	// arms do (runMeaningSearch); its statement holds no arm of the vector forms, so their kinds are
+	// left out of its reach.
+	scope := searchParameters{project: project, viewer: viewer, clock: s.clock()}.withStatementArms()
+	if vectorsFilled && s.deps.MeaningVectors != nil {
+		queue, err := s.runRelatedMeaningQueue(ctx, tx, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+		if err != nil {
 			return displaymodel.SearchResponse{}, model.Viewer{}, err
 		}
+		vectors := append(append(meaningVectorBindings(queue.reach()), true), queue.answers(searchMeaningVectorArms)...)
+		response, err := s.relatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
+		return response, viewer, err
 	}
-	// The check's vector arms reach the check's project, or each project viewer may read where it
-	// names none, as a search's arms do (runMeaningSearch); its statement holds no arm of the vector
-	// forms, so their kinds are left out of its reach.
-	scope := searchParameters{project: project, viewer: viewer}.withStatementArms()
-	var reach meaningVectorReach
-	if vectorsFilled {
-		reach, err = meaningVectorReachOf(ctx, tx, scope, s.meaningVectorExactBound(), func(string) bool { return true })
-	} else {
-		reach, err = meaningVectorReachBeforeFill(ctx, tx, scope)
-	}
+	filled, err := s.embeddingProjectKeysFilled(ctx, tx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
-	if err := lockMeaningVectorGraphs(ctx, tx, reach.walkedProjects()); err != nil {
+	reach, err := meaningVectorReachBeforeFill(ctx, tx, scope)
+	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
-	if err := s.applyMeaningStatementSettings(ctx, tx); err != nil {
-		return displaymodel.SearchResponse{}, model.Viewer{}, err
-	}
-	statement := relatedMeaningStatementFor(project, filled, vectorsFilled)
-	search := func(reach meaningVectorReach) (displaymodel.SearchResponse, error) {
-		return s.relatedSearch(ctx, tx, statement, project, viewer, picked, matches, excluded, trees, meaningVectorBindings(reach),
-			embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
-	}
-	response, err := search(reach)
-	if err == nil && meaningVectorGraphsMoved(ctx, tx, reach) {
-		response, err = search(meaningVectorReachExactly(reach))
-	}
+	response, err := s.relatedSearch(ctx, tx, relatedMeaningStatementFor(filled), project, viewer, picked, matches, excluded, trees,
+		meaningVectorBindings(reach), meaning...)
 	return response, viewer, err
 }
 
-// relatedMeaningStatementFor is the meaning statement for a check of project, filled being what
-// embeddingProjectKeysFilled answered in the check's own transaction: the unscoped one, whose
-// arms carry no project predicate, where no project is named; the scoped one, whose meaning
-// arms read `e.project_key = $2`, where one is named and the fill has labelled the rows stored
-// before that column; and the joined one, whose arms read the owner each of them joins, until
-// it has - which is the only one of the three a row the fill has not reached can answer.
-// Search picks among the same three the same way (meaningStatementFor); meaningProjectScope
-// argues why there are three statements rather than one predicate. Each is in the form of the
-// vector arms' exact read that vectorsFilled, what meaningVectorsFilled answered, chooses: over
-// meaning_vectors once the fill is done, and over embeddings until then.
+// runRelatedMeaningQueue runs arms' meaning queue over their slices of projects for a related read
+// like parameters, with the query's vector, on tx, the read's own transaction, and on no helper: a
+// related read holds one of the related places (relatedMeaningSlot), and so one connection, and the
+// places bound how many run at once. tx reads the reach and takes its lock first, which no other
+// connection of the read waits on, so no lock cycle forms. Every item runs within a search
+// statement's bound from now (searchBounds), and the statement after them within what is left of it.
+func (s *server) runRelatedMeaningQueue(
+	ctx context.Context, tx pgx.Tx, parameters searchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
+) (*meaningQueue, error) {
+	bound, _ := s.searchBounds(ctx)
+	clock := parameters.boundClock()
+	deadline := clock.Now().Add(bound)
+	queue := s.newMeaningQueue(parameters, arms, projects, false, deadline, identity, nil)
+	if err := queue.join(ctx, tx, vector); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
+		return nil, err
+	}
+	return queue, nil
+}
+
+// relatedMeaningStatementFor is the meaning statement a check runs with its vector arms held
+// inline, before the meaning_vectors fill is done or with DISPATCH_MEANING_VECTOR_ARMS off, filled
+// being what embeddingProjectKeysFilled answered in the check's own transaction: the scoped one,
+// whose meaning arms read `e.project_key = $2`, where the fill has labelled the rows stored before
+// that column, and the joined one, whose arms read the owner each of them joins, until it has -
+// which is the only one of the two a row the fill has not reached can answer. Search picks the same
+// way (meaningStatementFor); meaningProjectScope argues why there are two statements rather than
+// one predicate.
 //
 // It takes no filtered case, where search's chooser does: a search narrowing by status, author
 // or updated_since has to run the joined statement, whose comment arm applies those three
 // inside its candidate limit, and no check can narrow by them at all - the check's own q binds
 // all three empty (relatedQOpener), which is the same q every statement here opens with.
-func relatedMeaningStatementFor(project string, filled, vectorsFilled bool) relatedStatement {
-	switch {
-	case project == "" && vectorsFilled:
-		return relatedMeaningStatement
-	case project == "":
-		return relatedMeaningBeforeFillStatement
-	case filled && vectorsFilled:
-		return relatedMeaningScopedStatement
-	case filled:
+func relatedMeaningStatementFor(filled bool) relatedStatement {
+	if filled {
 		return relatedMeaningScopedBeforeFillStatement
-	case vectorsFilled:
-		return relatedMeaningJoinedStatement
-	default:
-		return relatedMeaningJoinedBeforeFillStatement
 	}
+	return relatedMeaningJoinedBeforeFillStatement
 }
 
-// relatedSearch runs one of the check's eight statements with the parameters search passes its own
-// ($1 the chosen lexemes as a tsquery, $4 the first term for the snippet window), then meaning,
-// the meaning query's further three ($9 the vector, $10 searchMeaningFloor, $11 the embedder's
-// identity), none for the keyword query, then matches, the rows the chosen lexemes matched with
-// their ranks (relatedMatches), which the keyword arms read. With no term chosen there are no
-// matches, so the meaning query then ranks by meaning alone. viewer is what the check's caller
-// sees, read on q, the check's own transaction (snapshotViewerOf), which the statement binds after
-// the acting credential, as q.viewer.
+// relatedSearch runs one of the check's statements over its matched rows with the parameters
+// search passes its own ($1 the chosen lexemes as a tsquery, $4 the first term for the snippet
+// window), then meaning, the meaning query's further three ($9 the vector, $10 searchMeaningFloor,
+// $11 the embedder's identity), none for the keyword query, then matches, the rows the chosen
+// lexemes matched with their ranks (relatedMatches), which the keyword arms read. With no term
+// chosen there are no matches, so the meaning query then ranks by meaning alone. viewer is what the
+// check's caller sees, read on q, the check's own transaction (snapshotViewerOf), which the
+// statement binds after the acting credential, as q.viewer.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they follow the
 // matched rows, which is why that filter reads $13 of the keyword statement and $16 of the
-// meaning one; with none, the statement is the one without the filter. vectors is the meaning
-// statement's vector arms' reach, bound after every other parameter (relatedMeaningVectors),
-// and none for the keyword statement.
+// meaning one; with none, the statement is the one without the filter. vectors is what the meaning
+// statement binds after every other parameter (relatedMeaningVectors): its vector arms' reach, and
+// for the form that binds its meaning queue's rows the gate and those rows after it; none for the
+// keyword statement.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	matches relatedMatches, excluded []string, trees bool, vectors []any, meaning ...any,

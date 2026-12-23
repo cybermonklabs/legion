@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -173,7 +174,8 @@ func (c *crossProjectLegCase) requireLeg(t *testing.T, want crossProjectLegRecor
 // recorded at 120 ms and not dropped; a leg whose read fails 80 ms after it started at 80 ms,
 // read_failed; a leg the grace ends while it reads, or while it still waits for a meaning-search
 // slot, at the whole grace, grace_ended or slot_wait. A check whose write is not a question runs
-// no leg and records null in all three.
+// no leg, and a question's check whose meaning stage falls back to keywords waits for none, so
+// each records null in all three.
 //
 // The leg starts once the embedding answers, legStart after the check's start, so a time read
 // from the check's start would read legStart more. The leg's read is held where it holds its slot
@@ -283,6 +285,25 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		c.requireLeg(t, crossProjectLegRecord{ms: new(int(crossProjectGrace.Milliseconds())), dropped: new(true), reason: new("slot_wait")})
 	})
 
+	t.Run("a question's check whose meaning stage falls back to keywords", func(t *testing.T) {
+		t.Parallel()
+		c := newCrossProjectLegCase(t, "LEGBACK", "LEGBACKO")
+		// The check's embedder answers its question with a vector of three values, against which no
+		// stored vector of 1,536 can be measured, so the stage's meaning statement fails once its
+		// embedding has answered and its leg has started, and the stage gives way to the keyword
+		// search, saying its meaning search failed.
+		c.srv.deps.Embedder = shortQueryEmbedder{Embedder: c.srv.deps.Embedder}
+		suggestions := testwait.Receive(t, "the check's answer", c.check(true))
+		if suggestions.Search != relatedKeywordsOnly || len(suggestions.OtherProjects) != 0 {
+			t.Fatalf("suggestions = %+v, want a search by keywords alone with nothing of the other project", suggestions)
+		}
+		if rows := readRelatedCheckRows(t, c.database, "source_issue_key = $1", c.source); len(rows) != 1 ||
+			rows[0].Reason == nil || *rows[0].Reason != relatedReasonMeaningFailed {
+			t.Fatalf("related_checks = %+v, want one row whose reason is %s", rows, relatedReasonMeaningFailed)
+		}
+		c.requireLeg(t, crossProjectLegRecord{})
+	})
+
 	t.Run("a write that is not a question", func(t *testing.T) {
 		t.Parallel()
 		c := newCrossProjectLegCase(t, "LEGNONE", "LEGNONEO")
@@ -292,4 +313,19 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		}
 		c.requireLeg(t, crossProjectLegRecord{})
 	})
+}
+
+// shortQueryEmbedder answers every query with a vector of three values, and every other text as
+// the embedder it holds does.
+type shortQueryEmbedder struct{ embed.Embedder }
+
+func (e shortQueryEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	if inputType != embed.InputQuery {
+		return e.Embedder.Embed(ctx, texts, inputType)
+	}
+	vectors := make([][]float32, len(texts))
+	for index := range texts {
+		vectors[index] = []float32{1, 0, 0}
+	}
+	return vectors, nil
 }

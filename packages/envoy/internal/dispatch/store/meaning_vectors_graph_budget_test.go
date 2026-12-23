@@ -13,15 +13,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// buildBackend is one backend as pg_stat_activity names it: its process and when it started, so a
-// process id the system gives another backend later is not taken for it.
+// buildBackend is one backend as pg_stat_activity names it: its process and when it started, in
+// microseconds since the epoch, so a process id the system gives another backend later is not
+// taken for it.
 type buildBackend struct {
 	pid   uint32
-	start time.Time
+	start int64
 }
+
+// backendStartMicros is backend_start as buildBackend holds it, read the same in each query, so no
+// time zone a connection scans timestamps in sets two readings of one backend apart.
+const backendStartMicros = `(extract(epoch from backend_start) * 1000000)::bigint`
 
 // recordedGraphBuild is one CREATE INDEX as recordBuildSettings' trigger saw it.
 type recordedGraphBuild struct {
+	backend   buildBackend
 	statement string
 	memory    int64
 	workers   int
@@ -30,9 +36,9 @@ type recordedGraphBuild struct {
 // recordBuildSettings makes an event trigger on s's database that writes, as each CREATE INDEX
 // starts, its backend, its statement, and its session's maintenance_work_mem in bytes and
 // max_parallel_maintenance_workers into built_with, and then sleeps sleep, so that builds that
-// overlap show to a sampler. It answers a read of what the trigger wrote, by backend. Only a
-// superuser creates an event trigger (requireSuperuser).
-func recordBuildSettings(t *testing.T, ctx context.Context, s *Store, sleep time.Duration) func() map[buildBackend]recordedGraphBuild {
+// overlap show to a sampler. It answers a read of every build the trigger wrote since the last
+// read. Only a superuser creates an event trigger (requireSuperuser).
+func recordBuildSettings(t *testing.T, ctx context.Context, s *Store, sleep time.Duration) func() []recordedGraphBuild {
 	t.Helper()
 	requireSuperuser(t, s)
 	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`create table built_with (pid int, backend_start timestamptz, statement text, memory bigint, workers int);
@@ -47,23 +53,17 @@ func recordBuildSettings(t *testing.T, ctx context.Context, s *Store, sleep time
 		sleep.Seconds())); err != nil {
 		t.Fatalf("make the trigger that records each build's settings: %v", err)
 	}
-	return func() map[buildBackend]recordedGraphBuild {
+	return func() []recordedGraphBuild {
 		t.Helper()
-		rows, err := s.Pool.Query(ctx, `select pid, backend_start, statement, memory, workers from built_with`)
+		rows, err := s.Pool.Query(ctx, `select pid, `+backendStartMicros+`, statement, memory, workers from built_with`)
 		if err != nil {
 			t.Fatalf("read the recorded builds: %v", err)
 		}
-		defer rows.Close()
-		builds := map[buildBackend]recordedGraphBuild{}
-		for rows.Next() {
-			var key buildBackend
+		builds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (recordedGraphBuild, error) {
 			var b recordedGraphBuild
-			if err := rows.Scan(&key.pid, &key.start, &b.statement, &b.memory, &b.workers); err != nil {
-				t.Fatalf("read the recorded builds: %v", err)
-			}
-			builds[key] = b
-		}
-		if err := rows.Err(); err != nil {
+			return b, row.Scan(&b.backend.pid, &b.backend.start, &b.statement, &b.memory, &b.workers)
+		})
+		if err != nil {
 			t.Fatalf("read the recorded builds: %v", err)
 		}
 		if _, err := s.Pool.Exec(ctx, `truncate built_with`); err != nil {
@@ -90,7 +90,7 @@ func sampleBuilds(t *testing.T, ctx context.Context, s *Store) <-chan []map[buil
 		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			rows, err := conn.Query(ctx, `select a.pid, a.backend_start, coalesce(p.phase, '') from pg_stat_activity a
+			rows, err := conn.Query(ctx, `select a.pid, (extract(epoch from a.backend_start) * 1000000)::bigint, coalesce(p.phase, '') from pg_stat_activity a
 				left join pg_stat_progress_create_index p on p.pid = a.pid
 				where a.datname = current_database() and a.state = 'active' and a.query ilike 'create index concurrently%'`)
 			if err == nil {
@@ -167,12 +167,16 @@ func TestMeaningGraphBuilderKeepsItsBudgets(t *testing.T) {
 				t.Fatalf("the builder built %v and answered %v, want all %d graphs", built, err, len(builds))
 			}
 			records := recorded()
+			byBackend := map[buildBackend]recordedGraphBuild{}
+			for _, b := range records {
+				byBackend[b.backend] = b
+			}
 			most := 0
 			for _, sample := range samples {
 				var memory int64
 				cpus := 0
 				for backend, phase := range sample {
-					b, ok := records[backend]
+					b, ok := byBackend[backend]
 					if !ok {
 						t.Fatalf("a build ran on backend %d that the trigger never recorded", backend.pid)
 					}

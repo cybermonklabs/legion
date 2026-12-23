@@ -533,7 +533,7 @@ func relatedVectorCrowd(count int) ([]string, [][]float32) {
 // unreachable in a graph this small. The check's server here runs with sequential scans and sorts
 // made costly, as a corpus large enough for the planner to choose the index does on its own (a
 // handful of test rows is otherwise read whole and sorted exactly,
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan); the pool copies the shared pool's
+// TestEveryWalkedSliceReadsItsKindsGraph); the pool copies the shared pool's
 // configuration, so it runs without JIT, which the disabled plans' inflated costs would otherwise
 // spend seconds compiling (store's sessionSettings).
 func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t *testing.T) {

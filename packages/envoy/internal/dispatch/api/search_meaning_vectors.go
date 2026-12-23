@@ -81,9 +81,9 @@ var (
 		none: &meaningVectorNoProjectRead{
 			reads: `
     join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key`,
+    left join lateral (select * from issues i where i.key = c.issue_key limit 1) i on true
+    left join lateral (select * from artifacts a where a.id = c.artifact_id limit 1) a on true
+    left join lateral (select * from projects p where p.key = a.project_key limit 1) p on true`,
 			// A comment of no project is one on a document of none, a file of an agent's
 			// conversation. c.artifact_id is not null leaves out a direct post, a comment of no issue
 			// and no document, which a later release writes once it drops comments_one_owner and which
@@ -133,13 +133,14 @@ func (p searchParameters) withStatementArms() searchParameters {
 }
 
 // meaningVectorDocumentReads is the document arm's reads of a walked window's owner: its artifact
-// by its key, the artifact's issue, its project and its document's search row. The arm's walk
-// (meaningVectorDocumentArm) and the prewarm of the rows it reads (meaningVectorRowsSQL) both join
-// it, so the prewarm reads what a walk reads.
+// by its key, the artifact's issue, its project and its document's search row, each a lateral probe
+// of its key (meaningVectorAskOwners says why). The arm's walk (meaningVectorDocumentArm) and the
+// prewarm of the rows it reads (meaningVectorRowsSQL) both join it, so the prewarm reads what a walk
+// reads.
 var meaningVectorDocumentReads = `
     join lateral (select * from artifacts a where a.id = ` + store.CanonicalUUID("v.owner_id") + ` limit 1) a on true
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
+    left join lateral (select * from issues i where i.key = a.issue_key limit 1) i on true
+    join lateral (select * from projects p where p.key = a.project_key limit 1) p on true
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true`
 
 // meaningVectorCommentReads is the comment arm's reads of a walked window's owner: its comment by
@@ -147,9 +148,9 @@ var meaningVectorDocumentReads = `
 // meaningVectorDocumentReads is the document arm's.
 var meaningVectorCommentReads = `
     join lateral (select * from comments c where c.id = ` + store.CanonicalUUID("v.owner_id") + ` limit 1) c on true
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key`
+    left join lateral (select * from issues i where i.key = c.issue_key limit 1) i on true
+    left join lateral (select * from artifacts a where a.id = c.artifact_id limit 1) a on true
+    left join lateral (select * from projects p where p.key = a.project_key limit 1) p on true`
 
 // meaningVectorDocumentLive is the document arm's tests of a walked window's live rows that read a
 // table: the owner is a document of the walked partition's project that is not deleted (a delete of
@@ -193,7 +194,7 @@ func meaningVectorCommentLive(seen string) string {
 // searchMeaningCommentProject over the walked row's aliases, and this is the same rule, a comment's
 // issue's project or its document's, over the leg's (searchOwnWindowComment's project).
 func meaningVectorArmFinds(own searchOwnWindowKind, credential string) string {
-	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11", "", false) + `
+	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11", "") + `
                             where v.project_key = ` + own.project + ` and v.kind = '` + own.windowKind + `'
                               and v.owner_id = l.id and v.model = $11
                               and ` + own.blocksSeen("e", own.blockRow, credential)
@@ -228,7 +229,7 @@ func meaningVectorRowsSQL(arm *meaningVectorArmKind) string {
    where v.project_key = $1 and v.kind = '` + arm.kind + `' and v.id > $3 order by v.id limit $4
 )
 select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rowsCounted + `
-          from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model", "", false) + arm.rowsJoins + `
+          from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model", "") + arm.rowsJoins + `
          where ` + arm.live("$2") + `)`
 }
 

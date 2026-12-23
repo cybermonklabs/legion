@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  The meaning vector prewarm runs in each process with an embedder once the `meaning_vectors` fill
+  is done, whatever `DISPATCH_MEANING_VECTOR_ARMS` says, so a deployment's graphs are recorded warm
+  before it turns the arms on. It records each graph warm in `meaning_vectors_residency`, now keyed
+  by the graph (migration `20261223070100`), once it has read the whole of the graph's set in the
+  database server's current start, and keeps its place in each relation across passes, so a set
+  larger than one 10-minute pass is read over several; a rebuilt graph's old row goes when its new
+  graph is recorded. `DISPATCH_MEANING_PREWARM_SCOPE` chooses the set: `graphs`, the default, reads
+  the graphs, each partition's heap and btrees and the keys of the owner tables a walk probes, and
+  `rerank` also reads the partitions' TOAST and the rows a document or comment walk probes; the
+  graphs are read last. `DISPATCH_MEANING_PREWARM_SESSIONS` (default 1) sets how many sessions read
+  at once. A recorded graph is read again only once its file changes, in place of a re-read of every
+  warm partition every 10 minutes, and after each pass the prewarm publishes each recorded graph's
+  blocks read from outside shared buffers since the pass before as
+  `envoy_dispatch_meaning_graph_misses{graph}`. Each session logs
+  `dispatch: meaning vector prewarm session read` at the end of each pass, with its bytes, its time
+  and its scope, also where it read nothing.
+time: 2026-12-23T08:00:02Z
+custom:
+  Issue: INFRA-7302

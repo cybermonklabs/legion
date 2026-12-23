@@ -957,7 +957,6 @@ func presentQueueArguments(t testing.TB, ctx context.Context, served *server, da
 	if err != nil {
 		t.Fatalf("read whether the meaning vector fill is done: %v", err)
 	}
-	parameters.meaningVectorsBeforeFill = !filled || served.deps.MeaningVectors == nil
 	var queue *meaningQueue
 	if arms := meaningQueueArms(parameters, served.deps.MeaningVectors != nil, filled); len(arms) > 0 {
 		queue = served.newMeaningQueue(parameters, arms, meaningVectorReadProjects(parameters), meaningVectorReadsNoProject(parameters),
@@ -994,39 +993,20 @@ func withMeaningVectorChoiceWhere(t testing.TB, ctx context.Context, database *s
 	return withMeaningVectorChoice(t, ctx, database, parameters, arguments)
 }
 
-// testMeaningVectorReach is how the vector arms of a search of parameters reach its projects, read
-// on database in a transaction of its own with a bound of exact reads below any count of copies:
-// every resident graph is walked, and every other project read exactly; before the vector fill is
-// done, every project is read exactly (meaningVectorReachBeforeFill). The reach estimates a
-// partition's copies of a kind from its statistics, which put a kind no value of the sample repeats
-// at none, as a small fixture's often is, so a bound of 0 or more would read such a partition
-// exactly. It is the reach of the arms every statement holds, as runMeaningSearch reads it for a
-// server without the vector forms' arms (searchParameters.withStatementArms).
+// testMeaningVectorReach is how the vector arms a search of parameters holds inline reach its
+// projects, read on database in a transaction of its own as runMeaningSearch reads it for its inline
+// arms (meaningInlineReach): every project the search reads, read exactly
+// (meaningVectorReachBeforeFill). It is the reach of the arms every statement holds, as
+// runMeaningSearch reads it for a server without the vector forms' arms
+// (searchParameters.withStatementArms).
 func testMeaningVectorReach(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) meaningVectorReach {
-	t.Helper()
-	return testMeaningVectorReachBound(t, ctx, database, parameters, -1)
-}
-
-// testMeaningVectorReachBound is testMeaningVectorReach with exact the bound of an exact read:
-// store.MeaningVectorExactWindows reads every project as a server reads it, exactly where it holds
-// at most that many copies of a kind.
-func testMeaningVectorReachBound(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, exact int64) meaningVectorReach {
 	t.Helper()
 	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
 	if err != nil {
 		t.Fatalf("begin the meaning vector reach's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	filled, err := store.ReadMeaningVectorsFillDone(ctx, tx)
-	if err != nil {
-		t.Fatalf("read whether the meaning vector fill is done: %v", err)
-	}
-	var reach meaningVectorReach
-	if filled {
-		reach, err = meaningVectorReachOf(ctx, tx, parameters.withStatementArms(), exact, func(string) bool { return true })
-	} else {
-		reach, err = meaningVectorReachBeforeFill(ctx, tx, parameters.withStatementArms())
-	}
+	reach, err := meaningVectorReachBeforeFill(ctx, tx, parameters.withStatementArms())
 	if err != nil {
 		t.Fatalf("read the meaning vector reach of %q: %v", parameters.text, err)
 	}

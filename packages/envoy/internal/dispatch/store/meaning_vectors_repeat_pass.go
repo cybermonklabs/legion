@@ -26,14 +26,14 @@ var meaningVectorRepeatOwedSQL = `select coalesce(array_agg(p.key), '{}') from p
 // project, leaving out the queue rows of $2, each with the ids of its queue rows, oldest first.
 const meaningVectorRepeatBatchSQL = `select q.project_key, q.kind, q.owner_id, array_agg(q.id order by q.id)
 	from public.meaning_vectors_repeat_queue q
-	where (q.project_key = any($1::text[]) or q.project_key is null) and q.id <> all($2::bigint[])
+	where (q.project_key = any(coalesce($1::text[], '{}')) or q.project_key is null) and q.id <> all(coalesce($2::bigint[], '{}'))
 	group by q.project_key, q.kind, q.owner_id
 	order by min(q.id) limit $3`
 
 // meaningVectorRepeatBacklogSQL counts the queue rows the repeat pass owes ($1 as in
 // meaningVectorRepeatBatchSQL).
 const meaningVectorRepeatBacklogSQL = `select count(*) from public.meaning_vectors_repeat_queue
-	where project_key = any($1::text[]) or project_key is null`
+	where project_key = any(coalesce($1::text[], '{}')) or project_key is null`
 
 // queuedRepeatOwner is one owner the repeat queue names, with the ids of its rows.
 type queuedRepeatOwner struct {

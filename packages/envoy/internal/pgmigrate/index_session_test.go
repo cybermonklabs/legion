@@ -198,7 +198,7 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
 	recorded := recordBuildSettings(t, ctx, conn)
-	if _, err := conn.Exec(ctx, `create table things (kind text);
+	if _, err := conn.Exec(ctx, `create extension if not exists vector; create table things (kind text);
 		create table points (v vector(3)); insert into points select array[g, g, g]::vector(3) from generate_series(1, 50) g;
 		set maintenance_work_mem = '7MB';
 		set max_parallel_maintenance_workers = 3`); err != nil {

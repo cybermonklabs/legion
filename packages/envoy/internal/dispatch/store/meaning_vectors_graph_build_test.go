@@ -65,8 +65,8 @@ func TestMeaningGraphNeedIsCountTimesBytesWithMargin(t *testing.T) {
 			t.Errorf("%s: build settings %+v, want maintenance_work_mem %s and %d workers", row.name, got, row.memory, resolved.Workers)
 		}
 	}
-	if got := (GraphBuildBudget{}).resolved(); got != (GraphBuildBudget{MemoryBytes: 1 << 30, CPUs: 1, Workers: 0}) {
-		t.Errorf("the zero budget resolves to %+v, want 1GB, 1 CPU and no worker", got)
+	if got := (GraphBuildBudget{}).resolved(); got.MemoryBytes != 1<<30 || got.CPUs != 1 || got.Workers != 0 || got.lockTimeout != meaningGraphLockTimeout {
+		t.Errorf("the zero budget resolves to %+v, want 1GB, 1 CPU, no worker and the day-long lock bound", got)
 	}
 }
 
@@ -198,10 +198,14 @@ func runScheduler(t *testing.T, budget, check GraphBuildBudget, graphs []fakeGra
 	builds := make([]MeaningGraphBuild, 0, len(graphs))
 	for _, g := range graphs {
 		f.graphs[g.name] = g
-		f.returned[g.name] = make(chan struct{})
 		builds = append(builds, g.asBuild())
 	}
 	synctest.Test(t, func(t *testing.T) {
+		// A goroutine of the bubble that waits on a channel made outside it is not durably
+		// blocked, so the bubble's clock would never move past it.
+		for _, g := range graphs {
+			f.returned[g.name] = make(chan struct{})
+		}
 		built, err := graphScheduler{budget: budget.resolved(), launcher: f, clock: clock.Real()}.run(context.Background(), planMeaningGraphs(builds, budget))
 		if err != nil || len(built) != len(graphs) {
 			t.Errorf("the scheduler built %d graphs %v, %v; want all %d", len(built), built, err, len(graphs))

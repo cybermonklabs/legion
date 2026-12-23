@@ -129,7 +129,6 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		if filled, err = store.ReadMeaningVectorsFillDone(ctx, tx); err != nil {
 			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
 		}
-		parameters.meaningVectorsBeforeFill = !filled || !request.MeaningVectorArms
 		arms = meaningQueueArms(parameters, request.MeaningVectorArms, filled)
 	}
 	statements := parameters.statements()

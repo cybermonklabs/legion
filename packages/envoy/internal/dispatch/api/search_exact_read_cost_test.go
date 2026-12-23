@@ -35,9 +35,7 @@ const (
 	// exactReadCostExplainEnv is how many times the newest-event message read of the largest
 	// project is explained (EXPLAIN ANALYZE, BUFFERS) under each plan cache mode; 0 explains none.
 	exactReadCostExplainEnv = "DISPATCH_EXACT_READ_COST_EXPLAIN"
-	// exactReadCostWalkEnv, where set, then times the reads' walked forms too (measureWalkedReads).
-	exactReadCostWalkEnv = "DISPATCH_EXACT_READ_COST_WALK"
-	exactReadCostQuery   = "wibbleflorp"
+	exactReadCostQuery      = "wibbleflorp"
 )
 
 // exactReadTiming is one read's timed runs, with the status and degraded mark of each run.
@@ -54,22 +52,19 @@ func (r exactReadTiming) percentile(p float64) time.Duration {
 	return sorted[min(at, len(sorted)-1)]
 }
 
-// TestExactMeaningReadsCostOnASyntheticCorpus times the meaning reads that read exactly at
-// production's bound wherever a project holds few copies of a kind: the issue, ask and message arms
-// of a search at a past time and the related-item check's cross-project leg
-// (relatedOtherProjectsSQL), at production's counts times DISPATCH_EXACT_READ_COST_SCALE, on the
-// synthetic corpus TestAsOfMeaningCostOnASyntheticCorpus builds (buildAsOfSyntheticCorpus), whose
-// query shares no lexeme with the corpus, so a search's time is its meaning arms'. Each read is the
-// one the server makes, walking a project's partition above store.MeaningVectorExactWindows copies
-// of a kind. Each arm runs alone (its kind named), of every project and of the project with the
-// most issues, at the plan's two cuts (asOfCostCuts) and at the corpus's newest event; the leg runs
-// for a check of the project with the most issues and of the one with the fewest, for a reader of
-// every project. Each read runs once untimed, then DISPATCH_EXACT_READ_COST_RUNS times (default
-// 50), and the test prints each read's p50, p95, p99 and maximum, the statuses its runs answered,
-// and the corpus's sizes. Where DISPATCH_EXACT_READ_COST_EXPLAIN is above 0, it then explains the
-// newest-event message read of the largest project that many times under each plan cache mode
-// (explainExactRead). Where DISPATCH_EXACT_READ_COST_WALK is set, it measures those reads and the
-// same arms of a search of the present walked beside read exactly (measureWalkedReads).
+// TestExactMeaningReadsCostOnASyntheticCorpus times the meaning reads that read exactly: the
+// issue, ask and message arms of a search at a past time and the related-item check's
+// cross-project leg (relatedOtherProjects), at production's counts times
+// DISPATCH_EXACT_READ_COST_SCALE, on the synthetic corpus TestAsOfMeaningCostOnASyntheticCorpus
+// builds (buildAsOfSyntheticCorpus), whose query shares no lexeme with the corpus, so a search's
+// time is its meaning arms'. Each read is the one the server makes. Each arm runs alone (its kind
+// named), of every project and of the project with the most issues, at the plan's two cuts
+// (asOfCostCuts) and at the corpus's newest event; the leg runs for a check of the project with the
+// most issues and of the one with the fewest, for a reader of every project. Each read runs once
+// untimed, then DISPATCH_EXACT_READ_COST_RUNS times (default 50), and the test prints each read's
+// p50, p95, p99 and maximum, the statuses its runs answered, and the corpus's sizes. Where
+// DISPATCH_EXACT_READ_COST_EXPLAIN is above 0, it then explains the newest-event message read of
+// the largest project that many times under each plan cache mode (explainExactRead).
 //
 // It is an opt-in measurement, run as TestAsOfMeaningCostOnASyntheticCorpus is: the variable
 // DISPATCH_EXACT_READ_COST_URL names an empty database on a server with pgvector, which only this
@@ -146,22 +141,6 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 		timings = append(timings, timing)
 		t.Logf("timed %s: p50 %v, p95 %v, p99 %v", name, timing.percentile(0.50), timing.percentile(0.95), timing.percentile(0.99))
 	}
-	var armReads []walkedArmRead
-	armRead := func(name, target, kind, arm, project string) {
-		parameters := searchParameters{kinds: searchNoKind &^ (1 << searchKindByName[kind]), project: project, viewer: everyProjectViewer}
-		armReads = append(armReads, walkedArmRead{name: name, target: target, kind: kind, arm: arm, parameters: parameters})
-	}
-	for _, kind := range []string{"issue", "ask", "message"} {
-		for _, project := range []string{"", largest} {
-			target := "/api/v1/search/results?" + url.Values{"q": {exactReadCostQuery}, "kind": {kind}, "limit": {strconv.Itoa(searchDefaultLimit)}}.Encode()
-			form := "every project"
-			if project != "" {
-				target += "&project=" + project
-				form = "project " + project
-			}
-			armRead(fmt.Sprintf("the %s arm of the present, %s", kind, form), target, kind, "meaning_"+kind, project)
-		}
-	}
 	for _, cut := range cuts {
 		for _, kind := range []string{"issue", "ask", "message"} {
 			for _, project := range []string{"", largest} {
@@ -173,7 +152,6 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 				}
 				target = withAsOf(t, target, cut)
 				name := fmt.Sprintf("the %s arm at %s, %s", kind, cut, form)
-				armRead(name, target, kind, cutArmNames[kind], project)
 				measure(name, func() string {
 					response := dispatchRequest(t, handler, http.MethodGet, target, nil, asOfCostReader)
 					if response.Code != http.StatusOK {
@@ -207,13 +185,6 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 			t.Fatalf("the newest-event message read of %s sent no meaning statement", largest)
 		}
 		explainExactRead(t, ctx, served, fmt.Sprintf("the message arm at %s, project %s", cuts[len(cuts)-1], largest), sent[len(sent)-1], explains)
-	}
-	if os.Getenv(exactReadCostWalkEnv) != "" {
-		legs := []walkedLegRead{
-			{name: "the cross-project leg of a check of " + largest, project: largest},
-			{name: "the cross-project leg of a check of " + smallest, project: smallest},
-		}
-		measureWalkedReads(t, ctx, database, handler, served, tracer, armReads, legs, vector, deps.Embedder.Identity(), runs)
 	}
 
 	var table strings.Builder

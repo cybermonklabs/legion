@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The words of the hidden-rows fixture. hiddenRowsQuery is what every keyword reader searches;
@@ -1212,13 +1214,61 @@ func (w *hiddenRowsWorld) deleteReadablePosts(t *testing.T) {
 	w.hideFromBoth("hidden: deleted", "comment "+w.base.deletedComment, "message "+w.base.deletedMessage)
 }
 
+// currentXid assigns database a transaction id and answers it, as text: a transaction that wrote
+// before the call holds an older id, and a snapshot taken before it an xmin no newer.
+func currentXid(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var xid string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+		t.Fatalf("take a transaction id: %v", err)
+	}
+	return xid
+}
+
+// awaitRewriteDropsDeletes waits until a VACUUM FULL of search_items on w's database drops every
+// row deleted before the transaction id drained (currentXid), and logs what it waited for. The
+// rewrite keeps a deleted row that some transaction may still see, and the bm25 indexes it
+// rebuilds count that row. Its own snapshot's xmin is the oldest id still running in any database
+// of the server, so a write another test began on a shared server before the deletes keeps them,
+// as does a snapshot a backend of this database took before them; either can outlast the reads
+// between the deletes and the rewrite.
+func (w *hiddenRowsWorld) awaitRewriteDropsDeletes(t *testing.T, drained string) {
+	t.Helper()
+	began, first := time.Now(), ""
+	testwait.Until(t, w.side+": no transaction older than id "+drained+" running on the server, and no older snapshot in its database",
+		func() (string, bool) {
+			var running bool
+			var holders []string
+			if err := w.database.Pool.QueryRow(t.Context(), `
+				select pg_snapshot_xmin(pg_current_snapshot()) <= $1::xid8,
+				       coalesce((select array_agg(format('pid %s (%s) of %s at %s', pid, coalesce(backend_type, 'type not visible'), coalesce(datname, 'no database'),
+				                                         case when age(backend_xid) > age($1::xid8::xid) then 'xid ' || backend_xid else 'xmin ' || backend_xmin end) order by pid)
+				                   from pg_stat_activity
+				                  where pid <> pg_backend_pid()
+				                    and (age(backend_xid) > age($1::xid8::xid) or datname = current_database() and age(backend_xmin) > age($1::xid8::xid))), '{}')`,
+				drained).Scan(&running, &holders); err != nil {
+				t.Fatalf("%s: read the transactions older than id %s: %v", w.side, drained, err)
+			}
+			reading := fmt.Sprintf("an older transaction running: %t; the backends holding one or an older snapshot: %v", running, holders)
+			done := !running && len(holders) == 0
+			if !done && first == "" {
+				first = reading
+			}
+			return reading, done
+		})
+	if first != "" {
+		t.Logf("%s: the rewrite of search_items waited %v, first for %s", w.side, time.Since(began).Round(time.Millisecond), first)
+	}
+}
+
 // runHiddenRowsWalk walks state's steps on a fixture and its twin, both copies of the base. Each
 // step writes on the fixture and on the twin, brings both sides' windows and embeddings up to
 // date, and reads every read on both: where the worker takes each step, once before the worker
 // takes it and once after; where the worker is stopped, once, with no batch of it ever run. Where
 // the worker takes each step, the walk also searches at a cut taken after the first step, on both
 // sides, after every step; and after the delete step both sides rewrite search_items with VACUUM
-// FULL, the rewrite a repack makes, and the reversal pair's keyword order must then be the twin's.
+// FULL, the rewrite a repack makes, once it can drop every row the steps deleted
+// (awaitRewriteDropsDeletes), and the reversal pair's keyword order must then be the twin's.
 func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 	walk := &hiddenRowsWalk{state: state, fixture: newHiddenRowsWorld(t, "fixture"), twin: newHiddenRowsWorld(t, "twin"), reads: hiddenRowsReads(state),
 		paths: map[string]int{}}
@@ -1232,6 +1282,7 @@ func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 	if state == hiddenRowsMainState && !stopped {
 		walk.pastReads = hiddenRowsPastReads(func(w *hiddenRowsWorld) asof.Cut { return w.cut })
 	}
+	var drained string
 	for index, step := range hiddenRowsSteps(state) {
 		step.fixture(walk.fixture, t)
 		if step.twin != nil {
@@ -1247,6 +1298,7 @@ func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 		for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
 			drainSearchItems(t, t.Context(), w.database)
 		}
+		drained = currentXid(t, walk.fixture.database)
 		walk.read(t, step.name+", after the search items worker takes it", walk.reads, false)
 		if walk.pastReads == nil {
 			continue
@@ -1266,6 +1318,7 @@ func runHiddenRowsWalk(t *testing.T, state hiddenRowsState, stopped bool) {
 		return
 	}
 	for _, w := range []*hiddenRowsWorld{walk.fixture, walk.twin} {
+		w.awaitRewriteDropsDeletes(t, drained)
 		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
 			t.Fatalf("%s: rewrite search_items: %v", w.side, err)
 		}

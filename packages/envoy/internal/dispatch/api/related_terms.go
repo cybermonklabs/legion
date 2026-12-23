@@ -56,7 +56,7 @@ const searchTermStatsLease = "search-term-stats"
 // following the acting credential at $seen; every arm holds its rows' projects to that viewer
 // (searchReadable). It names search's own columns so the two bodies it shares with search read
 // one q whichever opener wrote it.
-// The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it. It names the
+// The check's two queries (relatedKeywordQuery, relatedMeaningBoundStatement) open with it. It names the
 // project at $2 with its type: their keyword arms read rows the check's match already held to that
 // project (relatedKeywordMatchesQuery) and name $2 nowhere, and Postgres refuses a statement one of
 // whose parameters no part names (SQLSTATE 42P18).

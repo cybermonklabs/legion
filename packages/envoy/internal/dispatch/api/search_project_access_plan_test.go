@@ -303,19 +303,21 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	for _, form := range statements.bound.forms() {
 		list = append(list, bound(form.name, *form.text, scope(form)))
 	}
+	legReach, err := relatedOtherProjectsReachOf(t.Context(), f.database.Pool, "OPEN", viewer)
+	if err != nil {
+		t.Fatalf("read the cross-project leg's reach: %v", err)
+	}
 	list = append(list,
 		match("OPEN"),
 		match(""),
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
-		related("relatedMeaning", relatedMeaningQuery, "", true, false),
-		related("relatedMeaningScoped", relatedMeaningScopedQuery, "OPEN", true, false),
-		related("relatedMeaningJoined", relatedMeaningJoinedQuery, "OPEN", true, false),
-		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
-		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
-		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(
-			testRelatedOtherProjectsReach(t, t.Context(), f.database, "OPEN", viewer, -1), queryVector(), "OPEN", identity, viewer)},
+		related("relatedMeaningScopedBeforeFill", relatedMeaningScopedBeforeFillStatement.plain, "OPEN", true, false),
+		related("relatedMeaningJoinedBeforeFill", relatedMeaningJoinedBeforeFillStatement.plain, "OPEN", true, false),
+		related("relatedMeaningScopedBeforeFillExcluding", relatedMeaningScopedBeforeFillStatement.excluding, "OPEN", true, true),
+		related("relatedMeaningJoinedBeforeFillExcluding", relatedMeaningJoinedBeforeFillStatement.excluding, "OPEN", true, true),
+		planCorpusStatement{name: "relatedOtherProjectsBeforeFill", sql: relatedOtherProjectsBeforeFillSQL,
+			arguments: relatedOtherProjectsArguments(legReach, queryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
@@ -324,8 +326,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		list = append(list,
 			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false, false),
-			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0, false, true)), filter, true, false),
-			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0, false)), func(p *searchParameters) {
+			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0, true)), filter, true, false),
+			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0)), func(p *searchParameters) {
 				one(p)
 				if filter != nil {
 					filter(p)

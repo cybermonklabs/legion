@@ -834,20 +834,15 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		case presentMeaningSeveralUntil:
 			return arguments(set, "", []string{fixture.project, "OPS"}, &until)
 		}
-		// The related-item check's six, bound as relatedSearch binds them over this fixture:
+		// The related-item check's four, bound as relatedSearch binds them over this fixture:
 		// search's eight with the check's own depth, the meaning stage's three, the rows the
 		// check's match answered, the owners an excluding statement leaves out, the acting
-		// credential, and the vector arms' reach of the check's project, or of every project
-		// (relatedMeaningVectors).
-		project := ""
-		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
-			project = fixture.project
-		}
-		_, bound := fixture.relatedArgumentsFor(t, project)
-		if binding == presentMeaningRelatedExcluding || binding == presentMeaningRelatedScopedExcluding {
+		// credential, and the vector arms' reach of the check's project (relatedMeaningVectors).
+		_, bound := fixture.relatedArgumentsFor(t, fixture.project)
+		if binding == presentMeaningRelatedScopedExcluding {
 			bound = append(bound, []string{"issue:" + fixture.issueKey})
 		}
-		return withMeaningVectorChoice(t, ctx, fixture.database, searchParameters{project: project, viewer: everyProjectViewer},
+		return withMeaningVectorChoice(t, ctx, fixture.database, searchParameters{project: fixture.project, viewer: everyProjectViewer},
 			append(bound, documentSearchSeen()...))
 	}
 	// boundFor is argumentsFor read once for each binding of each set: the forms that share a
@@ -930,8 +925,8 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 }
 
 // presentMeaningBinding is how a meaning statement of the present binds its project scope and date
-// window: search's forms by the project form and end they read, the related-item check's by
-// whether it is scoped to one project and leaves owners out. A test attaches each one's arguments.
+// window: search's forms by the project form and end they read, the related-item check's, each of
+// one project, by whether it leaves owners out. A test attaches each one's arguments.
 type presentMeaningBinding int
 
 const (
@@ -940,9 +935,7 @@ const (
 	presentMeaningSeveral
 	presentMeaningOneUntil
 	presentMeaningSeveralUntil
-	presentMeaningRelated
 	presentMeaningRelatedScoped
-	presentMeaningRelatedExcluding
 	presentMeaningRelatedScopedExcluding
 )
 
@@ -958,14 +951,15 @@ type presentMeaningStatement struct {
 // presentMeaningStatements is every distinct meaning statement of the present, named by the first
 // form that builds its text: search's seven forms (meaningEvery, meaningScoped, meaningJoined, their
 // several forms and the joined forms naming a date window's end) in each set of kinds, and the
-// related-item check's six. TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner and
+// related-item check's four that hold its arms inline.
+// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner and
 // TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg read this one list. It fails t unless the list holds
 // as many distinct texts as the forms build. Every set builds four texts for its seven forms: the
 // issue, ask and message arms take the projects they read from the vector arms' reach
 // (meaningVectorParams) rather than from a project predicate, the present runs no document or
 // comment arm (searchMeaningUnindexedKinds), and searchOwnWindowLegs reads no project scope, so
 // meaningEvery, meaningScoped and meaningJoined share one text, as meaningSeveral and
-// meaningSeveralJoined do, and only a date window's end writes a text of its own. The check's six
+// meaningSeveralJoined do, and only a date window's end writes a text of its own. The check's four
 // are two texts the same way: its plain statements and its excluding ones. So a form two texts
 // share otherwise, or a form missing, is caught here.
 func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
@@ -996,12 +990,10 @@ func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 		}
 	}
 	for _, related := range []presentMeaningStatement{
-		{"relatedMeaningQuery", relatedMeaningQuery, 0, 0, presentMeaningRelated},
-		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, 0, 0, presentMeaningRelatedScoped},
-		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, 0, 0, presentMeaningRelatedScoped},
-		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, 0, 0, presentMeaningRelatedExcluding},
-		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
-		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, 0, 0, presentMeaningRelatedScopedExcluding},
+		{"relatedMeaningScopedBeforeFillStatement.plain", relatedMeaningScopedBeforeFillStatement.plain, 0, 0, presentMeaningRelatedScoped},
+		{"relatedMeaningJoinedBeforeFillStatement.plain", relatedMeaningJoinedBeforeFillStatement.plain, 0, 0, presentMeaningRelatedScoped},
+		{"relatedMeaningScopedBeforeFillStatement.excluding", relatedMeaningScopedBeforeFillStatement.excluding, 0, 0, presentMeaningRelatedScopedExcluding},
+		{"relatedMeaningJoinedBeforeFillStatement.excluding", relatedMeaningJoinedBeforeFillStatement.excluding, 0, 0, presentMeaningRelatedScopedExcluding},
 	} {
 		add(related)
 	}

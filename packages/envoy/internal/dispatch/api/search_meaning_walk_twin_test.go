@@ -43,15 +43,6 @@ const (
 	walkTwinItems = 120
 )
 
-// walkTwinLowered are the settings under which a walk of the walk-twin fixtures is approximate: a
-// walk that keeps 10 candidates in its graph search and reads about 40 tuples of a partition that
-// holds more than a hundred of the arm's kind, with the plan settings that keep the planner on the
-// graph walk for a table that small (searchPlanSettings).
-var walkTwinLowered = append([]string{
-	"set local hnsw.ef_search = 10",
-	"set local hnsw.max_scan_tuples = 40",
-}, searchPlanSettings...)
-
 // walkTwinVector is the vector walkTwinEmbedder answers for a document text: a unit vector at a
 // cosine with queryVector, on an axis of its own drawn from the text's hash, below the 1,024 that
 // meaning_vectors' graphs index, so the graphs order the rows as the full vectors do. A numbered
@@ -99,13 +90,13 @@ func (walkTwinEmbedder) Identity() string     { return embed.BedrockModel }
 func (walkTwinEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
 // walkTwinServerOptions is a server of a walk-twin database: hiddenRowsServerOptions with
-// walkTwinEmbedder, the tracer that records its statements, settings set before each related-item
-// check's meaning statement (server.meaningStatementSettings), and the arms on
-// (DISPATCH_MEANING_VECTOR_ARMS: a residency), so its searches run their meaning queue.
-func walkTwinServerOptions(t *testing.T, database *store.Store, tracer pgx.QueryTracer, settings []string) testServerOptions {
+// walkTwinEmbedder, the tracer that records its statements, and the arms on
+// (DISPATCH_MEANING_VECTOR_ARMS: a residency), so its searches and its related-item checks run
+// their meaning queues.
+func walkTwinServerOptions(t *testing.T, database *store.Store, tracer pgx.QueryTracer) testServerOptions {
 	t.Helper()
 	options := hiddenRowsServerOptions(t, database)
-	options.embedder, options.tracer, options.meaningStatementSettings = walkTwinEmbedder{}, tracer, settings
+	options.embedder, options.tracer = walkTwinEmbedder{}, tracer
 	options.meaningVectors = NewMeaningVectorResidency()
 	// The fixture's partitions hold tens of copies of a kind, so every slice of more than one copy
 	// walks its graph, whatever its kind's crossover.
@@ -117,16 +108,17 @@ func walkTwinServerOptions(t *testing.T, database *store.Store, tracer pgx.Query
 // from one database file with the same HNSW graphs: HOME, which the reader reads, holds
 // walkTwinItems issues, asks, messages, documents and comments; SIDE, which the reader reads,
 // walkTwinItems answered questions, the cross-project leg's offers to a check of HOME, and as many
-// documents and comments; PRIV, private to alice, its host issue alone. Every window is embedded,
-// every project has its partition of meaning_vectors with its graphs built, and the embeddings
-// project_key fill reads done.
+// issues, messages, documents and comments, so a search of HOME and SIDE walks two slices of each
+// kind; PRIV, private to alice, its host issue alone. Every window is embedded, every project has
+// its partition of meaning_vectors with its graphs built, and the embeddings project_key fill reads
+// done.
 func walkTwinBaseFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
 		Key: "the readable rows of five kinds every walk-twin fixture and its twin copy (writeWalkTwinBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
 			started := time.Now()
-			options := walkTwinServerOptions(t, database, nil, nil)
+			options := walkTwinServerOptions(t, database, nil)
 			options.searchItemsWorkerRuns = false
 			handler, deps, served, stop := newStoppableTestServer(t, options)
 			defer stop()
@@ -150,6 +142,8 @@ func writeWalkTwinBase(t *testing.T, handler http.Handler, database *store.Store
 	for n := range walkTwinItems {
 		ask := createSearchAsk(t, handler, side, fmt.Sprintf("Where is meridian valve %d kept?", n+1), "North", "South")
 		answerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Valve %d is in the north shed.", n+1)})
+		createSearchIssue(t, handler, "SIDE", fmt.Sprintf("Meridian beacon %d", n+1), "")
+		createIssueMessage(t, handler, side, map[string]any{"body": fmt.Sprintf("Meridian side note %d.", n+1)}, "alice")
 	}
 	for _, issue := range []string{home, side} {
 		for n := range walkTwinItems {
@@ -255,9 +249,8 @@ func (r *walkTwinTracer) take() []explaintest.Statement {
 // walkTwinWorld is one database of a walk-twin check, the fixture or its twin, with a server at
 // production's meaning settings and one at the lowered settings, both recording every statement
 // they send. Both walk each kind's slices to walkTwinWalkDepth and merge walkTwinMergeDepth of their
-// rows (server.meaningGraphTuning); the lowered server's walks run under walkTwinWalkLowered, queued
-// in each walk's batch (server.meaningWalkSettings), and its related-item check under
-// walkTwinFullWalkLowered (server.meaningStatementSettings).
+// rows (server.meaningGraphTuning); the lowered server's walks, its searches' and its related-item
+// checks', run under walkTwinWalkLowered, queued in each walk's batch (server.meaningWalkSettings).
 type walkTwinWorld struct {
 	side       string
 	database   *store.Store
@@ -271,9 +264,9 @@ type walkTwinWorld struct {
 	hidden []string
 }
 
-// walkTwinCarol is a restricted member named on HOME's access list alone, the reader of one
-// project the walk-twin checks compare beside bob.
-const walkTwinCarol = "carol"
+// walkTwinCarol is a restricted member named on HOME's access list alone, by the email a person is
+// named by there, the reader of one project the walk-twin checks compare beside bob.
+const walkTwinCarol = "carol@example.com"
 
 // walkTwinWalkDepth and walkTwinMergeDepth are each kind's L and D in the walk-twin checks: a walk
 // hands up 15 rows, and a search of HOME and SIDE keeps 20 of their 30, so the merge cuts.
@@ -299,8 +292,8 @@ func newWalkTwinWorld(t *testing.T, side string, filled storetest.Filled) *walkT
 		kind.L, kind.D, kind.OneProjectDepth = walkTwinWalkDepth, walkTwinMergeDepth, walkTwinWalkDepth
 		return kind
 	}
-	production, _, deps, served := newRegisteredTestServer(t, walkTwinServerOptions(t, database, tracer, nil))
-	lowered, _, _, loweredServer := newRegisteredTestServer(t, walkTwinServerOptions(t, database, tracer, walkTwinFullWalkLowered))
+	production, _, deps, served := newRegisteredTestServer(t, walkTwinServerOptions(t, database, tracer))
+	lowered, _, _, loweredServer := newRegisteredTestServer(t, walkTwinServerOptions(t, database, tracer))
 	served.meaningGraphTuning, loweredServer.meaningGraphTuning = tuning, tuning
 	loweredServer.meaningWalkSettings = walkTwinWalkLowered
 	seedMember(t, database, deps, walkTwinCarol, "restricted", "HOME")
@@ -414,9 +407,10 @@ func (w *walkTwinWorld) meaningListAs(t *testing.T, target string, lowered bool,
 	return answer, w.tracer.take()
 }
 
-// related is the related-item check's answer to a check of HOME of walkTwinCheckTitle, which picks
-// no term, so its related items are its meaning arms' alone, with the statements its server sent.
-func (w *walkTwinWorld) related(t *testing.T, lowered bool) (walkTwinAnswer, []explaintest.Statement) {
+// related is the related-item check's answer to bob's check of HOME of walkTwinCheckTitle, a
+// question's, which picks no term, so its related items are its meaning arms' alone, beside its
+// cross-project leg's offers, with the statements its server sent.
+func (w *walkTwinWorld) related(t *testing.T, lowered bool) (walkTwinAnswer, []forcedWalkSent) {
 	t.Helper()
 	w.served.detached.Wait()
 	w.tracer.take()
@@ -438,13 +432,7 @@ func (w *walkTwinWorld) related(t *testing.T, lowered bool) (walkTwinAnswer, []e
 	answer.named = append(slices.Clone(related), others...)
 	answer.exact = fmt.Sprintf("outcome=%s search=%s missing=%q related=%v other_projects=%v", offered.Outcome, offered.Search, offered.Missing, related, others)
 	w.served.detached.Wait()
-	var sent []explaintest.Statement
-	for _, statement := range w.tracer.take() {
-		if walkTwinTraced.MatchString(statement.sql) && !strings.HasPrefix(statement.sql, "explain") && !strings.HasPrefix(statement.sql, "/* meaning ") {
-			sent = append(sent, explaintest.Statement{SQL: statement.sql, Args: statement.args})
-		}
-	}
-	return answer, sent
+	return answer, w.tracer.take()
 }
 
 // walkRows is what item, a walk, hands up run under its batch's settings on w's database, as its
@@ -485,6 +473,28 @@ func (w *walkTwinWorld) walkRows(t *testing.T, item forcedWalkItem, exact bool) 
 	return ids
 }
 
+// plan is EXPLAIN (ANALYZE) of statement, run as its search ran it: in a read-only REPEATABLE READ
+// transaction with searchMeaningScan's settings.
+func (w *walkTwinWorld) plan(t *testing.T, statement explaintest.Statement) []explaintest.Node {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := w.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("%s: begin the plan's transaction: %v", w.side, err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, setting := range searchScanSettings(searchMeaningScan, time.Minute) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %s: %v", w.side, setting, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
+		t.Fatalf("%s: explain a meaning statement: %v", w.side, err)
+	}
+	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+}
+
 // requireNoPartitionOutside fails t where nodes, a plan explained without running it, name a graph
 // of every project's vectors or a partition of a project other than readable's, counting nodes that
 // never ran.
@@ -498,84 +508,6 @@ func requireNoPartitionOutside(t testing.TB, what string, nodes []explaintest.No
 			t.Errorf("%s names %s, a partition of a project its reader may not read", what, node.String())
 		}
 	}
-}
-
-// plan is EXPLAIN (ANALYZE) of statement, run as its search ran it: in a read-only REPEATABLE READ
-// transaction with searchMeaningScan's settings, and walkTwinLowered's after them where lowered.
-func (w *walkTwinWorld) plan(t *testing.T, statement explaintest.Statement, lowered bool) []explaintest.Node {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := w.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("%s: begin the plan's transaction: %v", w.side, err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	settings := searchScanSettings(searchMeaningScan, time.Minute)
-	if lowered {
-		settings = append(settings, walkTwinLowered...)
-	}
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %s: %v", w.side, setting, err)
-		}
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
-		t.Fatalf("%s: explain a meaning statement: %v", w.side, err)
-	}
-	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))
-}
-
-// walked answers the windows the walk named walk (an arm's <name>_walk CTE) in statement hands up
-// at walkTwinLowered, in order of distance, each as its row's text: the walk itself, or with exact
-// its exact read, the same statement with every HNSW index of the database dropped in its own
-// transaction (searchWithoutApproximateIndexes), so the same partitions are sorted by the same
-// distance. The statement is cut before its kinds CTE, or the cross-project leg's before its best
-// CTE, and sent by the simple protocol, which binds the parameters the rest of it named as
-// literals no part of the cut statement reads.
-func (w *walkTwinWorld) walked(t *testing.T, statement explaintest.Statement, walk string, exact bool) string {
-	t.Helper()
-	ctx := t.Context()
-	before, _, found := strings.Cut(statement.SQL, "kinds as (select * from (")
-	if !found {
-		if before, _, found = strings.Cut(statement.SQL, "best as ("); !found {
-			t.Fatalf("%s: the meaning statement has no kinds CTE and no best CTE", w.side)
-		}
-	}
-	// The simple protocol refuses an argument the text names nowhere, so walk_probe names each. The
-	// query mode the store puts in front of a statement it binds to a cut (store's boundArgs) is no
-	// argument of the statement, and is left out.
-	statementArgs := slices.DeleteFunc(slices.Clone(statement.Args), func(argument any) bool {
-		_, mode := argument.(pgx.QueryExecMode)
-		return mode
-	})
-	arguments, named := []any{pgx.QueryExecModeSimpleProtocol}, make([]string, len(statementArgs))
-	for at, argument := range statementArgs {
-		if raw, ok := argument.([]byte); ok {
-			argument = string(raw)
-		}
-		arguments, named[at] = append(arguments, argument), "$"+strconv.Itoa(at+1)
-	}
-	probe := before + "walk_probe as (select " + strings.Join(named, ", ") + ")\nselect coalesce(string_agg(w::text, '|' order by w.distance, w::text), '') from " + walk + " w"
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("%s: begin the walk's transaction: %v", w.side, err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	settings := append(searchScanSettings(searchMeaningScan, time.Minute), walkTwinLowered...)
-	if exact {
-		settings = append(settings, searchWithoutApproximateIndexes)
-	}
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %.80s: %v", w.side, setting, err)
-		}
-	}
-	var rows string
-	if err := tx.QueryRow(ctx, probe, arguments...).Scan(&rows); err != nil {
-		t.Fatalf("%s: read the walk %s (exact %t): %v", w.side, walk, exact, err)
-	}
-	return rows
 }
 
 // walkTwinGraph matches the name of a graph: a partition's of meaning_vectors, or one of the
@@ -690,23 +622,23 @@ var walkTwinSettings = []struct {
 //   - present search, the meaning list of each of the five arms in each meaning statement
 //     meaningStatementFor and meaningStatementForSeveral choose (walkTwinPresentForms), item for item,
 //     in order and rank, with the counts, for bob and for carol;
-//   - the related-item check of HOME, its related items and its cross-project offers exactly;
+//   - the related-item check of HOME, a question's, its related items and its cross-project offers
+//     exactly;
 //   - search at a past time, at a cut taken after the hidden rows were written, the meaning list of
 //     each of the issue, ask and message arms, of every project and of HOME.
 //
-// For each compared read of a search the test explains every item its server sent, counting nodes
-// that never ran: each names no partition but those its reader may read and no graph of every
-// project's vectors, and each walk scans its own slice's graph (requireGraphWalk). For each kind, the
-// walk of at least one slice at the lowered settings hands up other rows than an exact read of the
-// same slice (walkTwinWorld.walkRows), and in at least one search the walks hand up more rows than
-// the merge keeps, so no arm passes on an exact read or a merge that keeps every row. The control
-// makes PRIV public on the fixture at the end: a hidden row then leads each arm's list of every
-// project, at the present and at the cut, and the check offers a hidden question.
+// For each compared read the test explains every item its server sent, and each statement of the
+// related-item check that binds its items' rows, counting nodes that never ran: each names no
+// partition but those its reader may read (the check's HOME, its cross-project leg's SIDE) and no
+// graph of every project's vectors, and each walk scans its own slice's graph (requireGraphWalk). For
+// each kind of a search, of the check and of its leg, the walk of at least one slice at the lowered
+// settings hands up other rows than an exact read of the same slice (walkTwinWorld.walkRows), and in
+// at least one search the walks hand up more rows than the merge keeps, so no arm passes on an exact
+// read or a merge that keeps every row. The control makes PRIV public on the fixture at the end: a
+// hidden row then leads each arm's list of every project, at the present and at the cut, and the
+// check offers a hidden question.
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
-	// Not parallel: it swaps walkTwinLowered, which the related-item check's plans read.
-	savedLowered := walkTwinLowered
-	walkTwinLowered = walkTwinFullWalkLowered
-	t.Cleanup(func() { walkTwinLowered = savedLowered })
+	t.Parallel()
 	filled := walkTwinBaseFilled(t)
 	fixture, twin := newWalkTwinWorld(t, "fixture", filled), newWalkTwinWorld(t, "twin", filled)
 	fixture.addHiddenRows(t)
@@ -776,46 +708,58 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	})
 
 	t.Run("the related-item check", func(t *testing.T) {
-		approximate := false
-		for _, statement := range []struct {
-			name   string
-			filled bool
-		}{{"scoped", true}, {"joined", false}} {
-			for _, w := range worlds {
-				recordEmbeddingProjectKeyFill(t, w.database, statement.filled)
+		approximate := map[string]bool{}
+		reads := []string{"the check's issue", "the check's ask", "the check's message", "its cross-project leg's ask"}
+		for _, settings := range walkTwinSettings {
+			what := fmt.Sprintf("the check of HOME at %s", settings.name)
+			got, sent := fixture.related(t, settings.lowered)
+			want, _ := twin.related(t, settings.lowered)
+			if got.exact != want.exact {
+				t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
 			}
-			for _, settings := range walkTwinSettings {
-				what := fmt.Sprintf("the check's %s statement at %s", statement.name, settings.name)
-				got, sent := fixture.related(t, settings.lowered)
-				want, _ := twin.related(t, settings.lowered)
-				if got.exact != want.exact {
-					t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
+			walked := map[string]int{}
+			for _, item := range forcedWalkItems(sent) {
+				read, readable := "the check's", "home"
+				if forcedWalkLeg(item.sent) {
+					read, readable = "its cross-project leg's", "side"
 				}
-				legs := 0
-				for _, sql := range sent {
-					nodes := fixture.plan(t, sql, settings.lowered)
-					if strings.Contains(sql.SQL, "other_project_candidates") {
-						legs++
-						requireWalkedPartition(t, what+", the cross-project leg", "other_project", nodes, settings.lowered, "side")
-						if settings.lowered && fixture.walked(t, sql, "other_project_walk", false) != fixture.walked(t, sql, "other_project_walk", true) {
-							approximate = true
-						}
-						continue
-					}
-					for _, kind := range []string{"issue", "ask", "message"} {
-						requireWalkedPartition(t, what, "meaning_"+kind, nodes, settings.lowered, "home")
-					}
+				itemWhat := fmt.Sprintf("%s, %s %s item of %s's %s slice", what, read, item.kind, item.project, item.graph)
+				nodes := forcedWalkPlan(t, fixture.database, item.sent.sql, item.sent.args, item.settings)
+				requireNoPartitionOutside(t, itemWhat, nodes, readable)
+				if item.kind != "walk" {
+					continue
 				}
-				if legs != 1 || len(sent) != 2 {
-					t.Errorf("%s sent %d statements, %d of them the cross-project leg, want its meaning statement and the leg", what, len(sent), legs)
+				walked[read+" "+item.graph]++
+				requireGraphWalk(t, itemWhat, nodes, item.project, item.graph)
+				if settings.lowered && !slices.Equal(fixture.walkRows(t, item, false), fixture.walkRows(t, item, true)) {
+					approximate[read+" "+item.graph] = true
 				}
 			}
+			for _, read := range reads {
+				if walked[read] == 0 {
+					t.Errorf("%s: %s arm walked no slice", what, read)
+				}
+			}
+			bound := 0
+			for _, statement := range sent {
+				if strings.HasPrefix(statement.sql, "/* meaning ") || !strings.Contains(statement.sql, "jsonb_to_recordset(") {
+					continue
+				}
+				bound++
+				readable := "home"
+				if strings.Contains(statement.sql, relatedOtherProjectsArm.name+" as (") {
+					readable = "side"
+				}
+				requireNoPartitionOutside(t, what+", a statement that binds its items' rows", forcedWalkPlan(t, fixture.database, statement.sql, statement.args, nil), readable)
+			}
+			if bound != 2 {
+				t.Errorf("%s sent %d statements that bind their items' rows, want the check's and its leg's", what, bound)
+			}
 		}
-		if !approximate {
-			t.Errorf("the cross-project leg's walk at the lowered settings handed up the windows an exact read of the same partitions hands up in every statement, so no compared read walked approximately")
-		}
-		for _, w := range worlds {
-			recordEmbeddingProjectKeyFill(t, w.database, true)
+		for _, read := range reads {
+			if !approximate[read] {
+				t.Errorf("%s walks at the lowered settings handed up the rows an exact read of the same slices hands up, so no compared read walked approximately", read)
+			}
 		}
 	})
 
@@ -870,11 +814,3 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 		}
 	})
 }
-
-// walkTwinFullWalkLowered are the related-item check's lowered settings on a walk-twin world's
-// lowered server: a graph search that keeps one candidate and reads up to 20 tuples of a partition,
-// with the plan settings that keep the planner on the graph walk for a table that small.
-var walkTwinFullWalkLowered = append([]string{
-	"set local hnsw.ef_search = 1",
-	"set local hnsw.max_scan_tuples = 20",
-}, searchPlanSettings...)

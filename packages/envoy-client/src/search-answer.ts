@@ -156,7 +156,7 @@ const searchDegradationNotice = new Map<string, string>([
   ],
   [
     SEARCH_DEGRADED_MEANING_PARTIAL,
-    "A project's meaning index is not ready yet: its documents and comments were searched by keyword only, and other kinds and projects by meaning.",
+    "Part of the meaning search did not run: some results were found by keyword only.",
   ],
 ]);
 

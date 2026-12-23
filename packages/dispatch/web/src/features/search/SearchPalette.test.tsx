@@ -2177,10 +2177,9 @@ test("shows hits with a notice while the search indexes are still being built", 
   }
 });
 
-// A search of the present whose meaning search skipped a project's documents and comments, its
-// meaning index not ready yet, still ranked issues, asks, messages and every other project by
-// meaning: the notice names what was found by words alone, not that meaning search is off.
-test("shows hits with a notice when meaning search skipped a project's documents and comments", async () => {
+// A search of the present whose meaning search left part of its search out still ranked the rest by
+// meaning: the notice says some results were found by words alone, not that meaning search is off.
+test("shows hits with a notice when meaning search left part of its search out", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
     ...searchAnswer(results),
@@ -2193,7 +2192,7 @@ test("shows hits with a notice when meaning search skipped a project's documents
     const line = await screen.findByTestId("search-degraded");
 
     expect(line.textContent).toBe(
-      "A project's meaning index is not ready yet, so its documents and comments were found by their words only, and one that uses other words may be missing."
+      "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
     );
     expect(line.textContent).not.toContain("not running");
     expect(screen.getAllByRole("option")).toHaveLength(3);

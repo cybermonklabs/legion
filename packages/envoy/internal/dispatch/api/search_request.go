@@ -98,14 +98,9 @@ type searchParameters struct {
 	// its zero value, every index built, is the search of a server whose indexes are built and of
 	// a search at a past time, which reads none of them.
 	missingIndexes store.SearchIndexSet
-	// meaningVectorsBeforeFill is whether the search's vector arms read embeddings exactly, because
-	// meaning_vectors_fill had not recorded itself done when the search read its record
-	// (meaningVectorsFilled); runMeaningSearch sets it, and it chooses the statements' form
-	// (searchKinds.statementsFor).
-	meaningVectorsBeforeFill bool
-	who                      model.Actor
-	viewer                   model.Viewer
-	logKey                   string
+	who            model.Actor
+	viewer         model.Viewer
+	logKey         string
 	// clock is what the BM25 read and the capped count measure the search's one bound by (readBM25,
 	// countBM25): the server's (runSearch), and the real clock where a caller set none
 	// (searchParameters.boundClock).

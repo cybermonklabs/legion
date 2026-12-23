@@ -209,7 +209,7 @@ func (h *betweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		}
 		// A leg that never reads leaves act unrun, which the test reads from acted.
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.acted)
-	case relatedOtherProjectsSQL, relatedOtherProjectsBeforeFillSQL:
+	case relatedOtherProjectsBeforeFillSQL:
 		if h.leg {
 			h.run()
 		}

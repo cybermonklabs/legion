@@ -1,26 +1,17 @@
 package api
 
 import (
-	"cmp"
-	"context"
-	"fmt"
-	"log/slog"
-	"maps"
-	"slices"
-
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The issue, ask and message meaning arms over meaning_vectors (searchMeaningVectorArm): each
-// kind's owner table, read by the copy's owner_id, its visibility test, its project rule and q's
-// three filters, all applied inside the walk and the exact read, before their limits. A copy
-// passes only while its owner's project is the partition's (live), so a stale copy of an owner
-// that left the project answers nothing, though it can still take a place in the graph's walk.
-// The ask arm alone reads windows of no project, an ask on an agent conversation's file, exactly
-// from embeddings, under its owner's rule (access.OwnedRowClause) before that read's limit.
+// The issue, ask and message meaning arms over meaning_vectors (meaningItemArm.statement,
+// searchMeaningVectorArm): each kind's owner table, read by the copy's owner_id, its visibility
+// test, its project rule and q's three filters, all applied inside each walk and exact read, before
+// their limits. A copy passes only while its owner's project is the partition's (live), so a stale
+// copy of an owner that left the project answers nothing, though it can still take a place in the
+// graph's walk. The ask arm alone reads windows of no project, an ask on an agent conversation's
+// file, exactly from embeddings, under its owner's rule (access.OwnedRowClause) before that read's
+// limit.
 var (
 	meaningVectorIssueArm = &meaningVectorArmKind{
 		name: "meaning_issue", kind: "issue", search: searchIssueKind, exactWhenUnwalkable: true, exactWhenShort: true,
@@ -69,7 +60,7 @@ var (
 		selection: `m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at`,
 		reads: `
     join lateral (select * from messages m where m.id = v.owner_id::uuid limit 1) m on true
-    join issues i on i.key = m.issue_key`,
+    join lateral (select * from issues i where i.key = m.issue_key limit 1) i on true`,
 		live: func(credential string) string {
 			return `i.project_key = v.project_key and m.deleted_at is null and ` + refs.VisibleKind("message", "m.id::text", credential)
 		},
@@ -82,26 +73,22 @@ var (
 )
 
 // meaningVectorAskOwners is the ask arm's owners of the ask whose id the expression id gives: the
-// ask, probed by its key, its issue, the document it or its block stands on, and that document's
-// project.
+// ask, its issue, the document it or its block stands on, and that document's project. Each is a
+// lateral probe of its key, as every arm's owner read is, so a walk reads each
+// owner the same way whether its sorts are off or on: a plain join lets the planner hash a whole
+// table under a read sorted after the fact and probe it under the walk, and the forced walk must
+// change nothing but the walk's order (TestEveryWalkedSliceReadsItsKindsGraph).
 func meaningVectorAskOwners(id string) string {
 	return `
     join lateral (select * from asks k where k.id = ` + id + ` limit 1) k on true
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key`
+    left join lateral (select * from issues i where i.key = k.issue_key limit 1) i on true
+    left join lateral (select * from artifacts a where a.id = coalesce(k.artifact_id, k.block_artifact_id) limit 1) a on true
+    left join lateral (select * from projects p where p.key = a.project_key limit 1) p on true`
 }
 
 // searchMeaningVectorArms is the three arms every meaning statement of the present holds, in their
 // binding order (meaningVectorParams), the first of meaningVectorArmKinds.
 var searchMeaningVectorArms = []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm}
-
-// meaningVectorExactBound is the most copies of a kind in one project that the vector arms of
-// this server read exactly rather than walk (meaningVectorReachOf): store.MeaningVectorExactWindows,
-// or what a test set (meaningVectorExactWindows).
-func (s *server) meaningVectorExactBound() int64 {
-	return cmp.Or(s.meaningVectorExactWindows, store.MeaningVectorExactWindows)
-}
 
 // meaningVectorBindings is what a statement that ranks a vector arm binds where
 // meaningVectorParams places every registered arm's arrays: the reach's arguments, which, where the
@@ -109,47 +96,4 @@ func (s *server) meaningVectorExactBound() int64 {
 // lists and no rows of no project, so its arms read nothing.
 func meaningVectorBindings(reach meaningVectorReach) []any {
 	return reach.argumentsOf(meaningVectorArmKinds)
-}
-
-// meaningVectorReachExactly is reach with every project it walks read exactly instead.
-func meaningVectorReachExactly(reach meaningVectorReach) meaningVectorReach {
-	exact := maps.Clone(reach.exact)
-	if exact == nil && len(reach.walked) > 0 {
-		exact = map[int][]string{}
-	}
-	for kind, walked := range reach.walked {
-		exact[kind] = slices.Sorted(slices.Values(slices.Concat(exact[kind], walked)))
-	}
-	return meaningVectorReach{exact: exact, skipped: reach.skipped, noProject: reach.noProject, failed: reach.failed}
-}
-
-// lockMeaningVectorGraphs takes the lock of the partitions and graphs of walked
-// (meaningVectorLocksSQL), which holds them until tx ends.
-func lockMeaningVectorGraphs(ctx context.Context, tx pgx.Tx, walked []string) error {
-	if len(walked) == 0 {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, meaningVectorLocksSQL, walked); err != nil {
-		return fmt.Errorf("lock the meaning vector partitions to walk: %w", err)
-	}
-	return nil
-}
-
-// meaningVectorGraphsMoved answers whether a graph reach walked no longer matches tx's snapshot
-// (meaningVectorGraphsHeld), and logs the projects whose graphs moved, each checked alone once the
-// set fails: the statement that walked them is then run again with every project read exactly
-// (meaningVectorReachExactly).
-func meaningVectorGraphsMoved(ctx context.Context, tx pgx.Tx, reach meaningVectorReach) bool {
-	walked := reach.walkedProjects()
-	if len(walked) == 0 || meaningVectorGraphsHeld(ctx, tx, walked) {
-		return false
-	}
-	moved := []string{}
-	for _, project := range walked {
-		if !meaningVectorGraphsHeld(ctx, tx, []string{project}) {
-			moved = append(moved, project)
-		}
-	}
-	slog.Info("dispatch search: a walked meaning graph moved during the statement; reading every project exactly", "projects", moved)
-	return true
 }

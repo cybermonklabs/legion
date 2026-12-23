@@ -56,7 +56,7 @@ type GraphBuildBudget struct {
 }
 
 // DefaultGraphBuildMemory is the graph builds' memory budget where none is set: one build at a
-// time at pgmigrate.IndexBuildMaintenanceWorkMem, as every graph was built before the budget.
+// time at pgmigrate.IndexBuildMaintenanceWorkMem.
 const DefaultGraphBuildMemory int64 = 1 << 30
 
 // MinGraphBuildMemory is the least memory a graph build gets, PostgreSQL's default
@@ -203,7 +203,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			timer.Stop()
 		}
 	}()
-	ended := ctx.Done()
+	stopped := ctx.Done()
 	for {
 		for stop == "" && len(errs) == 0 && ctx.Err() == nil {
 			i := sc.next(pending, inFlight, partitions, memory, cpus)
@@ -233,7 +233,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			break
 		}
 		var tick <-chan time.Time
-		if ended != nil && cpus > 0 {
+		if ctx.Err() == nil && cpus > 0 {
 			if timer == nil {
 				timer = sc.clock.NewTimer(graphPhaseRead)
 			}
@@ -272,8 +272,8 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 					cpus -= 1 + sc.budget.Workers
 				}
 			}
-		case <-ended:
-			ended = nil
+		case <-stopped:
+			stopped = nil
 		}
 	}
 	if len(errs) == 0 && ctx.Err() != nil {

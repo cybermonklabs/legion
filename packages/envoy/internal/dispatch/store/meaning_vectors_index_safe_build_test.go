@@ -33,7 +33,7 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 	exec(`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 		select 'LABL', 'document_block', o || '#b1', o, 'user', 'test',
 		       (select array_agg((random() - 0.5)::real) from generate_series(1, 1536) where g > 0)::public.halfvec(1536)
-		  from generate_series(1, 8000) g cross join lateral (select gen_random_uuid()::text o) owner`)
+		  from generate_series(1, 8000) g cross join lateral (select gen_random_uuid()::text o where g > 0) owner`)
 	exec(`update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	exec(`create table index_neighbour (k int); insert into index_neighbour select generate_series(1, 100)`)
 	document, _ := MeaningGraphKindOf("document")
@@ -52,10 +52,14 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 		})
 		return pid
 	}
-	stillBuilding := func(pid int) bool {
+	// stillBuilding reports whether the backend pid is still in the build phase of index, in which
+	// it holds the snapshot an unsafe build makes every other concurrent build wait for; the pass's
+	// builder can run its next graph on the same backend, so the backend alone tells nothing.
+	stillBuilding := func(pid int, index string) bool {
 		t.Helper()
 		var running bool
-		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_progress_create_index where pid = $1)`, pid).Scan(&running); err != nil {
+		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_progress_create_index
+			where pid = $1 and index_relid = to_regclass('public.' || $2) and phase like 'building index%')`, pid, index).Scan(&running); err != nil {
 			t.Fatal(err)
 		}
 		return running
@@ -100,8 +104,8 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 		t.Fatalf("the neighbour build beside the graph build: %v", err)
 	}
 	t.Logf("the neighbour build beside the document graph build finished in %s", time.Since(began))
-	if !stillBuilding(buildPID) {
-		t.Fatalf("the graph build ended before the neighbour build did, so the neighbour proves nothing: give the partition more rows")
+	if !stillBuilding(buildPID, graph) {
+		t.Fatalf("the neighbour build finished only once the document graph's build phase had ended, so it waited for that build or the partition holds too few rows to show it did not")
 	}
 	cancel(buildPID)
 	if err := testwait.Receive(t, "the cancelled graph build", built); err == nil {

@@ -28,7 +28,7 @@ var _ = declareRoute(routeDecl{
 	// The POST form of the related-item check writes nothing. Its scope class is the project its
 	// path names, which is the project it searches and the one a scoped credential may run it
 	// over. Its answer also carries the answered questions of other projects (other_projects).
-	// That leg holds them to the projects the caller may read (relatedOtherProjectsSQL), a read
+	// That leg holds them to the projects the caller may read (relatedOtherProjectsArm), a read
 	// rule, which no write check of this table decides.
 	WriteClass:     scopeProject,
 	DelegationRead: true,

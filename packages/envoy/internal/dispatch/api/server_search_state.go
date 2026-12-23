@@ -118,12 +118,6 @@ type serverSearchState struct {
 	// holds that one leg of the related-item check past its grace, holding its slot as a read
 	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
-	// meaningStatementSettings are set in a related-item check's meaning statement's transaction just
-	// before that statement runs (applyMeaningStatementSettings); nil, which every server the
-	// deployment builds leaves it, sets nothing. Only a test sets it: it is how a case runs the
-	// check's arms under walk settings lowered so far that a walk of a small fixture is approximate.
-	// A search's meaning queue takes meaningWalkSettings in its walks' batches instead.
-	meaningStatementSettings []string
 	// betweenPersonPageReads runs on a person page's read once it has decided the page is shown
 	// and before it lists the rows (readPersonNodes, which GET /api/v1/people/{login}/nodes and
 	// GET /api/v2/nodes both run), inside the transaction both reads share; nil, which every
@@ -150,11 +144,10 @@ type serverSearchState struct {
 	// is not decided by its machine's speed against 200 ms.
 	writeSearchBudget time.Duration
 	// meaningVectorExactWindows overrides the most copies of a kind in one project that the arms
-	// read exactly rather than walk (meaningVectorExactBound, and every graph kind's ExactBound in a
-	// search's meaning queue, meaningGraphKindOf); zero, which every server the deployment builds
-	// leaves it, keeps each kind's own, and a negative bound reads none exactly, so a small fixture's
-	// project is a large one. Only a test sets it, so a fixture of tens of windows has partitions a
-	// search walks.
+	// read exactly rather than walk (every graph kind's ExactBound in a meaning queue,
+	// meaningGraphKindOf); zero, which every server the deployment builds leaves it, keeps each
+	// kind's own, and a negative bound reads none exactly, so a small fixture's project is a large
+	// one. Only a test sets it, so a fixture of tens of windows has partitions a search walks.
 	meaningVectorExactWindows int64
 	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
 	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
@@ -223,6 +216,11 @@ type serverSearchState struct {
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps statementBound().
 	// Only a test sets it, independently of the regular searchBound.
 	cutStatementBound time.Duration
+	// meaningStatementBound is the statement_timeout a search's meaning statement alone runs under,
+	// set just before it; zero, which every server the deployment builds leaves it, sets none of its
+	// own. Only a test sets it, to end a held meaning statement while every read before it runs under
+	// the search's own bound (cutControlDegradedPage).
+	meaningStatementBound time.Duration
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
 	readWorkers *duty.Work

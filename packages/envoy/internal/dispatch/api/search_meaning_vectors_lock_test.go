@@ -132,8 +132,10 @@ func (w *vectorArmWorld) searchAnswerOf(t *testing.T, target string, held heldSe
 // other partition, the default one among them), the rebuild started then waits for that backend,
 // and the search walks the graphs its read found recorded, finding the comment and the document by
 // meaning with +vectors. The rebuild finishes after the search ends. The control is a build whose
-// lock batch leaves out meaningVectorLocksSQL: its only locks on the partition and the graphs are
-// pg_relation_size's, which end with the call, so the rebuild finishes while the search waits.
+// reach read rolls back to a savepoint around its lock batch and its read once they answer
+// (meaningQueue.readReach), which releases every lock they took: planning either of them locks the
+// partition and each of its indexes to the transaction's end, so leaving out the lock batch alone
+// keeps the reach read's locks, and the test must find no backend holding the graph.
 func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, project, statement string }{
