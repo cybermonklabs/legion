@@ -124,11 +124,11 @@ async function uploaded(writes: ReplayWrites, content: string) {
 }
 
 const specRoute = "/api/v1/artifacts/art-21";
-const personReview = {
-  kind: "person",
+const legacyPersonReview = {
   by: { kind: "user", id: "alice", proven: true },
   at: specArtifact.created_at,
 };
+const personReview = { ...legacyPersonReview, kind: "person" };
 const parentReview = {
   kind: "parent_owner",
   by: { kind: "session", id: "ses-parent", proven: true },
@@ -138,7 +138,10 @@ const parentReview = {
   content_sha256_source: "insert",
 };
 
-function replayWithSpecApproval(review: typeof personReview | typeof parentReview, version: 1 | 2) {
+function replayWithSpecApproval(
+  review: typeof legacyPersonReview | typeof parentReview,
+  version: 1 | 2
+) {
   const artifact = {
     ...specArtifact,
     versions: [
@@ -161,29 +164,38 @@ function requestSpecApproval(writes: ReplayWrites) {
   return send(writes, "POST", `${specRoute}/approval-requests`, { actor });
 }
 
-test("a person's approval of the current version settles the approval request without opening an ask", async () => {
-  const writes = replayWithSpecApproval(personReview, 2);
-  const requested = await requestSpecApproval(writes);
-  expect(requested.status).toBe(200);
-  expect(requested.body).toMatchObject({
-    ask: null,
-    approval: { ...personReview, state: "approved", version: 2, latest_version: 2 },
-  });
-  expect(served(writes, "/api/v1/issues/DEMO-21").body).toHaveProperty("open_asks", []);
-});
+const personApprovals = [
+  ["with a review kind", personReview],
+  ["without a review kind", legacyPersonReview],
+] as const;
 
-test("an earlier person approval supplies the human baseline when the spec is now at v2", async () => {
-  const requested = await requestSpecApproval(replayWithSpecApproval(personReview, 1));
-  expect(requested.status).toBe(201);
-  expect(requested.body).toMatchObject({
-    ask: {
-      approval: {
-        version: 2,
-        approved: { version: 1, by: personReview.by, at: personReview.at },
+test.each(personApprovals)(
+  "a person's current approval %s settles the approval request without opening an ask",
+  async (_description, review) => {
+    const writes = replayWithSpecApproval(review, 2);
+    const requested = await requestSpecApproval(writes);
+    expect(requested.status).toBe(200);
+    expect(requested.body).toMatchObject({
+      ask: null,
+      approval: { ...review, state: "approved", version: 2, latest_version: 2 },
+    });
+    expect(served(writes, specRoute).body).toMatchObject({ approval: { state: "approved" } });
+    expect(served(writes, "/api/v1/issues/DEMO-21").body).toHaveProperty("open_asks", []);
+  }
+);
+
+test.each(personApprovals)(
+  "an earlier person approval %s supplies the human baseline when the spec is now at v2",
+  async (_description, review) => {
+    const requested = await requestSpecApproval(replayWithSpecApproval(review, 1));
+    expect(requested.status).toBe(201);
+    expect(requested.body).toMatchObject({
+      ask: {
+        approval: { version: 2, approved: { version: 1, by: review.by, at: review.at } },
       },
-    },
-  });
-});
+    });
+  }
+);
 
 test("an earlier parent approval is not the baseline of a new human approval ask", async () => {
   const requested = await requestSpecApproval(replayWithSpecApproval(parentReview, 1));

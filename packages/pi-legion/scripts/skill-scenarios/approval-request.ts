@@ -15,6 +15,11 @@ import type { HeldDocument, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text } from "./replay-values";
 import { Answer, actorOf, refusal, refuseClosed } from "./write-route";
 
+/** Older Dispatch captures omit the review kind because they only record person reviews. */
+function isPersonReview(approval: Json | undefined): approval is Json {
+  return approval !== undefined && (approval.kind === "person" || approval.kind === undefined);
+}
+
 /** An approval ask's question as Dispatch words it (docs.ApprovalQuestion): each document it names
  *  with its version, the last two joined with "and", then the request's summary where it gives
  *  one. */
@@ -103,7 +108,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   // A parent's review stands, but only a person can satisfy this request.
   const settled = named.every(
     ({ doc: each, version }) =>
-      each.approval?.kind === "person" &&
+      isPersonReview(each.approval) &&
       each.approval.state === "approved" &&
       each.approval.version === version
   );
@@ -186,7 +191,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
         ? isJson(ask.approval)
           ? ask.approval.approved
           : undefined
-        : before?.kind === "person" &&
+        : isPersonReview(before) &&
             (before.state === "approved" || before.state === "stale") &&
             typeof before.version === "number" &&
             typeof before.at === "string" &&

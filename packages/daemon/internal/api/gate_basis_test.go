@@ -354,6 +354,13 @@ func TestBasisGateRefusals(t *testing.T) {
 			world.reviews[pSpec] = append([]dispatch.Review{{Version: 4, State: "changes_requested", Actor: basisBob, Reason: "drop p3"}}, world.reviews[pSpec]...)
 			body["basisVersion"] = 4
 		}, status: http.StatusConflict, code: "BASIS_REQUEST_NOT_OPEN", says: []string{"version 4 of LEGION-150's primary document", "changes_requested by user:bob"}},
+		{name: "P's open request on a version approved by its parent", change: func(world *statusRecorder, body map[string]any) {
+			gUnderP(world)
+			parent := dispatch.Actor{Kind: "session", ID: "ses-parent"}
+			world.approvals[pSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(4), By: parent, Kind: new("parent_owner"), AskID: "ask-parent-v4", WaitingOn: "human"}
+			world.reviews[pSpec] = []dispatch.Review{{Version: 4, State: "approved", Actor: parent, Kind: new("parent_owner")}}
+			body["basisVersion"] = 4
+		}, status: http.StatusConflict, code: "BASIS_REQUEST_NOT_OPEN", says: []string{"open approval request ask-parent-v4 still waits on a person", "version 4 of LEGION-150's primary document", "approved by session:ses-parent"}},
 		{name: "P's primary document with no requirement block", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(pSpec, 3, requirementBlocks()...)
 		}, status: http.StatusConflict, code: "BASIS_NO_REQUIREMENTS", says: []string{"version 3 marks no requirement block"}},

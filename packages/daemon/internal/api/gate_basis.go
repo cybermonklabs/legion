@@ -390,6 +390,10 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		for _, review := range basisReviews {
 			intake.LogRefusedReview(s.log, ancestor.Key, basisID, review, "read", "ancestor_reviews")
 			if review.Version == shown.LatestVersion {
+				if review.Kind != nil && *review.Kind == "parent_owner" {
+					return refuse("BASIS_REQUEST_NOT_OPEN", "open approval request %s still waits on a person, but version %d of %s's %s (%s) was already %s by %s; a pending basis must name a version with no review",
+						shown.AskID, shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
+				}
 				return refuse("BASIS_REQUEST_NOT_OPEN", "version %d of %s's %s (%s) already holds a review (%s by %s), so the request open on it no longer waits for the person's answer to that version",
 					shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
 			}
