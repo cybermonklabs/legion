@@ -157,21 +157,23 @@ func timeField(t *testing.T, line string) time.Time {
 	return at
 }
 
-// A minute of bursts of keystrokes in the room of a document of the larger real document's size
-// and candidate count, built here: after the first burst, each burst lands as a settlement has read
-// and spelled the room before its lock (afterSettleReadBeforeLock), so it lands while that
-// settlement spells, and the burst after it waits for the next settlement's read. Its first
+// At least a minute of bursts of keystrokes in the room of a document of the larger real
+// document's size and candidate count, built here: after the first burst, each burst lands as a
+// settlement has read and spelled the room before its lock (afterSettleReadBeforeLock), so it lands
+// while that settlement spells, and the burst after it waits for the next settlement's read. Its first
 // settlement must repair an HTML value no markdown spells, and each of its first two tries works
-// past half the budget, so a second try needs a budget of its own. After 20 s of bursts (8 s at the
-// reduced size, whose minute is 30 s) one pause lasts until a settlement has versioned the room and
-// no settlement runs or is armed, and the bursts then resume until the minute ends. Every edit is
-// kept, no settlement versions before that pause and one versions during it, a settlement before
-// it starts again at least once, every settlement that read the room after the repair committed,
-// holding a keystroke its head version lacks, versions the tree it read, none of them defers, and
-// no line logs cause=work-bound. An API edit of another block, made inside the first burst after
-// the long pause, with no settlement started until it is stored, types before each of its tries,
-// spells under the lock, is stored, and logs a spelling under 2 s; before the long pause it would
-// version the repaired room itself.
+// past half the budget, so a second try needs a budget of its own. The bursts go on until a
+// settlement's first try has spelled and one more burst has landed after it, which starts that
+// settlement again, however long the spelling takes; then one pause lasts until a settlement has
+// versioned the room and no settlement runs or is armed, and the bursts resume until a minute (30 s
+// at the reduced size) has passed since the row began or one more settlement has versioned,
+// whichever is later. Every edit is kept, no settlement versions before that pause and one
+// versions during it, a settlement before it starts again at least once, every settlement that
+// read the room after the repair committed, holding a keystroke its head version lacks, versions
+// the tree it read, none of them defers, and no line logs cause=work-bound. An API edit of another
+// block, made inside the first burst after the long pause, with no settlement started until it is
+// stored, types before each of its tries, spells under the lock, is stored, and logs a spelling
+// under 2 s; before the long pause it would version the repaired room itself.
 //
 //nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowSteadyEditsForAMinute(t *testing.T) {
@@ -223,6 +225,7 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	}
 	var bursting atomic.Bool
 	var bursts atomic.Int32
+	var lastBurst atomic.Int64
 	burst := func() {
 		for range 10 {
 			if err := key(); err != nil {
@@ -231,6 +234,7 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			}
 		}
 		bursts.Add(1)
+		lastBurst.Store(time.Now().UnixNano())
 	}
 	// While the API edit runs, a settlement that arms waits to start until the edit is stored: the
 	// edit's commits would outdate that settlement's read, and it would start again and defer.
@@ -300,12 +304,17 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		err   error
 	}
 	api := make(chan apiOutcome, 1)
-	minute, longAt := jobSize(60*time.Second, 30*time.Second), jobSize(20*time.Second, 8*time.Second)
+	minute := jobSize(60*time.Second, 30*time.Second)
 	began := time.Now()
 	bursting.Store(true)
 	burst()
-	testwait.Until(t, "the bursts up to the long pause, each landing while a settlement spells", func() (int32, bool) {
-		return bursts.Load(), time.Since(began) >= longAt
+	testwait.Until(t, "the bursts until a settlement's first try has spelled and one more burst has landed after it", func() (int32, bool) {
+		landed := time.Unix(0, lastBurst.Load())
+		mu.Lock()
+		defer mu.Unlock()
+		return bursts.Load(), slices.ContainsFunc(runs, func(run *steadyRun) bool {
+			return !run.read.IsZero() && landed.After(run.read)
+		})
 	})
 	bursting.Store(false)
 	longStart := time.Now()
@@ -346,8 +355,8 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	// A burst after the edit's version gives the settlement it held off a tree to version.
 	burst()
 	release()
-	testwait.Until(t, "the bursts to the minute's end", func() (int32, bool) {
-		return bursts.Load(), time.Since(began) >= minute
+	testwait.Until(t, "the bursts until a minute has passed and one more settlement has versioned", func() (int32, bool) {
+		return bursts.Load(), time.Since(began) >= minute && settledSince(longEnd)
 	})
 	bursting.Store(false)
 	waitFor(t, 0, "the last burst's settlement", func() bool {
