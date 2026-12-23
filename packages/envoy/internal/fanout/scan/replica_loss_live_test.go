@@ -186,7 +186,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			first := fanouttest.TakeoverWindow(t, initial.Exchanges(), 0, mailboxOf(t, sid, ctxN(1)), registration)
 			t.Log("replica A's initial acquisition of partition 0")
 			fanouttest.LogTakeoverRequests(t, first, fanouttest.ReplicaLossRequestKinds([]string{mailboxOf(t, sid, ctxN(1))}, false))
-			fanouttest.RequireTakeoverBranches(t, first, 0)
+			fanouttest.RequireTakeoverOrder(t, first, 0)
 			fanouttest.RequireReplacedDeletedAfterTheFirstCopy(t, exchanges, window, mailboxFence)
 			switch {
 			case row.want == resumes && took > fanouttest.ReplicaLossBound:
@@ -291,7 +291,7 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 		first := fanouttest.TakeoverWindow(t, initial.Exchanges(), uint32(p), mailboxSubjects[p], registrations[p])
 		t.Logf("replica A's initial acquisition of partition %d", p)
 		fanouttest.LogTakeoverRequests(t, first, kinds, labels...)
-		fanouttest.RequireTakeoverBranches(t, first, uint32(p), labels...)
+		fanouttest.RequireTakeoverOrder(t, first, uint32(p), labels...)
 	}
 	if slow != nil {
 		t.Fatal(slow)

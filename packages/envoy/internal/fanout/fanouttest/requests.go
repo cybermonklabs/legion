@@ -568,7 +568,25 @@ func LogTakeoverRequests(t testing.TB, window []Exchange, kinds []RequestKind, l
 	}
 }
 
+// RequireTakeoverBranches fails t unless the takeover of partition in window ran its branches in
+// their order and sent its independent reads together. Each read's answer must be held for the
+// together checks to mean anything: window must come from a link that adds
+// TakeoverRoundTrip to each round trip.
 func RequireTakeoverBranches(t testing.TB, window []Exchange, partition uint32, labels ...Label) {
+	t.Helper()
+	requireTakeover(t, window, partition, true, labels...)
+}
+
+// RequireTakeoverOrder is RequireTakeoverBranches without its checks that independent reads went
+// out together, for a window from a link that adds no latency: there a read's answer can arrive
+// before a goroutine started beside it writes its own request, so those checks would measure the
+// scheduler rather than the code.
+func RequireTakeoverOrder(t testing.TB, window []Exchange, partition uint32, labels ...Label) {
+	t.Helper()
+	requireTakeover(t, window, partition, false, labels...)
+}
+
+func requireTakeover(t testing.TB, window []Exchange, partition uint32, together bool, labels ...Label) {
 	t.Helper()
 	owner := StateSubject(store.OwnerKey(partition))
 	checkpoint := StateSubject(store.CheckpointKey(partition))
@@ -589,7 +607,9 @@ func RequireTakeoverBranches(t testing.TB, window []Exchange, partition uint32, 
 	if partition == 0 {
 		reads = append(reads, Request{MessageGet(topology.ControlStream), LastRead(store.ControlFenceSubject)})
 	}
-	RequireSentTogether(t, "takeover opening reads", opening, reads...)
+	if together {
+		RequireSentTogether(t, "takeover opening reads", opening, reads...)
+	}
 	RequireSentAfterAnswer(t, "owner compare-and-set", opening, ownerIndex, acquiring)
 	RequireSentAfterAnswer(t, "liveness guard after the free-check read", opening, direct, Request{StreamInfo(LivenessStream), IndexRead(live)})
 	requireGuardBefore(t, "owner guard", opening, StateStream, owner, acquiring, true)
@@ -636,7 +656,9 @@ func RequireTakeoverBranches(t testing.TB, window []Exchange, partition uint32, 
 		RequireSentAfterAnswer(t, "state index after its witness", state, Request{checkpoint, ""}, index)
 		RequireSentAfterAnswer(t, "state chunk after its index", state, index, Request{"$JS.API.DIRECT.GET." + StateStream, checkpoint})
 	}
-	RequireSentTogether(t, "witnessed state indexes", state, indexes...)
+	if together {
+		RequireSentTogether(t, "witnessed state indexes", state, indexes...)
+	}
 	activated := find(fencing, active, nil)
 	activation := Since(fencing, firstAnswer(fencing[activated])+1)
 	if find(activation, Request{live, ""}, nil) >= 0 {
