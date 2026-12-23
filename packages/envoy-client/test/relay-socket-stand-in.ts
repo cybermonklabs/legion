@@ -47,6 +47,7 @@ interface SocketData {
   readonly session: string;
   readonly token: string;
   readonly subs: Map<number, string>;
+  readonly row: number;
   readonly replies: Map<string, number>;
   ping?: ReturnType<typeof setInterval>;
 }
@@ -77,6 +78,7 @@ export interface RelaySocketStandIn {
   drop(session: string): void;
   close(code: number, reason: string, session?: string): void;
   revoke(token: string): void;
+  reset(): void;
   stop(): void;
 }
 
@@ -134,6 +136,7 @@ export function startRelaySocketStandIn(
   const upgrades: StandInUpgrade[] = [];
   const open = new Set<ServerWebSocket<SocketData>>();
   let nextSocket = 0;
+  let row = 0;
   let origin = "";
 
   const refuse = (session: string, token: string, status: number, why: string): Response => {
@@ -219,14 +222,42 @@ export function startRelaySocketStandIn(
     revoke(token) {
       revoked.add(token);
     },
+    reset() {
+      row += 1;
+      for (const socket of open) {
+        clearInterval(socket.data.ping);
+        socket.terminate();
+      }
+      open.clear();
+      revoked.clear();
+      for (const records of [
+        minted,
+        upgrades,
+        standIn.refusedSubs,
+        standIn.subs,
+        standIn.receipts,
+        standIn.refusedPublishes,
+        standIn.handled,
+        standIn.malformed,
+      ]) {
+        records.length = 0;
+      }
+      nextSocket = 0;
+      standIn.trades = "mint";
+      standIn.tradesAsked = 0;
+      standIn.tokenSeconds = 3600;
+      standIn.refuseUpgrades = undefined;
+      standIn.refuseOwnSubject = false;
+    },
     stop() {
       for (const socket of open) clearInterval(socket.data.ping);
       server.stop(true);
     },
   };
 
-  const trade = async (request: Request): Promise<Response> => {
+  const trade = async (request: Request, activeRow: number): Promise<Response> => {
     const form = new URLSearchParams(await request.text());
+    if (activeRow !== row) return Response.error();
     standIn.tradesAsked += 1;
     if (standIn.trades === "refuse") {
       return Response.json(
@@ -245,10 +276,12 @@ export function startRelaySocketStandIn(
       );
     }
     const value = `relay-standin-${randomBytes(16).toString("hex")}`;
+    const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
+    if (activeRow !== row) return Response.error();
     minted.push({
       value,
       session: form.get("session") ?? "",
-      jkt: await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]),
+      jkt,
       expiresAt: Date.now() + standIn.tokenSeconds * 1000,
     });
     return Response.json({
@@ -263,13 +296,15 @@ export function startRelaySocketStandIn(
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request, srv) {
+      const activeRow = row;
       const url = new URL(request.url);
       const matched = /^\/v1\/sessions\/([^/]+)\/relay$/.exec(url.pathname);
       if (matched === null || request.method !== "GET") {
         const copy = request.clone() as Request;
         const answered = await options.routes?.(copy, standIn);
         if (answered !== undefined) return answered;
-        if (request.method === "POST" && url.pathname === "/v1/oauth/token") return trade(request);
+        if (request.method === "POST" && url.pathname === "/v1/oauth/token")
+          return trade(request, activeRow);
         return new Response("not found", { status: 404 });
       }
       const session = decodeURIComponent(matched[1] ?? "");
@@ -283,6 +318,7 @@ export function startRelaySocketStandIn(
       if (held === undefined) return refuse(session, token, 401, "the token is not live");
       if (proof === undefined) return refuse(session, token, 401, "the proof does not verify");
       const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
+      if (activeRow !== row) return Response.error();
       const ath = createHash("sha256").update(token).digest("base64url");
       const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
       if (
@@ -312,6 +348,7 @@ export function startRelaySocketStandIn(
         token,
         subs: new Map(),
         replies: new Map(),
+        row: activeRow,
       };
       if (srv.upgrade(request, { headers: { "Sec-WebSocket-Protocol": SUBPROTOCOL }, data })) {
         upgrades.push({
@@ -329,6 +366,10 @@ export function startRelaySocketStandIn(
     websocket: {
       maxPayloadLength: MOST_FRAME_BYTES,
       open(socket) {
+        if (socket.data.row !== row) {
+          socket.terminate();
+          return;
+        }
         open.add(socket);
         socket.data.ping = setInterval(() => socket.ping(), PING_EVERY_MS);
       },
@@ -337,12 +378,14 @@ export function startRelaySocketStandIn(
         clearInterval(socket.data.ping);
       },
       ping(socket, data) {
+        if (socket.data.row !== row) return;
         standIn.handled.push({
           session: socket.data.session,
           frame: `ping ${data.toString("utf8")}`,
         });
       },
       message(socket, raw) {
+        if (socket.data.row !== row) return;
         let frame: ClientFrame | null;
         try {
           frame = JSON.parse(String(raw)) as ClientFrame | null;

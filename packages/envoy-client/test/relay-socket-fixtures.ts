@@ -1,4 +1,4 @@
-import { afterEach } from "bun:test";
+import { afterAll, afterEach } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -29,14 +29,25 @@ export interface Heard {
 export function relaySocketFixtures(prefix: string) {
   const tempDir = temporaryDirectories(prefix);
   const started: (() => unknown)[] = [];
+  const servers: RelaySocketStandIn[] = [];
+  let used = 0;
   afterEach(async () => {
-    for (const stop of started.splice(0).reverse()) await stop();
+    try {
+      for (const stop of started.splice(0).reverse()) await stop();
+    } finally {
+      for (let i = 0; i < used; i += 1) servers[i]?.reset();
+      used = 0;
+    }
   });
   afterEach(forgetBrokerClients);
+  afterAll(() => {
+    for (const server of servers) server.stop();
+  });
 
   function standIn(): RelaySocketStandIn {
-    const server = startRelaySocketStandIn();
-    started.push(() => server.stop());
+    const server = servers[used] ?? startRelaySocketStandIn();
+    servers[used] = server;
+    used += 1;
     return server;
   }
 
