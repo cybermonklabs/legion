@@ -1,15 +1,3 @@
-// An implementation task reaches done only with an attestation by a step of another task's or of
-// its own after its work (R24), through the whole daemon (tasksRig, tasks_rig_test.go): an owner
-// gives, through register_plan, a plan in which implementation task a has no step that attests it,
-// and register_plan refuses it with the reason that names a and says how to attest it, stores
-// nothing and logs one plan_refused_unattested line; a version that deletes a's only reader while a
-// works is refused, and the reader stays and attests a. The control gives a an independent
-// attesting reader, and the rig drives a through its real facts, its implementer's completion, its
-// retro and the merge, to the issue's end, where a waits for that reader's pass before it is done.
-// A plan an older release stored with such a task is taken and warned of across a restart where it
-// is given again untouched, and refused where a version changes the task's text or its steps. Each
-// test reads the answer, the daemon's own JSON log and the plan rows of the store, and logs OUTCOME
-// lines.
 package daemon
 
 import (
@@ -32,17 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// unattestedReason is the reason register_plan refuses a plan with, in which task a's one step is
-// implementer and nothing attests a.
 var unattestedReason = api.PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 	"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 
-// unattestedShape is one plan the test gives: plan is version 1; removeWhileAWorks, where set, is
-// the block a later version deletes while a's implementer works, which register_plan is given at
-// version 2; ownerAccepts says c's one step is the owner's acceptance, which the owner's pane works
-// alone (stepClaimant.workAlone), so a walk that reaches it waits for the issue at accepting, gives
-// a the time to be done, and has the owner sign c off, walking on only where the sign-off is taken;
-// control is the plan whose a has an independent attesting reader, which register_plan takes.
 type unattestedShape struct {
 	name              string
 	plan              tasksPlan
@@ -52,19 +32,13 @@ type unattestedShape struct {
 }
 
 var unattestedShapes = []unattestedShape{
-	// a is the one task, so no other task needs it, and its line has no step that attests.
 	{name: "no_reader", plan: tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}}},
-	// b needs a, but b implements, so b's tester attests b alone (record.StoredPlan.AttestedInputs).
 	{name: "reader_attests_itself", plan: tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
 		steps: map[string]string{"a": "implementer", "b": "implementer tester"}}},
-	// Version 1 has c, an integration task whose tester attests a; version 2 deletes c while a works.
 	{name: "version_removes_reader", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
 		steps: map[string]string{"a": "implementer", "c": "tester"}}, removeWhileAWorks: "c"},
-	// c reads a with the owner's acceptance, a step of the type review that attests nothing
-	// (record.AttestingStep).
 	{name: "reader_review_does_not_attest", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
 		steps: map[string]string{"a": "implementer", "c": "acceptance:owner"}}, ownerAccepts: true},
-	// The control: c is an integration task whose tester attests a.
 	{name: "control_independent_attester", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
 		steps: map[string]string{"a": "implementer", "c": "tester"}}, control: true},
 }
@@ -112,7 +86,6 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 					row := r.taskRows()["c"]
 					return row.open && row.wait == record.StepWaitNone
 				})
-				// A wait, not a check: a has the time to be done before the owner signs c off.
 				_ = testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return r.taskStates()["a"] == record.TaskDone })
 				owner := r.worker(claim.RoleArchitect)
 				owner.ownTurn()
@@ -142,12 +115,6 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 	}
 }
 
-// assertUnattestedRefusal says whether register_plan refused version of shape's plan, answered
-// status and body, before being what the rig's issue held of its plans before the give: it fails
-// the test unless the answer is 409 PLAN_REFUSED with unattestedReason alone, the store holds the
-// versions, task rows and step rows it held before, the daemon logged no plan_would_refuse line for
-// it, and it logged one plan_refused_unattested line naming the version, and logs the OUTCOME of a
-// refusal.
 func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, body string, before planRecord) bool {
 	r.t.Helper()
 	if status != http.StatusConflict {
@@ -176,15 +143,6 @@ func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, bo
 	return true
 }
 
-// The plan in force of the issue is version 1, task a with the one step implementer, stored as a
-// release before the check of attestation took it (seedUnattestedPlan); the daemon then restarts on
-// the same store. After the restart, a give again of version 1 is taken, the old plan untouched,
-// with exactly one plan_would_refuse line at Warn that names the version, a and the reason.
-// Version 2, which changes only a's text, version 3, which changes a's steps to `implementer
-// planner`, and version 4, which gives its implementer a key, each change a, so each is refused
-// naming a, stores nothing and logs one plan_refused_unattested line and no warning
-// (assertUnattestedRefusal). The control, version 5, attests a with a reviewer, and is taken with no
-// warning.
 func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -246,17 +204,12 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	stored("control: after version 5", 1, 5)
 }
 
-// planRecord is what the rig's issue holds of its plans at a moment: the versions issue_plans holds,
-// in order, how many rows plan_tasks and plan_steps hold (storedPlans), and each
-// plan_refused_unattested and plan_would_refuse line the daemon's JSON log holds for it
-// (planEventLines).
 type planRecord struct {
 	versions        []int
 	tasks, steps    int
 	refused, warned []string
 }
 
-// planRecordNow is what the store and the daemon's log hold of the rig's issue's plans now.
 func (r *tasksRig) planRecordNow() planRecord {
 	r.t.Helper()
 	versions, tasks, steps := r.storedPlans()
@@ -264,8 +217,6 @@ func (r *tasksRig) planRecordNow() planRecord {
 		refused: r.planEventLines("plan_refused_unattested"), warned: r.planEventLines("plan_would_refuse")}
 }
 
-// planEventLines is each line of the daemon's JSON log, over every boot of the rig, for the rig's
-// issue with event.
 func (r *tasksRig) planEventLines(event string) []string {
 	var lines []string
 	for _, line := range strings.Split(r.logs.String(), "\n") {
@@ -276,9 +227,6 @@ func (r *tasksRig) planEventLines(event string) []string {
 	return lines
 }
 
-// storedPlans is each version issue_plans holds for the rig's issue, in order, and how many rows
-// plan_tasks and plan_steps hold for it. It is not named planRows: tasksRig embeds ownerStepsRig,
-// whose planRows the e2e drivers call through tasksRig.
 func (r *tasksRig) storedPlans() (versions []int, tasks, steps int) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -296,9 +244,6 @@ func (r *tasksRig) storedPlans() (versions []int, tasks, steps int) {
 	return versions, tasks, steps
 }
 
-// seedUnattestedPlan stores version 1 of artifact as the plan in force of the rig's issue at
-// generation 1, its one task a with the one step implementer, given by the issue's architect: a
-// plan a release before the check of attestation took, which this release never judged.
 func (r *tasksRig) seedUnattestedPlan(artifact string) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -312,7 +257,6 @@ func (r *tasksRig) seedUnattestedPlan(artifact string) {
 	}
 }
 
-// runAttests is the run's run_retros.task_attestations, which selects the attestation rules.
 func (r *tasksRig) runAttests() bool {
 	r.t.Helper()
 	var attests bool
@@ -323,7 +267,6 @@ func (r *tasksRig) runAttests() bool {
 	return attests
 }
 
-// attestationsOf is each passing attestation of task, `<attester>@<position>`.
 func (r *tasksRig) attestationsOf(task string) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select attester || '@' || position from task_attestations
@@ -346,7 +289,6 @@ func (r *tasksRig) attestationsOf(task string) []string {
 	return passes
 }
 
-// statesOf is task's state at each step the walk took, `<task>/<phase>/<place>=<state>`.
 func (r *tasksRig) statesOf(task string) string {
 	var out strings.Builder
 	for _, step := range r.walked {
@@ -355,7 +297,6 @@ func (r *tasksRig) statesOf(task string) string {
 	return out.String()
 }
 
-// assertAWaitedForC fails the test unless a stood passed, not done, when c's tester was taken.
 func (r *tasksRig) assertAWaitedForC() {
 	r.t.Helper()
 	for _, step := range r.walked {

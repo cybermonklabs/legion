@@ -9,7 +9,6 @@ import type { DispatchToolSpec } from "../dispatch-tools";
 import { ISSUE_STATUSES } from "../dispatch-tools-constants";
 import type { SchemaApi, SchemaNode } from "../tool-schema";
 
-// Keep these definitions in the shared catalogue and preserve its declaration order.
 export const issueFieldWrites = ({
   ISSUE_REFERENCE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -65,7 +64,8 @@ export const issueFieldWrites = ({
             "Optional parent issue, in any project. A new issue without its own priority takes the nearest priority above it. " +
               "A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies " +
               "or the controller registered for the new issue's project uses its own broker credential. " +
-              "The controller's credential must prove the registered session. The architect's credential must prove its " +
+              "The controller's credential must prove the registered session; a controller is bound for P0 only where its " +
+              "project's daemon runs under dispatch_token_broker with controller_p0 on. The architect's credential must prove its " +
               "session when the parent's project requires proven sessions."
           )
           .optional(),
@@ -113,7 +113,8 @@ export const issueFieldWrites = ({
               "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
               "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
               "for the new issue's project uses its own broker credential. The controller's credential must prove the " +
-              "registered session. The architect's credential must prove its session when the parent's project requires proven sessions."
+              "registered session; a controller is bound for P0 only where its project's daemon runs under dispatch_token_broker with controller_p0 on. " +
+              "The architect's credential must prove its session when the parent's project requires proven sessions."
           )
           .optional(),
         assignee: z
@@ -129,8 +130,6 @@ export const issueFieldWrites = ({
             "The repository the issue targets, owner/name. When unset, the issue takes the nearest ancestor's in its own project, and an issue with none above it in its own project takes the project's default."
           )
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` of
-        // dispatch_issue_update does.
         due_date: z
           .string()
           .nullable()
@@ -255,10 +254,6 @@ export const issueFieldWrites = ({
             `Labels to add, at most ${MAX_ISSUE_LABELS} of up to ${ISSUE_LABEL_MAX} characters: each is added to the labels the issue holds when the write lands, and every label it holds stays; the issue holds at most ${MAX_ISSUE_LABELS} in all. Not with labels.`
           )
           .optional(),
-        // `.describe()` comes last here, unlike every other field. On the OMP host's Zod facade a
-        // description attached between `.nullable()` and `.optional()` is lost entirely — the
-        // emitted property carries no description key at all — and describing last is the order
-        // that puts it on the field.
         priority: z
           .number({ int: true, min: 0, max: 3 })
           .nullable()
@@ -270,7 +265,8 @@ export const issueFieldWrites = ({
               "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
               "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
               "its project's registered controller uses its own broker credential. The controller's credential must prove " +
-              "the registered session. A clear of an own 0 needs neither."
+              "the registered session; a controller is bound for P0 only where its project's daemon runs under " +
+              "dispatch_token_broker with controller_p0 on. A clear of an own 0 needs neither."
           ),
         assignee: z
           .string()
@@ -295,11 +291,6 @@ export const issueFieldWrites = ({
           .string()
           .describe("Route the issue to role:<name> or session:<id>; an empty string clears it.")
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` does. It names
-        // only null as the clear: the CLI's `--parent ''` clears too, because the envoy-client
-        // executor sends JSON null for an empty value (`dispatch-commands/issues.ts`), but the going
-        // catalogue (`GoingCaller.Do`) sends a call's arguments as given, and the server refuses a
-        // blank parent with 400 PARENT_INPUT.
         parent: z
           .string()
           .nullable()
@@ -309,7 +300,8 @@ export const issueFieldWrites = ({
               "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
               "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
               "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
-              "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
+              "the registered session; a controller is bound for P0 only where its project's daemon runs under " +
+              "dispatch_token_broker with controller_p0 on. A move that leaves priorities unchanged or sets no parent needs neither."
           ),
         advances: z
           .array(z.string({ min: 1 }), { max: MAX_ISSUE_ADVANCES })
@@ -336,7 +328,6 @@ export const issueFieldWrites = ({
             "The repository the issue targets, owner/name. An empty string clears it, so the issue takes the nearest ancestor's in its own project, or the project's default, again."
           )
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` does.
         due_date: z
           .string()
           .nullable()
