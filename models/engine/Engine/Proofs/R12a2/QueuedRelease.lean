@@ -1161,14 +1161,24 @@ theorem repeatedReleaseFromBootKeepsExactTicket (merge : OpaqueMerge.State) (inp
       (found : (world (r.state n)).dispatch.issues candidate.key.issue = some row)
       (stamp : row.modeEpoch = epoch) : epoch = 0 := by
     by_cases before : n < 13
-    · rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
-      all_goals first
-      | omega
-      | (have missing := written.2.1; cases missing; done)
-      | (have allocated := written.1; cases allocated; done)
-      have same : ticket = candidate := Option.some.inj written.2.1
+    · have origin : n = 4 := by
+        rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+        all_goals first
+        | rfl
+        | omega
+        | (exfalso; have missing := written.2.1
+           change (none : Option StartClock) = some candidate at missing
+           cases missing)
+        | (exfalso; have allocated := written.1
+           change some ticket = none at allocated
+           cases allocated)
+      subst n
+      have next := written.2.1
+      change some ticket = some candidate at next
+      have same := Option.some.inj next
       subst candidate
-      have fixed : issue = row := Option.some.inj found
+      change some issue = some row at found
+      have fixed := Option.some.inj found
       subst row
       exact stamp.symm
     · let k := n - 13
