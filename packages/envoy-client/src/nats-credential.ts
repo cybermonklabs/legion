@@ -15,14 +15,20 @@
 // lapses (`keepNatsCredential`), and nats.js reconnects at the user's expiry, which the auth
 // service decides again.
 
-import type { BrokerEnvironment } from "@legion/cipher-client/environment";
+import {
+  type BrokerEnvironment,
+  TOKEN_FILE_VAR,
+  type TokenFileClient,
+  tokenFileClient,
+  usesTokenFile,
+} from "@legion/cipher-client/environment";
 import { SettingsFileError } from "@legion/cipher-client/settings-file";
 import {
   NoSignInClientError,
   SIGNIN_COMMAND,
   SignInClientError,
 } from "@legion/cipher-client/signins";
-import { DEFAULT_RENEW_BEFORE_MS, renewalAt } from "@legion/cipher-client/token-client";
+import { renewalAt, sleep } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
   BrokerTradeFailedError,
@@ -43,11 +49,12 @@ import {
   type BrokerSessionName,
   brokerTokenFor,
   dropTradedToken,
+  heldTokenFor,
   sessionName,
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, natsFailureReason } from "./errors";
+import { LoggableError, messageFor, natsFailureReason } from "./errors";
 
 /** The variable that names which credential a session's NATS connection presents: `broker` or
  *  `none`. `envoy.natsAuth` names it in the file, and the variable overrides that field. */
@@ -56,7 +63,7 @@ export const NATS_AUTH_VAR = "NATS_AUTH";
 /** The credential a session's NATS connection presents. */
 export type NatsCredential =
   | { readonly kind: "seed"; readonly seed: NatsSeed }
-  | { readonly kind: "broker"; readonly broker: BrokerNatsCredential }
+  | { readonly kind: "broker"; readonly broker: SessionNatsCredential }
   | { readonly kind: "none" };
 
 /**
@@ -66,6 +73,7 @@ export type NatsCredential =
  * calls are given instead (`ENVOY_TOKEN`, a file's `token`) is theirs alone.
  */
 export interface BrokerNatsCredential {
+  readonly file?: never;
   /**
    * Takes the token to present, trading for one where the token in hand is not live: a connection
    * is dialled only once this has answered, since the CONNECT is signed at once. It is one wait on
@@ -83,9 +91,11 @@ export interface BrokerNatsCredential {
    * The CONNECT's credential for the server's `nonce`: the token in hand as `auth_token`, and as
    * `sig` the proof of its key over that nonce, base64url-encoded, as the auth service reads a
    * signature. One snapshot of the token per CONNECT, so the proof always names the token sent
-   * beside it. It presents nothing — and the server refuses the connection — where it holds no
-   * live token, and then starts a trade, so the next reconnect presents a live token where the
-   * broker answers one; that case never throws, since nats.js closes a connection for good when
+   * beside it. Where the token in hand has lapsed, the session's token client's live token is
+   * taken first (`heldTokenFor`), so a renewal another caller landed is presented. It presents
+   * nothing — and the server refuses the connection — where neither holds a live token, and then
+   * starts a trade, so the next reconnect presents a live token where the broker answers one;
+   * that case never throws, since nats.js closes a connection for good when
    * its authenticator throws. A server that sent no nonce is the one case that does throw
    * ({@link noAuthService}): nats-server sends one to every client where an auth service runs,
    * so such a hub has nothing that checks a broker token, and a CONNECT with no credential would
@@ -94,6 +104,10 @@ export interface BrokerNatsCredential {
   authenticator(nonce?: string): Auth;
   /** When the token in hand lapses; the epoch before any is taken. */
   expiresAt(): Date;
+  /** When the session's token client trades again for the token in hand, as it reckoned that
+   *  moment when the token landed (`BrokerTokenClient.renewalOf`); undefined where it is not known.
+   *  The keeper renews then, however long after the landing it attached. */
+  renewsAt?(): Date | undefined;
   /** Takes the session's token again: a renewed one inside the renewal window, and the token of
    *  the session the name now reads, after a switch, even one made while a renewal was in flight.
    *  It fails fast (`TokenCallOptions`) unless `waitForReady`: where the token client's last trade
@@ -122,6 +136,13 @@ export interface BrokerNatsCredential {
    *  where its maker knew. */
   admissions(): NatsAdmissions;
 }
+
+export type FileNatsCredential = Pick<
+  BrokerNatsCredential,
+  "ready" | "authenticator" | "admitted" | "admissions"
+> & { readonly file: true };
+
+export type SessionNatsCredential = BrokerNatsCredential | FileNatsCredential;
 
 /** A broker credential's connections' admissions (`BrokerNatsCredential.admissions`). */
 export interface NatsAdmissions {
@@ -180,9 +201,13 @@ export class NoSessionNamedError extends LoggableError {
  */
 export const TRADE_DEADLINE_MS = 20_000;
 
-/** Why `ready` failed: the broker has not answered the trade the setting `source` chose. */
-function tradeUnanswered(source: string, deadlineMs: number): string {
-  return `${source} is broker, but the secrets broker did not answer the trade for the session's token within ${deadlineMs / 1000} s`;
+/** Why `ready` failed at its deadline: no token came within it for the setting `source` chose,
+ *  and, where a trade was out, how far it had got, in the token client's own words
+ *  (`TradeUnansweredError`): its identity still being read, its request not yet out of this
+ *  machine, or sent and not answered. */
+function tradeUnanswered(source: string, deadlineMs: number, error: unknown): string {
+  const stood = error instanceof TradeUnansweredError ? `: ${scrub(error.message)}` : "";
+  return `${source} is broker, but no token for the session came within ${deadlineMs / 1000} s${stood}`;
 }
 
 /**
@@ -272,6 +297,9 @@ export function brokerNatsCredential(
   source: string = NATS_AUTH_VAR,
   tradeDeadlineMs: number = TRADE_DEADLINE_MS
 ): BrokerNatsCredential {
+  if (usesTokenFile(env)) {
+    throw new LoggableError("token-file NATS credentials require sessionNatsCredential");
+  }
   const traded = brokerTokenFor(env, session);
   let held: TradedToken | undefined;
   let generation = 0;
@@ -313,10 +341,21 @@ export function brokerNatsCredential(
   };
   const renew = (signal?: AbortSignal, waitForReady = false): Promise<void> =>
     take(signal, waitForReady);
+  /** Takes, with no wait, the live token the session's token client holds now, where that is
+   *  another than the one in hand (`heldTokenFor`): one another caller's renewal landed while the
+   *  keeper waited out its own retry. */
+  const adopt = (): void => {
+    const name = sessionName(session);
+    if (name === "") return;
+    const inHand = heldTokenFor(env, name);
+    if (inHand === undefined) return;
+    if (held?.token.accessToken !== inHand.token.accessToken) generation += 1;
+    held = inHand;
+  };
   /** Why a wait in `ready` ended, as this package's own line naming the setting `source`. */
   const notReady = (error: unknown, deadlineMs: number): unknown => {
     if (error instanceof NoSessionNamedError) return error;
-    if (isDeadline(error)) return new LoggableError(tradeUnanswered(source, deadlineMs));
+    if (isDeadline(error)) return new LoggableError(tradeUnanswered(source, deadlineMs, error));
     if (error instanceof RegistrationPendingError) {
       return new LoggableError(
         `${source} is broker, and the session's token waits on its registration: ${tradeFailureReason(error)}`
@@ -332,6 +371,8 @@ export function brokerNatsCredential(
     );
   };
   const expiresAt = (): Date => held?.token.expiresAt ?? new Date(0);
+  const renewsAt = (): Date | undefined =>
+    held?.renewsAt === undefined ? undefined : new Date(held.renewsAt);
   const needsReconnect = (): boolean =>
     presented !== undefined && held !== undefined && presented !== held.token.accessToken;
   const drop = (): void => {
@@ -368,6 +409,9 @@ export function brokerNatsCredential(
     renew,
     authenticator(nonce?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
+      // nats.js asks synchronously: a token the token client renewed for another caller since the
+      // keeper last took one is presented, rather than none once the one in hand has lapsed.
+      if (!live()) adopt();
       const snapshot = held;
       if (snapshot === undefined || !live()) {
         // Nothing live to present: the server refuses this CONNECT, and the trade started here
@@ -383,18 +427,18 @@ export function brokerNatsCredential(
         return undefined;
       }
       const accessToken = snapshot.token.accessToken;
-      let sig: string;
+      let auth: Auth;
       try {
-        // base64url, as nats.go sends a signature and the auth service reads one.
         const proof = snapshot.key.connectionProof({ accessToken, nonce });
-        sig = Buffer.from(proof, "utf8").toString("base64url");
+        auth = natsConnectAuth(accessToken, proof);
       } catch {
         return undefined;
       }
       presented = accessToken;
-      return { auth_token: accessToken, sig };
+      return auth;
     },
     expiresAt,
+    renewsAt,
     needsReconnect,
     tokenGeneration,
     tokenSession,
@@ -407,10 +451,113 @@ export function brokerNatsCredential(
   };
 }
 
-/** The keeper's retry after a renewal that landed no new token: doubling from the first to the
- *  last. */
+function natsConnectAuth(accessToken: string, proof: string): Auth {
+  // The auth service reads base64url signatures, as nats.go sends them.
+  return { auth_token: accessToken, sig: Buffer.from(proof, "utf8").toString("base64url") };
+}
+
+export function sessionNatsCredential(
+  env: BrokerEnvironment,
+  session: BrokerSessionName | undefined,
+  source: string = NATS_AUTH_VAR
+): SessionNatsCredential {
+  return usesTokenFile(env)
+    ? tokenFileNatsCredential(env, session, source)
+    : brokerNatsCredential(env, session, source);
+}
+
+const TOKEN_FILE_UNAVAILABLE = "NATS_TOKEN_FILE_UNAVAILABLE";
+
+const TOKEN_FILE_READY_RETRY_MS = 250;
+
+class NatsTokenFileError extends LoggableError {
+  readonly code = TOKEN_FILE_UNAVAILABLE;
+}
+
+function tokenFileNatsCredential(
+  env: BrokerEnvironment,
+  session: BrokerSessionName | undefined,
+  source: string
+): FileNatsCredential {
+  let client: TokenFileClient | undefined;
+  let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  const ready = async ({ life, boundMs, waitForReady }: ReadyOptions = {}) => {
+    const wait = life !== undefined || waitForReady === true;
+    const signal =
+      life ??
+      (wait || boundMs !== undefined
+        ? AbortSignal.timeout(
+            Math.max(0, Math.min(TRADE_DEADLINE_MS, boundMs ?? TRADE_DEADLINE_MS))
+          )
+        : undefined);
+    signal?.throwIfAborted();
+    const own = sessionName(session);
+    if (own === "") throw new NoSessionNamedError(source);
+    if (client !== undefined && client.session !== own)
+      throw new LoggableError("the NATS token file cannot serve a different session");
+    const next =
+      client ??
+      (await tokenFileClient(env, own).catch((error: unknown) => {
+        signal?.throwIfAborted();
+        throw new LoggableError(messageFor(error));
+      }));
+    if (sessionName(session) !== own)
+      throw new LoggableError("the NATS session changed while loading its token-file key");
+    client = next;
+    let lastFileError: LoggableError | undefined;
+    const checkDeadline = () => {
+      if (signal?.aborted && life === undefined && lastFileError !== undefined) {
+        throw lastFileError;
+      }
+      signal?.throwIfAborted();
+    };
+    for (;;) {
+      checkDeadline();
+      if (sessionName(session) !== own)
+        throw new LoggableError("the NATS session changed while reading its token file");
+      try {
+        await next.token(signal);
+        break;
+      } catch (error) {
+        checkDeadline();
+        lastFileError = new LoggableError(messageFor(error));
+        if (!wait) throw lastFileError;
+        await sleep(TOKEN_FILE_READY_RETRY_MS, signal, true);
+      }
+    }
+    if (sessionName(session) !== own)
+      throw new LoggableError("the NATS session changed while reading its token file");
+  };
+  return {
+    file: true,
+    ready,
+    authenticator(nonce?: string): Auth {
+      if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
+      if (client === undefined || client.session !== sessionName(session)) {
+        throw new NatsTokenFileError(`token file ${TOKEN_FILE_VAR} is not ready for this session`);
+      }
+      try {
+        const token = client.tokenSync();
+        const proof = client.key.connectionProof({ accessToken: token.accessToken, nonce });
+        return natsConnectAuth(token.accessToken, proof);
+      } catch (error) {
+        throw new NatsTokenFileError(messageFor(error));
+      }
+    },
+    admitted: (dialedAt) => {
+      admissions = { count: admissions.count + 1, dialedAt };
+    },
+    admissions: () => admissions,
+  };
+}
+
+/** The keeper's retry after a renewal that failed or landed no new token: doubling from the first
+ *  to the last, but while the token in hand is live no longer than half of what is left of it nor
+ *  shorter than the least, so the keeper takes a token the token client lands late in that
+ *  token's life before it lapses, as the token client's own retries come (`#retried`). */
 const RETRY_FIRST_MS = 2_000;
 const RETRY_LAST_MS = 60_000;
+const RETRY_LEAST_MS = 1_000;
 /** How often the keeper repeats a warning while its cause lasts. */
 const WARN_AGAIN_MS = 30 * 60_000;
 /** How many refusals of the live token in hand the credential's count waits for before it drops
@@ -540,12 +687,12 @@ function warnedEvery(
   };
 }
 
-/** How long after `now` the keeper renews a token that lapses at `expiry`: the token client's own
- *  renewal moment as of `now` (`renewalAt` under its window, `DEFAULT_RENEW_BEFORE_MS`), which
- *  comes no sooner than that client trades again, so the renewal lands a new token rather than the
- *  one in hand; at once for a token already lapsed. */
-function renewDelay(expiry: number, now: number): number {
-  return renewalAt(expiry, now, DEFAULT_RENEW_BEFORE_MS) - now;
+/** How long after `now` the keeper renews a token that lapses at `expiry` and was in hand by
+ *  `landed`: the token client's own renewal moment as of `landed` (`renewalAt`, half of what the
+ *  token had left), which comes no sooner than that client trades again, so the renewal lands a
+ *  new token rather than the one in hand; at once for a token already lapsed. */
+function renewDelay(expiry: number, landed: number, now: number): number {
+  return Math.max(0, renewalAt(expiry, landed) - now);
 }
 
 /**
@@ -553,7 +700,8 @@ function renewDelay(expiry: number, now: number): number {
  * renews `credential` and, when that lands a new token, reconnects, so no CONNECT presents a
  * lapsed token, neither the keeper's reconnect nor the one after the server closes the connection
  * at its user's expiry. A renewal that fails, or lands no new token (the token client keeps the
- * token in hand through a transient exchange failure), is retried at 2 s doubling to a minute, and
+ * token in hand through a transient exchange failure), is retried at 2 s doubling to a minute, no
+ * more than half of what is left of the token in hand apart while it is live (`RETRY_LEAST_MS`), and
  * `warn` is told once, naming why, and again every 30 minutes while it lasts; the token is never
  * named. The connection keeps reconnecting on its own meanwhile (`ignoreAuthErrorAbort`), and the
  * authenticator starts a trade of its own at each CONNECT it cannot sign, so the first live token
@@ -583,9 +731,10 @@ function renewDelay(expiry: number, now: number): number {
  */
 export function keepNatsCredential(
   connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
-  credential: BrokerNatsCredential,
+  credential: SessionNatsCredential,
   warn: (text: string) => void
 ): () => void {
+  if (credential.file) return watchFileCredential(connection, credential, warn);
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retries = 0;
@@ -621,14 +770,38 @@ export function keepNatsCredential(
   };
   const retry = () => {
     retries += 1;
-    schedule(Math.min(RETRY_FIRST_MS * 2 ** (retries - 1), RETRY_LAST_MS));
+    const step = Math.min(RETRY_FIRST_MS * 2 ** (retries - 1), RETRY_LAST_MS);
+    const left = credential.expiresAt().getTime() - Date.now();
+    schedule(left > 0 ? Math.min(step, Math.max(RETRY_LEAST_MS, Math.ceil(left / 2))) : step);
   };
+  /** How long until the token in hand is renewed: the token client's own renewal moment for it
+   *  where the credential knows it (`renewsAt`), so a keeper that attached after the token landed
+   *  renews when the client does; else half of what was left of it when it was in hand by
+   *  `landed`. */
+  const untilRenewal = (landed: number): number => {
+    const due = credential.renewsAt?.();
+    if (due !== undefined) return Math.max(0, due.getTime() - Date.now());
+    return renewDelay(credential.expiresAt().getTime(), landed, Date.now());
+  };
+  // The token the keeper last scheduled a renewal for. A renewal lands a new token where the token
+  // in hand is another by then, whoever took it: the keeper's own renewal, or the authenticator
+  // taking the token client's live token at a CONNECT after the one in hand lapsed.
+  let scheduledFor = {
+    expiry: credential.expiresAt().getTime(),
+    generation: credential.tokenGeneration(),
+  };
+  const sameToken = (): boolean =>
+    credential.expiresAt().getTime() === scheduledFor.expiry &&
+    credential.tokenGeneration() === scheduledFor.generation;
   const renew = async () => {
-    const before = credential.expiresAt().getTime();
+    // When the renewed token was in hand, before a reconnect that may take a while: the next
+    // renewal is reckoned from it where the token client's own moment is not known.
+    let landed = Date.now();
     try {
       // Bounded as `ready` is: the token client waits out a missing registration for as long as
       // its caller does, and the keeper's next tick is its own retry.
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
+      landed = Date.now();
       if (stopped) return;
       if (credential.needsReconnect()) await connection.reconnect();
     } catch (error) {
@@ -647,19 +820,23 @@ export function keepNatsCredential(
       retry();
       return;
     }
-    if (credential.expiresAt().getTime() === before) {
+    if (sameToken()) {
       // The token client answered the token in hand: its trade failed in a way it keeps the
       // token through (a broker that is away, a busy one), so try again before it lapses.
       renewal.warn(
-        `renewal landed no new token, so the one in hand lapses at ${new Date(before).toISOString()}`
+        `renewal landed no new token, so the one in hand lapses at ${credential.expiresAt().toISOString()}`
       );
       retry();
       return;
     }
+    scheduledFor = {
+      expiry: credential.expiresAt().getTime(),
+      generation: credential.tokenGeneration(),
+    };
     retries = 0;
     renewal.reset();
     ended.reset();
-    schedule(renewDelay(credential.expiresAt().getTime(), Date.now()));
+    schedule(untilRenewal(landed));
   };
   const tick = async () => {
     timer = undefined;
@@ -703,7 +880,37 @@ export function keepNatsCredential(
     if (!stopped) warn(`the NATS connection's status reader failed: ${natsFailureReason(error)}`);
   });
   connection.closed().then(stop, stop);
-  schedule(renewDelay(credential.expiresAt().getTime(), Date.now()));
+  schedule(untilRenewal(Date.now()));
+  return stop;
+}
+
+function watchFileCredential(
+  connection: Pick<NatsConnection, "closed" | "status">,
+  credential: FileNatsCredential,
+  warn: (text: string) => void
+): () => void {
+  const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
+  const stop = () => statuses.stop?.();
+  let warned = false;
+  void (async () => {
+    for await (const status of statuses) {
+      if (status.type === RECONNECTED) {
+        credential.admitted();
+        warned = false;
+      } else if (
+        status.type === ERRORED &&
+        typeof status.data === "string" &&
+        status.data.startsWith(`${TOKEN_FILE_UNAVAILABLE}: `) &&
+        !warned
+      ) {
+        warned = true;
+        warn(status.data.slice(TOKEN_FILE_UNAVAILABLE.length + 2));
+      }
+    }
+  })().catch((error: unknown) => {
+    warn(`the NATS connection's status reader failed: ${natsFailureReason(error)}`);
+  });
+  connection.closed().then(stop, stop);
   return stop;
 }
 
@@ -745,9 +952,13 @@ function seconds(ms: number): number {
  */
 export async function followNatsCredential(
   connection: Pick<NatsConnection, "reconnect" | "status" | "closed">,
-  credential: BrokerNatsCredential,
+  credential: SessionNatsCredential,
   boundMs: number = FOLLOW_DEADLINE_MS
 ): Promise<void> {
+  if (credential.file) {
+    await credential.ready({ boundMs });
+    return;
+  }
   const started = Date.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);

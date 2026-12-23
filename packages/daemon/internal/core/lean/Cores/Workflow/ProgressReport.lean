@@ -98,7 +98,8 @@ theorem keeps_keepAttestations {st : Stepping} (h : ProgressEntry.Keeps P st) (t
 /-! ## The refusals -/
 
 theorem invAt_refuse {st : Stepping} (h : ProgressEntry.Keeps P st) {status : Int64} {code words : String}
-    (hp : IdsPositive (refuse st status code words).2) : InvAt P (refuse st status code words).1 :=
+    {unspent : Bool} (hp : IdsPositive (refuse st status code words unspent).2) :
+    InvAt P (refuse st status code words unspent).1 :=
   ProgressEntry.Keeps.invAt (keeps_emit h _) hp
 
 theorem invAt_refuseSpent {st : Stepping} (h : ProgressEntry.Keeps P st) {r : Report} {code words : String}
@@ -152,13 +153,13 @@ structure Parts : Prop where
 /-- A report behind its role's entry keeps the invariant: a refusal, after an owe of a run of the record again. -/
 theorem invAt_behind {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hb : StaleEntryBehind s r) {w : String}
-    (hp : IdsPositive (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+    (hp : IdsPositive (refuse (if freeTaskAt s.tasks (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
         else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w).2) :
-    InvAt P (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
+    InvAt P (refuse (if freeTaskAt s.tasks (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -231,7 +232,7 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
     InvAt P (report s t r).1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
   · rw [report_noRun hc] at hp ⊢
     obtain ⟨code, w, he⟩ :=
@@ -250,6 +251,9 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · obtain ⟨w, hw⟩ := report_behind (t := t) hc
     rw [hw] at hp ⊢; exact invAt_behind h hc hp
+  · -- another place's report (rule 9a): refused, its key unspent
+    obtain ⟨w, hw⟩ := report_stalePlace (t := t) hc
+    rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · exact invAt_refShape h (report_later hJ hRL) hp
   · have hpre := fun st (hq : Pre s t r st) => pre_keeps h hown hq
     obtain ⟨st, hK, hout⟩ := taken_keeps_of (ProgressEntry.Keeps P) (t := t) hpre (fun _ f hk => keeps_emit hk f)

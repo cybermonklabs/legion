@@ -114,7 +114,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 // A write under its caller's context (PutWithin, CreateWithin) goes through the jetstream handle,
 // and on a client with stream message reads CreateWithin creates without a direct get as well:
 // over a delete marker and over a live value it reads the marker from the stream's leader
-// (createFromLeader), where nats.go's jetstream Create would read it with a direct get. The
+// (newestMarkerWithin), where nats.go's jetstream Create would read it with a direct get. The
 // control is a plain client's CreateWithin over a marker, which sends one.
 func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	t.Parallel()
@@ -177,7 +177,7 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 
 // markerGets is the legacy handle of a bucket on a client with stream message reads, its reads of
 // a key's newest message from the stream's leader (LeaderReads: the read of a delete marker in
-// CreateWithin, createFromLeader) taken over by the row: each fails at once with nats.ErrTimeout
+// CreateWithin, newestMarkerWithin) taken over by the row: each fails at once with nats.ErrTimeout
 // (fail), or is held until the context it was given ends, or the row ends (released); or, with
 // after set, is read from the leader as the handle would read it and then runs after. A read given
 // no context fails at once too (except when passed through), and the row reads which context each
@@ -253,12 +253,12 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 
 // CreateWithin's marker read on a client with stream message reads takes the caller's context:
 // over a live value the write is refused, and the read of the marker from the stream's leader
-// (createFromLeader) is sent with a context that ends no later than the caller's deadline, so a
+// (newestMarkerWithin) is sent with a context that ends no later than the caller's deadline, so a
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
 // with no context would run on its own 10 s.
+//
+//nolint:paralleltest // the marker read must start before the caller's 1 s deadline less noStreamMargin.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
-	// Not parallel: the marker read must start before the caller's 1 s deadline less
-	// noStreamMargin.
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)
@@ -346,9 +346,10 @@ func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
 // A CreateWithin on a client with stream message reads writes nothing over a delete marker once
 // its caller has cancelled: the first write is refused (the key's last message is the marker), the
 // marker read is sent as the handle sends it, the caller cancels the moment it returns, and the
-// write over the marker must not go out. The Create answers the caller's context.Canceled and the
-// key stays deleted. A write over the marker sent with a context that does not end with the
-// caller's would store the value after the caller gave up.
+// write over the marker must not go out, nor be counted on a counting handle's series, which holds
+// the first write alone. The Create answers the caller's context.Canceled and the key stays
+// deleted. A write over the marker sent with a context that does not end with the caller's would
+// store the value after the caller gave up.
 func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T) {
 	t.Parallel()
 	const key = "ses_deleted"
@@ -360,7 +361,8 @@ func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T)
 	defer cancel()
 	gets := markerGetsOn(t, &kv, false)
 	gets.after = cancel
-	revision, err := kv.CreateWithin(caller, key, []byte("again"))
+	series := &sentCount{}
+	revision, err := kv.CountingSends(series).CreateWithin(caller, key, []byte("again"))
 	if n, given := gets.read(); n != 1 || given == nil {
 		t.Fatalf("the bound Create over a delete marker made %d marker reads (context %v), want one with a context, so this row holds nothing", n, given)
 	}
@@ -370,6 +372,9 @@ func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T)
 	entry, err := kv.WatchHandle().Get(t.Context(), key)
 	if !errors.Is(err, jetstream.ErrKeyNotFound) && !errors.Is(err, jetstream.ErrKeyDeleted) {
 		t.Fatalf("read %s after the cancelled Create = %v, %v; want it still deleted: a write went out after the caller cancelled", key, entry, err)
+	}
+	if got := series.count.Load(); got != 1 {
+		t.Fatalf("the cancelled Create counted %d sends, want 1: the write over the marker after the caller cancelled does not go out", got)
 	}
 }
 

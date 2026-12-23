@@ -19,7 +19,6 @@ import {
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
@@ -332,30 +331,24 @@ function holdsUnkeptInput(): boolean {
 }
 
 /**
- * Keeps long-lived Dispatch tabs able to render Markdown after a SPA deployment, and offers a
- * deliberate reload once every live server process serves one build other than the page's. A page
- * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
- * hidden, holds no write still out and nothing typed or open that a reload would lose
+ * Offers a deliberate reload once every live server process serves one build other than the
+ * page's. A page whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself
+ * while it is hidden, holds no write still out and nothing typed or open that a reload would lose
  * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
- * where the reader dismissed the notice before, since its live updates have stopped.
+ * where the reader dismissed the notice before, since its live updates have stopped. It loads no
+ * chunk ahead of a deploy: a long-lived tab that then needs a chunk the new build no longer serves
+ * reloads (`installChunkFailureRecovery`).
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const dismissed = useRef(false);
   const lastVersionCheckAt = useRef(0);
   // The banner is the one float of the foot's banner layer (`hooks/useFootInset.ts` lists the
-  // foot's layers and the elements in each). It stands 1rem above the page layer's property, which
-  // the hook chooses so the banner lies over no page element and stays on the screen. It has no
-  // floor. The hook holds its height, so the status corner keeps clear of it.
+  // foot's layers and the elements in each). The hook writes `--foot-layer-inset` on the banner
+  // to keep it on screen and clear of page elements. It has no floor. The hook holds its height
+  // so the status corner keeps clear of it.
   const bannerRef = useRef<HTMLElement>(null);
   useFootInset(bannerRef, updateAvailable, "banner");
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void markdownEngine.warmMarkdownRenderer().catch(() => undefined);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   useEffect(
     () =>
@@ -403,7 +396,7 @@ export function DeploymentResilience(): ReactNode {
   return (
     <section
       aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-page-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
       ref={bannerRef}
       role="status"
     >

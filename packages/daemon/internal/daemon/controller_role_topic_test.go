@@ -55,6 +55,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	enqueueOutbox(t, pool, records, row)
 	// The row's own key names the id the store gave it, which the row built above does not hold.
 	row.ID = noticeRowID(t, pool)
+	key := rowKey(t, pool, row.ID)
 	// At debug, since settle logs a row's second wait there (the wait's first attempt is at INFO).
 	var logged syncBuffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool, dispatchProject: "LEGION", records: records,
@@ -91,13 +92,13 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	if len(published) != 1 {
 		t.Fatalf("published %+v once the registered session holds the role live, want the notice once", published)
 	}
-	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "held on LEGION-2" || p.DedupeKey != record.OutboxKey(row.ID) ||
+	if p := published[0]; p.Topic != controllerRoleTopic || p.Message != "held on LEGION-2" || p.DedupeKey != key ||
 		p.Keep == nil || *p.Keep {
 		keep := "absent"
 		if p.Keep != nil {
 			keep = fmt.Sprint(*p.Keep)
 		}
-		t.Fatalf("published %+v (keep %s), want held on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, record.OutboxKey(row.ID))
+		t.Fatalf("published %+v (keep %s), want held on LEGION-2 on %s under %s with keep false", p, keep, controllerRoleTopic, key)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d outbox rows once the notice was published, want none", rows)
@@ -191,7 +192,7 @@ func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 		if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1", row.Issue).Scan(&id); err != nil {
 			t.Fatalf("read the id of %s's row: %v", row.Issue, err)
 		}
-		keys = append(keys, row.Issue+" "+record.OutboxKey(id))
+		keys = append(keys, row.Issue+" "+rowKey(t, pool, id))
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -265,7 +266,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 // listener names a live holder, so a wait the registration did not decide would publish.
 //
 // The control (the pull request records the run): the wait on no registration made a plain wait
-// rather than a routine one (routineWaiting) logs the row's eighth attempt at WARN.
+// rather than a routine one (wait.Routine) logs the row's eighth attempt at WARN.
 func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

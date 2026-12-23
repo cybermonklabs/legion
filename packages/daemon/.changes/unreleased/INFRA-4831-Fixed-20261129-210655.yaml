@@ -22,7 +22,7 @@ body: |-
   server pid and `backend_start` it records at each dial, could not tell them from another
   daemon's; in transaction mode a session advisory lock does not hold at all. The daemon does not
   detect a pool. A daemon of an earlier release takes no hold, so stop it before the upgrade
-  (docs/kubernetes.md, "One daemon of a project on a database").
+  (docs/kubernetes/one-daemon-of-a-project-on-a-database.md, "One daemon of a project on a database").
 time: 2026-11-29T21:06:55Z
 custom:
     Issue: INFRA-4831

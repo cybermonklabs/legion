@@ -813,9 +813,12 @@ type TestHooks struct {
 	// after it and after the recorder's own, with the kept row's source and event id; a kept fact
 	// runs the hooks of its own number.
 	Applied func(ctx context.Context, source, eventID string, fact Fact)
-	// Unserialized takes away the fact lock and the pool's turn, so only the identity lock can put a
-	// fact that keeps and a recorder in series.
-	Unserialized bool
+	// Transact is the transaction a test runs the fact in, in place of the runner's
+	// (store.TransactScoped); nil keeps the runner's. testpg.TransactUnserialized is the one a test
+	// gives to take away the pool's fact gate and the barrier throughout the fact's transaction,
+	// its handlers included, so only the identity lock can put a fact that keeps and a recorder in
+	// series.
+	Transact func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error
 }
 
 // testHookSet is the hooks of the process (global) and of each pull request number (byNumber), an

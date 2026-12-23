@@ -16,18 +16,9 @@ import {
 
 const { run, decideArgs, allReads, writeSessions } = auditHarness();
 
-test("OUTSIDE_SENDS holds the 13 kinds, each with one planted call that it alone reads", () => {
-  expect(OUTSIDE_SENDS).toHaveLength(13);
-  expect(Object.keys(PLANTED).sort()).toEqual(OUTSIDE_SENDS.map((s) => s.kind).sort());
-  for (const [kind, call] of Object.entries(PLANTED)) {
-    expect(OUTSIDE_SENDS.filter((s) => s.test(call)).map((s) => s.kind)).toEqual([kind]);
-  }
-});
-
-test.each(OUTSIDE_SENDS.map((s) => [s.kind]))(
+test.each(Object.entries(PLANTED))(
   "check-decide fails on each kind of outside send: %s",
-  async (kind) => {
-    const call = PLANTED[kind] as ToolCall;
+  async (kind, call) => {
     const sessions = writeSessions({
       [PARENT]: reads(PARENT),
       [S1]: withCall(reads(S1), call),

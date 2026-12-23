@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/results"),
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
@@ -94,7 +97,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"it applies to. Where Dispatch holds no head of " +
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
-			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
+			"checks with that one commit, " + commitid.Words + " (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
 			"an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and " +
 			"carries as ci the read at the first head that commit is " +

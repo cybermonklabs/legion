@@ -26,7 +26,7 @@ type WindowTail struct {
 	MadeAt time.Time `json:"made_at"`
 	// QueueEntries is how many entries the recorded queue holds, and QueueCap the repository's
 	// effective cap, 0 where none is configured or the recorded base-branch required checks do not
-	// include the exact name merge-window.
+	// include merge-window or Legion merge order.
 	QueueEntries int `json:"queue_entries"`
 	QueueCap     int `json:"queue_cap"`
 	// Refused is why the plan lists nothing, "" where it lists.
@@ -58,7 +58,7 @@ type TailEntry struct {
 // with repo's effective cap from caps and its recorded base-branch required checks (QueueCaps.Apply),
 // from the window's facts ReadWindow reads in one read-only REPEATABLE READ transaction, as
 // LoadWindowSnapshot reads them: one snapshot of the database for every statement of the read.
-// With no configured cap, or without the exact name merge-window in those required checks, the
+// With no configured cap, or with neither window check required (merge-window or Legion merge order), the
 // effective cap is 0 and the plan lists no removal. It writes nothing and dequeues nothing.
 func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
 	tx, err := db.BeginTx(ctx, windowSnapshotTx)

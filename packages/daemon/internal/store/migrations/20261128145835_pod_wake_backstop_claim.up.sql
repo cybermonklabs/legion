@@ -8,7 +8,7 @@
 -- The previous release requires one open backstop per role and writes no claim column.
 -- The way back keeps the newest open backstop per role and discards the claim tokens.
 -- Run it in its place among the ways back the store's recorded application order determines
--- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from
 -- the destination release.
 --
 -- begin;

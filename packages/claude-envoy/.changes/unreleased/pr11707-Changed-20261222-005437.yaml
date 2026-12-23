@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  The using-dispatch skill is about a third shorter. It removes guidance already
+  covered by command help, plain-words, asking-well, dispatch-writing-specs and
+  ARCHITECTURE.md. It now tells agents to read each related issue that a new
+  issue's creation reply suggests before filing its plan, to record a pass with
+  `dispatch result` only for a requested check that passed, and to edit an open
+  ask only to correct it, not to send a reminder.
+time: 2026-12-22T00:54:37Z
+custom:
+    Issue: pr11707

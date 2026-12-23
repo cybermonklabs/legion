@@ -8,7 +8,7 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs.
-# A row that none of the files below pins, and that is no `-aarch64` row, is its own pin: its
+# A row that none of the files below pins, and that is no platform variant, is its own pin: its
 # installers, and for the rows a test reads as a declared input the Bazel repository rule that
 # fetches them (bazel/ci_tools.bzl's ci_tools_archive, which MODULE.bazel names each such row to),
 # read the row and hold no version of their own.
@@ -23,6 +23,9 @@
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_VERSION` for uv, whose `primary_digest` is
 # `packages/daemon/docker/worker.Dockerfile#ARG UV_SHA256`, because the image's own toolchain
 # stage builds uv from those two,
+# `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL` for gh, whose `primary_digest` is
+# `packages/daemon/docker/worker.Dockerfile#ARG GH_SHA256`, because the image's tools stage
+# installs gh from those two,
 # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
@@ -32,17 +35,16 @@
 # bazel rows, which .github/actions/setup-bazel hands to bazelisk,
 # and `packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain` for the two lean rows, which
 # bazel/ci_tools.bzl's ci_tools_archive holds equal to that file when it fetches them.
-# A row named `<tool>-aarch64` is the arm64 build of the `<tool>` row beside it, for the jobs that
-# run on ubuntu-24.04-arm: its `version` is that row's, so it answers to the same pin, and the
-# install action picks one of the two from `uname -m`; a Bazel target picks one of the two
-# repositories by its target platform (bazel/tools/BUILD.bazel). The bun rows name their builds
-# the way Bun's own assets do, and answer to .bun-version each.
+# A `-aarch64` row is the Linux arm64 build of its base row. The `-darwin-amd64` and
+# `-darwin-arm64` rows are the macOS builds of that same release. Bazel picks the repository
+# by target platform (bazel/tools/BUILD.bazel). The Bun rows name their builds as the release
+# assets do, and all answer to .bun-version.
 # .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
 # shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
 # `.github/workflows/image-publish.yaml#ci-images` job, the one copy path this repository has.
 #
-# Raising a tool is one commit: the row, its `-aarch64` row where it has one, and the pin they
-# answer to move together.
+# Raising a tool is one commit: the row, its platform variants, and the pin they answer to
+# move together.
 # A row that disagrees with its pin installs one version and verifies another, and that is the
 # hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
 #
@@ -294,34 +296,34 @@ tools:
   # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
   # which is what the copy holds.
   - name: jj
-    version: 0.46.0-sami.20261209-063922
-    digest: c014ba367efa7c7af98ae9237dcd653a8ca7c71f45855bc27894659ac278ce1c
-    digest_of: the jj binary itself, the 26414784-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261221-085801
+    digest: 3ebc3b88c1e06dcf84a347036cead0391599d07c6a48d9c0c18b1d445231ea05
+    digest_of: the jj binary itself, the 26439104-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
-    primary_digest: 2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz
+    primary_digest: 50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
   # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
   # release's own asset digest for that tarball, which this one was read out of.
   - name: jj-aarch64
-    version: 0.46.0-sami.20261209-063922
-    digest: 3b3a645726f1dcc2129a922c3f462f104b54403cc07dc89719d501dd98b9e03c
-    digest_of: the jj binary itself, the 22513376-byte `./jj` member of the release tarball
+    version: 0.46.0-sami.20261221-085801
+    digest: 5262607a3c1b2d42ac7f121aecee260205628ccb43d96bc8c913d1d2e2326d5e
+    digest_of: the jj binary itself, the 22533792-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
-    primary_digest: 39cf7c142b0f2590dd301090bb1d78615956319740c4c6aa95927529c11f0486
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: 8cb87df1a6081ae59e2f091ed72dc369ca75db214cc4cab091522aa5cca0802b
+    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # watchman, which the worker image ships as jj's filesystem monitor, pinned by
@@ -595,6 +597,43 @@ tools:
     # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
     # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
     second_member: uv-0.13.5.data/scripts/uv
+
+  # gh, the GitHub CLI the worker image ships, pinned by
+  # `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL` and
+  # `packages/daemon/docker/worker.Dockerfile#ARG GH_SHA256`, which the image's tools stage installs
+  # gh from. Bazel gives it to the stand-in GitHub's tests, and the CI tools image installs it
+  # through ci-tools.sh. The row has the jj row's shape: the release publishes the tarball nowhere but
+  # GitHub, so the second source is a copy of the binary, and `digest` is of that binary, the
+  # member both sides hold, while `primary_digest` is the tarball the primary serves, which is the
+  # `ARG GH_SHA256` the image checks.
+  - name: gh
+    version: 2.98.0
+    digest: 62885b97de6a0cd85e616cdd94bcda908bf5cf1018094385892b05cea3537163
+    digest_of: the gh binary itself, the 41377954-byte `gh_2.98.0_linux_amd64/bin/gh` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_amd64.tar.gz
+    primary_digest: 3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
+    primary_digest_of: the release tarball gh_2.98.0_linux_amd64.tar.gz, whole
+    primary_member: gh_2.98.0_linux_amd64/bin/gh
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_amd64.tar.gz
+    mirror_member: gh_2.98.0_linux_amd64/bin/gh
+
+  # The CI tools image's arm64 build uses the same release. Bazel's stand-in tests use gh above.
+  - name: gh-aarch64
+    version: 2.98.0
+    digest: 4077aa6d52198268c228121ca125a92a6e9e319fdd72ac425040bc668b6916f2
+    digest_of: the gh binary itself, the `gh_2.98.0_linux_arm64/bin/gh` member of the release tarball
+    primary_source: github-release
+    primary: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
+    primary_digest: cf689084f3a3618f7eae4a2420d335d74626d65f5e594b9828d125d69f800d86
+    primary_digest_of: the release tarball gh_2.98.0_linux_arm64.tar.gz, whole
+    primary_member: gh_2.98.0_linux_arm64/bin/gh
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
+    mirror_member: gh_2.98.0_linux_arm64/bin/gh
 
   # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
   # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
@@ -918,10 +957,11 @@ tools:
 
   # ShellCheck 0.11.0, the release the actionlint image of .github/ci-images.yaml carries, as a
   # binary a test runs as a declared input in place of that image (bazel/tools/defs.bzl's
-  # shellcheck tool). ci_tools_archive reads this row and the -aarch64 row below for the
-  # repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. Its own pin. The release
-  # publishes no checksum file; the digest is the one GitHub records for this release asset. The
-  # tarball holds the binary at shellcheck-v0.11.0/shellcheck.
+  # shellcheck tool), and the one the error gate, //.github/scripts:shellcheck_tree, runs over each
+  # shell file (bazel/shellcheck.bzl). ci_tools_archive reads this row and the -aarch64 row below
+  # for the repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. Its own pin. The
+  # release publishes no checksum file; the digest is the one GitHub records for this release
+  # asset. The tarball holds the binary at shellcheck-v0.11.0/shellcheck.
   - name: shellcheck
     version: 0.11.0
     digest: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
@@ -950,6 +990,35 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz
+    mirror_member: ""
+
+  # The macOS ShellCheck archives, with the asset digests recorded by GitHub.
+  - name: shellcheck-darwin-amd64
+    version: 0.11.0
+    digest: 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.x86_64.tar.xz, whole
+    primary_source: github-release
+    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.xz
+    mirror_member: ""
+
+  - name: shellcheck-darwin-arm64
+    version: 0.11.0
+    digest: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+    digest_of: the release tarball shellcheck-v0.11.0.darwin.aarch64.tar.xz, whole
+    primary_source: github-release
+    primary: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
     mirror_member: ""
 
   # actionlint 1.7.12, the release of the actionlint image of .github/ci-images.yaml, as a binary a
@@ -985,6 +1054,150 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # The macOS actionlint archives, from the same checksums file as the Linux releases.
+  - name: actionlint-darwin-amd64
+    version: 1.7.12
+    digest: 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644
+    digest_of: the release tarball actionlint_1.7.12_darwin_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz
+    mirror_member: ""
+
+  - name: actionlint-darwin-arm64
+    version: 1.7.12
+    digest: aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    digest_of: the release tarball actionlint_1.7.12_darwin_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz
+    mirror_member: ""
+
+  # Conftest, with digests from the release's checksums.txt.
+  - name: conftest
+    version: 0.71.1
+    digest: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+    digest_of: the release tarball conftest_0.71.1_Linux_x86_64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+    mirror_member: ""
+
+  - name: conftest-aarch64
+    version: 0.71.1
+    digest: 218c682e110ae7e826dc14a746a6f9b43eb782643dbe730b771fd305634e3f47
+    digest_of: the release tarball conftest_0.71.1_Linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_arm64.tar.gz
+    mirror_member: ""
+
+  - name: conftest-darwin-amd64
+    version: 0.71.1
+    digest: a309853b5763c18486768157442d440248ee683b20a2aa1f6b28214e818bd780
+    digest_of: the release tarball conftest_0.71.1_Darwin_x86_64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_x86_64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_x86_64.tar.gz
+    mirror_member: ""
+
+  - name: conftest-darwin-arm64
+    version: 0.71.1
+    digest: e1cc50d2590b6c5e3da6912666a71264bae82d60bdd62d7ae2b99971ccc8eedd
+    digest_of: the release tarball conftest_0.71.1_Darwin_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Darwin_arm64.tar.gz
+    mirror_member: ""
+
+  # sqruff, with digests from the release's per-archive .sha256 files.
+  - name: sqruff
+    version: 0.44.0
+    digest: 3d0dd223770e99fb17199c16327bdf15bf238261a001815aa172f140817d7e9a
+    digest_of: the release tarball sqruff-linux-x86_64-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-x86_64-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-x86_64-musl.tar.gz
+    mirror_member: ""
+
+  - name: sqruff-aarch64
+    version: 0.44.0
+    digest: 51f7be35efb9585aafd9240323792bedef7e5bd3dd48bcc686c7b7b60be4cc32
+    digest_of: the release tarball sqruff-linux-aarch64-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-aarch64-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/quarylabs/sqruff/releases/download/v0.44.0/sqruff-linux-aarch64-musl.tar.gz
+    mirror_member: ""
+
+  # ryl, with digests from the release's SHA256SUMS.
+  - name: ryl
+    version: 0.30.0
+    digest: 998a0fcad96bed7a410f82641b74febfe14f29866b16fb31497f679a3bb311dc
+    digest_of: the release tarball ryl-x86_64-unknown-linux-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-x86_64-unknown-linux-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-x86_64-unknown-linux-musl.tar.gz
+    mirror_member: ""
+
+  - name: ryl-aarch64
+    version: 0.30.0
+    digest: c13e61723f464e1c0fb3ccef010817d7813f96002cd411a8e797ea3cb840a60d
+    digest_of: the release tarball ryl-aarch64-unknown-linux-musl.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ""
 
   # Squawk 2.75.0, the release of the squawk image of .github/ci-images.yaml, as a binary a test
@@ -1288,7 +1501,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
+    digest: 1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-
@@ -1299,3 +1512,23 @@ no_second_source:
       pin, which this fetch, from the release's download address with no token, does not spend.
       An outage of release assets fails this install by name; the job is then re-run, as any job
       a GitHub outage failed is.
+
+  # yq of the CI tools image (.github/ci-tools/ci-tools.Dockerfile), one entry for each
+  # architecture's address. The amd64 digest matches worker.Dockerfile's ARG YQ_SHA256.
+  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64
+    digest: 8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG YQ_SHA256
+    why: >-
+      mikefarah/yq publishes this binary as a GitHub release asset and nowhere else: its container
+      image is another artifact, and Ubuntu's yq package is another program. No copy is kept for
+      this image: its build fetches the binary only when its recipe changes and publishes
+      nothing when a fetch fails.
+  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64
+    digest: 189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
+    pinned_in: .github/ci-tools/ci-tools.Dockerfile
+    pinned_as: ARG YQ_SHA256_ARM64
+    why: >-
+      The arm64 binary of the release the amd64 entry above declines a second source for, and
+      for the same reasons: a GitHub release asset alone, which this image's build fetches only
+      when its recipe changes, and a re-run of that build answers an outage.

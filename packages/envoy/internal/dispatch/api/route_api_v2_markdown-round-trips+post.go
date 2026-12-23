@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/markdown-round-trips", Auth: authAny, Versions: onlyV2,
+		Sight: sightDeployment,
 		Description: fmt.Sprintf("The markdown Dispatch would store for markdown, the text an inline upload sends "+
 			"as its content: the checks, the parse and the render an upload of a markdown document makes of the text "+
 			"alone, answered 200 markdown. The route writes nothing and reads no row. A caller compares the answer "+
@@ -26,8 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"block id named on two blocks or an element this build cannot create yet, 400 INVALID_ASK_BLOCK for an ask "+
 			"that breaks its content rule, 413 REQUEST_TOO_LARGE for text whose rendering is past the bytes or the "+
 			"elements one document holds, and 400 INVALID_CI_CHECK for a check proved by CI that names a Dispatch merge "+
-			"or approval check (Dispatch verification, Legion verification, legion-verdict, Legion merge order, "+
-			"merge-window or merge-bot), carries a run, takes a when other than before_merge, names no negative control "+
+			"or approval check (%s), carries a run, takes a when other than before_merge, names no negative control "+
 			"or names ci-ok (ci-ok, or ci-ok (<why>)) in its ci_check, or any "+
 			"check whose ci_repo is not one "+
 			"GitHub owner/repo. Valid ordinary applicability needs no ci_check. A text that breaks two of the rules is "+
@@ -38,7 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"header is there. No other answer of the route carries it, its 413 REQUEST_TOO_LARGE for a body past %d "+
 			"bytes, as much as a document's text written as a JSON string, included. Text of whitespace alone that "+
 			"none of these refuses is answered with the empty markdown.",
-			contracts.TextRefusalHeader, textRefusalMark, markdownRoundTripLimit),
+			checknames.DispatchWrittenList(), contracts.TextRefusalHeader, textRefusalMark, markdownRoundTripLimit),
 		Handler:  s.postMarkdownRoundTripV2,
 		Resource: "markdown-round-trips", Kind: kindComputation,
 		Body:      requestBody{Kind: bodyJSON, Type: markdownRoundTripInput{}, TextChecked: true},

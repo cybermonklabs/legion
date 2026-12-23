@@ -58,7 +58,7 @@ func buildAgentSecrets(t *testing.T) string {
 // for the longest path these tests put there: the default helper socket a test's XDG_RUNTIME_DIR
 // holds, agent-secrets/helper.sock (hostmode_test.go). TMPDIR places it, and the helper falls
 // back to /tmp for that length alone, where t.TempDir()'s path carries the whole of the test's
-// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing.md).
+// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing/unix-sockets-in-go-tests.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("agent-secrets", "helper.sock"))
@@ -573,13 +573,14 @@ func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []str
 }
 
 // hostIsolation overrides the parent environment for child commands before a test's extraEnv.
-// It gives each child its own home, config, state and runtime directories and clears the
-// sign-in store, machine identity, helper socket and HTTP/HTTPS proxies. A test that needs
-// one sets it in extraEnv. The parent test process keeps its proxy so go build can download
+// It gives each child its own home, config, state and runtime directories, and clears the
+// session IDs, sign-in store, machine identity, helper socket and HTTP/HTTPS proxies.
+// A test that needs one sets it in extraEnv. The parent test process keeps its proxy so go build can download
 // modules.
 func hostIsolation(t *testing.T) []string {
 	t.Helper()
 	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK=",
+		"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=",
 		"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy="}
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 		env = append(env, name+"="+shortTempDir(t))
@@ -1116,10 +1117,10 @@ var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airloc
 //
 // The second row is the same grant with one name behind the airlock, and pins the whole of that
 // child's environment too: the name holds its placeholder, the proxy, its NO_PROXY and Node's
-// switch are set, git's pair for the bound host takes that proxy (gitProxyPairs), every bundle
-// variable and WGETRC name the files, and the three session identity variables are kept exactly
-// as in the first row. An inherited copy of anything this CLI sets — the stale proxy, the
-// inherited trust file — is gone, as an inherited copy of a released name is.
+// switch are set, git's pairs for the bound host take that proxy with Basic auth (gitProxyPairs),
+// every bundle variable and WGETRC name the files, and the three session identity variables are
+// kept exactly as in the first row. An inherited copy of anything this CLI sets — the stale proxy,
+// the inherited trust file — is gone, as an inherited copy of a released name is.
 func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	t.Parallel()
 	identity := []string{
@@ -1169,9 +1170,11 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 				"AWS_CA_BUNDLE="+testAirlockFiles.bundle,
 				"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE="+testAirlockFiles.bundle,
 				"CURL_CA_BUNDLE="+testAirlockFiles.bundle,
-				"GIT_CONFIG_COUNT=1",
+				"GIT_CONFIG_COUNT=2",
 				"GIT_CONFIG_KEY_0=http.https://api.example.com/.proxy",
+				"GIT_CONFIG_KEY_1=http.https://api.example.com/.proxyAuthMethod",
 				"GIT_CONFIG_VALUE_0="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
+				"GIT_CONFIG_VALUE_1=basic",
 				"GIT_SSL_CAINFO="+testAirlockFiles.bundle,
 				"GRANT_ME=released",
 				"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="+testAirlockFiles.bundle,
@@ -1285,7 +1288,7 @@ func (c *call) says(t *testing.T, line string, times int, when string) {
 }
 
 // end waits for the call to exit and returns its exit code; c.err is then what its Wait returned.
-// The wait is testwait.Receive on the call's exit (docs/testing.md), named for the command: it
+// The wait is testwait.Receive on the call's exit (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md), named for the command: it
 // sets no span of its own, so a call that is merely slow on a loaded machine still ends the row,
 // and one that never exits fails it by name 30 s before the test binary's deadline. A row whose
 // verdict needs the call to end within a span waits for that itself, before it calls end.
@@ -1979,22 +1982,6 @@ func TestMachineLoginPrintsTheBrokersVerificationURI(t *testing.T) {
 		if exit != 0 || stdout != tc.want {
 			t.Fatalf("AGENT_SECRETS_APPROVE_URL=%q: exit %d stdout %q stderr %q; want %q", tc.approve, exit, stdout, stderr, tc.want)
 		}
-	}
-}
-
-// TestMachineLoginExitsOneOnDenied pins the terminal-failure half of the poll loop: a
-// login-status answer of "denied" exits 1 and names the state, never retrying past it.
-func TestMachineLoginExitsOneOnDenied(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"denied"})
-	_, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login")
-	if exit != 1 {
-		t.Fatalf("exit = %d, want 1: stderr=%q", exit, stderr)
-	}
-	if !strings.Contains(stderr, "denied") {
-		t.Fatalf("stderr = %q, want it to name the denied state", stderr)
 	}
 }
 

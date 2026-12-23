@@ -5,11 +5,12 @@
 // The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
 // (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)
 // in their proto3 JSON form. It keeps BuildStarted, UnstructuredCommandLine, the "command
-// options" of the StructuredCommandLine labelled canonical, TargetConfigured, TargetCompleted (or
-// its Aborted payload) with its failure detail and the failed actions it names as its root causes,
-// each ActionExecuted (Bazel posts one for each failed action), each TestResult whole (its full
-// BuildEventId.TestResultId and every testActionOutput reference), TestSummary and BuildFinished,
-// each with the ordinal of its event: the event's line in the stream, from 0.
+// options" of the StructuredCommandLine labelled canonical, each Configuration's output directory
+// and CPU, TargetConfigured, TargetCompleted (or its Aborted payload) with its failure detail and
+// the failed actions it names as its root causes, each ActionExecuted (Bazel posts one for each
+// failed action), each TestResult whole (its full BuildEventId.TestResultId and every
+// testActionOutput reference), TestSummary and BuildFinished, each with the ordinal of its event:
+// the event's line in the stream, from 0.
 package bep
 
 import (
@@ -41,12 +42,15 @@ type Stream struct {
 	CommandLine *CommandLine
 	// Canonical is the StructuredCommandLine labelled canonical: the options after Bazel
 	// expanded every --config and rc file, as the command ran them.
-	Canonical     *CanonicalCommandLine
-	Configured    []Configured
-	Completed     []Completed
-	TestResults   []TestResult
-	TestSummaries []TestSummary
-	Finished      *Finished
+	Canonical *CanonicalCommandLine
+	// Configurations are the Configuration events: each configuration id that TestResult and
+	// TargetCompleted ids name, with the output directory its files are under.
+	Configurations []Configuration
+	Configured     []Configured
+	Completed      []Completed
+	TestResults    []TestResult
+	TestSummaries  []TestSummary
+	Finished       *Finished
 	// Actions are the ActionExecuted events, in the stream's order: each failed action's, and
 	// every action's under --build_event_publish_all_actions.
 	Actions []Action
@@ -85,6 +89,15 @@ type CanonicalCommandLine struct {
 	Options []string
 }
 
+// Configuration is a Configuration event: an opaque configuration id, its mnemonic (the output
+// directory bazel-out/<mnemonic>/ that its files are under) and the CPU it builds for.
+type Configuration struct {
+	Event    int
+	ID       string
+	Mnemonic string
+	CPU      string
+}
+
 // Configured is TargetConfigured.
 type Configured struct {
 	Event      int
@@ -112,11 +125,14 @@ type TargetID struct {
 // its message, for people, and its category, the one field of its category oneof the event sets,
 // by its proto3 JSON name (spawn, remoteExecution, execution, ...), with that category's code, the
 // name of its enum value. Code is empty where the category gives none: proto3 JSON leaves out an
-// enum's zero value, each category's own UNKNOWN code.
+// enum's zero value, each category's own UNKNOWN code. SpawnExitCode is the spawn category's
+// spawn_exit_code, the exit status of the spawn's process: 128 plus the signal's number for a
+// process a signal ended (137 for SIGKILL), 0 where the detail gives none.
 type FailureDetail struct {
-	Message  string
-	Category string
-	Code     string
+	Message       string
+	Category      string
+	Code          string
+	SpawnExitCode int32
 }
 
 // ActionID is BuildEventId.ActionCompletedId: an action by its primary output, its owner's label
@@ -155,6 +171,10 @@ type Completed struct {
 	FailureDetail *FailureDetail
 	RootCauses    []ActionID
 	Stderr        *File
+	// TestTimeoutSeconds is a test target's time limit (testTimeout); 0 for a target that is no test.
+	TestTimeoutSeconds int64
+	// Tags are the target's tags, as TargetCompleted carries them (tag).
+	Tags []string
 }
 
 // TestSummary is TestSummary.
@@ -377,12 +397,13 @@ func (d *failureDetailJSON) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("a failureDetail with two categories, %s and %s", d.Category, name)
 		}
 		var category struct {
-			Code json.RawMessage `json:"code"`
+			Code          json.RawMessage `json:"code"`
+			SpawnExitCode int32           `json:"spawnExitCode"`
 		}
 		if err := json.Unmarshal(value, &category); err != nil {
 			return fmt.Errorf("failureDetail %s: %w", name, err)
 		}
-		d.Category = name
+		d.Category, d.SpawnExitCode = name, category.SpawnExitCode
 		if len(category.Code) > 0 && json.Unmarshal(category.Code, &d.Code) != nil {
 			var number json.Number
 			if err := json.Unmarshal(category.Code, &number); err != nil {
@@ -403,8 +424,9 @@ func (d *failureDetailJSON) detail() *FailureDetail {
 }
 
 type eventIDJSON struct {
-	Started                 *struct{} `json:"started"`
-	UnstructuredCommandLine *struct{} `json:"unstructuredCommandLine"`
+	Started                 *struct{}          `json:"started"`
+	Configuration           *configurationJSON `json:"configuration"`
+	UnstructuredCommandLine *struct{}          `json:"unstructuredCommandLine"`
 	TargetConfigured        *struct {
 		Label  string `json:"label"`
 		Aspect string `json:"aspect"`
@@ -454,6 +476,10 @@ type eventJSON struct {
 	UnstructuredCommandLine *struct {
 		Args []string `json:"args"`
 	} `json:"unstructuredCommandLine"`
+	Configuration *struct {
+		Mnemonic string `json:"mnemonic"`
+		CPU      string `json:"cpu"`
+	} `json:"configuration"`
 	Configured *struct {
 		TargetKind string   `json:"targetKind"`
 		TestSize   string   `json:"testSize"`
@@ -461,6 +487,8 @@ type eventJSON struct {
 	} `json:"configured"`
 	Completed *struct {
 		Success       bool               `json:"success"`
+		TestTimeout   string             `json:"testTimeout"`
+		Tag           []string           `json:"tag"`
 		FailureDetail *failureDetailJSON `json:"failureDetail"`
 	} `json:"completed"`
 	Action *struct {
@@ -613,6 +641,16 @@ func (s *Stream) event(line []byte) error {
 			}
 			s.Canonical = c
 		}
+	case id.Configuration != nil:
+		c := Configuration{Event: n, ID: id.Configuration.ID}
+		if p := e.Configuration; p != nil {
+			c.Mnemonic, c.CPU = p.Mnemonic, p.CPU
+		}
+		if i := slices.IndexFunc(s.Configurations, func(o Configuration) bool { return o.ID == c.ID }); i < 0 {
+			s.Configurations = append(s.Configurations, c)
+		} else if o := s.Configurations[i]; o.Mnemonic != c.Mnemonic || o.CPU != c.CPU {
+			return fmt.Errorf("configuration %s names output directory %q and CPU %q, and event %d named %q and %q", c.ID, c.Mnemonic, c.CPU, o.Event, o.Mnemonic, o.CPU)
+		}
 	case id.UnstructuredCommandLine != nil:
 		if e.UnstructuredCommandLine == nil {
 			return errors.New("an UnstructuredCommandLine id with no unstructuredCommandLine payload")
@@ -647,7 +685,14 @@ func (s *Stream) event(line []byte) error {
 	case id.TargetCompleted != nil:
 		c := Completed{Event: n, Label: id.TargetCompleted.Label, Configuration: id.TargetCompleted.Configuration.id(), Aspect: id.TargetCompleted.Aspect, HasPayload: e.Completed != nil, Aborted: aborted}
 		if e.Completed != nil {
-			c.Success, c.FailureDetail = e.Completed.Success, e.Completed.FailureDetail.detail()
+			c.Success, c.FailureDetail, c.Tags = e.Completed.Success, e.Completed.FailureDetail.detail(), e.Completed.Tag
+			if t := e.Completed.TestTimeout; t != "" {
+				d, err := time.ParseDuration(t)
+				if err != nil || !strings.HasSuffix(t, "s") {
+					return fmt.Errorf("TargetCompleted %s: testTimeout %q is no proto3 JSON Duration", c.Label, t)
+				}
+				c.TestTimeoutSeconds = int64(d / time.Second)
+			}
 		}
 		for _, child := range e.Children {
 			if a := child.ActionCompleted; a != nil {

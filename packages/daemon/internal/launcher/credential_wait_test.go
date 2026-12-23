@@ -30,7 +30,7 @@ import (
 // configuration names its gh directory (Config.GHDir) reads the files there and
 // not under the start's LEGION_GH_OWNERS_DIR. Each case has its own files and its own launcher,
 // and no case reads the clock against a span of its own: each waits for an answer, or for a read
-// the start made, under the test binary's deadline (testwait) and reads what the answer says.
+// the start made, with testwait.Receive or testwait.Eventually, and reads what the answer says.
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
 	// Not parallel: it writes the package variable credentialPoll, which every start's wait reads;
 	// its cases run beside each other.

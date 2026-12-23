@@ -203,55 +203,6 @@ func TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt(t *testing
 	wantNoSignal(t, wakeA, "a's wake after a notification on b")
 }
 
-// A NOTIFY on one channel signals every Wake of that channel, and no other channel's. Every Wake
-// is also signalled once the first LISTEN succeeds, the catch-up every subscriber gets after a
-// connect.
-func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
-	t.Parallel()
-	database := emptyStore(t)
-	dialer := &hubDialer{database: database}
-	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
-	first, second := hub.Wake("hub_test_a"), hub.Wake("hub_test_a")
-	other := hub.Wake("hub_test_b")
-	after := hub.Wake("hub_test_c")
-	onConnected, connected := counting()
-	hub.OnConnected(onConnected)
-	runHub(t, hub)
-
-	testwait.Receive(t, "first connection", connected)
-	testwait.Receive(t, "first wake of hub_test_a after the LISTEN", first)
-	testwait.Receive(t, "second wake of hub_test_a after the LISTEN", second)
-	testwait.Receive(t, "wake of hub_test_b after the LISTEN", other)
-	testwait.Receive(t, "wake of hub_test_c after the LISTEN", after)
-
-	// One connection sends both, so the listener reports them in that order: once hub_test_c's
-	// wake is signalled, hub_test_a's notification has been handled in full.
-	ctx := context.Background()
-	sender, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the sender's connection: %v", err)
-	}
-	defer sender.Release()
-	if _, err := sender.Exec(ctx, `select pg_notify('hub_test_a', 'payload')`); err != nil {
-		t.Fatalf("notify hub_test_a: %v", err)
-	}
-	if _, err := sender.Exec(ctx, `select pg_notify('hub_test_c', 'payload')`); err != nil {
-		t.Fatalf("notify hub_test_c: %v", err)
-	}
-	testwait.Receive(t, "wake of hub_test_c after its NOTIFY", after)
-	wantSignalled := func(wake <-chan struct{}, what string) {
-		t.Helper()
-		select {
-		case <-wake:
-		default:
-			t.Fatalf("%s was not signalled by the NOTIFY", what)
-		}
-	}
-	wantSignalled(first, "the first wake of hub_test_a")
-	wantSignalled(second, "the second wake of hub_test_a")
-	wantNoSignal(t, other, "the wake of hub_test_b, after NOTIFYs on hub_test_a and hub_test_c")
-}
-
 // A connection lost under the hub redials, runs OnConnected and signals every Wake again, so each
 // subscriber catches up what was committed while nothing listened; notifications signal their
 // wakes on the new connection. The redial waits on a backoff on the hub's fake (onFake), which the

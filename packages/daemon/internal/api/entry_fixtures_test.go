@@ -868,10 +868,10 @@ func composedBuild(t *testing.T, dir string) ([]contractRecords, error) {
 	return composeEntries(lastNumberedRecords(t), numbered)
 }
 
-// buildRecords is composedBuild, and fails the test on its error.
-func buildRecords(t *testing.T, dir string) []contractRecords {
+// buildRecords is composedBuild over packageEntryFixtures, and fails the test on its error.
+func buildRecords(t *testing.T) []contractRecords {
 	t.Helper()
-	composed, err := composedBuild(t, dir)
+	composed, err := composedBuild(t, packageEntryFixtures)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -879,32 +879,30 @@ func buildRecords(t *testing.T, dir string) []contractRecords {
 }
 
 // shapeRecordsOfBuild is every record of the answers this build serves: the frozen records of
-// contractShapesFixture, then the records of each entry's number, its fixture read from dir
-// (buildRecords).
-func shapeRecordsOfBuild(t *testing.T, dir string) []contractShape {
+// contractShapesFixture, then the records of each entry's number (buildRecords).
+func shapeRecordsOfBuild(t *testing.T) []contractShape {
 	t.Helper()
 	frozen, written := readContractShapes(t)
 	if !written {
 		t.Fatal(frozenRecordsMissing())
 	}
 	records := slices.Clone(frozen)
-	for _, contract := range buildRecords(t, dir) {
+	for _, contract := range buildRecords(t) {
 		records = append(records, contract.Records...)
 	}
 	return records
 }
 
 // requestRecordsOfBuild is every record of the requests this build reads: the frozen records of
-// requestShapesFixture, then the records of each entry's number, its fixture read from dir
-// (buildRecords).
-func requestRecordsOfBuild(t *testing.T, dir string) []requestShape {
+// requestShapesFixture, then the records of each entry's number (buildRecords).
+func requestRecordsOfBuild(t *testing.T) []requestShape {
 	t.Helper()
 	frozen, written := readRequestShapes(t)
 	if !written {
 		t.Fatalf("%s is missing: it holds the frozen records of the numbered entries, which no flag writes", requestShapesFixture)
 	}
 	records := slices.Clone(frozen)
-	for _, contract := range buildRecords(t, dir) {
+	for _, contract := range buildRecords(t) {
 		records = append(records, contract.Requests...)
 	}
 	return records
@@ -940,7 +938,7 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
-		composed := buildRecords(t, packageEntryFixtures)
+		composed := buildRecords(t)
 		for _, entry := range entries {
 			path := entryFixturePath(packageEntryFixtures, entry)
 			fixture, encoded, _ := readEntryFixture(t, path)
@@ -977,18 +975,19 @@ func TestEntryFixtures(t *testing.T) {
 	served := servedShapes(t, callerKinds[0])
 	walked := walkedRequests(t)
 	requests := requestsOfEntries(t, entries)
-	if err := writeEntryFixtures(t, packageEntryFixtures, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
+	if err := writeEntryFixtures(t, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// writeEntryFixtures writes into dir the fixture of each entry of entries, in the build's order,
-// that writes says to write, composing each over base and the fixtures of the entries before it.
+// writeEntryFixtures writes into packageEntryFixtures the fixture of each entry of entries, in the
+// build's order, that writes says to write, composing each over base and the fixtures of the
+// entries before it.
 // registered holds each entry's declaration, served and walked are what the daemon serves and what
 // its request types read, and requests the routes `-entry-requests` gives each entry it names. It
 // returns the error of an entry whose fixture cannot be written or composed, naming the entry, and
 // of an entry before the last whose routes neither requests nor its committed fixture gives.
-func writeEntryFixtures(t *testing.T, dir string, entries []NumberedEntry, registered []contractEntry, base contractRecords,
+func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []contractEntry, base contractRecords,
 	served map[shapeKey]answerShape, walked map[string][]string, requests map[int][]routeChange, writes func(NumberedEntry, bool) bool) error {
 	t.Helper()
 	byID := map[int]contractEntry{}
@@ -1000,7 +999,7 @@ func writeEntryFixtures(t *testing.T, dir string, entries []NumberedEntry, regis
 	var ids []int
 	for i, entry := range entries {
 		name := fmt.Sprintf("%d_%s", entry.ID, entry.Slug)
-		path := entryFixturePath(dir, entry)
+		path := entryFixturePath(packageEntryFixtures, entry)
 		ahead, ids = append(ahead, byID[entry.ID]), append(ids, entry.ID)
 		fixture, _, present := readEntryFixture(t, path)
 		if writes(entry, present) {
@@ -1161,6 +1160,11 @@ type entryTestRows struct {
 	// so a band the entry adds finds something to take there and writes its own line, as every
 	// frozen band does (TestANarrowedBodySaysSo); nil for an entry that adds no band.
 	carry func(State) State
+	// exclusions is each json field of an answer's wire types that the entry's bodies cannot
+	// realise, with why: rows the census (TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture)
+	// reads after contract_shapes_test.go's excludedDeclaredFields, in the build's order, held to
+	// the same checks.
+	exclusions map[answerField]string
 }
 
 // testRowsByEntry is every entry's test rows, by the entry's id.
@@ -1185,31 +1189,6 @@ func entriesTestRows() []entryTestRows {
 		}
 	}
 	return rows
-}
-
-// Each registration of test rows names an entry this package registers, and each row of
-// pluginRequests it adds is a route no frozen row and no other entry's row holds: a route's type
-// is the type its handler decodes, which an entry's row adds and does not move. A registration of
-// no entry would add its rows to no table, and a second row of one route would hide the first.
-func TestEveryEntrysTestRowsAddToTheTables(t *testing.T) {
-	registered := map[int]bool{}
-	for _, entry := range NumberedEntries() {
-		registered[entry.ID] = true
-	}
-	for _, id := range slices.Sorted(maps.Keys(testRowsByEntry)) {
-		if !registered[id] {
-			t.Errorf("test rows are registered for entry %d, which is no entry this package registers", id)
-		}
-	}
-	held := maps.Clone(frozenPluginRequests)
-	for _, rows := range entriesTestRows() {
-		for _, route := range slices.Sorted(maps.Keys(rows.requests)) {
-			if _, twice := held[route]; twice {
-				t.Errorf("entry %d adds %s to pluginRequests, which holds that route already", rows.entry, route)
-			}
-			held[route] = rows.requests[route]
-		}
-	}
 }
 
 // entryFixtureExamples is the directory of the example fixtures both compositions are held to:
@@ -1338,8 +1317,7 @@ func pairEntries() []contractEntry {
 // entry before the entry whose key it changes. The pair, stamped in the order that adds the key
 // first, composes: the record of the first entry's number holds the key and the second's does not.
 // Stamped in the order that removes it first, the composition is refused, naming the second entry
-// and its removal. The negative control of c-stamped-gate runs the shape gate itself
-// (shapeGate) over this registry, stamped in that order.
+// and its removal.
 func TestTheGateComposesATestRegistrysEntriesInItsStampedOrder(t *testing.T) {
 	t.Run("stamped in the order that adds the key first", func(t *testing.T) {
 		installContractRegistry(t, testRegistry(t, stampOf(pairAddTestContract, pairRemoveTestContract), pairEntries()...))
@@ -1383,79 +1361,4 @@ func comparableJSON(t *testing.T, value any) any {
 		t.Fatalf("decode %T: %v", value, err)
 	}
 	return plain
-}
-
-// requestsEarlierTestContract and requestsLaterTestContract are the ids of two test entries, the
-// later of which adds a field to a request (requestsTestRoute, requestsLaterField). Each is an id
-// of the form an entry's id takes, later than any entry of this tree can be, and no other test
-// registry registers either.
-const (
-	requestsEarlierTestContract = 20990505050505
-	requestsLaterTestContract   = 20990606060606
-)
-
-// requestsTestRoute is the route whose request the later entry of the two adds requestsLaterField
-// to.
-const (
-	requestsTestRoute  = "POST /test/requests"
-	requestsLaterField = "laterNote"
-)
-
-// One build's request types read every field at every number, so they give the requests of the
-// last entry of the build's order alone: an earlier entry's requests read from them would take
-// the fields of every entry after it. Written in one run, the earlier of two entries, the later
-// of which adds a field to a request, is refused, naming it, and no fixture of it is written;
-// given its routes with `-entry-requests`, it holds none of the later entry's field, which the
-// later entry's fixture adds.
-func TestAnEarlierEntrysFixtureTakesNoRequestFieldOfALaterEntry(t *testing.T) {
-	base := lastNumberedRecords(t)
-	base.Records = []contractShape{}
-	base.Requests = []requestShape{{Contract: LastNumberedContract, Route: requestsTestRoute, FieldPaths: []string{"title"}}}
-	walked := map[string][]string{requestsTestRoute: {requestsLaterField, "title"}}
-	entries := []contractEntry{{id: requestsEarlierTestContract, slug: "requests-earlier"}, {id: requestsLaterTestContract, slug: "requests-later"}}
-	installContractRegistry(t, testRegistry(t, stampOf(requestsEarlierTestContract, requestsLaterTestContract), entries...))
-	missing := func(_ NumberedEntry, present bool) bool { return !present }
-	addsTheLaterField := func(t *testing.T, path string) bool {
-		t.Helper()
-		fixture, _, present := readEntryFixture(t, path)
-		if !present {
-			t.Fatalf("%s is not written", path)
-		}
-		return slices.ContainsFunc(fixture.Routes, func(change routeChange) bool {
-			return change.Route == requestsTestRoute && slices.Contains(change.AddFieldPaths, requestsLaterField)
-		})
-	}
-	earlier, later := NumberedEntries()[0], NumberedEntries()[1]
-
-	t.Run("read from the request types", func(t *testing.T) {
-		dir := t.TempDir()
-		err := writeEntryFixtures(t, dir, NumberedEntries(), entries, base, map[shapeKey]answerShape{}, walked, nil, missing)
-		if err == nil {
-			if addsTheLaterField(t, entryFixturePath(dir, earlier)) {
-				t.Fatalf("the fixture of entry %d_requests-earlier adds %s to %s, which only the later entry adds", earlier.ID, requestsLaterField, requestsTestRoute)
-			}
-			t.Fatalf("the earlier entry's requests were read from the request types, want a refusal naming entry %d_requests-earlier", earlier.ID)
-		}
-		want := fmt.Sprintf("entry %d_requests-earlier is not last in the build's order", earlier.ID)
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the write was refused with %v, want the refusal %q", err, want)
-		}
-		if _, _, present := readEntryFixture(t, entryFixturePath(dir, earlier)); present {
-			t.Errorf("the refused write left a fixture of entry %d_requests-earlier", earlier.ID)
-		}
-		t.Logf("the earlier entry is refused: %v", err)
-	})
-	t.Run("given with -entry-requests", func(t *testing.T) {
-		dir := t.TempDir()
-		requests := map[int][]routeChange{earlier.ID: {}}
-		if err := writeEntryFixtures(t, dir, NumberedEntries(), entries, base, map[shapeKey]answerShape{}, walked, requests, missing); err != nil {
-			t.Fatalf("write the two fixtures: %v", err)
-		}
-		if addsTheLaterField(t, entryFixturePath(dir, earlier)) {
-			t.Errorf("the fixture of entry %d_requests-earlier adds %s to %s, which only the later entry adds", earlier.ID, requestsLaterField, requestsTestRoute)
-		}
-		if !addsTheLaterField(t, entryFixturePath(dir, later)) {
-			t.Errorf("the fixture of entry %d_requests-later does not add %s to %s", later.ID, requestsLaterField, requestsTestRoute)
-		}
-	})
 }

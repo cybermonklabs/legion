@@ -505,12 +505,13 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 			return kept(block), nil
 		}
 	}
+	// The row is the block's plain reading, so its backticks are text (lineWriter).
 	budget := pmdoc.NewWriteBudget()
-	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget)
+	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget, inlineWithHardBreaks)
 	if err != nil {
 		return nil, fmt.Errorf("write the question of ask %s: %w", restore.row.ID, err)
 	}
-	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget); err != nil {
+	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget, inlineWithHardBreaks); err != nil {
 		return nil, fmt.Errorf("write the options of ask %s: %w", restore.row.ID, err)
 	} else if list != nil {
 		content = append(content, list)
@@ -557,7 +558,7 @@ func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, 
 func askBlockFrom(typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
-	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children}, typ)
+	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
 	if err != nil {
 		return nil, false, err
 	}
@@ -780,7 +781,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 //
 // kept for one release: decisions-step
 func movedAskBlock(node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
-	block, err := parsedTypedBlock(node, node.Type)
+	block, err := parsedTypedBlock(node)
 	if err != nil {
 		return nil, fmt.Errorf("write the ask block %s of the decisions document, which no row names, into the spec: %w", restore.work.BlockID, err)
 	}

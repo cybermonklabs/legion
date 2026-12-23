@@ -215,7 +215,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the forged record for %s: %v", claimant, err)
 	}
-	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark"); err != nil {
+	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark", nil); err != nil {
 		t.Fatalf("store the forged gap mark for %s: %v", claimant, err)
 	}
 	testwait.Eventually(t, "the cache to hold the forged gap mark", func() bool {
@@ -232,13 +232,17 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if renewed.WrittenAt != renewed.UpdatedAt {
 		t.Fatalf("the refresh stamped written_at %d beside UpdatedAt %d on %s's record, want the two equal", renewed.WrittenAt, renewed.UpdatedAt, claimant)
 	}
+	if !renewed.CredentialRecorded() {
+		t.Errorf("the refresh left credential_at %d beside UpdatedAt %d on %s's record, want the claim token's credential recorded", renewed.CredentialAt, renewed.UpdatedAt, claimant)
+	}
 	got := renewed
-	got.UpdatedAt, got.WrittenAt = 0, 0
+	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
 	want := session.SessionEntry{
 		SessionID:      claimant,
 		MachineID:      "shared-listener",
 		SelfSubscribed: true,
 		Projects:       []string{"PRIV"},
+		BrokerToken:    true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and the stamped UpdatedAt and WrittenAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",

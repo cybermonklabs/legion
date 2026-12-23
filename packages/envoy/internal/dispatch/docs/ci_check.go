@@ -10,18 +10,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
 // Such a check is proved by the GitHub check run its `ci_check` names, so no role runs it.
+var ciCheckRuleSelfDependent = "ci_check names a check that Dispatch's or Legion's own processes post (" + checknames.DispatchWrittenList() + "), which is no CI evidence of a check"
+
 const (
-	ciCheckRuleSelfDependent   = "ci_check names a check that Dispatch writes (Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot), which proves no check: its run waits on the decision it would gate"
 	ciCheckRuleRun             = "a check proved by CI carries no run"
 	ciCheckRuleWhen            = "ci_check takes when of before_merge"
 	ciCheckRuleNegativeControl = "a check proved by CI names its negative control"
@@ -116,12 +119,12 @@ func carriesCIRepo(check CheckAttributes) bool {
 
 // CICheckRule is the first of the four attribute rules check breaks, read as a check carrying
 // `ci_check` (CarriesCICheck), and "" when it breaks none: its `ci_check` names a run that can
-// prove a check (contracts.SelfDependentCheck), it carries no run, its `when` is before_merge, and
+// prove a check (not checknames.DispatchWritten), it carries no run, its `when` is before_merge, and
 // it names its negative control. The fifth rule, that no result is recorded against it, is read
 // from the database (CICheckRuleIn).
 func CICheckRule(check CheckAttributes) string {
 	switch {
-	case contracts.SelfDependentCheck(check.CICheck):
+	case checknames.DispatchWritten(check.CICheck):
 		return ciCheckRuleSelfDependent
 	case check.Run != "":
 		return ciCheckRuleRun
@@ -426,21 +429,24 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 // ciOKBaseline is the check blocks of the newest version of artifactID written before
 // contracts.CIOKEvidenceEnd, by block id as the rules read them, read through tx, and whether its
 // text reads back: none, read back, where the document has no version from before then, so each
-// ci_check naming ci-ok in it is one a write introduced.
+// ci_check naming ci-ok in it is one a write introduced. The text is read through the accessor
+// (versions.TextOf), and admitted by the schema version the version declares before its parse
+// (versions.Stored.Tree); a version this build does not admit reads back no more than one that
+// does not parse.
 func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]CheckAttributes, bool, error) {
-	var markdown string
+	var stored versions.Stored
 	err := tx.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions
+		select coalesce(`+versions.TextOf("")+`, ''), coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
 		where artifact_id = $1::uuid and created_at < $2
 		order by number desc limit 1
-	`, artifactID, contracts.CIOKEvidenceEnd).Scan(&markdown)
+	`, artifactID, contracts.CIOKEvidenceEnd).Scan(&stored.Text, &stored.SchemaVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return map[string]CheckAttributes{}, true, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read document %s's newest version from before %s: %w", artifactID, contracts.CIOKEvidenceEnd.Format(time.RFC3339), err)
 	}
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := stored.Tree()
 	if err != nil {
 		return nil, false, nil
 	}

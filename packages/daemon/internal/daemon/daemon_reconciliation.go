@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -441,27 +442,66 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
+	if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
+		// A release waits for cache creation that has already begun, including this first pass.
+		s.plan.release.sweep(func() { s.sweepRepositoryCaches(ctx, caches) })
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		claims, err := s.sweepClaims(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("reconcile orphans: read the claims", "error", err)
-			}
-			continue
+		s.sweepOnce(ctx)
+	}
+}
+
+// sweepOnce is one pass of the sweep (reconcileOrphans). While the project release holds every
+// start, the pass skips each act of it that makes a pod or starts a role, or writes a record of a
+// pod replacement: orphan reconciliation, the repository cache pass, pod replacement hold
+// recovery, stale-plugin refresh, and the pod update sweep.
+// It reads the mark and runs those acts holding the mark's sweep turn (projectRelease.sweep),
+// which the release takes once it has set the mark (projectRelease.awaitSweep), so the release
+// waits for a pass in flight that read the mark clear, and records, reads, asks and deletes
+// nothing until that pass has ended those acts: a pod update round of it writes no record of a
+// replacement after the release's settle read the records of its pod, and ends no round as a
+// replacement made over the pod the release deleted. A release whose request ends while it waits
+// clears the mark and records nothing, and every pass after runs those acts again. The stall
+// backstop and the silence report run outside that turn, and still run while the mark holds:
+// neither makes a pod itself, and what each starts is held where it starts — the launch check
+// refuses the backstop's relaunch, and the outbox holds the starts the silence report's facts
+// queue.
+func (s *supervision) sweepOnce(ctx context.Context) {
+	claims, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("reconcile orphans: read the claims", "error", err)
 		}
+		return
+	}
+	s.plan.release.sweep(func() {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
+		}
+		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
+			s.sweepRepositoryCaches(ctx, caches)
 		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
-		s.backstopStalledTurns(ctx, claims)
-		s.tellSilentPhaseWorkers(ctx, claims)
+	})
+	s.backstopStalledTurns(ctx, claims)
+	s.tellSilentPhaseWorkers(ctx, claims)
+}
+
+// The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up
+// the other work in that sweep. Shutdown is not a failure.
+func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
+	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
+	defer cancel()
+	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
+		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound",
+			"bound", s.plan.orphanSweep, "error", err)
 	}
 }
 
