@@ -444,7 +444,7 @@ private theorem staleSharesPrefix (merge : OpaqueMerge.State) (bad : Bool) (n : 
     · exact transportStaleVerdict (publish merge)
   · omega
 
-private def staleArmSample (merge : OpaqueMerge.State) (bad : Bool) : Nat → RuleRunner.State
+private noncomputable def staleArmSample (merge : OpaqueMerge.State) (bad : Bool) : Nat → RuleRunner.State
   | 0 => fork merge
   | 1 => if bad then staleCommittedAt merge else refusedAt merge
   | 2 => if bad then staleCommittedAt merge else releasedRefused merge
@@ -513,6 +513,538 @@ theorem staleCommitRefutesGrantProgress {rules : Rules} (merge : OpaqueMerge.Sta
   cases currentRevision
 
 #print axioms staleCommitRefutesGrantProgress
+
+private def staleFirstPayload (bad : Bool) : ReplyPayload :=
+  .grant (if bad then .committed ⟨0, 3⟩ else .refused .staleRevisionOrStatus)
+
+private def staleFreshPayload : ReplyPayload := .grant (.committed ⟨0, 3⟩)
+private def staleStopPayload : ReplyPayload := .terminal .committed
+private def staleFirstMail (bad : Bool) := CloseMail.received {} (.grant 3) (staleFirstPayload bad)
+private def staleBothMail (bad : Bool) :=
+  if bad then staleFirstMail bad else CloseMail.received (staleFirstMail bad) (.grant 4) staleFreshPayload
+private def staleFinalMail (bad : Bool) := CloseMail.received (staleBothMail bad) (.terminal 8) staleStopPayload
+
+private abbrev StaleExchange (rules : Rules) (s : RuleRunner.State) (before : SenderState)
+    (req : RequestRef) (reply : ReplyPayload) : Prop :=
+  ComposedStep rules s before .dispatch (.sender (.offer req)) (some (.offer req)) s
+    (CloseMail.offered before req) ∧
+  ComposedStep rules s (CloseMail.offered before req) (SenderOwner req) (.sender (.arrive req))
+    (some (.arrive req)) s (CloseMail.arrived before req) ∧
+  ComposedStep rules s (CloseMail.arrived before req) (SenderOwner req) (.sender (.receive req))
+    (some (.receive req)) s (CloseMail.received before req reply)
+
+private theorem staleFirstExchange (merge : OpaqueMerge.State) (bad : Bool) :
+    StaleExchange (stalePolicy bad) (staleFreed merge bad) {} (.grant 3) (staleFirstPayload bad) := by
+  apply CloseMail.exchange (by intro _ impossible; cases impossible)
+  · cases bad <;> intro impossible <;> cases impossible
+  · cases bad <;> rfl
+  · exact ⟨rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+
+private theorem staleFreshExchange (merge : OpaqueMerge.State) :
+    StaleExchange Original (staleFreed merge false) (staleFirstMail false) (.grant 4) staleFreshPayload := by
+  exact CloseMail.exchange (by intro _ impossible; cases impossible)
+    (by intro impossible; cases impossible) rfl ⟨rfl, rfl, rfl⟩ rfl
+
+private theorem staleStopExchange (merge : OpaqueMerge.State) (bad : Bool) :
+    StaleExchange (stalePolicy bad) (staleFreed merge bad) (staleBothMail bad) (.terminal 8) staleStopPayload := by
+  apply CloseMail.exchange (by intro _ impossible; cases impossible)
+  · cases bad <;> intro impossible <;> cases impossible
+  · cases bad <;> rfl
+  · cases bad <;> exact ⟨rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+
+private noncomputable def staleTape (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :=
+  if n < 6 then staleSharedState merge n else staleArmSample merge bad (n - 6)
+
+private def staleWire (bad : Bool) : Nat → Option SenderAction
+  | 13 => some (.offer (.grant 3))
+  | 14 => some (.arrive (.grant 3))
+  | 15 => some (.receive (.grant 3))
+  | 16 => if bad then none else some (.offer (.grant 4))
+  | 17 => if bad then none else some (.arrive (.grant 4))
+  | 18 => if bad then none else some (.receive (.grant 4))
+  | 19 => some (.offer (.terminal 8))
+  | 20 => some (.arrive (.terminal 8))
+  | 21 => some (.receive (.terminal 8))
+  | _ => none
+
+private def staleSender (bad : Bool) (n : Nat) : SenderState :=
+  if n ≤ 13 then {} else
+  match n with
+  | 14 => CloseMail.offered {} (.grant 3)
+  | 15 => CloseMail.arrived {} (.grant 3)
+  | 16 => staleFirstMail bad
+  | 17 => if bad then staleFirstMail bad else CloseMail.offered (staleFirstMail bad) (.grant 4)
+  | 18 => if bad then staleFirstMail bad else CloseMail.arrived (staleFirstMail bad) (.grant 4)
+  | 19 => staleBothMail bad
+  | 20 => CloseMail.offered (staleBothMail bad) (.terminal 8)
+  | 21 => CloseMail.arrived (staleBothMail bad) (.terminal 8)
+  | _ => staleFinalMail bad
+
+private def staleTapeOwner (bad : Bool) (n : Nat) : Part :=
+  if n < 6 then staleSharedOwner n else if n < 13 then staleArmOwner bad (n - 6) else
+  match n with
+  | 13 | 19 => .dispatch
+  | 16 => if bad then .daemon else .dispatch
+  | 20 | 21 => .agent
+  | _ => .daemon
+
+private def staleTapeEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 6 then staleSharedEvent n else if n < 13 then staleArmEvent bad (n - 6) else
+  ((staleWire bad n).map RuleRunner.Event.sender).getD (.fleet releaseSample)
+
+local macro "stale_indices " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
+
+private theorem staleTapePhysical (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (earlier : n < 13) :
+    RuleRunner.Step (stalePolicy bad) (staleTape merge bad n) (staleTapeOwner bad n)
+      (staleTapeEvent bad n) (staleTape merge bad (n + 1)) := by
+  by_cases shared : n < 6
+  · have atShared (j : Nat) (before : j ≤ 6) :
+        staleTape merge bad j = staleSharedState merge j := by
+      by_cases early : j < 6
+      · simp only [staleTape, early, ite_true]
+      · have : j = 6 := by omega
+        subst j
+        rfl
+    rw [atShared n (by omega), atShared (n + 1) (by omega)]
+    simp only [staleTapeOwner, staleTapeEvent, shared, ite_true]
+    exact staleSharesPrefix merge bad n shared
+  · have next : ¬ n + 1 < 6 := by omega
+    have sample : n + 1 - 6 = n - 6 + 1 := by omega
+    simp only [staleTape, staleTapeOwner, staleTapeEvent, shared, earlier, next, sample, ite_true, ite_false]
+    exact staleArmFollows merge bad (n - 6) (by omega)
+
+private theorem staleTapeFollows (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (inside : n < 22) :
+    ComposedStep (stalePolicy bad) (staleTape merge bad n) (staleSender bad n) (staleTapeOwner bad n)
+      (staleTapeEvent bad n) (staleWire bad n) (staleTape merge bad (n + 1)) (staleSender bad (n + 1)) := by
+  by_cases early : n < 13
+  · have wire : staleWire bad n = none := by stale_indices n <;> first | rfl | omega
+    have quiet : (staleTape merge bad n).native.pendingInput = none := by
+      stale_indices n <;> first | omega | (cases bad <;> rfl)
+    simp only [staleSender, show n ≤ 13 by omega, show n + 1 ≤ 13 by omega, wire, ite_true]
+    exact CloseMail.normalLocalStep (staleTapePhysical merge bad n early) (by simp [Rules.allowsNormal, quiet])
+  have later : n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 ∨ n = 20 ∨ n = 21 := by omega
+  rcases later with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact (staleFirstExchange merge bad).1
+  · exact (staleFirstExchange merge bad).2.1
+  · exact (staleFirstExchange merge bad).2.2
+  · cases bad
+    · exact (staleFreshExchange merge).1
+    · exact CloseMail.normalLocalStep (releaseSampleStep rfl rfl rfl rfl) trivial
+  · cases bad
+    · exact (staleFreshExchange merge).2.1
+    · exact CloseMail.normalLocalStep (releaseSampleStep rfl rfl rfl rfl) trivial
+  · cases bad
+    · exact (staleFreshExchange merge).2.2
+    · exact CloseMail.normalLocalStep (releaseSampleStep rfl rfl rfl rfl) trivial
+  · exact (staleStopExchange merge bad).1
+  · exact (staleStopExchange merge bad).2.1
+  · exact (staleStopExchange merge bad).2.2
+
+private noncomputable def stalePrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (stalePolicy bad) 22 where
+  state := staleTape merge bad
+  sender := staleSender bad
+  owner := staleTapeOwner bad
+  event := staleTapeEvent bad
+  senderEvent := staleWire bad
+  valid := staleTapeFollows merge bad
+
+#print axioms stalePrefix
+
+private theorem staleNoOtherIssue (merge : OpaqueMerge.State) (bad : Bool) {i : IssueId}
+    (notRoot : i ≠ 0) (notParent : i ≠ 1) :
+    (world (staleStopRequested merge bad)).dispatch.issues i = none := by
+  cases bad <;>
+    change put (put (put (put (fun _ : IssueId => none) 0 (some beforeRow)) 1 (some parentRow))
+      0 (some afterRow)) 0 (some activeRow) i = none <;>
+    simp [put, notRoot, notParent]
+
+private theorem staleParentUnmanaged (merge : OpaqueMerge.State) (bad : Bool) :
+    (world (staleFreed merge bad)).dispatch.issues 1 = some parentRow := by
+  let w := world (staleStopRequested merge bad)
+  have parent : w.dispatch.parents 1 = none := by cases bad <;> rfl
+  have untouched : ¬ w.stopDescendant grantKey.issue 1 := by
+    intro h
+    cases (w.stopDescendant_exact grantKey.issue 1).mp h with
+    | child edge => rw [parent] at edge; cases edge
+    | through edge _ => rw [parent] at edge; cases edge
+  have known : w.dispatch.issues 1 = some parentRow := by cases bad <;> rfl
+  change (w.stopFamily grantKey activeRow (.person 0)).dispatch.issues 1 = some parentRow
+  simp [World.stopFamily, grantKey, put, untouched, known]
+
+private theorem staleNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId) (x : Issue)
+    (route : Admission.Route) : ¬ (fleet (staleFreed merge bad)).admission.candidate i x route := by
+  rintro ⟨⟨seen, managed, _⟩, candidate, _⟩
+  change (world (staleFreed merge bad)).dispatch.issues i = some x at seen
+  by_cases root : i = 0
+  · subst i
+    have stopped : (world (staleFreed merge bad)).dispatch.issues 0 = some (activeRow.withStop grantKey (.person 0)) :=
+      by cases bad <;> rfl
+    have same := Option.some.inj (stopped.symm.trans seen)
+    subst x
+    cases route
+    · cases candidate
+    · rcases candidate with h | h | h | h <;> cases h
+  · by_cases parent : i = 1
+    · subst i
+      have same := Option.some.inj ((staleParentUnmanaged merge bad).symm.trans seen)
+      subst x
+      cases managed
+    · have missing := staleNoOtherIssue merge bad root parent
+      let w := world (staleStopRequested merge bad)
+      change (w.stopFamily grantKey activeRow (.person 0)).dispatch.issues i = some x at seen
+      by_cases child : w.stopDescendant grantKey.issue i <;>
+        simp [World.stopFamily, put, grantKey, root, child, missing] at seen
+
+private theorem staleSettled (merge : OpaqueMerge.State) (bad : Bool) :
+    SettledTail.Settled (staleFreed merge bad) (staleFinalMail bad) := by
+  refine {
+    unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
+    noReleaseActor := ?_, ready := ⟨0, ?_⟩, attemptsEnded := ?_
+    noCandidates := staleNoCandidate merge bad
+    noSlots := (configuredStaleGrantStopsBoth merge bad).2.2.2
+    noEligibleAge := ?_, noRetry := (by intro; cases bad <;> exact .inl rfl), noPersonWait := ?_
+    noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
+    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
+    noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
+    noSavedReady := (by intro; cases bad <;> rfl)
+    drainControlEmpty := (by intro; cases bad <;> rfl)
+    grantAnswered := ?_, terminalAnswered := ?_,
+    mailReceived := ?_, mailNotOffered := ?_, mailNotExpired := ?_ }
+  all_goals try (cases bad <;> rfl)
+  all_goals try (intro k; cases bad <;> rfl)
+  all_goals try (intro k since; cases bad <;> rfl)
+  · intro _ _ found; cases bad <;> cases found
+  · intro _ _ found; cases bad <;> cases found
+  · intro _ _ found; cases bad <;> cases found
+  · intro id res asked _ unanswered
+    by_cases first : id = 3
+    · subst id; cases bad <;> cases unanswered
+    by_cases fresh : id = 4
+    · subst id
+      cases bad
+      · cases unanswered
+      · cases asked
+    · cases bad
+      · change put (put (fun _ : Nat => none) 3 (some request)) 4 (some retryRequest) id = some res at asked
+        simp [put, first, fresh] at asked
+      · change put (fun _ : Nat => none) 3 (some request) id = some res at asked
+        simp [put, first] at asked
+  · intro id req asked unanswered
+    by_cases stop : id = 8
+    · subst id; cases bad <;> cases unanswered
+    · cases bad <;>
+        change put (fun _ : Nat => none) 8 (some StopCleanup.request) id = some req at asked <;>
+        simp [put, stop] at asked
+  · intro req durable
+    cases req with
+    | work id => exact (durable (by cases bad <;> rfl)).elim
+    | grant id =>
+      by_cases first : id = 3
+      · subst id; cases bad <;> intro impossible <;> cases impossible
+      by_cases fresh : id = 4
+      · subst id
+        cases bad
+        · intro impossible; cases impossible
+        · exact (durable rfl).elim
+      · cases bad
+        · change (put (put (fun _ : Nat => none) 3 (some (.refused .staleRevisionOrStatus : Admission.Reply)))
+            4 (some (.committed ⟨0, 3⟩)) id).map _ ≠ none at durable
+          exact (durable (by simp [put, first, fresh])).elim
+        · change (put (fun _ : Nat => none) 3 (some (.committed ⟨0, 3⟩ : Admission.Reply)) id).map _ ≠ none at durable
+          exact (durable (by simp [put, first])).elim
+    | terminal id =>
+      by_cases stop : id = 8
+      · subst id; cases bad <;> intro impossible <;> cases impossible
+      · cases bad <;>
+          change (put (fun _ : Nat => none) 8 (some (.committed : TerminalReply)) id).map _ ≠ none at durable <;>
+          exact (durable (by simp [put, stop])).elim
+  · cases bad
+    · exact CloseMail.receivedClearsOffers
+        (CloseMail.receivedClearsOffers (CloseMail.receivedClearsOffers (fun _ => rfl)))
+    · exact CloseMail.receivedClearsOffers (CloseMail.receivedClearsOffers (fun _ => rfl))
+  · cases bad
+    · exact CloseMail.receivedClearsExpirations
+        (CloseMail.receivedClearsExpirations (CloseMail.receivedClearsExpirations (fun _ => rfl)))
+    · exact CloseMail.receivedClearsExpirations (CloseMail.receivedClearsExpirations (fun _ => rfl))
+
+private noncomputable def staleTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (stalePolicy bad) := by
+  cases bad
+  · exact SettledTail.quietRun (staleSettled merge false) .original
+  · exact SettledTail.quietRun (staleSettled merge true) .staleGrant
+
+private theorem staleJoinInitial (merge : OpaqueMerge.State) (bad : Bool) :
+    (staleTail merge bad).originalUntil = 0 ∧
+    (staleTail merge bad).state 0 = (stalePrefix merge bad).state 22 ∧
+    (staleTail merge bad).sender 0 = (stalePrefix merge bad).sender 22 := by
+  cases bad <;> exact ⟨rfl, rfl, rfl⟩
+
+private noncomputable def staleRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (stalePolicy bad) :=
+  let init := staleJoinInitial merge bad
+  (stalePrefix merge bad).join (staleTail merge bad) init.1 init.2.1 init.2.2
+
+private theorem staleCarry (merge : OpaqueMerge.State) (bad : Bool) :
+    (stalePrefix merge bad).ReleaseCarry := by
+  intro n before episode active _
+  stale_indices n <;> first | omega | (cases bad <;> cases active)
+
+theorem staleArmsTemporal (merge : OpaqueMerge.State) (bad : Bool) : Temporal (staleRun merge bad) := by
+  let init := staleJoinInitial merge bad
+  have fair : Temporal (staleTail merge bad) := by
+    cases bad
+    · exact SettledTail.quietRunTemporal (staleSettled merge false) .original
+    · exact SettledTail.quietRunTemporal (staleSettled merge true) .staleGrant
+  exact (stalePrefix merge bad).temporalJoin (staleTail merge bad) init.1 init.2.1 init.2.2
+    (staleCarry merge bad) fair
+
+#print axioms staleArmsTemporal
+
+private theorem staleBefore (merge : OpaqueMerge.State) (bad : Bool) :
+    (∀ n ≤ 22, (staleRun merge bad).state n = staleTape merge bad n ∧
+      (staleRun merge bad).sender n = staleSender bad n) ∧
+    (∀ n < 22, (staleRun merge bad).owner n = staleTapeOwner bad n ∧
+      (staleRun merge bad).event n = staleTapeEvent bad n ∧
+      (staleRun merge bad).senderEvent n = staleWire bad n) :=
+  let init := staleJoinInitial merge bad
+  (stalePrefix merge bad).joinBefore (staleTail merge bad) init.1 init.2.1 init.2.2
+
+private theorem staleAfter (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (later : 22 ≤ n) :
+    (staleRun merge bad).owner n = .daemon ∧ (staleRun merge bad).event n = .fleet .tick ∧
+      (staleRun merge bad).senderEvent n = none := by
+  let p := stalePrefix merge bad
+  let t := staleTail merge bad
+  let init := staleJoinInitial merge bad
+  let j := n - 22
+  have index : n = 22 + j := by dsimp [j]; omega
+  rw [index]
+  exact ⟨(p.joinOwnerAtTail t init.1 init.2.1 init.2.2 j).trans (by cases bad <;> rfl),
+    (p.joinEventAtTail t init.1 init.2.1 init.2.2 j).trans (by cases bad <;> rfl),
+    (p.joinSenderEventAtTail t init.1 init.2.1 init.2.2 j).trans (by cases bad <;> rfl)⟩
+
+@[local simp] private theorem staleOwnerAt (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (staleRun merge bad).owner n = if n < 22 then staleTapeOwner bad n else .daemon := by
+  split
+  · exact ((staleBefore merge bad).2 n (by assumption)).1
+  · exact (staleAfter merge bad n (by omega)).1
+
+@[local simp] private theorem staleEventAt (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (staleRun merge bad).event n = if n < 22 then staleTapeEvent bad n else .fleet .tick := by
+  split
+  · exact ((staleBefore merge bad).2 n (by assumption)).2.1
+  · exact (staleAfter merge bad n (by omega)).2.1
+
+@[local simp] private theorem staleWireAt (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (staleRun merge bad).senderEvent n = if n < 22 then staleWire bad n else none := by
+  split
+  · exact ((staleBefore merge bad).2 n (by assumption)).2.2
+  · exact (staleAfter merge bad n (by omega)).2.2
+
+private def staleScript : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility grantLaunchVerdict)
+  | 3 => some (.dispatch createEvent)
+  | 4 => some (.dispatch reparentEvent)
+  | 5 => some (.eligibility newVerdict)
+  | 10 => some (.agent StopCleanup.submit)
+  | 14 => some (.senderAccepted (.grant 3))
+  | 17 => some (.senderAccepted (.grant 4))
+  | 20 => some (.senderAccepted (.terminal 8))
+  | _ => none
+
+private def staleAccept (bad : Bool) (n : Nat) : Bool := !bad || decide (n ≠ 17)
+private def staleInputs (bad : Bool) : InputTrace := FairContinuation.sampleScript staleScript (staleAccept bad) {}
+
+private theorem staleMandatory (bad : Bool) (n : Nat) (entry : Input)
+    (registered : staleScript n = some entry) (mandatory : ¬ ResponseInput entry) :
+    staleAccept bad n = true := by
+  by_cases extra : n = 17
+  · subst n
+    have same : Input.senderAccepted (.grant 4) = entry := Option.some.inj registered
+    subst entry
+    exact (mandatory trivial).elim
+  · simp [staleAccept, extra]
+
+@[local simp] private theorem staleInputAt (bad : Bool) (n : Nat) :
+    (staleInputs bad).at n = if staleAccept bad n then staleScript n else none := by
+  simp [staleInputs]
+
+attribute [local simp] staleScript staleAccept staleTapeOwner staleTapeEvent staleWire staleArmOwner staleArmEvent
+attribute [local simp] staleSharedOwner staleSharedEvent createEvent reparentEvent staleReleaseEvent answerEvent
+attribute [local simp] grantAnswerEvent releaseSample StopCleanup.submit StopCleanup.answer
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
+attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand Seen Nat.add_assoc RuleRunner.EligibilityVerdict.event
+
+@[local simp] private theorem staleCreateLabel : grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
+@[local simp] private theorem staleVerdictLabel : grantLaunchEvent 1 = .eligibility grantLaunchVerdict := rfl
+@[local simp] private theorem staleReserveLabel : grantLaunchEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+@[local simp] private theorem stalePast (n : Nat) : ¬ n + 22 < 22 := by omega
+
+local macro "stale_samples " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| stale_indices $n <;> cases $b <;> simp (disch := omega))
+
+private theorem staleFits (merge : OpaqueMerge.State) (bad : Bool) :
+    FitsInputs (staleRun merge bad) (staleInputs bad) := by
+  unfold FitsInputs NativeInputsFit
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (staleMandatory bad), FairContinuation.sampleScriptListed,
+    FairContinuation.sampleScriptOrdered, ?_⟩
+  · intro n entry; stale_samples n, bad
+  · intro n entry; stale_samples n, bad <;> (intro _ seen; cases seen <;> simp_all)
+  · intro n id; stale_samples n, bad
+  · intro n stop; stale_samples n, bad
+  · intro n id; stale_samples n, bad
+  · intro n ask; stale_samples n, bad
+  · intro n ep; stale_samples n, bad
+  · intro n ep; stale_samples n, bad
+  · intro n id; stale_samples n, bad
+  · intro n; stale_samples n, bad
+  · intro n e; stale_samples n, bad
+  · intro n req; stale_samples n, bad
+  · intro n req; stale_samples n, bad
+  · intro n req; stale_samples n, bad
+  · intro n e; stale_samples n, bad
+  · intro n e; stale_samples n, bad <;> (intro seen; cases seen; trivial)
+  · rw [((staleBefore merge bad).1 0 (by decide)).1]
+    cases bad <;> rfl
+
+theorem staleArmsCausal (merge : OpaqueMerge.State) (bad : Bool) :
+    CausalInputs (staleRun merge bad) (staleInputs bad) := by
+  refine ⟨staleFits merge bad, ?_, ?_, ?_⟩
+  · intro n id; stale_samples n, bad
+  · intro n stop; stale_samples n, bad
+  · intro n req; stale_samples n, bad
+    all_goals
+      intro seen
+      subst req
+      refine ⟨_, Nat.le_refl _, ?_⟩
+      intro impossible
+      cases impossible
+
+private theorem staleArrivals (merge : OpaqueMerge.State) :
+    CausalArrivals (staleRun merge false) (staleRun merge true) (staleInputs false) (staleInputs true) := by
+  have common {n : Nat} (other : n ≠ 17) : (staleInputs false).at n = (staleInputs true).at n := by simp [other]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro n id seen _
+    by_cases extra : n = 17
+    · subst n; cases seen
+    · exact (common extra).symm
+  · intro n id seen _
+    by_cases extra : n = 17
+    · subst n; cases seen
+    · exact common extra
+  · intro n req seen cause
+    by_cases extra : n = 17
+    · subst n
+      have fixed : RequestRef.grant 4 = req := Input.senderAccepted.inj (Option.some.inj seen)
+      subst req
+      obtain ⟨m, before, durable⟩ := cause
+      rw [((staleBefore merge true).1 m (by omega)).1] at durable
+      stale_indices m <;> first | omega | exact (durable rfl).elim
+    · exact (common extra).symm
+  · intro n req seen _
+    by_cases extra : n = 17
+    · subst n; cases seen
+    · exact common extra
+  · intro n item seen _
+    by_cases extra : n = 17
+    · subst n; cases seen
+    · exact (common extra).symm
+  · intro n item seen _
+    by_cases extra : n = 17
+    · subst n; cases seen
+    · exact common extra
+  · intro n duty attempt seen _
+    by_cases extra : n = 17
+    · subst n; cases seen
+    · exact (common extra).symm
+  · intro n duty attempt seen _
+    by_cases extra : n = 17
+    · subst n; cases seen
+    · exact common extra
+
+private theorem staleMatches : MatchedArrivals (staleInputs false) (staleInputs true) 6 false := by
+  apply FairContinuation.sampleScriptMatches
+  · intro n early
+    have other : n ≠ 17 := by omega
+    simp [staleAccept, other]
+  · intro n entry registered mandatory
+    rw [staleMandatory false n entry registered mandatory, staleMandatory true n entry registered mandatory]
+
+private theorem staleArmsBoot (merge : OpaqueMerge.State) (bad : Bool) : Boots (staleRun merge bad) := by
+  have first := (staleBefore merge bad).1 0 (by decide)
+  unfold Boots
+  dsimp only
+  rw [first.1, first.2]
+  exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
+    (by intro _ impossible; cases impossible), rfl, rfl⟩
+
+private theorem staleSamePrefix (merge : OpaqueMerge.State) :
+    (∀ n ≤ 6, (staleRun merge false).state n = (staleRun merge true).state n ∧
+      (staleRun merge false).sender n = (staleRun merge true).sender n) ∧
+    (∀ n < 6, (staleRun merge false).owner n = (staleRun merge true).owner n ∧
+      (staleRun merge false).event n = (staleRun merge true).event n ∧
+      (staleRun merge false).senderEvent n = (staleRun merge true).senderEvent n) := by
+  constructor
+  · intro n early
+    obtain ⟨g, gm⟩ := (staleBefore merge false).1 n (by omega)
+    obtain ⟨b, bm⟩ := (staleBefore merge true).1 n (by omega)
+    rw [g, gm, b, bm]
+    have quiet : n ≤ 13 := by omega
+    simp only [staleSender, quiet, ite_true, and_true]
+    by_cases shared : n < 6
+    · simp only [staleTape, shared, ite_true]
+    · have cut : n = 6 := by omega
+      subst n
+      rfl
+  · intro n early
+    obtain ⟨g, ge, gm⟩ := (staleBefore merge false).2 n (by omega)
+    obtain ⟨b, be, bm⟩ := (staleBefore merge true).2 n (by omega)
+    rw [g, ge, gm, b, be, bm]
+    simp only [staleTapeOwner, staleTapeEvent, early, ite_true, true_and]
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+
+private theorem staleFault : SingleFault staleRules := by
+  simp [SingleFault, ExactlyOne, staleRules]
+
+theorem staleGrantOfOriginal (original : CertifiedOriginal Temporal GrantProgress) : r12_09_staleGrant staleRules := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  let good := staleRun merge false
+  let bad := staleRun merge true
+  let i := staleInputs false
+  let j := staleInputs true
+  have goodBoot := staleArmsBoot merge false
+  have badBoot := staleArmsBoot merge true
+  have goodCausal := staleArmsCausal merge false
+  have badCausal := staleArmsCausal merge true
+  have goodFair := staleArmsTemporal merge false
+  have badFair := staleArmsTemporal merge true
+  obtain ⟨states, events⟩ := staleSamePrefix merge
+  have gc : good.state 6 = fork merge := ((staleBefore merge false).1 6 (by decide)).1
+  have bc : bad.state 6 = fork merge := ((staleBefore merge true).1 6 (by decide)).1
+  have ga : good.state 7 = refusedAt merge := ((staleBefore merge false).1 7 (by decide)).1
+  have ba : bad.state 7 = staleCommittedAt merge := ((staleBefore merge true).1 7 (by decide)).1
+  have trigger {rules : Rules} (r : Runner rules) (atCut : r.state 6 = fork merge) :
+      (fleet (r.state 6)).grants request.id = some request ∧
+      (fleet (r.state 6)).grantReplies request.id = none ∧ request.route = .needsGrant ∧
+      ∃ x, (world (r.state 6)).dispatch.issues request.key.issue = some x ∧ request.basis ≠ x.row.basis := by
+    rw [atCut]
+    exact ⟨rfl, rfl, rfl, afterRow, rfl, by decide⟩
+  refine ⟨staleFault, original, good, bad, i, j, 6, request, goodBoot, badBoot, goodCausal, badCausal, rfl,
+    staleMatches, staleArrivals merge, states, events, goodFair, badFair, trigger good gc, trigger bad bc,
+    ⟨?_, .staleRevisionOrStatus, ?_⟩, ⟨?_, ⟨0, 3⟩, ?_⟩,
+    original good i goodBoot goodCausal goodFair, staleCommitRefutesGrantProgress merge bad (project bad j) 6 bc ba⟩
+  · exact congrArg timedEvent ((staleBefore merge false).2 6 (by decide)).2.1
+  · rw [ga]; rfl
+  · exact congrArg timedEvent ((staleBefore merge true).2 6 (by decide)).2.1
+  · rw [ba]; rfl
+
+#print axioms staleArmsCausal
+#print axioms staleGrantOfOriginal
 
 #print axioms configuredStaleGrantFork
 

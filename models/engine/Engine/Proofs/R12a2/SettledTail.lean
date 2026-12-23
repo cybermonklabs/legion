@@ -256,11 +256,11 @@ private theorem closedSender {n p action next} (closed : Settled s mail)
     cases expired
 
 inductive Profile where
-  | original | undelivered | olderCheck | undrainedRelease | readyPriority | unreservedTurn | staleRelease | oversubscribed
+  | original | undelivered | olderCheck | undrainedRelease | readyPriority | unreservedTurn | staleRelease | oversubscribed | staleGrant
 
 def Profile.rules (profile : Profile) : Rules :=
   { fleet := match profile with
-    | .original | .unreservedTurn => .original
+    | .original | .unreservedTurn | .staleGrant => .original
     | .undelivered => .acceptsUndelivered
     | .olderCheck => .creditsOldCheck
     | .undrainedRelease => .skipsReleaseDrain
@@ -269,6 +269,7 @@ def Profile.rules (profile : Profile) : Rules :=
     | .oversubscribed => .oversubscribes
     admission := match profile with
       | .unreservedTurn => .startsWithoutReservation
+      | .staleGrant => .ignoresGrantRevision
       | _ => .original }
 
 def UnreservedClosed (profile : Profile) (s : RuleRunner.State) : Prop :=
@@ -330,6 +331,8 @@ private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {
       have fault : profile.rules.admission = .startsWithoutReservation := by assumption
       have atFault : profile = .unreservedTurn := by cases profile <;> first | rfl | contradiction
       exact (unreserved atFault _ _ (by assumption) (by assumption)).elim
+    | ignoresGrantRevision =>
+      exact (closed.grantAnswered _ _ (by assumption) (by assumption) (by assumption)).elim
     | _ => cases profile <;> contradiction
   | parent move _ _ _ _ _ =>
     cases move with

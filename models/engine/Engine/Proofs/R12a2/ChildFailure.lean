@@ -13,7 +13,7 @@ abbrev enqueue (key : ParentDutyKey) : TimedFleet.Event := ParentCapacityControl
 private theorem enqueueRouting {e : RuleRunner.Event} {key : ParentDutyKey}
     (seen : timedEvent e = some (enqueue key)) :
     e = .fleet (enqueue key) ∨ e = .gap (.fleet (enqueue key)) := by
-  cases e <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at seen
+  cases e <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
   case fleet => exact .inl (congrArg RuleRunner.Event.fleet seen)
   case gap event =>
     cases event <;> simp at seen
@@ -21,8 +21,10 @@ private theorem enqueueRouting {e : RuleRunner.Event} {key : ParentDutyKey}
   case eligibility => cases seen
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> cases seen
-  case duties =>
-    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;> cases seen
+  case duties event =>
+    change event.timedEvent = some (enqueue key) at seen
+    cases event <;> try (cases ‹NativeDuties.Duty›) <;>
+      simp [NativeDuties.Event.timedEvent, ParentCapacityControls.enqueueEvent] at seen
 
 private theorem plainDrop {s good : RuleRunner.State} {key : ParentDutyKey}
     (cause : key.cause = .childArchitectFailed) (configured : s.native.limits.isSome = true)
