@@ -287,7 +287,7 @@ structure WorkPair (kind : Case) (merge : OpaqueMerge.State) where
 After genuine stop, retirement, release and transport receipt, the paired
 clock scheduler covers every remaining actual service opportunity. -/
 theorem matchedWorkPair (kind : Case) (merge : OpaqueMerge.State) : Nonempty (WorkPair kind merge) := by
-  obtain ⟨a, b, fairA, fairB, _, fixed, states, before, after⟩ :=
+  obtain ⟨a, b, fairA, fairB, _, fixed, states, before, after, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair (tracePrefix kind false merge) (tracePrefix kind true merge)
       (workSettledTail kind false merge) (workSettledTail kind true merge)
       ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ (releaseCarry kind false merge) (releaseCarry kind true merge)

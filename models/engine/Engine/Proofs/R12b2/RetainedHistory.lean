@@ -31,10 +31,7 @@ private theorem nativeBudget {s : RuleRunner.State} {f : TimedFleet.State} {e : 
     Original.permitsNativeFleet (setBudget s) e f := by
   unfold RuleRunner.Rules.permitsNativeFleet at original ⊢
   rw [configured] at original
-  cases e <;> try exact original
-  case base action =>
-    cases action <;> try exact original
-    case engine action => cases action <;> exact original
+  cases e <;> exact original
 
 private theorem scopeBudget {s : RuleRunner.State} {f : TimedFleet.State} {e : TimedFleet.Event}
     (configured : s.native.limits = some {}) (original : Original.permitsDrainFleet s e f) :
@@ -71,7 +68,7 @@ private theorem eligibilityBudget {s t : RuleRunner.State} {part verdict}
   have edge := RuleRunner.Step.eligibility (setBudget s) verdict authorized publish payload applied keepsMode
     (scopeBudget configured drain)
   have capture := captureBudget s.native s.fleet next verdict.event configured (by intro id h; cases h)
-  simpa only [setBudget, capture, setNative] using edge
+  simpa only [setBudget, capture] using edge
 
 private theorem readyBudget {s t : RuleRunner.State} {part id}
     (configured : s.native.limits = some {}) (move : RuleRunner.Step Original s part (.acceptReady id) t) :
@@ -86,16 +83,17 @@ private theorem readyBudget {s t : RuleRunner.State} {part id}
     (scopeBudget configured drain)
   have capture := captureBudget s.native s.fleet (NativeTiming.acceptReady s.fleet id ticket next)
     (.connected id) configured (by intro _ h; cases h)
-  simpa only [setBudget, capture, setNative] using edge
+  simpa only [setBudget, capture] using edge
 
 private theorem choiceBudget {s t : RuleRunner.State} {part key owed}
     (configured : s.native.limits = some {}) (move : RuleRunner.Step Original s part (.openChoice key owed) t) :
     RuleRunner.Step Original (setBudget s) part (.openChoice key owed) (setBudget t) := by
-  cases move with
-  | openChoice since oldLimits original candidate idle fresh undecided =>
-    have eq : oldLimits = ({} : NativeTiming.Limits) := Option.some.inj (original.symm.trans configured)
-    subst oldLimits
-    exact .openChoice _ _ _ since limits rfl candidate idle fresh undecided
+  cases move
+  expose_names
+  have eq : limits = ({} : NativeTiming.Limits) :=
+    Option.some.inj ((show s.native.limits = some limits from by assumption).symm.trans configured)
+  subst limits
+  exact .openChoice _ _ _ _ RetainedHistory.limits rfl candidate idle fresh undecided
 
 private theorem workerPrefixBudgetStep (merge : OpaqueMerge.State) (n : Nat) (early : n < 16) :
     let p := WorkerLaunch.runningPrefix merge
@@ -188,7 +186,7 @@ private theorem ownerNudge (s : RuleRunner.State) (configured : s.native.limits 
     unfold RuleRunner.Rules.permitsNativeFleet
     rw [configured]
     exact ⟨by unfold RuleRunner.Rules.allowsNormal; rw [empty]; trivial,
-      ⟨owed, 3, found, unresolved, active, current, stamp⟩, rfl, noCarry, trivial⟩
+      ⟨owed, 3, found, unresolved, active, current, stamp⟩, (by rw [atTwo]; rfl), noCarry, trivial⟩
   have drain : Original.permitsDrainFleet s nudge (nudgeWorkerOwner s).fleet := by
     unfold RuleRunner.Rules.permitsDrainFleet
     rw [configured]
@@ -213,13 +211,17 @@ def retentionCutPrefix (merge : OpaqueMerge.State) : Prefix Original 23 :=
   let s18 := { s17 with native := { s17.native with workers := { s17.native.workers with
     due := put s17.native.workers.due (7, 0) (some key) } } }
   let p18 := Contracts.Proofs.R12b2.appendNative p17 .daemon (.workerClock (.due 7 0)) s18
-    (.workerClock _ limits rfl (.due _ _ 7 key 0 rfl rfl (Nat.le_refl 1) rfl) (by intro _ h; cases h))
-    (Or.inr (Or.inl trivial))
+    (by
+      change RuleRunner.Step Original s17 .daemon (.workerClock (.due 7 0)) s18
+      exact .workerClock s17 limits rfl (.due _ _ 7 key 0 rfl rfl (Nat.le_refl 1) rfl) (by intro _ h; cases h))
+    (by exact Or.inr (Or.inl True.intro))
   let s19 := owedWorker s18
   let p19 := Contracts.Proofs.R12b2.appendNative p18 .dispatch (.workerDueSource (.commit 7 0 10)) s19
-    (.workerDueSource _ (.commit _ _ 7 0 10 key rfl rfl rfl (by intro _ h; cases h) rfl rfl rfl)
-      (by intro _ h; cases h))
-    (Or.inr (Or.inl trivial))
+    (by
+      change RuleRunner.Step Original s18 .dispatch (.workerDueSource (.commit 7 0 10)) s19
+      exact .workerDueSource s18 (.commit _ _ 7 0 10 key rfl rfl ⟨_, rfl, rfl, Or.inl rfl⟩
+        (by intro _ h; cases h) rfl rfl rfl) (by intro _ h; cases h))
+    (by exact Or.inr (Or.inl True.intro))
   let s20 := afterTick s19
   let p20 := Contracts.Proofs.R12b2.appendNative p19 .daemon (.fleet .tick) s20
     (tick s19 rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
@@ -231,9 +233,12 @@ def retentionCutPrefix (merge : OpaqueMerge.State) : Prefix Original 23 :=
     (Or.inr (Or.inl trivial))
   let s22 := keepWorker s21
   let p22 := Contracts.Proofs.R12b2.appendNative p21 .dispatch (.workerClock (.retain 10 retained)) s22
-    (.workerClock _ limits rfl
-      (.retain _ _ 10 retained owed 2 0 rfl rfl ⟨rfl, rfl⟩ rfl (by decide) rfl rfl rfl (by decide : 2 < 4) rfl)
-      (by intro _ h; cases h)) (Or.inr (Or.inl trivial))
+    (by
+      change RuleRunner.Step Original s21 .dispatch (.workerClock (.retain 10 retained)) s22
+      exact .workerClock s21 limits rfl
+        (.retain _ _ 10 retained owed 2 0 rfl rfl ⟨rfl, rfl⟩ rfl (by decide) rfl rfl rfl
+          (by decide : 2 < 4) rfl) (by intro _ h; cases h))
+    (by exact Or.inr (Or.inl True.intro))
   Contracts.Proofs.R12b2.appendNative p22 .daemon (.fleet .tick) (afterTick s22)
     (tick s22 rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
 
@@ -313,17 +318,9 @@ private theorem repeatNativeGuard {s : RuleRunner.State} {f : TimedFleet.State} 
       rw [input] at impossible
       cases e <;> cases impossible
   · have guard := native.2
-    cases e <;> try exact guard
-    case start =>
-      exact ⟨guard.1, guard.2.1, Or.inl (guard.2.2.1.resolve_right (by intro h; cases h)), guard.2.2.2⟩
-    case worker =>
-      exact ⟨guard.1, guard.2.1, Or.inl (guard.2.2.1.resolve_right (by intro h; cases h)),
-        Or.inl (guard.2.2.2.resolve_right (by intro h; cases h))⟩
-    case send =>
-      refine ⟨guard.1, ?_⟩
-      intro attempt found
-      obtain ⟨authorized, epoch⟩ := guard.2 attempt found
-      exact ⟨Or.inl (authorized.resolve_right (fun h => by cases h.1)), epoch⟩
+    cases e <;> try
+      (simpa [Original, repeatRules, RuleRunner.Rules.permitsCompetingStart, RuleRunner.Rules.permitsEpoch,
+        RuleRunner.Rules.authorizesStartAction, RuleRunner.Rules.permitsReleaseBegin] using guard)
     case base action =>
       cases action <;> try exact guard
       case engine action =>
@@ -360,6 +357,34 @@ private theorem repeatReady {s t : RuleRunner.State} {p id}
     refine ⟨Or.inl (current.1.resolve_right (fun h => by cases h.1)), current.2⟩
   exact .acceptReady _ _ _ _ buffered pending sent keep timely receives keepsMode drain
 
+private theorem repeatChoice {s t : RuleRunner.State} {p k id}
+    (edge : RuleRunner.Step Original s p (.openChoice k id) t) : RuleRunner.Step repeatRules s p (.openChoice k id) t := by
+  cases edge
+  exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem repeatDue {s t : RuleRunner.State} {p id since}
+    (edge : RuleRunner.Step Original s p (.workerClock (.due id since)) t) :
+    RuleRunner.Step repeatRules s p (.workerClock (.due id since)) t := by
+  cases edge
+  exact .workerClock _ _ (by assumption) (by assumption) (by assumption)
+
+private theorem repeatRetain {s t : RuleRunner.State} {p owed record}
+    (edge : RuleRunner.Step Original s p (.workerClock (.retain owed record)) t) :
+    RuleRunner.Step repeatRules s p (.workerClock (.retain owed record)) t := by
+  cases edge
+  exact .workerClock _ _ (by assumption) (by assumption) (by assumption)
+
+private theorem repeatSource {s t : RuleRunner.State} {p e}
+    (edge : RuleRunner.Step Original s p (.workerDueSource e) t) : RuleRunner.Step repeatRules s p (.workerDueSource e) t := by
+  cases edge
+  exact .workerDueSource _ (by assumption) (by assumption)
+
+private theorem repeatIngress {s t : RuleRunner.State} {p e}
+    (edge : RuleRunner.Step Original s p (.ingress e) t) : RuleRunner.Step repeatRules s p (.ingress e) t := by
+  cases edge
+  exact .ingress _ _ (by assumption)
+
+set_option maxHeartbeats 1200000 in
 private theorem replayRetentionStep (merge : OpaqueMerge.State) (n : Nat) (early : n < 23) :
     let p := retentionCutPrefix merge
     RuleRunner.Step repeatRules (p.state n) (p.owner n) (p.event n) (p.state (n + 1)) := by
@@ -376,10 +401,11 @@ private theorem replayRetentionStep (merge : OpaqueMerge.State) (n : Nat) (early
     | exact repeatFleetStep rfl (fun _ selected => by cases selected; rfl) edge
     | exact repeatEligibility edge
     | exact repeatReady edge
-    | (cases edge; exact .ingress _ _ (by assumption))
-    | (cases edge; exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption))
-    | (cases edge; exact .workerClock _ _ (by assumption) (by assumption) (by assumption))
-    | (cases edge; exact .workerDueSource _ (by assumption) (by assumption))
+    | exact repeatIngress edge
+    | exact repeatChoice edge
+    | exact repeatDue edge
+    | exact repeatRetain edge
+    | exact repeatSource edge
     | omega
 
 private theorem repeatUrgency {s : RuleRunner.State} {e : RuleRunner.Event}
@@ -393,9 +419,10 @@ private theorem repeatUrgency {s : RuleRunner.State} {e : RuleRunner.Event}
   · exact Or.inl missing
   · refine Or.inr (Or.inl ?_)
     unfold RuleRunner.Rules.allowsNormal at *
-    cases s.native.pendingInput
-    · trivial
-    · rename_i input
+    cases waiting : s.native.pendingInput with
+    | none => trivial
+    | some input =>
+      rw [waiting] at normal
       cases input <;> cases normal
   · exact Or.inr (Or.inr handled)
 

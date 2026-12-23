@@ -175,7 +175,8 @@ theorem joinSettledPair {left right : Rules} {cut : Nat} {lview rview : Nat → 
         l.senderEvent n = leftPrefix.senderEvent n ∧ r.senderEvent n = rightPrefix.senderEvent n) ∧
       (∀ n, l.event (cut + n) = .fleet .tick ∧ r.event (cut + n) = .fleet .tick ∧
         l.owner (cut + n) = .daemon ∧ r.owner (cut + n) = .daemon ∧
-        l.senderEvent (cut + n) = none ∧ r.senderEvent (cut + n) = none) := by
+        l.senderEvent (cut + n) = none ∧ r.senderEvent (cut + n) = none) ∧
+      (∀ n, l.state (cut + n) = (lview n).state ∧ r.state (cut + n) = (rview n).state) := by
   let pl := settledTickPolicy leftTail
   let pr := settledTickPolicy rightTail
   obtain ⟨l, r, states, actions, first, fl, fr, fairL, fairR⟩ := pl.pairedFairRun pr rfl 0
@@ -187,7 +188,7 @@ theorem joinSettledPair {left right : Rules} {cut : Nat} {lview rview : Nat → 
   have beforeR := rightPrefix.joinBefore r fr.1 rs rg
   refine ⟨leftPrefix.join l fl.1 ls lg, rightPrefix.join r fr.1 rs rg,
     leftPrefix.temporalJoin l fl.1 ls lg leftCarry fairL,
-    rightPrefix.temporalJoin r fr.1 rs rg rightCarry fairR, rfl, rfl, ?_, ?_, ?_⟩
+    rightPrefix.temporalJoin r fr.1 rs rg rightCarry fairR, rfl, rfl, ?_, ?_, ?_, ?_⟩
   · intro n early
     exact ⟨(beforeL.1 n early).1, (beforeR.1 n early).1, (beforeL.1 n early).2, (beforeR.1 n early).2⟩
   · intro n early
@@ -198,6 +199,15 @@ theorem joinSettledPair {left right : Rules} {cut : Nat} {lview rview : Nat → 
     simp only [Prefix.joinEventAtTail, Prefix.joinOwnerAtTail, Prefix.joinSenderEventAtTail]
     exact ⟨(fl.2 n).2.2.2.1, (fr.2 n).2.2.2.1, (fl.2 n).2.2.1, (fr.2 n).2.2.1,
       (fl.2 n).2.2.2.2.1, (fr.2 n).2.2.2.2.1⟩
+  · have sample (n : Nat) : states n = n := by
+      induction n with
+      | zero => exact first
+      | succ n previous =>
+        have legal : states (n + 1) = states n + 1 := (fl.2 n).2.2.2.2.2
+        rw [legal, previous]
+    intro n
+    simp only [Prefix.joinStateAtTail]
+    simpa only [sample n] using And.intro (fl.2 n).1 (fr.2 n).1
 
 /-- Extend a configured finite prefix by one real edge, retaining both
 pre-cut state histories. The appended edge supplies its own urgency proof. -/

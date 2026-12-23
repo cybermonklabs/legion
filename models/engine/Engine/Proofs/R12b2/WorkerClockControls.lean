@@ -103,26 +103,8 @@ def heartbeatFaultPrefix (merge : OpaqueMerge.State) : Prefix heartbeatFault 18 
     { s with fleet := heartbeatFault.afterWorkerClock s.fleet (.heartbeat 7) }
     (heartbeat (limits := {}) rfl rfl rfl).2 (Or.inr (Or.inl trivial))
 
-private def exhausted (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := dueSample merge
-  { s with fleet := NativeWorker.endAttempt s.fleet 7 key,
-           native := { s.native with workers := s.native.workers.recordExhaustion 7 key } }
-
-def exhaustOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 18 :=
-  appendNative (meteredOriginal merge) .daemon (.workerClock (.exhaust 7)) (exhausted merge)
-    (.workerClock _ {} rfl (.exhaust _ _ 7 key rfl (Nat.le_refl 1)) (by intro i h; cases h))
-    (Or.inr (Or.inl trivial))
-
-def budgetFaultPrefix (merge : OpaqueMerge.State) : Prefix budgetFault 18 :=
-  let atBudget := appendNative (WorkerLaunch.replayRunningPrefix .budget merge) .daemon (.fleet .tick)
-    (dueSample merge) (clockStep budgetFault rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
-  appendNative atBudget .daemon (.fleet .tick) (ticked (dueSample merge))
-    (clockStep budgetFault rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
-
 #print axioms heartbeatOriginalPrefix
 #print axioms heartbeatFaultPrefix
-#print axioms exhaustOriginalPrefix
-#print axioms budgetFaultPrefix
 
 def heartbeatEnd (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := dueSample merge
@@ -159,40 +141,6 @@ noncomputable def heartbeatFaultSettledPrefix (merge : OpaqueMerge.State) : Pref
 #print axioms heartbeatFaultRetiredPrefix
 #print axioms heartbeatOriginalSettledPrefix
 #print axioms heartbeatFaultSettledPrefix
-
-private def budgetDue (s : RuleRunner.State) : RuleRunner.State :=
-  { s with native := { s.native with workers := { s.native.workers with
-    due := put s.native.workers.due (7, 0) (some key) } } }
-
-private def budgetSource (s : RuleRunner.State) : RuleRunner.State :=
-  let t := WorkerDueSource.openOwed s.fleet key 10
-  { s with fleet := t, native := { s.native with
-    workerSources := s.native.workerSources.record (7, 0) key 10
-    choice := s.native.captureChoice s.fleet t } }
-
-/-- Exhaustion is absent in the mutant, but its independent worker-clock
-and source-recording services remain present and are actually taken. -/
-def budgetServicesPrefix (merge : OpaqueMerge.State) : Prefix budgetFault 20 :=
-  let p18 := budgetFaultPrefix merge
-  let s := p18.state 18
-  let t := budgetDue s
-  let p19 := appendNative p18 .daemon (.workerClock (.due 7 0)) t
-    (.workerClock _ {} rfl (.due _ _ 7 key 0 rfl rfl (by decide) rfl) (by intro i h; cases h))
-    (Or.inr (Or.inl trivial))
-  appendNative p19 .dispatch (.workerDueSource (.commit 7 0 10)) (budgetSource t)
-    (.workerDueSource _ (.commit _ _ 7 0 10 key rfl rfl rfl (by intro n h; cases h) rfl rfl rfl)
-      (by intro i h; cases h))
-    (Or.inr (Or.inl trivial))
-
-theorem budgetServicesKeepTheWorker (merge : OpaqueMerge.State) :
-    let p := budgetServicesPrefix merge
-    (world (p.state 20)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
-    (p.state 20).native.workerSources.sourceFor 10 = some (7, 0) ∧
-    (world (p.state 20)).dispatch.obligations 10 = some ⟨key, 2, 3⟩ :=
-  ⟨rfl, rfl, rfl⟩
-
-#print axioms budgetServicesPrefix
-#print axioms budgetServicesKeepTheWorker
 
 private def ordinaryEnd : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 7)))
 

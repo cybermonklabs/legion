@@ -919,7 +919,7 @@ structure DelayPair (merge : OpaqueMerge.State) where
 /-- The same scheduler extends both exact histories after the real stop
 feeds and transport receipts. The input time and causal source match. -/
 theorem delayedCascadeTemporalPair (merge : OpaqueMerge.State) : Nonempty (DelayPair merge) := by
-  obtain ⟨a, b, fa, fb, _, fixed, states, before, after⟩ :=
+  obtain ⟨a, b, fa, fb, _, fixed, states, before, after, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair (delayPrefix false merge) (delayPrefix true merge)
       (delaySettled false merge) (delaySettled true merge) ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
       (carryDelayPrefix false merge) (carryDelayPrefix true merge)
@@ -1821,7 +1821,7 @@ structure ParentCascadePair (merge : OpaqueMerge.State) where
     good.senderEvent n = parentSender false n ∧ bad.senderEvent n = parentSender true n
 
 theorem matchedParentOnlyCascade (merge : OpaqueMerge.State) : Nonempty (ParentCascadePair merge) := by
-  obtain ⟨a, b, fa, fb, _, fixed, states, before, after⟩ :=
+  obtain ⟨a, b, fa, fb, _, fixed, states, before, after, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair (settledParent false merge) (settledParent true merge)
       (parentSettled false merge) (parentSettled true merge) ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
       (parentCarry false merge) (parentCarry true merge)

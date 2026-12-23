@@ -701,7 +701,7 @@ theorem matchedNoticeContinuation (merge : OpaqueMerge.State) :
       ParentDue (b.state 7) (project b (noticeScript true)) k ∧
       NoticeAt a 7 k .agent (some k.parent.issue) ∧ NoticeAt b 7 k .controller none ∧
       ¬ (r9B b (project b (noticeScript true)) ∧ RouteNotice b) := by
-  obtain ⟨a, b, fa, fb, _, fixed, states, before, after⟩ :=
+  obtain ⟨a, b, fa, fb, _, fixed, states, before, after, _⟩ :=
     joinSettledPair (settledNotice false merge) (settledNotice true merge)
       (settledNoticeCuts false merge) (settledNoticeCuts true merge) ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
       (keepNoticePrefix false merge) (keepNoticePrefix true merge)

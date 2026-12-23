@@ -1214,7 +1214,7 @@ theorem exactNativeStaleSend (merge : OpaqueMerge.State) : r12_26_oldFleetEffect
     sampleEvent false, staleSenderEvent, staleComposed false merge⟩
   let pb : Prefix unchecked 15 := ⟨sampleState true merge, staleSender, sampleOwner true,
     sampleEvent true, staleSenderEvent, staleComposed true merge⟩
-  obtain ⟨a, b, fairA, fairB, _, fixed, states, labels, tail⟩ :=
+  obtain ⟨a, b, fairA, fairB, _, fixed, states, labels, tail, _⟩ :=
     Contracts.Proofs.R12b2.joinSettledPair pa pb
       (settledNativeStaleTail .original false merge) (settledNativeStaleTail .uncheckedEpoch true merge)
       ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ (staleReleaseCarry false merge) (staleReleaseCarry true merge)

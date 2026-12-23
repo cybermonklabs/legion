@@ -256,7 +256,7 @@ private theorem settledFleetMove {v s t p e}
   · cases move <;> first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .ignoresSpentWorkerBudget _ _›
   · cases move <;> first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .dropsSilentReplacement _ _›
 
-private theorem bareFleetProjection {rules s t p e}
+theorem bareFleetProjection {rules s t p e}
     (admission : rules.admission = .original) (parent : rules.parent = .original)
     (native : ∀ {a label f}, Audit.MoveWith rules.fleet s.fleet a label f →
       TimedFleet.Step s.fleet a label f ∨ ∃ i, label = .base (.admission (.eligibility i)))
