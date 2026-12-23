@@ -20,12 +20,13 @@ go_library(
 
 go_test(
     name = "check_test",
+    size = "small",  # keep
     srcs = [
         "check_test.go",
         "head_test.go",
         "replacements_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 45,  # keep
     tags = [
         "no-sandbox",
         "requires-network",

@@ -21,12 +21,13 @@ go_library(
 
 go_test(
     name = "tsbridge_test",
+    size = "small",  # keep
     srcs = [
         "export_test.go",
         "resolve_test.go",
         "tsbridge_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":tsbridge"],
     tags = ["requires-network"],  # keep
     deps = [
