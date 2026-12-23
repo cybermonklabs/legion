@@ -652,6 +652,18 @@ bun_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+# The Envoy image ships the production web application without browser test hooks.
+# keep
+bun_build(
+    name = "envoy_image_web_dist",
+    srcs = _BUILD_DATA,
+    env = {"DISPATCH_BUILD": "bazel"},
+    memory = 5600,
+    out_dir = "web/dist",
+    script = "build:web",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
 # The historical web app the full lane's live-socket rows serve beside this tree's
 # (e2e/legacy-web-dist.ts, which pins LEGACY_PRE_6421_COMMIT and refuses a build whose COMMIT is
 # another): the build of that commit, `web/` and `COMMIT`, which the remote cache keeps.
