@@ -182,8 +182,9 @@ func TestABrowserMountsOwnConflictRunsTheMountAgain(t *testing.T) {
 // still ends the flow in its browser, as every answer of the completion does: it deletes the flow
 // cookie once, at the cookie's own path, and sends Cache-Control: no-store and Referrer-Policy:
 // no-referrer, which the completion sets on the outer writer before its attempts
-// (clearingGitHubLinkFlow). The relay page cannot send the code again, so a cookie left in place
-// would keep the flow's PKCE verifier in the browser for nothing.
+// (clearingGitHubLinkFlow), as the answer the client receives. The relay page does not send the
+// code again after a 503, so a cookie left in place would keep the flow's PKCE verifier in the
+// browser for nothing.
 func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	t.Parallel()
 	attempts := &mountAttempts{path: githubLinkCompletePath, conflict: func(int) bool { return true }}
@@ -196,8 +197,9 @@ func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	if got := attempts.ran(); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Fatalf("the completion ran attempts %v, want 1, 2 and 3", got)
 	}
+	sent := response.Result()
 	var deletions []*http.Cookie
-	for _, cookie := range response.Result().Cookies() {
+	for _, cookie := range sent.Cookies() {
 		if cookie.Name == githubLinkCookie {
 			deletions = append(deletions, cookie)
 		}
@@ -205,14 +207,10 @@ func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	if len(deletions) != 1 || deletions[0].MaxAge >= 0 || deletions[0].Path != githubLinkCookiePath {
 		t.Errorf("the completion's flow cookies are %+v, want one deletion at %s", deletions, githubLinkCookiePath)
 	}
-	if got := response.Header().Get("Retry-After"); got != "1" {
-		t.Errorf("Retry-After is %q, want 1", got)
-	}
-	if got := response.Header().Get("Cache-Control"); got != "no-store" {
-		t.Errorf("Cache-Control is %q, want no-store", got)
-	}
-	if got := response.Header().Get("Referrer-Policy"); got != "no-referrer" {
-		t.Errorf("Referrer-Policy is %q, want no-referrer", got)
+	for header, want := range map[string]string{"Retry-After": "1", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"} {
+		if got := sent.Header.Get(header); got != want {
+			t.Errorf("%s is %q, want %s", header, got, want)
+		}
 	}
 	if exchanges := rig.github.seen(http.MethodPost, "/login/oauth/access_token"); len(exchanges) != 0 {
 		t.Errorf("codes exchanged: %d, want none", len(exchanges))
