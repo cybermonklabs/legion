@@ -39,6 +39,13 @@ func notCurrentPhaseWords(role string, p Phase, issue string) string {
 	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
 }
 
+// leftStepWords refuses a report of the role's step at place of task, which stands at step at: the
+// report is judged at the step of its own run (reportPlace), a step its task left.
+func leftStepWords(role string, place int64, task, issue string, at int64) string {
+	return fmt.Sprintf("the %s's completion is of step %d of task %s of %s, and the task stands at step %d; this completion changed nothing",
+		role, place, task, issue, at)
+}
+
 // notCurrentStepWords name the place the task stands at, at, of phase stands: its retro or its
 // merge by that name, as returnRefusal names them, and any other place as its step.
 func notCurrentStepWords(role, task, issue string, at int64, stands Phase) string {

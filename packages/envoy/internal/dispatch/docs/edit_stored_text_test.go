@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// misreadSpelled writes a strong x between an emphasised opening bracket and a y under both
-// emphasis and strong. Its character reference lets the fused delimiter run close and open.
 const misreadSpelled = "*(***&#120;*y***"
 
 var misreadReplace = model.EditOp{Op: "replace", Find: "Before.", With: misreadSpelled}
@@ -262,7 +260,6 @@ func TestExcusedBlockWarningsStayWithinEightLines(t *testing.T) {
 	}
 }
 
-// browserSpreadsSecondItem writes a derived spread the tight list's markdown cannot carry.
 func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	var id string
@@ -277,9 +274,6 @@ func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string)
 	return id
 }
 
-// countBlockReadBacks counts every read-back of a document-level block the package makes from here
-// to the end of the test (blockReadBacksCounted), as countRenders records its renders. One test
-// counts at a time, and the count is taken away in a cleanup (testcleanup.Add).
 func countBlockReadBacks(t *testing.T) *atomic.Int64 {
 	t.Helper()
 	count := &atomic.Int64{}
@@ -316,9 +310,6 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Intro.\n\n"+large+"\n")
 			settleCurrentGeneration(t, service, artifactID)
-			// The edit before the measured one leaves the room's rendering state holding the state
-			// it wrote, so the measured edit meets a warm room, as an edit of a document someone
-			// reads does.
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro.", With: "Intro, warmed."}}, editingSession, nil); err != nil {
 				t.Fatal(err)
 			}
