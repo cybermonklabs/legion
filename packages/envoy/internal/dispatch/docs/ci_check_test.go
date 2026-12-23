@@ -42,7 +42,7 @@ func TestACheckCannotTakeDispatchVerificationAsItsProof(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"go-test", "merge-bot-check", "", "Dispatch Verification"} {
+	for _, name := range []string{"ci-ok", "go-test", "merge-bot-check", "", "Dispatch Verification"} {
 		if got := CICheckRule(CheckAttributes{
 			When: CheckWhenBeforeMerge, CICheck: name,
 			NegativeControl: "Break the build and watch the check fail.",
