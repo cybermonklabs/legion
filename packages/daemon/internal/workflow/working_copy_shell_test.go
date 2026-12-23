@@ -12,13 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // workingCopyShellArgs runs the rendered command with a shell function in place of jj. Its
 // NUL-separated output preserves every argument boundary and byte; no repository command runs.
 func workingCopyShellArgs(t *testing.T, command, workspace string) []string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", `jj() { printf '%s\000' "$@"; }; `+command)
+	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", `jj() { printf '%s\000' "$@"; }; `+command)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/expanded-home", "LEGION_WORKSPACE=" + workspace}
 	var stderr bytes.Buffer

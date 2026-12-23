@@ -95,13 +95,20 @@ var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 //
 // SessionProven distinguishes a session the credential proved, including a delegation's daemon,
 // from one the request named. Older records carry no mark.
+//
+// Agent and Run identify a command-bar run that acted with the person's credential.
 type ActorAct struct {
 	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`
 	TokenID       string   `json:"token_id,omitempty"`
 	TokenName     string   `json:"token_name,omitempty"`
 	Scopes        []string `json:"scopes,omitempty"`
+	Agent         string   `json:"agent,omitempty"`
+	Run           string   `json:"run,omitempty"`
 }
+
+// ActAgentCommandBar identifies an act made by the command bar on a person's behalf.
+const ActAgentCommandBar = "command-bar"
 
 // Holds reports whether the act was made under one scope, as Credential.Holds reports it of the
 // live credential. A nil act is the person themselves acting, who holds every scope, so it holds
@@ -134,6 +141,10 @@ type Credential struct {
 	// TokenID and TokenName name a personal token, and are empty for every other credential.
 	TokenID   string
 	TokenName string
+	// TokenExpiresAt is a personal token's expires_at, in UTC, and the zero time for every other
+	// credential. Each answer to a request the token makes names it (api's tokenExpiresHeader),
+	// so its holder reads when it stops working from any answer.
+	TokenExpiresAt time.Time
 	// ReadOnly is a credential that may only read. Two credentials set it: a broker-issued token
 	// its verifier decided is read-only (ciphertoken.Caller.ReadOnly), which the secrets broker
 	// minted from a read entry or narrowed to reading because its trade asked for read; and a
@@ -447,7 +458,8 @@ type ActorOrigin struct {
 }
 
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
-// OAuth scopes the token holds, the set its bearer may act within.
+// OAuth scopes the token holds, the set its bearer may act within. ExpiresAt is the moment the
+// token stops working: from then on every request with it is refused 401 TOKEN_EXPIRED.
 type AgentToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
@@ -456,6 +468,7 @@ type AgentToken struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
 }
 
 // Anchor identifies a document mark at a particular named version.
@@ -1781,10 +1794,8 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
-	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
-	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
-	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -1821,7 +1832,9 @@ const (
 // of a pull request the issue links there, and a branch of it where the issue has a merged
 // linked pull request. It is empty for every other basis, which is of the repository the
 // check's issue resolves to or is the commit a reader named, so a reader can tell pull request
-// #7 or branch main of the linked repository from those of the issue's own.
+// #7 or branch main of the linked repository from those of the issue's own. A `pull_request` basis
+// of a pull request of a fork's parent names the parent in Repo, and its head's commit is the
+// fork's (HeadRepo).
 //
 // MergeCommit is set on a `branch` basis where Dispatch holds the merge of the issue's work on
 // that branch: the merge commit of the issue's newest merged pull request in that basis's
@@ -1841,6 +1854,11 @@ type CheckBasis struct {
 	PullRequest *int            `json:"pull_request,omitempty"`
 	Merged      bool            `json:"merged,omitempty"`
 	LearnedAt   *BasisLearnedAt `json:"learned_at,omitempty"`
+	// HeadRepo is, for a `pull_request` basis of a pull request of a fork's parent, the repository
+	// its head commit is of: the fork Dispatch learned the pull request through, which a result's
+	// commit is compared with in place of Repo (api's resultBasisAt). "" for every other basis.
+	// It is never sent.
+	HeadRepo string `json:"-"`
 }
 
 // BasisLearnedAt is when Dispatch last learned a pull request's head and which time that is
@@ -2090,8 +2108,8 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. With no named commit, Dispatch reads it at each subject, and each subject carries its
 // own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
-// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
-// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// the sole merged subject. A check that carries `ci_repo` is read at the heads of the issue's
+// pull requests in that repository
 // alone.
 //
 // With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
@@ -2554,7 +2572,7 @@ func StateFileTokens(kind string, versions []Version) {
 // under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
 // keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
 // counted only where the artifact has no row there: one whose versions were all written before
-// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// the triggers and that the release's fill (store.FillVersionCounts) has not reached, or one with no
 // version written since its creation. Postgres reads the count's subquery only for such an
 // artifact, so a kept count reads no version. At a cut the table answers no row (asof's
 // noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
@@ -4562,6 +4580,44 @@ type StepRecord struct {
 	PullRequest  *int              `json:"pull_request"`
 }
 
+// StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
+// append for each write of a step record or a run's plan that sets a field (api/steps.go,
+// commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
+// as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
+// which builds publish them.
+const (
+	StepRecordedEventType = "step.recorded"
+	PlanRecordedEventType = "plan.recorded"
+)
+
+// RecordEventTypes is the event kinds this build publishes for the Legion daemon's step and plan
+// writes: rows of events that no issue owns, published on their own subject family
+// (contracts.DispatchRecordSubject), so they never move an issue's last_seq. Every place that
+// recognises a record reads this list, so a kind is published exactly when it is announced.
+var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
+
+// RecordEventFields is the fields this build adds to events that existed before it, each
+// `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
+// in its row. This build adds none, and says so with an empty list rather than none, so a reader
+// tells it from a build of an earlier release.
+var RecordEventFields = []string{}
+
+// StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
+// workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
+// PlanDocument, which is null as in the write's own answer, since a write does not read the plan;
+// so a reader of the record's subject learns the run's result, the step it returned its task to and
+// its attempt without reading Dispatch, and Changed, each field of the record that write set,
+// named as the record names it and in the order the store states them; the first write of a run
+// names `issue` among them. A write that sets no field of the record appends no event, so a
+// run's start and its end are two events and a write sent again is none. Its attempt is the
+// run's place among the issue's runs of its task, step and kind as this write left them (the
+// read computes it, no write stores it), so a later write of another run of the same step can
+// move it with no event of this run's own.
+type StepRecordedEventPayload struct {
+	StepRecord
+	Changed []string `json:"changed"`
+}
+
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
 // its count of calls during the step, 1 or more.
 type StepAnswer struct {
@@ -4692,6 +4748,16 @@ type PlanRecord struct {
 	ArtifactID *string    `json:"artifact_id"`
 	Version    *int       `json:"version"`
 	Tasks      []PlanTask `json:"tasks"`
+}
+
+// PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
+// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
+// plan that write set, named as the plan names it and in the order the store states them; the
+// first write of a plan names `issue` among them. A write that sets no field of the plan appends
+// no event, so a write sent again, or one of a version at or below the one the plan holds, is none.
+type PlanRecordedEventPayload struct {
+	PlanRecord
+	Changed []string `json:"changed"`
 }
 
 // PlanRating is the rating of one retro of a finished issue: the rating, 1 to 5, the agent that did

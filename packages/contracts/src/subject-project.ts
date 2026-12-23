@@ -1,8 +1,10 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
+  ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
@@ -109,6 +111,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.project.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
+  // The Legion records of a run of an issue (`dispatchRecordSubject`), named under the issue's
+  // project before its key.
+  {
+    family: "notifications.dispatch.record.>",
+    read: (rest) => ({ project: projectOfToken(rest[0]) }),
+  },
   { family: "notifications.dispatch.server.>", read: none },
   // One session's messages: the new form names a project, the old form none.
   {
@@ -173,9 +181,11 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `${ENVOY_CONTEXT_PREFIX}>`, read: none },
   { family: `${ENVOY_AUTHORITY_RECORD_PREFIX}>`, read: none },
   { family: ENVOY_AUTHORITY_PASS_SUBJECT, read: none },
+  { family: ENVOY_AUTHORITY_INDEX_SUBJECT, read: none },
   { family: `${ENVOY_COPY_FENCE_PREFIX}>`, read: none },
   { family: `${ENVOY_DEAD_LETTER_PREFIX}>`, read: none },
   { family: AGENT_INPUT_CUT_SUBJECT, read: none },
+  { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: none },
   { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
