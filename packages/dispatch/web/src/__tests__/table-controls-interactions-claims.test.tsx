@@ -69,7 +69,11 @@ function deliverySnapshot(): DeliveryTimelineWithMeasures {
         },
         deploy_run_success: { cancelled: 0, concluded: 0, rate: null, reached_production: 0 },
         lead_time: {
-          first_commit_to_production: { max_minutes: null, median_minutes: null, p90_minutes: null },
+          first_commit_to_production: {
+            max_minutes: null,
+            median_minutes: null,
+            p90_minutes: null,
+          },
           merge_to_production: { max_minutes: null, median_minutes: null, p90_minutes: null },
           opened_to_merge: { max_minutes: null, median_minutes: null, p90_minutes: null },
           opened_to_production: { max_minutes: null, median_minutes: null, p90_minutes: null },
@@ -241,7 +245,9 @@ test("every narrowing that is no column opens from its page's one filter trigger
         await within(main).findByText("1 PR in current filter/window");
       }
       const row = await waitFor(() => controlBar(name, main));
-      const triggers = row.querySelectorAll<HTMLElement>(`[data-control="${CONTROL.panelTrigger}"]`);
+      const triggers = row.querySelectorAll<HTMLElement>(
+        `[data-control="${CONTROL.panelTrigger}"]`
+      );
       expect(triggers, `${name} draws more than one filter trigger in its row`).toHaveLength(1);
       const trigger = triggers[0];
       if (trigger === undefined) throw new Error(`${name}: missing Filter trigger`);

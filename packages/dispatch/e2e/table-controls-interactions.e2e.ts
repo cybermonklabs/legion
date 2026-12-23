@@ -4058,16 +4058,18 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       await page.goto(`/projects/${key}/issues?group=epic`);
       if (merge.drawn === "first") {
         await expect(sourceActions).toBeVisible();
-        const startsBelow = await page.getByTestId("issues-table-scroll").evaluate((table, title) => {
-          const targetHeading = Array.from(table.querySelectorAll("[data-hand-off-container]")).find(
-            (line) => line.querySelector("a[href]")?.textContent?.trim() === title
-          );
-          const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
-          // An undrawn target is only a useful precondition when the first group fills the window.
-          return targetHeading === undefined
-            ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
-            : targetHeading.getBoundingClientRect().top >= bottom;
-        }, targetName);
+        const startsBelow = await page
+          .getByTestId("issues-table-scroll")
+          .evaluate((table, title) => {
+            const targetHeading = Array.from(
+              table.querySelectorAll("[data-hand-off-container]")
+            ).find((line) => line.querySelector("a[href]")?.textContent?.trim() === title);
+            const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
+            // An undrawn target is only a useful precondition when the first group fills the window.
+            return targetHeading === undefined
+              ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
+              : targetHeading.getBoundingClientRect().top >= bottom;
+          }, targetName);
         expect(startsBelow, `${where}: the target starts within the reader's sight`).toBe(true);
       }
       await sourceActions.click();
@@ -5804,7 +5806,11 @@ async function seedDismissLandingThreads(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   for (let index = 0; index < 32; index++) {
     const issue = await createIssue({ project: "CORE", title: `Thread issue ${index}` });
-    await seedCommentThread(issue.key, `Thread ${index}: when does it run?`, `At 0${index % 10}:00.`);
+    await seedCommentThread(
+      issue.key,
+      `Thread ${index}: when does it run?`,
+      `At 0${index % 10}:00.`
+    );
   }
 }
 
