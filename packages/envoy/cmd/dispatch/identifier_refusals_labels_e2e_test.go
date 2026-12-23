@@ -295,9 +295,10 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v2/broadcasts":                   identifierDirectMessageWrite,
 	// A reply settles the attempt of the message it answers (api's answerMessageDelivery, its update
 	// at api/message_delivery.go:1457 at W 6cece6d2, :1538 at B ccd91893, :1539 at H), and the v2
-	// reply runs v1's.
-	"POST /api/v1/messages/{id}/reply":   append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
-	"POST /api/v2/messages/{id}/replies": append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
+	// reply runs v1's. B keeps a delivery intent beside each attempt (delivery_intents), compared
+	// with it.
+	"POST /api/v1/messages/{id}/reply":   append(slices.Clone(identifierMessageWrite), []string{"message_deliveries", "delivery_intents"}),
+	"POST /api/v2/messages/{id}/replies": append(slices.Clone(identifierMessageWrite), []string{"message_deliveries", "delivery_intents"}),
 
 	"POST /api/v1/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites, identifierUnrenderedVersionWrites),
 	"POST /api/v2/issues/{key}/artifacts":                   append(slices.Clone(identifierDocumentText), identifierSessionIssueWrites, identifierUnrenderedVersionWrites),

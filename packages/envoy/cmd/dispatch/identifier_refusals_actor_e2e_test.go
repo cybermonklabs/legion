@@ -1081,11 +1081,13 @@ var (
 		},
 		actorRowTimes("comments", "created_at", "edited_at", "deleted_at", "resolved_at"),
 		actorRowTimes("comment_deliveries", "created_at", "claimed_at"),
+		actorRowTimes("delivery_intents", "created_at", "claimed_at", "first_tried_at", "next_attempt_at", "settled_at"),
 	)
 	actorRowMessageSources = actorRowJoin(
 		[]actorRowSource{actorRowID("messages", "id"), actorRowID("message_deliveries", "envelope_id")},
 		actorRowTimes("messages", "created_at", "edited_at", "deleted_at"),
 		actorRowTimes("message_deliveries", "created_at", "claimed_at", "accepted_at"),
+		actorRowTimes("delivery_intents", "created_at", "claimed_at", "first_tried_at", "next_attempt_at", "settled_at"),
 	)
 	actorRowIssueSources = actorRowJoin(
 		[]actorRowSource{actorRowID("artifacts", "id")},

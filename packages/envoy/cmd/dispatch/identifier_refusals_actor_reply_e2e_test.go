@@ -969,7 +969,7 @@ func actorReplyFormValue(replier, form string) (string, []identifierSideTokenPai
 // at B ccd91893 and H).
 func actorReplyExtraTables(c *actorRowCase, branch string) []string {
 	tables := append(append([]string(nil), c.extraTables()...),
-		"message_deliveries", "comment_deliveries", "request_keys", "request_key_steps", "message_send_request_keys", "user_threads")
+		"message_deliveries", "comment_deliveries", "delivery_intents", "request_keys", "request_key_steps", "message_send_request_keys", "user_threads")
 	if branch == "definition" {
 		tables = append(tables, "definitions")
 	}

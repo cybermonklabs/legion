@@ -1085,7 +1085,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			WantCode:    "BROADCAST_INPUT",
 			WantField:   "session_ids",
 			SideTokens:  []identifierSideTokenPair{{FieldID: "session_ids[]", Left: bcLeft, Right: bcRight}},
-			ExtraTables: []string{"broadcasts", "messages", "message_deliveries"},
+			ExtraTables: []string{"broadcasts", "messages", "message_deliveries", "delivery_intents"},
 			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, bcLogin, bcKey),
 		})
 	})
