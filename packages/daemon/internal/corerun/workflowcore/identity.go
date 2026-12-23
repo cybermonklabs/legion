@@ -119,3 +119,44 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 	}
 	return nil
 }
+
+func (c composedCore) keepAcceptedRows(ctx context.Context, tx pgx.Tx, subject string, effects []composed.WorkflowEffect) error {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return nil
+	}
+	var issue *record.Issue
+	var lines []line
+	for _, outer := range effects {
+		if outer.Part != composed.PartWorkflow {
+			continue
+		}
+		f := outer.Workflow
+		if (f.Kind != workflow.EffectOweTask && f.Kind != workflow.EffectAwaitAgent) || f.Owe.Accepted == 0 {
+			continue
+		}
+		if issue == nil {
+			var err error
+			if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
+				return err
+			}
+			if issue == nil {
+				return fmt.Errorf("keep the accepted row of %s: the record holds no such issue", subject)
+			}
+			stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
+			if err != nil {
+				return err
+			}
+			lines = linesOf(stored)
+		}
+		l, ok := lineOf(lines, f.Owe.Task)
+		if !ok || !l.planned || f.Owe.Accepted > int64(len(l.phases)) {
+			continue
+		}
+		if q.accepted == nil {
+			q.accepted = map[string]record.PhaseRow{}
+		}
+		q.accepted[f.Owe.Task] = recordRowOf(q.phaseRows, issue.Key, l, f.Owe.Accepted, l.role(f.Owe.Accepted))
+	}
+	return nil
+}

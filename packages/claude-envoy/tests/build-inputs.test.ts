@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { gitBinary } from "@legion/test-fixtures/version-control-tools"
+import type { BuildReads } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
@@ -26,25 +27,26 @@ async function run(command: string[], cwd: string, env?: Record<string, string>)
   return stdout
 }
 
-async function filesTheBuildReads(scratch: string): Promise<string[]> {
-  const build = JSON.stringify(join(packageRoot, "scripts", "build.ts"))
-  const script = [
-    `import { buildBundles, buildLegionPlugin } from ${build}`,
-    "console.log(",
-    "  JSON.stringify({",
-    `    bundles: await buildBundles(${JSON.stringify(join(scratch, "dist"))}),`,
-    `    legion: await buildLegionPlugin(${JSON.stringify(join(scratch, "legion"))}),`,
-    "  }),",
-    ")",
-  ].join("\n")
-  const read: { bundles: string[]; legion: string[] } = JSON.parse(
-    await run([process.execPath, "--eval", script], packageRoot),
-  )
-  const bundleInputs = read.bundles.map((input) => relative(repoRoot, input))
-  const legionInputs = read.legion.map((input) => relative(repoRoot, input))
-  const outside = [...bundleInputs, ...legionInputs].filter(
-    (input) => input.startsWith("..") || isAbsolute(input),
-  )
+const buildReads = join(packageRoot, ".cache", "build-reads.json")
+
+async function filesTheBuildReads(): Promise<string[]> {
+  let record: string
+  try {
+    record = await readFile(buildReads, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    throw new Error(
+      `no record of what the build reads at ${buildReads}; make it from packages/claude-envoy with ` +
+        `bun scripts/build.ts --out "$(mktemp -d)" --reads .cache/build-reads.json`,
+    )
+  }
+  const { bundles: bundleInputs, legion: legionInputs }: BuildReads = JSON.parse(record)
+  expect(bundleInputs.length).toBeGreaterThan(0)
+  expect(legionInputs.length).toBeGreaterThan(0)
+  const outside = [...bundleInputs, ...legionInputs].filter((input) => {
+    const fromRoot = relative(repoRoot, resolve(repoRoot, input))
+    return isAbsolute(input) || fromRoot === ".." || fromRoot.startsWith(`..${sep}`)
+  })
   expect(outside).toEqual([])
 
   const probes = new Set<string>(legionInputs)
@@ -82,7 +84,7 @@ async function buildInputPathspecs(): Promise<string[]> {
 test("scripts/build-inputs.txt matches every file the build reads", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-inputs-"))
   try {
-    const probes = await filesTheBuildReads(join(scratch, "build"))
+    const probes = await filesTheBuildReads()
     const pathspecs = await buildInputPathspecs()
     const repository = join(scratch, "repository")
     const git = await gitBinary(scratch)
@@ -101,4 +103,4 @@ test("scripts/build-inputs.txt matches every file the build reads", async () => 
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
-}, 120_000)
+})

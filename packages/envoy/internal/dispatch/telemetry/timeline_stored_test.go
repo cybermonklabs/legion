@@ -19,11 +19,16 @@ import (
 const (
 	timelineRefresh   = "issue_timeline_rows_refresh"
 	timelineReconcile = "timeline_changes_reconcile"
+	ciRefresh         = "issue_ci_rows_refresh"
+	ciDue             = "timeline_changes_ci_due"
 )
 
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile} {
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
+			continue
+		}
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
@@ -53,12 +58,34 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 	runRefreshable(t, store, timelineReconcile)
 }
 
+func refreshCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	runRefreshable(t, store, ciRefresh)
+}
+
+func settleCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	testwait.Until(t, "the newest change past the CI refresh's 10-second margin", func() (string, bool) {
+		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(changed_at) + INTERVAL 10 SECOND FROM events.timeline_changes")
+		return got, got == "1"
+	})
+	refreshCI(t, store)
+}
+
 func restoreAll(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts"); err != nil {
 		t.Fatal(err)
 	}
 	refreshUntilStored(t, store)
+}
+
+func refreshIssue(t *testing.T, store *telemetrytest.Store, project, issue string) {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) VALUES ('"+project+"', '"+issue+"')"); err != nil {
+		t.Fatal(err)
+	}
+	refreshTimeline(t, store)
 }
 
 func refreshUntilStored(t *testing.T, store *telemetrytest.Store) int {
@@ -107,13 +134,28 @@ func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live strin
 		"returned_to_stage, working_source, attempt)) FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
 	const segments = "SELECT issue_key, count(), sum(cityHash64(position, from_at, if(open, NULL, to_at), kind, segment, state, person, detail, ref)) " +
 		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
+	const spans = "SELECT issue_key, count(), sum(cityHash64(toString(tuple(field, role, step, value, started_at, ended_at)))) " +
+		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
+	const pulls = "SELECT issue_key, count(), sum(cityHash64(toString(tuple(toString(repo), number, opened_at, reviewed_at, approved_at, queued_at, merged_at, " +
+		"closed_at, code_owner_wait_s, queue_wait_s, awaiting_approval_since, in_queue_since, queue_removals, queue_stays)))) " +
+		"FROM %s WHERE project = 'TL' GROUP BY issue_key ORDER BY issue_key"
 	const storedVisits = "(SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at, " +
 		"v.start_record AS start_record, v.ended_at AS ended_at, v.end_record AS end_record, v.session AS session, v.return_row AS return_row, " +
 		"v.returned_to_stage AS returned_to_stage, v.working_source AS working_source, v.attempt AS attempt FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v)"
-	stored = store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, storedVisits)) + "\n--\n" +
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_timeline"))
-	live = store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, "events.stage_visits")) + "\n--\n" +
-		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_intervals"))
+	const storedSpans = "(SELECT project, issue_key, s.field AS field, s.role AS role, s.step AS step, s.value AS value, s.started_at AS started_at, " +
+		"s.ended_at AS ended_at FROM events.issue_timeline_rows FINAL ARRAY JOIN spans AS s)"
+	const storedPulls = "(SELECT project, issue_key, p.repo AS repo, p.number AS number, p.opened_at AS opened_at, p.reviewed_at AS reviewed_at, " +
+		"p.approved_at AS approved_at, p.queued_at AS queued_at, p.merged_at AS merged_at, p.closed_at AS closed_at, p.code_owner_wait_s AS code_owner_wait_s, " +
+		"p.queue_wait_s AS queue_wait_s, p.awaiting_approval_since AS awaiting_approval_since, p.in_queue_since AS in_queue_since, " +
+		"p.queue_removals AS queue_removals, p.queue_stays AS queue_stays FROM events.issue_timeline_rows FINAL ARRAY JOIN pull_requests AS p)"
+	stored = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, storedVisits)),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_timeline")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, storedSpans)),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, storedPulls))}, "\n--\n")
+	live = strings.Join([]string{store.Query(t, telemetrytest.Admin, fmt.Sprintf(visits, "events.stage_visits")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(segments, "events.issue_intervals")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(spans, "events.issue_state_spans")),
+		store.Query(t, telemetrytest.Admin, fmt.Sprintf(pulls, "events.issue_pull_requests"))}, "\n--\n")
 	return stored, live
 }
 
