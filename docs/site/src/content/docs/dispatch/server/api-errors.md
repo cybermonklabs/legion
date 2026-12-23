@@ -13,10 +13,14 @@ A v2 operation that lists its refusal codes and their statuses does so in `x-ref
 ## Closing issues with merged work
 
 - `409 ISSUE_CHECKS_NOT_PASSING`: read the checks named in the refusal with `dispatch results --issue <KEY>`.
+
 - `503 ISSUE_CHECKS_UNREADABLE`: retries can succeed once the failed reads recover.
+
 - `503 ISSUE_CHECKS_CHANGED`: retry the close; the stored inputs changed during each attempt.
+
 - `409 ISSUE_CLOSE_BASIS_CHANGED`: the same request would change the basis for judging the close.
   Save the issue's links, repository, or parent in a separate write before you retry.
 
-A refusal leaves the issue status unchanged. If Dispatch saved pending document edits before a
-recheck, the new document versions stay saved. See [Statuses](/legion/dispatch/issues-and-projects/#statuses).
+A refusal leaves the issue status unchanged.
+If Dispatch saved pending document edits before a recheck, the new document versions stay saved.
+See [Statuses](/legion/dispatch/issues-and-projects/#statuses).
