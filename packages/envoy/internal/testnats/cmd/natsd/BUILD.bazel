@@ -36,10 +36,10 @@ go_binary(
 
 go_test(
     name = "natsd_test",
+    size = "small",
     srcs = ["main_test.go"],
     data = [":natsd_test_plain"],  # keep
     embed = [":natsd_lib"],
-    # Its tests start the natsd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "natsd",
         "binaries": [{
