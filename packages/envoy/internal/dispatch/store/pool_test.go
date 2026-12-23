@@ -374,9 +374,9 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 
 // Listener hands out a connection of its own, outside the shared pool: one taken while every shared
 // connection is held is still served, it receives notifications, and once it is closed the next
-// call is served too. The shared pool here holds four connections rather than sharedPoolSize's:
-// the property is the same at any size, and holding sixty-four server connections while the
-// other packages' tests share the server would push a default Postgres past its hundred.
+// call is served too. The shared pool here holds four connections rather than store.sharedPoolSize:
+// the property is the same at any size, and holding every connection of the shared pool while
+// the other packages' tests share the server would push a default Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -622,8 +622,9 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 // records Begin's own frame instead, which is no call site at all - every caller the compiler
 // gives no inlined copy of Begin, a transaction opened through an interface (refs.Pool) among
 // them, then shares that single key and only the first of them ever logs a stack.
+//
+//nolint:paralleltest // it clears and reads the process's loggedSites and swaps the default logger (logtest.SetDefault) to count the refusal lines, both of which every refusal in the process writes.
 func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
-	// Not parallel: it clears and reads the process's loggedSites and swaps the default logger (logtest.SetDefault) to count the refusal lines, both of which every refusal in the process writes.
 	database := openTestStore(t)
 	// The guard logs each call site once per process, so a repeat run has nothing left to log.
 	loggedSites.Clear()

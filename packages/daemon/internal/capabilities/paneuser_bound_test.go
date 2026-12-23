@@ -19,7 +19,7 @@ import (
 // that bound. The read then fails naming the run and the bound, and the helper is gone. The read
 // is the boot gate's model-fallback read, as the daemon makes it under a pane user.
 //
-// Not parallel: each row gives the run a bound of its own (paneusertest.Bound).
+//nolint:paralleltest // each row gives the run a bound of its own (paneusertest.Bound).
 func TestARunAsThePaneUserEndsAtItsBound(t *testing.T) {
 	for _, row := range []struct{ name, helper string }{
 		{"a helper that stopped itself", paneusertest.Stops()},

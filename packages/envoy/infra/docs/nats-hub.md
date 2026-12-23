@@ -8,6 +8,27 @@ component its providers, and write a host's NATS seed is in [the module's README
 instead of one VM: [The clustered hub](#the-clustered-hub-gcpclusterednatshub), at the end of this
 document, says how it differs in running, updating and watching it.
 
+## Purging the notification stream
+
+Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
+`ENVOY_NOTIFICATIONS`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
+entry of kind `operator`: it presents the operator's platform identity token, read once from
+`<file>`, as the password of the user `service`, and takes its replies under the operator's inbox
+prefix, `_INBOX_envoy._operator`. The auth service answers with `natsgrant.Operator` of the hold's
+phase. Only `held` holds the stream's stored-message get and its purge: outside a hold the command
+fails with the server's permissions violation on the get, before it writes a gap row or purges.
+Dispatch's own user holds neither the purge nor the delete of `dispatch-ci`. A hub without the auth
+service admits no such token. Before purging, the command records one gap row in Dispatch's
+database, from the first `dispatch-ci` message above its acknowledgement floor to the purge's last
+sequence. It needs `DATABASE_URL` and the hub's NATS URLs. That span may hold messages already
+acknowledged out of order, since NATS does not report those message identities. Do not replace
+the stream or change the `dispatch-ci` consumer while the command runs:
+its identity recheck and purge are not atomic. It is the only purge that writes gap rows; the one
+other documented purge of the stream, `legacy-subjects-purge.sh`
+(`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its
+literal subject, none under `dispatch-ci`'s filters.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after
@@ -160,10 +181,8 @@ It refuses:
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
   create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
-  set denies GitHub's lane, and every other set
-  but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
-  listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
-  its CI-lane publishes alike.
+  set but `DispatchPermissions` denies GitHub's lane and the CI lane, so the server refuses a
+  webhook listener's publishes as a user without the flag, unless it holds Dispatch's grant.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -182,12 +201,22 @@ It refuses:
   entries and that delete, for its project.
 
   The set holds nothing of the task bucket `legion_tasks`.
+- `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
+  `ClickHousePermissions()` (see [Permission sets](../README.md#permission-sets)): the info, pull
+  and acknowledgements of ClickHouse's durables, `clickhouse-notifications` on
+  `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and every reply inbox,
+  `_INBOX.>`, the same grant the auth service answers the reader's broker-minted credential with.
+  Its seed belongs only to the reader. The set holds no consumer create, so the reader binds only
+  durables that exist: a listener whose user holds the session consumers' calls (`listener` or a
+  `listenerMachineId` user) creates `clickhouse-notifications` at its start, and
+  `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
-`daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
-rules type every NATS component takes, whatever its cloud, and `nkey` is named as
-`aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.
+`daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
+`nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
+named as `aws:NatsService`'s users name it, so the two components spell a user's key and rules
+alike.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
 stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
@@ -266,10 +295,10 @@ A `listener` opens a second door, port 9020, with or without a session user, and
 more ([The hub's listener](#the-hubs-listener)).
 
 A user is refused when it names more than one of `machineId`, `listenerMachineId`,
-`dispatchMachineId`, `daemon: true` and `permissions`, or none, or when its `nkey` is empty, named
-by its index alone, as `users[1]: nkey is required`, since these come before the authorization has
-checked the names. `githubWebhook: true` beside any kind but `listenerMachineId` is refused,
-naming it, as
+`dispatchMachineId`, `daemon: true`, `clickHouse: true` and `permissions`, or none, or when its
+`nkey` is empty, named by its index alone, as `users[1]: nkey is required`, since these come before
+the authorization has checked the names. `githubWebhook: true` beside any kind but
+`listenerMachineId` is refused, naming it, as
 `users[0].githubWebhook is set beside machineId; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it`.
 A `machineId`, `listenerMachineId` or `dispatchMachineId` names the durable consumer
 `listener-<id>` and queue group `envoy-listener-<id>`, spelled as the listener spells them: an
@@ -285,8 +314,9 @@ listener refuses the same `%` and length at start. The refusal names the field i
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs` and `legion-state-events`, so a second one is refused the same
+`delivery-events`, `delivery-jobs`, `legion-state-events` and `dispatch-ci`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
+Dispatch creates `dispatch-ci` itself and its grant does not permit deleting it.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);
@@ -381,7 +411,7 @@ clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED)
 listener given `natsAudience` that requires every caller's token is taken; with an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
-<machineId|listenerMachineId|dispatchMachineId|daemon> user, whose seed its client stores; the auth
+<machineId|listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
 service connects as a permissions user of its own`); and with a service user granted more than
 the auth service's own grant, which subscribes `$SYS.REQ.USER.AUTH`, alone or with a queue group,
 and publishes only its replies, under `$SYS._INBOX.` (`privateProjects: callout.serviceUser
@@ -971,6 +1001,8 @@ upgrading such a hub to it replaces its VM once, with the outage below, and a hu
 keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
 where the notification stream and the buckets it opens already exist.
+The release that adds the `clickHouse` kind changes no rendered user of a hub that names none, so
+such a hub keeps its VM; adding a `clickHouse` user is a change to the hub's users like any other.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

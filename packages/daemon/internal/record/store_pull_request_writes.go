@@ -266,17 +266,6 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 	return nil
 }
 
-// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-// state and repository, through the one writer of a clear's clocks (clearPullRequests): the merge
-// task's merged row is saved as the issue's snapshot first (clearedMerge), and every deleted row's
-// clock is kept, so a late opened of one of its pull requests brings no row back. It is the
-// removal of the pull requests of a task a later version of the plan removed (workflow's
-// closeRemovedPullRequests), where DeletePullRequest deletes one pull request and keeps no clock.
-func (s *Postgres) DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error {
-	noteIssueWrite(ctx, issue)
-	return s.clearPullRequests(ctx, tx, "issue = $1 and branch = $2", fmt.Sprintf("delete the pull requests of %s on %s", issue, branch), "", 0, issue, branch)
-}
-
 // PutConflictNotice is Store.PutConflictNotice.
 func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error {
 	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and repo = $3 and number = $4 and head_sha = $5`,
