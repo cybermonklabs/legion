@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The role names a Dispatch gives its roles, each <namePrefix><name>-<role name> under iamPath. They
-// are a contract: an operator whose own resource policies name a role builds its ARN from them
-// (README.md, "aws:Dispatch").
 const (
 	dispatchExecutionRole          = "execution-role"
 	dispatchTaskRole               = "task-role"
@@ -28,7 +25,6 @@ const (
 	dispatchAssetTaskRole          = "asset-copy-task-role"
 )
 
-// trustPolicy lets service assume a role.
 func trustPolicy(service string) string {
 	return core.PyJSON(core.Object{
 		{Key: "Version", Value: "2012-10-17"},
@@ -40,18 +36,15 @@ func trustPolicy(service string) string {
 	}, core.PyJSONOptions{EnsureASCII: true})
 }
 
-// policyDocument is an IAM policy of statements.
 func policyDocument(statements ...core.Object) string {
 	return core.PyJSON(core.Object{{Key: "Version", Value: "2012-10-17"}, {Key: "Statement", Value: statements}},
 		core.PyJSONOptions{EnsureASCII: true})
 }
 
-// allow is an Allow statement of action (a string or a list) on resource (a string or a list).
 func allow(action, resource any) core.Object {
 	return core.Object{{Key: "Effect", Value: "Allow"}, {Key: "Action", Value: action}, {Key: "Resource", Value: resource}}
 }
 
-// secretReadPolicy lets a role read the secrets arn names: one ARN as a string, more as a list.
 func secretReadPolicy(arns ...string) string {
 	var resource any = arns
 	if len(arns) == 1 {
@@ -60,31 +53,24 @@ func secretReadPolicy(arns ...string) string {
 	return policyDocument(allow([]string{"secretsmanager:GetSecretValue"}, resource))
 }
 
-// newRole registers <name>-<role>, the role <namePrefix><name>-<role> under iamPath that service
-// assumes, with boundary (none when nil).
 func (b *dispatchBuild) newRole(role, service, tagService string, boundary pulumi.StringInput) (*iam.Role, error) {
 	return newNamedRole(b.ctx, b.s.logical(role), namedRole{
 		physical: b.s.physical(role), path: b.s.iamPath, service: service, tags: b.tags(tagService), boundary: boundary,
 	}, b.child)
 }
 
-// newTaskRole registers a role ECS tasks assume, with the component's boundary.
 func (b *dispatchBuild) newTaskRole(role, tagService string) (*iam.Role, error) {
 	return b.newRole(role, "ecs-tasks.amazonaws.com", tagService, b.args.PermissionsBoundaryArn)
 }
 
-// attachExecutionPolicy registers <name>-<part>, AWS's ECS task execution policy on role, by name.
 func (b *dispatchBuild) attachExecutionPolicy(part string, role *iam.Role) (*iam.RolePolicyAttachment, error) {
 	return attachTaskExecutionPolicy(b.ctx, b.s.logical(part), role, b.child)
 }
 
-// inlinePolicy registers <name>-<part>, the inline policy document on role, by id.
 func (b *dispatchBuild) inlinePolicy(part string, role *iam.Role, document pulumi.StringInput) (*iam.RolePolicy, error) {
 	return newInlinePolicy(b.ctx, b.s.logical(part), role.ID(), document, b.child)
 }
 
-// secretMutations are every verb that changes a secret's value, stages, policy, lifecycle, tags
-// or replication.
 var secretMutations = []string{
 	"secretsmanager:PutSecretValue",
 	"secretsmanager:UpdateSecret",
@@ -102,8 +88,6 @@ var secretMutations = []string{
 	"secretsmanager:StopReplicationToReplica",
 }
 
-// secretResourcePolicy is a secret's resource policy: readers (aws:PrincipalArn patterns) may read
-// the value and nobody else may, and only administrators may change anything about it.
 func secretResourcePolicy(readers, administrators []string) string {
 	everyone := core.Object{{Key: "AWS", Value: "*"}}
 	denyUnless := func(sid string, action any, allowed []string) core.Object {
@@ -127,7 +111,6 @@ func secretResourcePolicy(readers, administrators []string) string {
 	)
 }
 
-// secretAdministrators includes the deployers that must be able to change the policies.
 func (b *dispatchBuild) secretAdministrators() []string {
 	administrators := append([]string{}, b.args.SecretAdministrators...)
 	for _, d := range b.args.SecretDeployers {
@@ -138,10 +121,6 @@ func (b *dispatchBuild) secretAdministrators() []string {
 	return administrators
 }
 
-// restrictSecret registers <name>-<part>-policy on secret when the operator named deployers or
-// administrators, and adds it to secretPolicies: roles' ARNs and the deployers read it (Pulumi
-// generates the value of each secret the component holds), and the administrators and deployers
-// change it.
 func (b *dispatchBuild) restrictSecret(part string, secret *secretsmanager.Secret, roles ...*iam.Role) error {
 	if len(b.args.SecretDeployers) == 0 && len(b.args.SecretAdministrators) == 0 {
 		return nil

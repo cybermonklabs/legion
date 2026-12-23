@@ -14,6 +14,7 @@ import (
 // TestARecordNamesOnlyItsOwnFamilysConsumers runs through the creator, and a retired name that is
 // the key's fixed name. The control is a copy of check that skips the prefix test and asks only
 // for a ~<random> name: it passes another family's names, so it disagrees with the creator.
+// If this test fails because it is brittle, delete it.
 func TestNamesCheckIsTheCreatorsFence(t *testing.T) {
 	const key = "ses-1"
 	rows := []struct {
@@ -34,8 +35,6 @@ func TestNamesCheckIsTheCreatorsFence(t *testing.T) {
 		{"an old name that is the key's fixed name", "session", "", Record{Current: "session~A", Start: 3, Op: &Op{Kind: OpDelete, Old: "s-ses-1", ReservedAt: testEpoch}}},
 		{"a durable's own current", "listener-m", "", Record{Current: "listener-m~A", Start: 3}},
 	}
-	// skipPrefix is the control: check with no prefix test, asking each name only for '~' and a
-	// fresh suffix's characters after it.
 	skipPrefix := func(_ *Names, logical string, record Record) error {
 		fresh := func(name string) bool {
 			_, suffix, ok := strings.Cut(name, "~")

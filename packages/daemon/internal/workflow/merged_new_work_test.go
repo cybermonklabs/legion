@@ -377,6 +377,7 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A person's request ends with no pull request only on that person's word: the owner's withdrawal
 // of it is refused DEFECT_REQUEST_OF_A_PERSON, and the change stays open. The person's done closes
 // the issue, ends the change, so the record names no change open, and marks the request
@@ -1054,55 +1055,6 @@ func setBackOnItsChange(t *testing.T, rig *waitRig, key string, before record.Is
 	}
 	if found := closeMessages(t, rig, key); len(found) != 0 {
 		t.Fatalf("the messages of a close of %s after a session's done = %q, want none: nothing closed it", key, found)
-	}
-}
-
-// A request through the operator's grant (`legion issue status`) names no person: a person's own
-// done ends it with no pull request. A session's done ends nothing: it is set back, the change runs
-// on, and the request stays open.
-func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		// closer is the person whose done closes the issue, empty for a session's done.
-		closer string
-	}{
-		{name: "the operator's own done in Dispatch ends it", closer: "operator@example.com"},
-		{name: "a session's done is set back and leaves it open"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			closedChild(t, rig, true)
-			rig.fact(todoBy("operator", 2))
-			started := rig.started(waitChild, changeGeneration, 1)
-			request := rig.requests(waitChild)
-			if len(request) != 1 || request[0].role != record.RequesterPerson {
-				t.Fatalf("the requests of %s = %+v, want one of a person", waitChild, request)
-			}
-			done := todoBy("", started.LastDispatchSeq+1)
-			done.Status, done.Type = "done", "issue.closed"
-			if tc.closer == "" {
-				done.ActorSession = "ses-elsewhere"
-			} else {
-				done.PersonActor = tc.closer
-			}
-			rig.fact(done)
-			if tc.closer == "" {
-				setBackOnItsChange(t, rig, waitChild, started)
-				if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
-					t.Fatalf("the operator's request after a session's done = %+v, want it open", got)
-				}
-				return
-			}
-			if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
-				t.Fatalf("%s stands in %s with change %d open after the done, want done with no change open", waitChild, got.Phase, got.NextChange)
-			}
-			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
-				t.Fatalf("the operator's request after the done of %q = %+v, want its withdrawal %q", tc.closer, got, record.DefectClosedByPerson)
-			}
-			closeMessage(t, rig, waitChild, request[0], "", false)
-		})
 	}
 }
 

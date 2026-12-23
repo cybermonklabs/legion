@@ -49,6 +49,7 @@ go_test(
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
+        "faults_ready_test.go",
         "go_limit_test.go",
         "interrupt_report_test.go",
         "lean_test.go",
@@ -95,7 +96,6 @@ go_srcs(
     name = "nested_replay_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/modelreplay/fixturelock",
         "//packages/envoy/modelreplay/roleepoch:roleepoch_test",
     ],
 )
@@ -111,8 +111,8 @@ go_test_part(
         anchored(["TestActualNestedModelCommand"]),
     ],
     data = [
-        ":nested_replay_go_srcs",
         ":nested_models_go_srcs",
+        ":nested_replay_go_srcs",
         "//:.github/ci-tools.yaml",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",

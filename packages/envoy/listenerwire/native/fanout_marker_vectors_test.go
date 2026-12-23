@@ -1,9 +1,5 @@
 //go:build natslive
 
-// The fan-out marker vectors of packages/contracts/fixtures/envoy-native/frames.json, which the
-// TypeScript twin runs too (src/envoy-native-frames.test.ts). The file sits behind the natslive tag
-// because the contracts' checks name the envoy-go natslive run as their proof.
-
 package native_test
 
 import (
@@ -19,16 +15,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// fanoutMarkerInput is a vector's builder input, each sequence a decimal string and "" for none, so
-// a value no uint64 holds reaches the test, which refuses it as the Go type does.
 type fanoutMarkerInput struct {
-	Kind            string `json:"kind"`
-	MailboxSubject  string `json:"mailbox_subject"`
-	MailboxStreamID string `json:"mailbox_stream_id"`
-	SourceStreamID  string `json:"source_stream_id"`
-	SourceSeq       string `json:"source_seq"`
-	// RegistrationOrigin, RegistrationRevision and NotificationsStreamID are a registration
-	// marker's registration identity and the ENVOY_NOTIFICATIONS identity it was resolved under.
+	Kind                  string `json:"kind"`
+	MailboxSubject        string `json:"mailbox_subject"`
+	MailboxStreamID       string `json:"mailbox_stream_id"`
+	SourceStreamID        string `json:"source_stream_id"`
+	SourceSeq             string `json:"source_seq"`
 	RegistrationOrigin    string `json:"registration_origin"`
 	RegistrationRevision  string `json:"registration_revision"`
 	NotificationsStreamID string `json:"notifications_stream_id"`
@@ -42,7 +34,6 @@ type fanoutMarkerInput struct {
 	Nonce                 string `json:"nonce"`
 }
 
-// fanoutMarker is in as the builder takes it, or an error naming a sequence no uint64 holds.
 func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
 	var seqs [5]uint64
 	for i, text := range []string{in.SourceSeq, in.GapFirstSeq, in.FencePartition, in.FenceSeq, in.RegistrationRevision} {
@@ -75,15 +66,11 @@ func (in fanoutMarkerInput) fanoutMarker() (native.FanoutMarker, error) {
 	}, nil
 }
 
-// idInputs is in without the inputs a marker's id does not read: its fence, its mailbox stream
-// identity and its nonce.
 func (in fanoutMarkerInput) idInputs() fanoutMarkerInput {
 	in.FencePartition, in.FenceSeq, in.MailboxStreamID, in.Nonce = "", "", "", ""
 	return in
 }
 
-// markerIDVector is a marker's committed id. The stream_replaced marker of a restore names the
-// restore, and its input names no gap of its own (input).
 type markerIDVector struct {
 	Name    string `json:"name"`
 	Restore *struct {
@@ -94,9 +81,6 @@ type markerIDVector struct {
 	ID    string            `json:"id"`
 }
 
-// input is the vector's builder input. The stream_replaced marker of a restore takes its gap from
-// the restore: the restore's new stream identity, and restored_through + 1 as its first sequence,
-// in every mailbox.
 func (v markerIDVector) input() (fanoutMarkerInput, error) {
 	if v.Restore == nil {
 		return v.Input, nil
@@ -136,7 +120,6 @@ type fanoutMarkerVectors struct {
 	} `json:"fanout_marker_frame_refusals"`
 }
 
-// withoutSourceLines is pairs without Envoy-Source-Stream-Id and Envoy-Source-Seq.
 func withoutSourceLines(pairs [][2]string) [][2]string {
 	return slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
 		return pair[0] == native.HeaderSourceStreamID || pair[0] == native.HeaderSourceSeq

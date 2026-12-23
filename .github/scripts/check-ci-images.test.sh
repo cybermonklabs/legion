@@ -1412,6 +1412,23 @@ check "a pull from another registry fails" "$(is "$status" 1)"
 check "names the pull and the registry it found" \
   "$(contains "$out" 'MODULE.bazel:7: the oci.pull ci_nats names docker.io/library/nats')"
 
+echo "case: rules 4 and 11 — an oci.pull of a file MODULE.bazel includes"
+root=$(fixture pull-included)
+sed -n '/^oci = /,$p' "$root/MODULE.bazel" > "$root/bazel/images/images.MODULE.bazel"
+sed -i '/^oci = /,$d' "$root/MODULE.bazel"
+printf 'include("//bazel/images:images.MODULE.bazel")\n' >> "$root/MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file passes" "$(is "$status" 0)"
+sed -i "s|digest = \"$NATS\"|digest = \"$UNKNOWN\"|" "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "a pull in an included file on a digest no row holds fails" "$(is "$status" 1)"
+check "names the included file and the pull's line in it" \
+  "$(contains "$out" 'bazel/images/images.MODULE.bazel:3: the oci.pull ci_nats names a digest no row of .github/ci-images.yaml holds')"
+rm "$root/bazel/images/images.MODULE.bazel"
+run_check tree "$root"
+check "an included file that is gone fails" "$(is "$status" 1)"
+check "names it" "$(contains "$out" 'bazel/images/images.MODULE.bazel:1: MODULE.bazel includes this file, and it is gone')"
+
 echo "case: rule 11 — a loader whose tag is not the tag of its pull's row"
 # A requires-docker test starts the loaded image by this tag, and the tag carries the first eight
 # hex characters of the digest, so a tag left behind when the pull and its row moved names other

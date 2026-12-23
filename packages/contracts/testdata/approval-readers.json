@@ -1,5 +1,5 @@
 {
-  "about": "The approval reader inventory: the comment at the top of packages/contracts/src/approval-readers.test.ts describes each member of this file and says which tests read it.",
+  "about": "The approval reader inventory lists the Go and TypeScript readers and writers of artifact approvals and reviews, the source location of each, and its parse mode.",
   "readers": [
     {
       "id": "G1",
@@ -253,14 +253,6 @@
       "mode": "go typed",
       "held": [
         [
-          "contracts/src/approval-readers.test.ts",
-          "each review route answers the review in both generated documents"
-        ],
-        [
-          "contracts/src/approval-readers.test.ts",
-          "a document whose review route answers another shape or none fails the route check"
-        ],
-        [
           "envoy/internal/dispatch/api/openapi_test.go",
           "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites"
         ]
@@ -485,10 +477,7 @@
       ],
       "mode": "zod strict",
       "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "baseline strict approval schema rejects undeclared members"
-        ]
+        ["contracts/src/approval-readers.test.ts", "captured artifact reads and approvals parse"]
       ],
       "later": []
     },
@@ -523,10 +512,7 @@
       ],
       "mode": "zod strict",
       "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "nested artifact surfaces use the selected approval projection"
-        ]
+        ["contracts/src/approval-readers.test.ts", "captured artifact reads and approvals parse"]
       ],
       "later": []
     },
@@ -546,7 +532,10 @@
       ],
       "mode": "zod strict",
       "held": [
-        ["contracts/src/approval-readers.test.ts", "version digest is separate from byte sha256"]
+        [
+          "contracts/src/approval-readers.test.ts",
+          "captured artifact creation and version payloads parse"
+        ]
       ],
       "later": []
     },
@@ -619,10 +608,6 @@
         [
           "envoy-client/src/__tests__/approval-readers.test.ts",
           "the baseline v1 document admits added approval members and the closed v2 document refuses them"
-        ],
-        [
-          "contracts/src/approval-readers.test.ts",
-          "the published documents close what each one closes"
         ]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]
@@ -639,10 +624,6 @@
         [
           "envoy-client/src/__tests__/approval-readers.test.ts",
           "the baseline v1 document admits added approval members and the closed v2 document refuses them"
-        ],
-        [
-          "contracts/src/approval-readers.test.ts",
-          "the published documents close what each one closes"
         ]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]

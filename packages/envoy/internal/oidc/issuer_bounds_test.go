@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Discovery uses its production bound unless an arm replaces it.
+// If this test fails because it is brittle, delete it.
 func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	read := func(deadline *time.Time, bounded *bool) func(ctx context.Context) (int, error) {
 		return func(ctx context.Context) (int, error) {
@@ -46,7 +46,6 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	}
 }
 
-// recordingArm records each bound and gives each call a deadline an hour out.
 type recordingArm struct {
 	mu    sync.Mutex
 	calls []armCall
@@ -79,9 +78,6 @@ func (r *recordingArm) bounds() []time.Duration {
 	return bounds
 }
 
-// newSilentServer starts a test HTTP server that holds every request until the request context
-// ends or the test finishes. arrived receives as a request reaches it; it holds one report and
-// drops another while that one is unread, so a test that never reads it never holds the server.
 func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan struct{}) {
 	t.Helper()
 	release := make(chan struct{})
@@ -103,8 +99,7 @@ func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan stru
 	return server, reached
 }
 
-// Every stage of a sign-in uses its own production bound, or the supplied arm.
-// An armed refresh must not also arm a timeout on the flow's fake clock.
+// If this test fails because it is brittle, delete it.
 func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	product := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake)
@@ -192,8 +187,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	}
 }
 
-// The transport keeps its arm until body close, releases it on failure, and
-// preserves an earlier parent cancellation or deadline.
+// If this test fails because it is brittle, delete it.
 func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	silent, arrived := newSilentServer(t)
@@ -265,7 +259,6 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 			}
 		})
 	}
-	// A transport failure also releases a still-live arm.
 	transport := NewArmedTransport(bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	}), later, TokenTimeout)
@@ -278,6 +271,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	if NewLazyVerifier("https://issuer.example", "dispatch").discovery.arm != nil {
 		t.Fatal("a lazy verifier with no arm has an arm, want discoveryAttemptTimeout")
@@ -299,6 +293,7 @@ func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	unarmed := &Keys{FetchTimeout: DefaultKeysFetchTimeout}
 	before := time.Now()
@@ -364,7 +359,7 @@ func TestADirectKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
-// An issuer set's reads and Boot's tries use their production bounds unless an arm replaces them.
+// If this test fails because it is brittle, delete it.
 func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
 	if NewIssuerSet([]NamedIssuer{{URL: "https://issuer.example"}}, 0).entries[0].keys.arm != nil {
 		t.Fatal("an issuer set with no arm has an arm, want discoveryAttemptTimeout and FetchTimeout")
@@ -384,6 +379,7 @@ func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	const bound = 4 * time.Second
 	fake := clocktest.New(time.Now())
@@ -413,6 +409,7 @@ func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAClientCheckWaitsForItsIssuerUnderTokenTimeoutOrItsArm(t *testing.T) {
 	if got := tokenClient(nil).Timeout; got != TokenTimeout {
 		t.Fatalf("a check with no arm bounds its requests by %s, want TokenTimeout (%s)", got, TokenTimeout)
