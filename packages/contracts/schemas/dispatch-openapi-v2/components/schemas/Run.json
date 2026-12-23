@@ -1,16 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "context": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Context"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "continues": {
       "type": [
         "null",
@@ -116,7 +106,6 @@
     "conversation",
     "continues",
     "words",
-    "context",
     "level",
     "mode",
     "line",

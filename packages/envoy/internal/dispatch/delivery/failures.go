@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// compareRunJobs is the order a run's jobs are read in (ListRunJobs, ListRunJobsForRuns): by when
-// each started, a job that never started last, then by name in byte order. A run never repeats a
-// name, so no two of its jobs compare equal, and the order is the run's whatever order GitHub listed
-// them in or a table scan answered them in. GET /api/v1/delivery/runs/{id} lists a run's jobs in it.
 func compareRunJobs(a, b DeliveryRunJob) int {
 	return compareOptionalTime(a.StartedAt, b.StartedAt, a.Name, b.Name)
 }

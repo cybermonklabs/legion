@@ -90,7 +90,6 @@ func URL(raw string) string {
 // Clean reports whether raw is not empty and URL prints it unchanged.
 func Clean(raw string) bool { return raw != "" && clean(raw) }
 
-// clean reports whether raw passes URL's allow-list.
 func clean(raw string) bool {
 	for i := range len(raw) {
 		if c := raw[i]; c <= ' ' || c >= 0x7f || strings.IndexByte(`@%?#\`, c) >= 0 {
@@ -111,8 +110,6 @@ func clean(raw string) bool {
 	return hostPort(u.Host) && plainPath(u.Path)
 }
 
-// hostPort reports whether hostport is a DNS name, an IPv4 address or a bracketed IPv6 address
-// without a zone, with an optional port of one to five digits.
 func hostPort(hostport string) bool {
 	host, port, hasPort := hostport, "", false
 	if strings.HasPrefix(hostport, "[") {
@@ -149,8 +146,6 @@ func hostPort(hostport string) bool {
 	return true
 }
 
-// dnsName reports whether name is a DNS name: dot-separated labels of 1 to 63 letters, digits
-// and '-', none starting or ending with '-', 253 bytes at most.
 func dnsName(name string) bool {
 	if name == "" || len(name) > 253 {
 		return false
@@ -169,7 +164,6 @@ func dnsName(name string) bool {
 	return true
 }
 
-// plainPath reports whether path holds only letters, digits, '.', '_', '~', '/' and '-'.
 func plainPath(path string) bool {
 	for i := range len(path) {
 		c := path[i]
@@ -192,7 +186,6 @@ func Call(base, callURL string) string {
 	return NotPrinted
 }
 
-// callClean reports whether Call prints callURL unchanged.
 func callClean(base, callURL string) bool {
 	if !clean(base) || len(callURL) < len(base) {
 		return false
@@ -236,12 +229,8 @@ func Error(err error, raw string) error {
 	var named *called
 	switch {
 	case errors.As(err, &named):
-		// A called always holds a classified, which printable never passes, so text is the class
-		// beneath its line.
 		return &called{named.text, &classified{text, err}}
 	case ue != nil:
-		// The call's line names the URL as Call prints it; the text under it stays URL-free, so Cause
-		// and Class of this error print that text alone, and a later Error prints this same line.
 		line := ue.Op + " " + strconv.Quote(Call(raw, ue.URL)) + ": " + text
 		if printable && line == err.Error() {
 			return err
@@ -268,10 +257,6 @@ func Named(err error, raw, name string) error {
 	return &called{name + ": " + Cause(err, raw).Error(), &classified{class(err, "the broker"), err}}
 }
 
-// called is a line that names a failed call: its operation and URL as Call prints it (Error), or
-// a caller's own words for it (Named), over the text printed of its failure: its class, or the
-// text printable checked. class() reads that text beneath it, never this line, and Error over it
-// prints this line rather than name the URL again.
 type called struct {
 	text string
 	err  error
@@ -307,12 +292,6 @@ func CauseAt(err error, raw, callURL string) error {
 	}, "the endpoint")
 }
 
-// printedCause is Cause's and CauseAt's answer for err beside raw, accepted saying which URL a
-// *url.Error may name for its failure to print (printableAt). Where none of err's text may print,
-// it prints a context's end's fixed text (contextEnd), and otherwise the class (class), server
-// being who answered an HTTP status; where some may, the error the *url.Error wraps, or err
-// itself, when its own text is the text printableAt checked, and that text over err otherwise. It
-// unwraps to err.
 func printedCause(err error, raw string, accepted func(named string) bool, server string) error {
 	if err == nil {
 		return nil
@@ -333,17 +312,8 @@ func printedCause(err error, raw string, accepted func(named string) bool, serve
 	}
 }
 
-// clientTimeoutText is net/http's whole text for a call its client's Timeout ended on the
-// deadline it set before the answer's headers came (Client.do, at the Go release go.mod names).
 const clientTimeoutText = "context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
 
-// contextEnd is the text of the context's end err is, if it is one: on err or the first error
-// down its chain (errors.Unwrap) that is context.Canceled or context.DeadlineExceeded itself, or a
-// timeout whose whole text is clientTimeoutText, net/http's error that holds no error under it.
-// Each is fixed text from the context package or net/http, which names no part of a URL, so Cause
-// and CauseAt print it beside any URL; words around it, a caller's or net/http's quote of the URL,
-// drop as checked drops them. An error that only holds such words is none, and neither is an error
-// this package already put in words (classified), whose words stand.
 func contextEnd(err error) (string, bool) {
 	var worded *classified
 	if errors.As(err, &worded) {
@@ -360,10 +330,6 @@ func contextEnd(err error) (string, bool) {
 	return "", false
 }
 
-// ownCall reports whether callURL begins with raw, a clean URL: its scheme in any case, since
-// net/url lowers it, then the rest of raw as written, a trailing "/" aside, and then nothing or a
-// "/", "?" or "#". A URL that only begins with raw's text (`http://h:1` beside `http://h:10/x`,
-// `…/models` beside `…/modelsX/…`) is another server's or another route's.
 func ownCall(raw, callURL string) bool {
 	if !clean(raw) {
 		return false
@@ -377,33 +343,10 @@ func ownCall(raw, callURL string) bool {
 	return rest == "" || strings.ContainsRune("/?#", rune(rest[0]))
 }
 
-// printable answers the *url.Error err holds, if any, the text of the failure under it that may
-// print, given raw (Error), and whether any may. All of these must hold:
-//   - raw is clean;
-//   - err holds no error this package already put in words (classified, which Error, Cause,
-//     Class, Masked and File make and every called holds): what they return still unwraps to the
-//     failure they withheld, beside an address that may carry a credential or for another server,
-//     so checking that failure again beside a clean one would print the very text they withheld -
-//     the broker's answer echoing the credential, say, or another server's answer. Such an error
-//     prints the words already given (class);
-//   - the URL the *url.Error names is raw followed by a plain path (callClean): net/http names a
-//     redirect's target there, which can sit on another host or path and carry a query;
-//   - the error the *url.Error wraps (err itself, with none) is one whose text names no URL, or
-//     none but in the words the broker is trusted with (checked): a transport failure class names
-//     (transport: a dial or other net.OpError, name resolution, a refused connection, a timeout,
-//     TLS), an OAuth error answer with an error code and no error_uri, whose code and description
-//     print whole (trustedAnswer), or text the allow-list passes. A malformed Location header,
-//     say, puts the whole target in its error's text.
-//
-// The text it answers is the checked error's own, never a wrapper's: a caller's
-// fmt.Errorf("grant %s: %w", id, cause) is that failure to errors.Is and errors.As, but its words
-// are the caller's, and checking the failure says nothing about them.
 func printable(err error, raw string) (ue *url.Error, text string, ok bool) {
 	return printableAt(err, raw, func(named string) bool { return callClean(raw, named) })
 }
 
-// printableAt is printable with accepted in place of callClean: whether the URL the *url.Error
-// names is one whose failure may print.
 func printableAt(err error, raw string, accepted func(named string) bool) (ue *url.Error, text string, ok bool) {
 	if !errors.As(err, &ue) {
 		ue = nil
@@ -417,13 +360,11 @@ func printableAt(err error, raw string, accepted func(named string) bool) (ue *u
 	}
 	inner := err
 	if ue != nil {
-		// A *url.Error that wraps nothing names no failure to check.
 		if !accepted(ue.URL) || ue.Err == nil {
 			return ue, "", false
 		}
 		inner = ue.Err
 	}
-	// A second *url.Error inside names a URL of its own, unchecked.
 	var nested *url.Error
 	if errors.As(inner, &nested) {
 		return ue, "", false
@@ -446,27 +387,9 @@ func printableAt(err error, raw string, accepted func(named string) bool) (ue *u
 // held to this promise where it is written.
 type Printable interface {
 	error
-	// PrintableText is the error's text built from fixed words, its own words no answer or caller
-	// writes, and its trusted answer's fields alone.
 	PrintableText() string
 }
 
-// checked answers the text of err that may print and whether there is any: err's whole text where
-// the allow-list passes it, and otherwise the text of the first error down err's chain
-// (errors.Unwrap) that is itself a transport failure or the broker's trusted answer, its own
-// text, or a Printable directly over a trusted answer whose PrintableText holds no control
-// character, that text. That error's text is the one printed, not the text of err or of any
-// error between the two, so the words of every wrapper above it drop, whoever wrote them: a
-// caller's fmt.Errorf with %w or an error type of its own, and net/http's own too, so a peer that
-// broke the connection mid-answer prints as `unexpected EOF` and not as `net/http: HTTP/1.x
-// transport connection broken: unexpected EOF`. An error that wraps several (errors.Join) ends
-// the walk, since its text is no single error's.
-//
-// The one way a caller's words still print is through what transport accepts by its type or its
-// method rather than by its value: a *net.OpError or *net.DNSError a caller built, which prints
-// its own fields and whatever error it wraps, and a caller's error type whose Timeout answers
-// true, which prints its whole text. redact cannot tell those from net's own, and net/http's
-// timeout types are unexported, so there is no list to hold them to. No caller builds either.
 func checked(err error) (string, bool) {
 	if text := err.Error(); clean(text) {
 		return text, true
@@ -498,8 +421,6 @@ func OneLine(text string) string {
 	return text
 }
 
-// hasControl reports whether text holds a control character (C0, DEL or C1) or is not valid
-// UTF-8, either of which can start a line of its own or move the cursor where the text prints.
 func hasControl(text string) bool {
 	if !utf8.ValidString(text) {
 		return true
@@ -512,9 +433,6 @@ func hasControl(text string) bool {
 	return false
 }
 
-// transport reports whether err itself, not an error it wraps, is a failure class names from the
-// transport, or a peer that broke the exchange (net/http's fixed ErrSchemeMismatch for an http
-// answer to https, EOF, a reset, a broken pipe: the set the client's peerAnswered reads).
 func transport(err error) bool {
 	switch e := err.(type) {
 	case *net.OpError, *net.DNSError:
@@ -532,28 +450,11 @@ func transport(err error) bool {
 	return tlsError(err)
 }
 
-// trustedAnswer reports whether err itself, not an error it wraps, is an OAuth error answer whose
-// text is the broker's error code and error_description alone: an *oauth2.RetrieveError with a
-// nonempty ErrorCode and an empty ErrorURI. printable asks only beside a clean base and a request
-// URL Call prints, and only on a chain that holds no error this package already put in words
-// (classified), so neither an answer an earlier Error or Cause withheld beside a URL that carries
-// a credential nor one that Class or Masked holds, another server's, is ever one: there those two
-// fields print whole, trusted rather than checked, since they are the broker's reason for a
-// refusal and the only part a person can act on. Any other OAuth answer is not one, so it prints
-// as its class alone ("the broker answered HTTP <n>"): an error_uri is a URL by RFC 6749, which
-// may carry a credential or point anywhere, and for an answer with no error code x/oauth2's text
-// is the response body it kept, up to 1 MiB with its line breaks, which can forge a log line.
 func trustedAnswer(err error) bool {
 	re, ok := err.(*oauth2.RetrieveError)
 	return ok && re.ErrorCode != "" && re.ErrorURI == ""
 }
 
-// classified is an error whose text is its class alone: fixed text naming the kind of failure,
-// which Error, Cause, Class and File make and Masked takes from its caller, a context's end's own
-// fixed text (Cause, contextEnd), or the text printable checked of the failure beneath a caller's
-// wrapper (Error, Cause), and never a URL, a path, an id or other detail of a request. class()
-// reads it as the failure's class, so text that named a call here would print again in every line
-// made from the error; that text is a called.
 type classified struct {
 	text string
 	err  error
@@ -574,11 +475,6 @@ const (
 	ClassRequestFailed  = "the request failed"
 )
 
-// class names the kind of failure err is, in fixed text; server is who answered an HTTP status,
-// "the broker" for Error and Cause and "the server" for Class. A failure Error, Cause, Class,
-// Masked or File already put in words (a classified) keeps those words: they name the server that
-// answered, which another server's answer under them would otherwise lend the broker's name. A
-// call's line (a called) is not one: only the class beneath it is read.
 func class(err error, server string) string {
 	var ue *url.Error
 	var dns *net.DNSError
@@ -604,15 +500,10 @@ func class(err error, server string) string {
 	}
 }
 
-// tlsFailure reports whether err, or an error it wraps, is a TLS alert, the far side's or this
-// side's own (tlsalert.In, which reads the *net.OpError crypto/tls returns one as over TCP, and
-// QUIC's tls.AlertError), or a TLS record or certificate failure (tlsRecordOrCertificate).
 func tlsFailure(err error) bool {
 	return tlsalert.In(err) || tlsRecordOrCertificate(err)
 }
 
-// tlsRecordOrCertificate reports whether err, or an error it wraps, is a TLS record or
-// certificate failure (tlsError).
 func tlsRecordOrCertificate(err error) bool {
 	if err == nil {
 		return false
@@ -633,8 +524,6 @@ func tlsRecordOrCertificate(err error) bool {
 	return false
 }
 
-// tlsError reports whether err itself, not an error it wraps, is a TLS record or certificate
-// failure.
 func tlsError(err error) bool {
 	switch err.(type) {
 	case tls.RecordHeaderError, *tls.CertificateVerificationError,

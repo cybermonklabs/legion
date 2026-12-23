@@ -15,8 +15,7 @@
  *  out is a whole word again (duplicated), a piece of a fixture word (a duplicated fragment) or
  *  text of no fixture word (extra).
  *
- *  Everything here is pure over its arguments, so the unit rows of
- *  `e2e/__tests__/witness-judge.test.ts` read it with no browser. */
+ *  Everything here is pure over its arguments. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -43,9 +42,6 @@ export interface FixtureExpectation {
 
 /** What one writer's step deletes on purpose. */
 export type Deletion = FixtureExpectation;
-
-/** The deletion of nothing. */
-export const NOTHING: Deletion = { words: [], marks: [], boxes: [] };
 
 /** One surface a person reads the document through, read once: its tree, or the refusal it
  *  answered instead. `process` names the process it was read from, where it was one. */
@@ -209,8 +205,7 @@ function covered(block: TextBlock, from: number, length: number, mark: string): 
 }
 
 /** What `tree` holds as a fixture names it: every word in document order, each mark that covers a
- *  whole word, and each task item's box with the words the item holds. The case table's
- *  expectations are held to this reading of each seed (`e2e/__tests__/witness-cases.test.ts`). */
+ *  whole word, and each task item's box with the words the item holds. */
 export function expectationOf(tree: DocumentJSON): FixtureExpectation {
   const read = readTree(tree);
   const words: string[] = [];

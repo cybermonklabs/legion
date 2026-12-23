@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Copies a published image's Dispatch and broker binaries, web app and source revision without
-# starting its code. The output can supply the forward-repair test's four build directories.
-# Usage: packages/envoy/scripts/extract-envoy-image.sh --image <ref@sha256:...> --out <dir>
-# EXTRACT_TOOL=crane or EXTRACT_TOOL=docker selects a backend; otherwise crane takes precedence.
-# A complete output of the same digest is left untouched. All other nonempty outputs are refused.
 set -euo pipefail
 
 usage() {
@@ -38,8 +33,6 @@ done
   fail '--image must be an immutable reference ending in @sha256:<64 hex digits>.'
 digest=${image##*@}
 
-# Check the cache before requiring either extraction tool. COMMIT is written last, so an
-# interrupted copy is never accepted as complete on a later invocation.
 if [[ -e "$out" || -L "$out" ]]; then
   [[ -d "$out" && ! -L "$out" ]] || fail "$out is not a directory, or is a symbolic link."
   if [[ -f "$out/DIGEST" && ! -L "$out/DIGEST" && "$(<"$out/DIGEST")" == "$digest" &&
@@ -94,7 +87,6 @@ case "$tool" in
     mv -- "$scratch/rootfs/srv/dispatch-web" "$stage/web"
     ;;
   docker)
-    # create, inspect and cp never start the container; no image entrypoint or command runs.
     container=$(docker create --entrypoint /bin/false "$image")
     commit=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container")
     [[ "$commit" =~ ^[[:xdigit:]]{40}$ ]] || fail 'The OCI revision label must be a 40-hex commit.'

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -16,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// usageSpy keeps each usage Request.OnUsage is told.
 type usageSpy struct {
 	mu    sync.Mutex
 	calls []agentloop.Usage
@@ -37,7 +36,6 @@ func (s *usageSpy) told() []agentloop.Usage {
 	return append([]agentloop.Usage(nil), s.calls...)
 }
 
-// reportedUsage is the usage a provider reports for a model call of prompt and completion tokens.
 func reportedUsage(prompt, completion int) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 }
@@ -74,23 +72,20 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 		byDeadline
 	)
 	for _, c := range []struct {
-		name    string
-		replies []goingtest.Reply
-		reads   func() *reads
-		words   string
-		setup   func(r *going.Request, s *answerStream)
-		ending  ending
-		panicky bool
-		wantErr error
-		// wantIn and wantOut are the input and output tokens OnUsage is told, and wantCode the
-		// error frame's code where the run ends on one.
+		name            string
+		replies         []goingtest.Reply
+		reads           func() *reads
+		words           string
+		setup           func(r *going.Request, s *answerStream)
+		ending          ending
+		panicky         bool
+		wantErr         error
 		wantIn, wantOut int
 		wantCode        string
-		// calls is the HTTP calls the model serves, and noOutcome a path that tells OnOutcome
-		// nothing.
-		calls     int
-		noOutcome bool
-		pace      *modelpace.Caller
+		calls           int
+		noOutcome       bool
+		pace            *modelpace.Caller
+		virtual         bool
 	}{
 		{name: "answered, one call", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, wantIn: 1200, wantOut: 40, calls: 1},
 		{name: "check refused, asked again", replies: progress, words: "how many DEMO issues are in progress", wantIn: 3000, wantOut: 300, calls: 2},
@@ -114,16 +109,15 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 		{name: "context canceled while the second call is out", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Silent: true}}, ending: byCancel, wantIn: 1000, wantOut: 100, calls: 2},
 		{name: "window ends while the second call is out", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Silent: true}}, ending: byDeadline, wantCode: contracts.GoingErrorAnswerDidNotArrive, wantIn: 1000, wantOut: 100, calls: 2},
 		{name: "emit panics on the terminal frame", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, panicky: true, wantIn: 1200, wantOut: 40, calls: 1},
-		{name: "429 then the retry answers", replies: []goingtest.Reply{{Status: 429, RetryAfter: "1"}, withUsage(answer("The route answers one question."), 1200, 40)}, wantIn: 1200, wantOut: 40, calls: 2},
+		{name: "429 then the retry answers", replies: []goingtest.Reply{{Status: 429, RetryAfter: "1"}, withUsage(answer("The route answers one question."), 1200, 40)}, wantIn: 1200, wantOut: 40, calls: 2, virtual: true},
 		{name: "pacer refuses the only call", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, pace: testPace(10, nil), wantCode: contracts.GoingErrorServerBusy, calls: 0},
-		{name: "provider 500 on the second call, and on its retry", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Status: 500}}, wantIn: 1000, wantOut: 100, calls: 3},
+		{name: "provider 500 on the second call, and on its retry", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Status: 500}}, wantIn: 1000, wantOut: 100, calls: 3, virtual: true},
 		{name: "server's rules refuse the reply to the ask again", replies: []goingtest.Reply{progress[0], withUsage(answer("DEMO has 42 issues in progress."), 2000, 200)}, words: "how many DEMO issues are in progress", wantIn: 3000, wantOut: 300, calls: 2},
 		{name: "the reply to the ask again is refused with a 400", replies: []goingtest.Reply{progress[0], {Status: 400}}, words: "how many DEMO issues are in progress", wantIn: 1000, wantOut: 100, calls: 2},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		runCase := func(t *testing.T, model *goingtest.Model) {
 			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-			model := goingtest.NewModel(t, c.replies...)
 			answerer := testAnswerer(t, model, going.AnswererConfig{Pace: c.pace})
 			stream := &answerStream{}
 			rd := testReads()
@@ -162,18 +156,23 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 				run(ctx)
 			case byCancel, byDeadline:
 				var ctx context.Context
-				var end func()
+				var cancel context.CancelFunc
 				if c.ending == byCancel {
-					ctx, end = context.WithCancel(t.Context())
+					ctx, cancel = context.WithCancel(t.Context())
 				} else {
-					d := newEndableDeadline(t, time.Now().Add(30*time.Second))
-					ctx, end = d, d.end
+					ctx, cancel = context.WithTimeout(t.Context(), 30*time.Second)
 				}
+				defer cancel()
 				done := make(chan struct{})
 				go func() { defer close(done); run(ctx) }()
-				testwait.Eventually(t, "the model to hold the second call", func() bool { return model.Calls() == 2 })
-				end()
-				testwait.Receive(t, "the run to return", (<-chan struct{})(done))
+				synctest.Wait()
+				if got := model.Calls(); got != 2 {
+					t.Fatalf("the model received %d calls before the run ended, want two", got)
+				}
+				if c.ending == byCancel {
+					cancel()
+				}
+				<-done
 			}
 			if c.panicky != (panicked != nil) {
 				t.Fatalf("panicked = %v, want a panic %t", panicked, c.panicky)
@@ -203,13 +202,19 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 			if spent, _ := line["spent"].(float64); int(spent) != going.SpentTokens(told[0]) {
 				t.Errorf("the steps line spent %v, OnUsage was told %d tokens: two reports disagree", line["spent"], going.SpentTokens(told[0]))
 			}
+		}
+		t.Run(c.name, func(t *testing.T) {
+			if c.virtual || c.ending != byItself {
+				synctest.Test(t, func(t *testing.T) {
+					runCase(t, inProcessModel(t, c.replies...))
+				})
+				return
+			}
+			runCase(t, goingtest.NewModel(t, c.replies...))
 		})
 	}
 }
 
-// stillPacer is a pacer whose clock stands still and which never waits, so a Reserve it cannot
-// serve at once is refused at once: what its share holds can be read by the largest charge it
-// serves (heldBy).
 func stillPacer(perMinute int) *modelpace.Caller {
 	frozen := time.Now()
 	return modelpace.New(modelpace.Config{
@@ -218,8 +223,6 @@ func stillPacer(perMinute int) *modelpace.Caller {
 	}).Join(modelpace.Share{TokensPerMinute: perMinute})
 }
 
-// heldBy is the most tokens pace serves at once: what its share holds. Each reservation it makes
-// to measure that is settled to nothing, which gives its whole charge back.
 func heldBy(t *testing.T, pace *modelpace.Caller, perMinute int) int {
 	t.Helper()
 	lo, hi := 0, perMinute

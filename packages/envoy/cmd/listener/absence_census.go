@@ -23,8 +23,6 @@ func absenceCensusSetting(value string) (census.Config, error) {
 	return census.Config{Enabled: true, Machines: machines}, nil
 }
 
-// absenceCensusTickBuild is set only by a listener process test's build, through -ldflags -X,
-// as storeRequestWaitBuild is. No deployed build sets it, and no environment setting reads it.
 var absenceCensusTickBuild string
 
 func absenceCensusTestOptions() []census.Option {

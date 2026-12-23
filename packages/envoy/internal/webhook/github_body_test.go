@@ -1,8 +1,5 @@
 package webhook
 
-// GitHub's body on each non-CI envelope the route publishes, behind ENVOY_GITHUB_BODIES
-// (WithBodies), and the marker that stands for a body the hub cannot take whole.
-
 import (
 	"context"
 	"encoding/json"
@@ -19,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// bodyPublisher records each envelope the route publishes, as mockPublisher does, answers
-// MaxPayload with maxPayload (no limit known where it is 0), and, where tooLarge, refuses each
-// envelope that carries a body with bus.ErrTooLarge, counting each refusal.
 type bodyPublisher struct {
 	mockPublisher
 	maxPayload int64
@@ -43,7 +37,6 @@ func (p *bodyPublisher) PublishEachWithin(ctx context.Context, item contracts.En
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
 }
 
-// bodyLines are the github published lines of logged, each split into its fields.
 func bodyLines(logged string) [][]string {
 	var lines [][]string
 	for _, line := range linesStarting(logged, "github published ") {
@@ -52,8 +45,6 @@ func bodyLines(logged string) [][]string {
 	return lines
 }
 
-// marshalledSize is the size of item as the route weighs it against the hub's max payload: its
-// JSON encoding.
 func marshalledSize(t *testing.T, item contracts.Envelope) int64 {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -63,8 +54,6 @@ func marshalledSize(t *testing.T, item contracts.Envelope) int64 {
 	return int64(len(encoded))
 }
 
-// A signed pull_request delivery with bodies on is published once, carrying GitHub's event and
-// the bytes it posted, and its line says so with the body's size.
 func TestTheRoutePublishesTheBody(t *testing.T) {
 	logged := captureLog(t)
 	publisher := &bodyPublisher{maxPayload: 1 << 20}
@@ -86,9 +75,6 @@ func TestTheRoutePublishesTheBody(t *testing.T) {
 	}
 }
 
-// An envelope whose body would take it within GithubBodyHeadroom of the hub's max payload goes as
-// the marker on the same topic under the same key, answered 200: whole, the session relay, which
-// adds headers of its own, could not take it on. One 12 KiB under the limit goes whole.
 func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 	logged := captureLog(t)
 	body := githubFixtureBody(t, "recorded/pull_request-opened.json")
@@ -136,8 +122,6 @@ func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 	}
 }
 
-// A body the hub refuses as too large goes as the marker, answered 200, since the same body would
-// fail again on every redelivery; a mention's three copies go as markers after that one refusal.
 func TestTheRoutePublishesTheMarkerForABodyTooLarge(t *testing.T) {
 	logged := captureLog(t)
 	for _, row := range []struct {
@@ -177,9 +161,6 @@ func TestTheRoutePublishesTheMarkerForABodyTooLarge(t *testing.T) {
 	}
 }
 
-// A route built with no WithBodies option publishes the envelope it published before bodies, and
-// its line names the body's size all the same, so the stream's growth with bodies on can be
-// reckoned while they are off.
 func TestBodiesOffPublishesTodaysEnvelope(t *testing.T) {
 	logged := captureLog(t)
 	publisher := &bodyPublisher{maxPayload: 1 << 20}

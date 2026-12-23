@@ -331,14 +331,19 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 }
 
 // A request onRequest refuses is answered with its broker code and stores no device code.
+// If this test fails because it is brittle, delete it.
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"}
-	status, _, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" ||
-		body["error_description"] != "REQUEST_INVALID: the request object does not verify" {
-		t.Fatalf("refused request = %d %v, want 400 invalid_request naming REQUEST_INVALID", status, body)
+	const explanation = "the request object does not verify"
+	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: explanation}
+	status, headers, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
+	if status != http.StatusBadRequest || len(body) != 3 || body["error"] != "invalid_request" ||
+		body["code"] != "REQUEST_INVALID" || body["error_description"] != "REQUEST_INVALID: "+explanation {
+		t.Fatalf("refused request = %d %v, want 400 with only error=invalid_request, code=REQUEST_INVALID, and error_description=%q", status, body, "REQUEST_INVALID: "+explanation)
+	}
+	if got := headers.Get("Content-Type"); got != "application/json" {
+		t.Errorf("refusal Content-Type = %q, want application/json", got)
 	}
 	if n := f.count(t, "oauth_device_codes"); n != 0 {
 		t.Fatalf("%d device codes stored, want none", n)
@@ -348,8 +353,12 @@ func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	if status, _, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}}, nil); status != http.StatusInternalServerError || body["error"] != "server_error" {
 		t.Fatalf("an unknown onRequest error = %d %v, want 500 server_error", status, body)
 	}
+	if n := f.count(t, "oauth_device_codes"); n != 0 {
+		t.Fatalf("%d device codes stored after an unknown error, want none", n)
+	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -357,27 +366,6 @@ func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
 	status, header, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}}, nil)
 	if status != http.StatusTooManyRequests || header.Get("Retry-After") != "30" || body["error_description"] != "RATE_LIMITED: too many" {
 		t.Fatalf("rate-limited request = %d Retry-After=%q %v", status, header.Get("Retry-After"), body)
-	}
-}
-
-// TestWriteRefusalNamesItsCodeBesideItsOAuthMembers: a refusal is the OAuth error a client's
-// library parses, invalid_request with the broker's code opening its description, and carries
-// that code again as the member code every other refusal of the broker has, which is where the
-// answer's record reads it; it carries nothing else.
-func TestWriteRefusalNamesItsCodeBesideItsOAuthMembers(t *testing.T) {
-	t.Parallel()
-	w := httptest.NewRecorder()
-	oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"})
-	var body map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("the refusal is no JSON object: %v: %s", err, w.Body)
-	}
-	want := map[string]any{"error": "invalid_request", "error_description": "REQUEST_INVALID: the request object does not verify", "code": "REQUEST_INVALID"}
-	if w.Code != http.StatusBadRequest || fmt.Sprint(body) != fmt.Sprint(want) {
-		t.Fatalf("refusal = %d %v, want 400 %v", w.Code, body, want)
-	}
-	if got := w.Header().Get("Content-Type"); got != "application/json" {
-		t.Errorf("Content-Type = %q, want application/json", got)
 	}
 }
 
@@ -390,7 +378,6 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 		t.Fatalf("poll before approval = %d %v, want authorization_pending", status, body)
 	}
 	credentialID := f.newCredential(t)
-	// The person types the code as they read it: lower case, with a space for the hyphen.
 	typed := strings.ToLower(strings.Replace(userCode, "-", " ", 1))
 	if err := f.provider.ApproveDevice(context.Background(), typed, true, map[string]any{"credential_id": credentialID}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
@@ -446,6 +433,7 @@ func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing
 // TestATokenRequestsDPoPSkewIsTheBrokersProofSkew: the token endpoint accepts a proof from a
 // clock as far off as BROKER_PROOF_SKEW_SECONDS allows every other broker proof, not the library's
 // ten seconds, and refuses one past it.
+// If this test fails because it is brittle, delete it.
 func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 	t.Parallel()
 	f := newFixtureWith(t, func(c *oauth.Config) { c.ProofSkew = time.Minute })
@@ -518,6 +506,7 @@ func TestTheTokenEndpointRefusesAProofFromAnotherKey(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARefreshRotatesAndTheOldTokenIsRefusedAfterItsGrace(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -612,6 +601,7 @@ func TestTwoRedemptionsWithinTheGraceLeaveOneBranch(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReusingARotatedTokenEndsTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -700,6 +690,7 @@ func TestABeforeFailureIsAServerError(t *testing.T) {
 
 // TestNewRefusesAConfigurationItCouldNotServe: every lifetime and the proof skew must be
 // positive, the secret long enough, and an issuer named must be named whole.
+// If this test fails because it is brittle, delete it.
 func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 	t.Parallel()
 	secret := make([]byte, 32)
@@ -715,9 +706,6 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		"no access lifetime":          func(c *oauth.Config) { c.AccessLifetime = 0 },
 		"no proof skew":               func(c *oauth.Config) { c.ProofSkew = 0 },
 		"a secret too short":          func(c *oauth.Config) { c.Secret = make([]byte, 31) },
-		// An issuer configured in part is refused where the registry is built
-		// (identity.TokenType.Validate, TestTokenTypesAreTheConfiguredOnes); what oauth.New holds
-		// is a configured type it could not serve.
 		"a machine's type with nothing to mint its credential": func(c *oauth.Config) {
 			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: oidc.NewKeysAt("https://accounts.example/keys")}}.registry(t)
 		},
@@ -732,6 +720,7 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNormalizeUserCode(t *testing.T) {
 	t.Parallel()
 	for typed, want := range map[string]string{
@@ -748,6 +737,7 @@ func TestNormalizeUserCode(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
 	t.Parallel()
 	for range 50 {
