@@ -307,6 +307,23 @@ func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root str
 // and then says what the record says, so a controller reads which of the three raised the wake
 // it holds without opening anything.
 func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls []architectStall) error {
+	keys := make([]string, len(stalls))
+	for i, stall := range stalls {
+		keys[i] = stall.root.Key
+	}
+	owned, err := record.EngineOwnedIssues(ctx, tx, keys)
+	if err != nil {
+		return err
+	}
+	if len(owned) != 0 {
+		legacy := make([]architectStall, 0, len(stalls))
+		for _, stall := range stalls {
+			if !owned[stall.root.Key] {
+				legacy = append(legacy, stall)
+			}
+		}
+		stalls = legacy
+	}
 	if len(stalls) == 0 {
 		return nil
 	}

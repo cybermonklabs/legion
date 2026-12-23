@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  A2 rig sessions take their brief and checkout from a Dispatch runtime handle, with a runtime-only credential.
+  The architect starts in A2 mode and decides what work runs next from the Dispatch work record.
+  The runtime diagnostic reads repository role overlays with the configured Review App's read lease.
+time: 2026-12-23T07:15:37Z
+custom:
+    Issue: INFRA-3570

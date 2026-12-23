@@ -255,6 +255,111 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 }
 
+func TestEngineWorkerLaunchUsesRepositoryDefaultBranch(t *testing.T) {
+	t.Parallel()
+	repo, err := ghrepo.Parse("test repository", "example/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const issue = "LEGION-71"
+	const defaultBranch = "trunk"
+	builder := specs{
+		repository: func(_ context.Context, key string) (launchRepository, error) {
+			if key != issue {
+				t.Fatalf("repository lookup for %q, want %q", key, issue)
+			}
+			return launchRepository{Repo: repo, DefaultBranch: defaultBranch}, nil
+		},
+		hostWorkspaces: true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error {
+			t.Fatal("the daemon provisioned a worker workspace before the runtime resolved its checkout")
+			return nil
+		},
+	}
+	start := runtime.SessionStart{Issue: issue, Role: string(claim.RoleImplementer), Mode: "a2", RuntimeHandle: "rh_worker"}
+	spec, err := builder.EngineSpawnSpec(t.Context(), supervise.Claim{Issue: issue, Role: claim.RoleImplementer}, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.DefaultBranch != defaultBranch {
+		t.Fatalf("worker launch default branch = %q, want the repository's %q", spec.DefaultBranch, defaultBranch)
+	}
+}
+
+func TestLaunchReadsNoRoleFileFromGitHub(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	path := filepath.Join(work, ".legion", "roles", "implementer.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const localRole = "Role text planted in the working copy."
+	const githubRole = "Role text planted on the legacy GitHub branch."
+	if err := os.WriteFile(path, []byte(localRole), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := ghrepo.MustParse("acme/widgets")
+	github := newRoleFileGitHub(t, map[string]string{
+		"/repos/acme/widgets/contents/.legion/roles/implementer.md": githubRole,
+	})
+	files, _, _ := recordingRoleFiles(github)
+	builder := specs{
+		stateDir: work,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repo, DefaultBranch: "trunk"}, nil
+		},
+		roleFile: files.read,
+	}
+	c := supervise.Claim{Issue: "LEGION-71", Tree: "LEGION-71", Role: claim.RoleImplementer}
+	start := runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a2", RuntimeHandle: "rh_fixture"}
+	spec, err := builder.EngineSpawnSpec(t.Context(), c, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heads, roles := github.branchReads(), github.contentsReads(); len(heads) != 0 || len(roles) != 0 {
+		t.Fatalf("handle-started launch read GitHub branch heads %v and %d role files", heads, len(roles))
+	}
+	if spec.Session.RuntimeHandle != start.RuntimeHandle {
+		t.Fatalf("launch passed runtime handle %q, want %q", spec.Session.RuntimeHandle, start.RuntimeHandle)
+	}
+	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Prompt.RepositoryRole != "" || strings.Contains(prompt, localRole) || strings.Contains(prompt, githubRole) {
+		t.Fatalf("daemon launch carried a role file instead of leaving it to the runtime: %q", prompt)
+	}
+}
+
+func TestEngineArchitectPromptIncludesDeploymentRolesAndPlanGuidance(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "plan-guidance.md")
+	const guidance = "Review each migration before deployment."
+	if err := os.WriteFile(path, []byte(guidance+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	builder := specs{
+		planGuidance: path,
+		roles:        []config.Role{{Name: "migration-checker", Type: "testing"}},
+	}
+	c := supervise.Claim{Tree: "LEGION-71", Issue: "LEGION-71", Role: claim.RoleArchitect}
+	spec, err := builder.EngineSpawnSpec(t.Context(), c, runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a2", Architect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "The roles of this deployment, each with the type of its step:") ||
+		!strings.Contains(text, "migration-checker (testing)") {
+		t.Errorf("the architect's prompt lacks the deployment roles sentence: %q", text)
+	}
+	if spec.Prompt.PlanGuidancePath != path || !strings.Contains(text, guidance) {
+		t.Errorf("architect plan guidance: path %q, prompt %q", spec.Prompt.PlanGuidancePath, text)
+	}
+}
+
 // Boot copies the operator's plan guidance under the state directory before the first pane opens,
 // as config.WritePlanGuidance writes it, and an owner's launch reads that copy, never the
 // operator's own path; a phase worker's launch of the same daemon reads none.

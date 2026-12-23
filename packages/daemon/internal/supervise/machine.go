@@ -1508,6 +1508,11 @@ type Specs interface {
 	SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error)
 }
 
+// EngineSpecs builds the runtime launch for a reserved engine session.
+type EngineSpecs interface {
+	EngineSpawnSpec(ctx context.Context, claim Claim, start runtime.SessionStart) (runtime.SpawnSpec, error)
+}
+
 // Clock is time as a machine sees it.
 type Clock interface {
 	Now() time.Time
@@ -1587,6 +1592,14 @@ type Timeouts struct {
 // A machine holds at most one pending task, so one source serves it, whatever id the task carries.
 const PendingTaskHold = "the claim's pending task"
 
+type ClaimEndKind uint8
+
+const (
+	ClaimEndFailed ClaimEndKind = iota + 1
+	ClaimEndExited
+	ClaimEndStopped
+)
+
 // Deps is what a machine is built from.
 type Deps struct {
 	Runtime  runtime.Runtime
@@ -1597,6 +1610,14 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+
+	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
+	EngineSpecs         EngineSpecs
+	RecordEngineEnd     func(context.Context, Claim, string, string) error
+	RecordEngineReceipt func(context.Context, Claim) error
+	EngineOwnsIssue     func(context.Context, string) (bool, error)
+	RecordClaimEnd      func(context.Context, Claim, ClaimEndKind) error
+
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -5576,6 +5597,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, runtime.ErrStaleHandle) {
+			err = errors.Join(err, m.stopPrevious(starting))
+			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
+		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
@@ -6384,7 +6409,24 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	if byAgent {
 		building.AgentResumeGeneration = m.claim.Generation
 	}
-	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
+	var start runtime.SessionStart
+	var err error
+	if m.deps.PrepareEngineLaunch != nil {
+		start, err = m.deps.PrepareEngineLaunch(ctx, building)
+		if err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("prepare the launch of %s: %w", m.claim.Token, err)
+		}
+	}
+	var spec runtime.SpawnSpec
+	if start.Mode == "a2" {
+		if m.deps.EngineSpecs == nil {
+			return runtime.SpawnSpec{}, errors.New("the runtime has no A2 launch builder")
+		}
+		spec, err = m.deps.EngineSpecs.EngineSpawnSpec(ctx, building, start)
+		spec.Session = start
+	} else {
+		spec, err = m.deps.Specs.SpawnSpec(ctx, building)
+	}
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
@@ -6394,6 +6436,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
+	if start.Mode == "a2" {
+		return spec, nil
+	}
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
@@ -7251,6 +7296,10 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 // ended all hold it as a far side's error text is kept (storetext.FarSideError). The line that
 // met that error logs it whole (launchTries' "launch failed", logFarSideError).
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
+	return m.failWithEngineCause(ctx, cause, why, "")
+}
+
+func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, why, engineCause string) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
@@ -7267,7 +7316,15 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
 		"promptRetires", m.claim.Budgets.PromptRetires)
 	m.awaitRecord(after)
-	return m.durableWrite(ctx, StateFailed, m.persist)
+	var eventErr error
+	if engineCause != "" {
+		if m.deps.RecordEngineEnd != nil {
+			eventErr = m.deps.RecordEngineEnd(ctx, m.current(), "failed", engineCause)
+		}
+	} else if m.deps.RecordClaimEnd != nil {
+		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), ClaimEndFailed)
+	}
+	return errors.Join(eventErr, m.durableWrite(ctx, StateFailed, m.persist))
 }
 
 // farSideErrorInFull is the message of the lines that carry a far side's whole error, in parts,
@@ -7399,9 +7456,17 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	if err := m.writeLeavingRound(ctx, drops); err != nil {
 		return err
 	}
+	var eventErr error
+	if m.deps.RecordClaimEnd != nil {
+		kind := ClaimEndExited
+		if released {
+			kind = ClaimEndStopped
+		}
+		eventErr = m.deps.RecordClaimEnd(ctx, m.current(), kind)
+	}
 	// Every drop of a delivery answers the question a restart armed for it; a retired claim is
 	// answered nothing there (answerAskFirstAfterDrop).
-	return m.answerAskFirstAfterDrop(ctx)
+	return errors.Join(eventErr, m.answerAskFirstAfterDrop(ctx))
 }
 
 // writeLeavingRound takes the claim out of its update round and writes it, with the round's ask

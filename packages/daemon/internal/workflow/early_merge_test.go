@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -64,6 +65,47 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 			}
 			if reads := branchReadsOf(t, pool, "LEGION-208"); len(reads) != wantReads {
 				t.Fatalf("the outbox holds the reads of the branch of LEGION-208 %+v, want %d: the redelivered close queues none", reads, wantReads)
+			}
+		})
+	}
+}
+
+func TestA2PullRequestFinalizationDoesNotRunLegacyWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fact intake.Fact
+		read intake.Fact
+	}{
+		{"merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, nil},
+		{"closed unmerged", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42},
+			noneOpenAfter("LEGION-208", "sjawhar/legion", 42)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const issue = "LEGION-208"
+			pool := migratedPool(t)
+			seedAt(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main",
+				GitHubRepo: "sjawhar/legion", Tree: issue, Project: "LEGION", Title: "root",
+				Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: "sjawhar/legion",
+				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}, CheckRuns: []record.AttemptRun{}})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
+					Status: "needs_review", Revision: 10, RunEpoch: 1, Mode: "a2", ModeEpoch: 1, AppliedEventSeq: 8})
+				return err
+			})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			for _, fact := range []intake.Fact{tc.fact, tc.read} {
+				if fact != nil {
+					if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github",
+						fmt.Sprintf("a2-%T", fact), fact, engine, admissionStub{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			assertPhase(t, pool, phase.Reviewing)
+			if notices, reads := architectNotices(t, pool), branchReadsOf(t, pool, issue); len(notices) != 0 || len(reads) != 0 {
+				t.Fatalf("A2 finalization produced legacy notices %v and branch reads %v", notices, reads)
 			}
 		})
 	}

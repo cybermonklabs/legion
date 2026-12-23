@@ -914,6 +914,20 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			t.Fatalf("read %+v, want the issue's repository at its recorded default branch, never legion/S1-2", reads)
 		}
 	})
+
+	t.Run("a handle-started worker does not read the GitHub role API", func(t *testing.T) {
+		reads = nil
+		s := specsOf(t)
+		token, err := claim.NewToken("s1", "S1-2", claim.RoleTester)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := runtime.SessionStart{Mode: "a2", Issue: "S1-2", Role: "tester", RuntimeHandle: "rh_fixture"}
+		spec, err := s.EngineSpawnSpec(t.Context(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleTester}, start)
+		if err != nil || spec.Session != start || len(reads) != 0 || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("engine spec did not leave the role to its runtime: session=%+v, API reads=%+v, err=%v", spec.Session, reads, err)
+		}
+	})
 	t.Run("a tree's root architect and a child's architect read architect.md", func(t *testing.T) {
 		reads = nil
 		for _, issue := range []string{"S1-1", "S1-2"} {

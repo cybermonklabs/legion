@@ -33,6 +33,150 @@ exit 0
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+test("the A2 GitHub reader's reported port reaches Dispatch", () => {
+  const evidence = mkdtempSync(join(dir, "a2-github-"));
+  mkdirSync(join(evidence, "logs"));
+  const startDispatch = scriptFunctions(join(import.meta.dir, "lib/architect-a2.sh"))(
+    "architect_a2_start_dispatch"
+  );
+  const reportPort = scriptFunctions(join(import.meta.dir, "lib/report-port.sh"))("report_port");
+  const script = `set -euo pipefail
+${startDispatch}
+${reportPort}
+root=. kit=/candidate-kit repo=scratch/widgets
+start_process() {
+  dispatch_github_pid=77
+  printf '%s\\n' 'GitHub read stand-in on 127.0.0.1:45678' >"$evidence/logs/$1.log"
+}
+await_start() { shift 4; "$@"; }
+openssl() { printf '%s\\n' scratch-key; }
+start_scratch_dispatch() {
+  test "$DISPATCH_APP_PEM_B64" = scratch-key
+  test "$DISPATCH_APP_CLIENT_ID" = Iv1.scratch
+  test "$1" = /candidate-kit/envoy-dispatch
+  printf '%s\\n' "$DISPATCH_GITHUB_API_BASE"
+}
+architect_a2_start_dispatch`;
+  const result = Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, evidence } });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe("45678\nhttp://127.0.0.1:45678\n");
+});
+
+test("the A2 check gate needs the architect-only refusal after the protected merge", () => {
+  const runDir = mkdtempSync(join(dir, "a2-close-"));
+  const source = join(import.meta.dir, "lib/architect-a2.sh");
+  writeFileSync(
+    join(runDir, "engine-events.json"),
+    JSON.stringify([
+      { type: "pull_request.finalized", event_seq: 37, payload: {} },
+      { type: "issue.close_basis", event_seq: 40, payload: { holds: false, basis_revision: 2 } },
+    ])
+  );
+  writeFileSync(
+    join(runDir, "work-record.json"),
+    JSON.stringify({
+      finalized: [{ outcome: "merged", protected_base: true, in_delivery_set: true }],
+    })
+  );
+  const refusal = (seq: number, unmet: string[]) => ({
+    type: "request.answered",
+    seq,
+    payload: {
+      payload: {
+        request_kind: "work_decision",
+        answer: "refused",
+        reason: "close_basis_unmet",
+        result: { unmet: unmet.map((condition) => ({ condition })) },
+      },
+    },
+  });
+  const merge = {
+    type: "pull_request.finalized",
+    seq: 51,
+    payload: { payload: { protected_base: true } },
+  };
+  const before = refusal(36, ["delivery", "after_merge"]);
+  const after = refusal(60, ["request", "after_merge"]);
+  const script = `set -euo pipefail
+. "$source"
+issue=RIG-1
+architect_a2_records() { :; }
+architect_a2_events() { :; }
+dispatch_human() {
+  test "$1" = GET
+  case "$2" in
+    'issues/RIG-1/events?after=0&limit=200') cat "$run_dir/architect-page-fixture.json" ;;
+    'issues/RIG-1/events?after=200&limit=200') cat "$run_dir/architect-next-page.json" ;;
+    *) exit 2 ;;
+  esac
+}
+architect_a2_check_still_pending`;
+  const fullPage = Array.from({ length: 200 }, (_, index) => ({
+    type: "unrelated",
+    seq: index + 1,
+  }));
+  writeFileSync(
+    join(runDir, "architect-next-page.json"),
+    JSON.stringify([
+      { ...merge, seq: 201 },
+      { ...after, seq: 202 },
+    ])
+  );
+  for (const [page, status] of [
+    [[before, merge], 1],
+    [[before, merge, refusal(60, ["delivery", "after_merge"])], 1],
+    [[before, merge, after], 0],
+    [fullPage, 0],
+  ] as const) {
+    writeFileSync(join(runDir, "architect-page-fixture.json"), JSON.stringify(page));
+    const result = Bun.spawnSync(["bash", "-c", script], {
+      env: { ...process.env, source, run_dir: runDir, root: join(import.meta.dir, "../..") },
+    });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(status);
+  }
+});
+
+test("the A2 setup sends the protected-bases request envelope", () => {
+  const runDir = mkdtempSync(join(dir, "a2-protected-bases-"));
+  const source = join(import.meta.dir, "lib/architect-a2.sh");
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail
+. "$source"
+evidence=$work project=RIG repo=scratch/widgets dispatch_base=http://fixture
+dispatch_human() { printf '%s\\n' '{"token":"fixture-operator"}'; }
+architect_a2_operator() { :; }
+bun() { :; }
+curl() {
+  while (( $# > 0 )); do
+    case "$1" in
+      -o) printf '%s\\n' '{"base_refs":["main"]}' >"$2"; shift ;;
+      --data) printf '%s\\n' "$2" >"$work/request.json"; shift ;;
+      http://*) test "$1" = "http://fixture/api/v2/repositories/scratch/widgets/protected-bases" ;;
+    esac
+    shift
+  done
+  printf '%s' 200
+}
+architect_a2_setup`,
+    ],
+    { env: { ...process.env, source, work: runDir, root: "/fixture" } }
+  );
+  expect(result.exitCode).toBe(0);
+  const body = JSON.parse(readFileSync(join(runDir, "request.json"), "utf8"));
+  expect(body).toEqual({
+    request_id: expect.stringMatching(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i),
+    run_epoch: 0,
+    mode_epoch: 0,
+    expected_revision: 0,
+    authority_epoch: null,
+    base_refs: ["main"],
+  });
+});
+
 function teardownPart(call: string, settings: Record<string, string>) {
   const records = mkdtempSync(join(dir, "records-"));
   const assigned = Object.entries(settings)
@@ -238,7 +382,7 @@ describe("engine-only startup credentials", () => {
       writeFileSync(join(work, "webhook-secret"), "");
       writeFileSync(
         join(work, "render"),
-        '#!/bin/sh\n[ "$1" = render ] || exit 1\n: >"$2/nats-daemon.seed"\nprintf "{}\\n"\n',
+        '#!/bin/sh\n[ "$1" = render ] || exit 1\nprintf "{}\\n"\n',
         { mode: 0o755 }
       );
       const run = Bun.spawnSync(
@@ -289,6 +433,9 @@ start_daemon`,
       const engine = scenario === "engine-events";
       expect(compose).toContain("--port=50000");
       expect(compose.includes("--config=/etc/nats/engine-nats.json")).toBe(engine);
+      expect(compose.includes(`"${work}/engine-nats.json:/etc/nats/engine-nats.json:ro"`)).toBe(
+        engine
+      );
       expect(args.filter((arg) => arg.startsWith("NATS_DAEMON_NKEY_SEED_FILE="))).toEqual(
         engine ? [`NATS_DAEMON_NKEY_SEED_FILE=${work}/nats-daemon.seed`] : []
       );

@@ -337,6 +337,50 @@ func planOf43(_ context.Context, issue string, role claim.Role) (Planned, error)
 	return map[claim.Role]Planned{"coder": {Defines: true, Type: plan.TypeImplementation}, "prober": {Defines: true, Type: plan.TypeTesting}}[role], nil
 }
 
+func TestRetroGetsAReadOnlyLeaseEvenAfterAReviewer(t *testing.T) {
+	t.Parallel()
+	const owner = "sjawhar"
+	repo := ghrepo.MustParse(owner + "/legion")
+	bundles := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere(repo.String())),
+		servesOneOf(repo.String()), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())()
+	for _, row := range []struct {
+		role claim.Role
+		want string
+	}{{claim.RoleReviewer, "review-token-for-sjawhar"}, {"retro", "review-read-for-sjawhar"}, {claim.RoleReviewer, "review-token-for-sjawhar"}} {
+		bundle, err := bundles.Bundle(t.Context(), "LEGION-43", row.role, repo)
+		if err != nil {
+			t.Fatalf("%s's bundle: %v", row.role, err)
+		}
+		if got := bundleTokens(t, bundle)[owner]; got != row.want {
+			t.Errorf("%s's token: got %q, want %q", row.role, got, row.want)
+		}
+	}
+}
+
+func TestRetroNamedInAPlanUsesItsImplementationLease(t *testing.T) {
+	t.Parallel()
+	const owner = "sjawhar"
+	repo := ghrepo.MustParse(owner + "/legion")
+	reads := 0
+	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
+		reads++
+		return Planned{Defines: true, Type: plan.TypeImplementation}, nil
+	}}
+	bundles := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere(repo.String())),
+		servesOneOf(repo.String()), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())()
+	legacy, err := bundles.Bundle(t.Context(), "LEGION-43", claim.RoleRetro, repo)
+	if err != nil || bundleTokens(t, legacy)[owner] != "implement-token-for-sjawhar" {
+		t.Fatalf("the plan's implementation role retro got no implementation lease: %v", err)
+	}
+	engine, err := bundles.BundleForEngine(t.Context(), "LEGION-43", claim.RoleRetro, repo)
+	if err != nil || bundleTokens(t, engine)[owner] != "review-read-for-sjawhar" {
+		t.Fatalf("the engine's built-in retro got no read-only lease: %v", err)
+	}
+	if reads != 1 {
+		t.Fatalf("legacy plan reads = %d, want one for the legacy role and none for the engine request", reads)
+	}
+}
+
 // A role the issue's plan defines gets its gh files minted as the App of its type: on LEGION-43,
 // coder (implementation) holds the implement App's write token and prober (testing) the review
 // App's. The plan is the issue's own, so coder asked for on LEGION-44, whose plan defines none, is
@@ -415,9 +459,9 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 // beforeEachBuild is mint with before called at the start of each build as an App its caller read,
 // which is how a walk's memo builds (Bundles.Bundle).
 func beforeEachBuild(mint appMint, before func(issue string, role claim.Role)) appMint {
-	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository, readOnly bool) (ghconfig.Bundle, error) {
 		before(issue, role)
-		return mint(ctx, app, issue, role, repo)
+		return mint(ctx, app, issue, role, repo, readOnly)
 	}
 }
 

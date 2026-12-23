@@ -21,7 +21,9 @@
 #                                  values, for every command the daemon runs that calls the real
 #                                  broker (lib/github-apps.sh's github_apps_client_preamble)
 # The legion.yaml of the daemon sets dispatch_token_broker: true. Under tmux it keeps
-# dispatch_token_file, which is then the panes' bearer alone.
+# dispatch_token_file, which is then the bearer of Claude Code panes alone: the daemon registers
+# each Oh My Pi pane's session and key at this broker before the pane opens, and the pane trades
+# here for a token of its own session (packages/dispatch/e2e/fake-broker-pane.ts).
 
 dispatch_broker_url=
 dispatch_broker_dispatch_env=()
@@ -39,9 +41,11 @@ unset _dispatch_broker_name
 
 dispatch_broker_start() {
   local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity"
+  local pane_project=${1:-}
   : >"$log"
   # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
-  FAKE_BROKER_PORT='' start_process dispatch_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  FAKE_BROKER_PORT='' FAKE_BROKER_PANE_PROJECT="$pane_project" \
+    start_process dispatch_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start dispatch_broker "$dispatch_broker_pid" 120 "the fake secrets broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:') || fail "the fake secrets broker reported no port in $log"

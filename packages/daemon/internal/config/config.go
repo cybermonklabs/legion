@@ -267,14 +267,17 @@ type Config struct {
 
 	// Stage 3's workflow dependencies. DispatchTokenFile remains a pointer here: boot reads the
 	// bearer only after every local configuration refusal has passed.
-	DispatchURL       string
-	DispatchTokenFile string
+	DispatchURL              string
+	DispatchTokenFile        string
+	DispatchRuntimeTokenFile string
 	// DispatchTokenBroker is `dispatch_token_broker`: the daemon's Dispatch credential is its own
 	// machine identity, traded at the secrets broker, and never the bearer DispatchTokenFile names.
 	// Under `runtime: kubernetes` DispatchTokenFile is "" whenever this is true, and the setting
-	// needs runtime.kubernetes.agent_secrets.exchange_audience; under `runtime: tmux` it needs
-	// DispatchTokenFile, the bearer every pane presents (resolveDispatchTokenBroker). The loader
-	// reads no environment, so it decides nothing about that trade: boot makes it.
+	// needs runtime.kubernetes.agent_secrets.exchange_audience; under `runtime: tmux` each Oh My Pi
+	// pane trades a Dispatch session of its own, and the setting needs DispatchTokenFile, the
+	// bearer each Claude Code pane presents (resolveDispatchTokenBroker). The loader reads no
+	// environment, so it decides nothing about those trades: boot makes the daemon's, and each
+	// pane's `dispatch` its own.
 	DispatchTokenBroker bool
 	// DispatchTokenTransitionFile is `dispatch_token_transition_file`, a path like
 	// DispatchTokenFile and "" when the file names none: the file holding the shared Dispatch
@@ -613,6 +616,7 @@ type fileConfig struct {
 	NatsDaemonServiceTokenFile *string
 	DispatchURL                *string
 	DispatchTokenFile          *string
+	DispatchRuntimeTokenFile   *string
 	// DispatchTokenBroker is `dispatch_token_broker`, nil when the file leaves it out, and
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool

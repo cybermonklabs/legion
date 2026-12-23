@@ -59,6 +59,9 @@ var ErrUnknownRoleType = errors.New("the role's type is none of Legion's five")
 // which no claim is on: a name of Legion's it lacks is an error naming it, and acts as no App.
 func AppRoleFor(role claim.Role, deployed DeploymentApps, planned Planned) (AppRole, error) {
 	app, inDeployment := deployed[role]
+	if role == claim.RoleRetro && !planned.Defines && !inDeployment {
+		return Review, nil
+	}
 	switch plan.SourceOf(string(role), planned.Defines, inDeployment) {
 	case plan.SourceLegion:
 		switch role {
@@ -95,6 +98,9 @@ var legionTypes = plan.BuiltinTypes()
 // told the role its type gives.
 func LeaseRoleFor(role claim.Role, deployed DeploymentApps, types DeploymentTypes, planned Planned) (string, error) {
 	_, inDeployment := deployed[role]
+	if role == claim.RoleRetro && !planned.Defines && !inDeployment {
+		return "", nil
+	}
 	var roleType plan.Type
 	switch plan.SourceOf(string(role), planned.Defines, inDeployment) {
 	case plan.SourceLegion:
@@ -146,20 +152,23 @@ func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRol
 // token_command (LeaseRoleFor), from one read of the plan. named says whether the App's leases
 // tell their role (leaseRoleNamer); where it says not, as for an App the daemon holds a key for, no
 // role is chosen and none is answered, so the App alone decides that role's bundle.
-func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, named func(AppRole) bool) (AppRole, string, error) {
-	planned, err := a.planned(ctx, issue, role)
-	if err != nil {
-		return "", "", err
+func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, engineWork bool, named func(AppRole) bool) (AppRole, string, bool, error) {
+	var planned Planned
+	if !engineWork {
+		var err error
+		planned, err = a.planned(ctx, issue, role)
+		if err != nil {
+			return "", "", false, err
+		}
 	}
+	_, deployed := a.Deployed[role]
+	readOnly := role == claim.RoleRetro && !planned.Defines && !deployed
 	app, err := AppRoleFor(role, a.Deployed, planned)
 	if err != nil || named == nil || !named(app) {
-		return app, "", err
+		return app, "", readOnly, err
 	}
 	leaseRole, err := LeaseRoleFor(role, a.Deployed, a.Types, planned)
-	if err != nil {
-		return "", "", err
-	}
-	return app, leaseRole, nil
+	return app, leaseRole, readOnly, err
 }
 
 // planned is what the plan in force of issue says of role, read for a role that is none of

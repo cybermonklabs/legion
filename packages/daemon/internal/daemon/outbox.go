@@ -413,6 +413,7 @@ type outbox struct {
 // a controller notice without asking who holds the role: a test's publisher answers it itself.
 type outboxNotices interface {
 	notify.Publisher
+	Send(context.Context, notify.Message) error
 	RoleHolder(ctx context.Context, role string) (holder, state string, err error)
 }
 
@@ -2020,6 +2021,12 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 			r.log.Info("outbox status write found Dispatch already at its status and wrote nothing",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
 			return nil
+		}
+		if read.Status == record.DoneStatus {
+			owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue)
+			if err != nil || owns {
+				return err
+			}
 		}
 		changed, err := send(ctx, row, payload, read)
 		if err != nil || !changed {
@@ -4784,6 +4791,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// project whatever the issue's generation, phase or tree, as the pause asked it to.
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
+	}
+	if payload.Op == "start" && payload.Role != claim.RoleArchitect {
+		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
+			return err
+		}
 	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {

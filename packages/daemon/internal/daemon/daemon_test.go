@@ -3051,6 +3051,41 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	}
 }
 
+// dispatch_token_broker reaches the tmux runtime, which then gives each Oh My Pi pane a Dispatch
+// identity of its own at the secrets broker in place of the shared token file; a deployment without
+// it tells the runtime nothing of a broker.
+func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	if !tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is not told dispatch_token_broker, which the configuration sets")
+	}
+	cfg.DispatchTokenBroker = false
+	if tmuxOptions(cfg, "test", nil, "", "/state/secrets/dispatch-token", tmuxReads{}, quietLogger()).DispatchTokenBroker {
+		t.Error("the tmux runtime is told dispatch_token_broker, which the configuration leaves out")
+	}
+}
+
+// Under dispatch_token_broker the runtime tells every Oh My Pi pane how it trades at the secrets
+// broker, so `legion config check` refuses a runtime.tmux.pane_env that names one of those
+// variables, in the sentence the runtime's build refuses it with, rather than passing a
+// configuration the daemon then refuses to boot. Without the setting no refusal is made for the
+// broker's sake.
+func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	cfg.Runtime.Tmux = &config.Tmux{PaneEnv: map[string]string{"AGENT_SECRETS_PANE_REGISTRAR": "account:example"}}
+	broker := cfg
+	broker.DispatchTokenBroker = true
+	const want = "runtime.tmux.pane_env names AGENT_SECRETS_PANE_REGISTRAR, which the runtime tells every Oh My Pi pane itself under dispatch_token_broker"
+	if _, _, err := checkStartWith(broker, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("legion config check under dispatch_token_broker answered %v, want the refusal %q", err, want)
+	}
+	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err != nil && strings.Contains(err.Error(), "dispatch_token_broker") {
+		t.Errorf("legion config check without dispatch_token_broker refused the pane variable for the broker's sake: %v", err)
+	}
+}
+
 // Every launch secret's pointer is a pane variable the operator may not set
 // (runtime.PaneVariableRefusal), refused at load and at boot rather than at every launch: the
 // Envoy bearer's, the git origin's CA bundle's, the deployment's private-name rule file's and the

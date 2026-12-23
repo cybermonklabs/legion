@@ -38,17 +38,23 @@ func writeLaunchPrompt(t *testing.T, spec runtime.SpawnSpec, host Host) string {
 // 18.18.6 of the fork (upstream oh-my-pi #18534), a resumed launch under the role alias appends a
 // replacement `model_change` for its resolved model, which later launches without the flag read.
 // Every role's resume keeps the pane's launch directory, the reviewer's and the architect's
-// alike, and a fresh launch carries no such flag.
+// alike, and a fresh launch carries no such flag. A fresh launch under a session the runtime chose
+// starts under `--session-id <it>`; a resume names its file and no chosen session.
 func TestInnerCommand(t *testing.T) {
 	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-architect-system-prompt.md"
-	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, promptFile),
+	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, "", promptFile),
 		"/opt/oh-my-pi/18.0.3/omp --model @default --mode rpc --append-system-prompt "+promptFile; got != want {
 		t.Errorf("fresh: got %q, want %q", got, want)
 	}
+	const session = "01940a6e-7c1f-7d43-9b55-0d4c0e2b6f31"
+	if got, want := innerCommand(nil, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{}, session, promptFile),
+		"/opt/oh-my-pi/18.0.3/omp --model @default --session-id "+session+" --mode rpc --append-system-prompt "+promptFile; got != want {
+		t.Errorf("fresh under a chosen session: got %q, want %q", got, want)
+	}
 	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleArchitect} {
 		resuming := runtime.SpawnSpec{Role: role, ResumeSessionFile: "/state/trees/x/.omp/s 1.jsonl"}
-		if got, want := innerCommand([]string{"env", "K=v", "--"}, "/opt/oh-my-pi/18.0.3/omp", resuming, "/state dir/secrets/p-system-prompt.md"),
+		if got, want := innerCommand([]string{"env", "K=v", "--"}, "/opt/oh-my-pi/18.0.3/omp", resuming, session, "/state dir/secrets/p-system-prompt.md"),
 			"env 'K=v' -- /opt/oh-my-pi/18.0.3/omp --model @default --resume='/state/trees/x/.omp/s 1.jsonl' --resume-in-cwd --mode rpc --append-system-prompt '/state dir/secrets/p-system-prompt.md'"; got != want {
 			t.Errorf("resumed %s: got %q, want %q", role, got, want)
 		}
@@ -61,11 +67,11 @@ func TestInnerCommand(t *testing.T) {
 func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 	t.Parallel()
 	const promptFile = "/state/secrets/legion-omp-legion-42-checker-system-prompt.md"
-	got := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "checker-model"}, promptFile)
+	got := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "checker-model"}, "", promptFile)
 	if !strings.Contains(got, " --model checker-model --mode rpc") || strings.Contains(got, "@default") {
 		t.Errorf("innerCommand with the model checker-model = %q, want it to hold %q and no @default", got, " --model checker-model --mode rpc")
 	}
-	if quoted := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "a b;c"}, promptFile); !strings.Contains(quoted, " --model 'a b;c'") {
+	if quoted := innerCommand(nil, "/opt/omp", runtime.SpawnSpec{Model: "a b;c"}, "", promptFile); !strings.Contains(quoted, " --model 'a b;c'") {
 		t.Errorf("innerCommand with the model a b;c = %q, want it to hold %q", quoted, " --model 'a b;c'")
 	}
 }

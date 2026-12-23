@@ -483,6 +483,22 @@ func routes() []apiRoute {
 		// name stays bound to that account, as it is for good. Mounted only when the broker runs
 		// its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pod-sessions/release", serviceAuth((*server).releasePodSessions)},
+		// Register that the tmux pane of a box proving one key may trade under one session name,
+		// the role's: the row the token exchange reads before it admits the pane's trade, which
+		// names the answer's machine as its subject (the pane-session subject token type) and
+		// carries no machine token, written by the box's own daemon as it starts the pane. The
+		// caller presents the box's machine subject token as its bearer and its type in
+		// X-Subject-Token-Type, verified as the exchange verifies a subject token, and must be
+		// listed in BROKER_PANE_REGISTRARS. A name's first registration binds it, for good, to the
+		// machine that wrote it, and another machine's registration of the name is 409
+		// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR. Mounted only when the broker runs its OAuth
+		// provider.
+		{http.MethodPost, "/v1/oauth/exchange/pane-sessions", public((*server).registerPaneSession)},
+		// Release the caller's machine's registration of one pane session name at a generation
+		// at most the one named, so the token exchange admits no pane's trade under it; a
+		// registration of a later generation stays live. The caller authenticates as at the
+		// registration. Mounted only when the broker runs its OAuth provider.
+		{http.MethodPost, "/v1/oauth/exchange/pane-sessions/release", public((*server).releasePaneSession)},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
 		// Describe the caller's enrollment, pending requests and live grants.

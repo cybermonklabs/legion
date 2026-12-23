@@ -66,6 +66,11 @@ import (
 // machine sends tells the same record and is what marks it told, so a catch-up that is held,
 // superseded or never queued here costs nothing (dispatch://INFRA-3276 R3).
 func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) (intake.Result, error) {
+	if fact.Role != claim.RoleArchitect {
+		if owns, err := record.EngineOwnsIssue(ctx, tx, fact.Issue); err != nil || owns {
+			return intake.Result{}, err
+		}
+	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err

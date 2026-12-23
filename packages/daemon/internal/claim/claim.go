@@ -29,6 +29,9 @@ const (
 	RoleMerger      Role = "merger"
 )
 
+// RoleRetro reads the completed A2 task's evidence; it is not a phase role.
+const RoleRetro Role = "retro"
+
 // RoleSubOwner is the role of a task's sub-owner: the agent that writes the parts of a task whose
 // plan block names an `owner`. It is none of Roles, so no pod's role list holds it, and IsRole
 // refuses it as it refuses RoleController, so no deployment defines a role of its name and

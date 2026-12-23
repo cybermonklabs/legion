@@ -1112,9 +1112,11 @@ func commandError(field string, err error) error {
 // credential is its machine identity traded at the secrets broker for a token of the session
 // legion-daemon:<project>, on every runtime. Under `runtime: kubernetes` each role of a pod trades
 // its pod's exchange identity for its own, so the setting needs the exchange audience, and
-// dispatch_token_file is refused beside it, since nothing would read it. Under `runtime: tmux` a
-// pane has no identity to trade, so the setting needs dispatch_token_file: the bearer every pane
-// presents, which the daemon's own calls never present. The transition file holds the shared
+// dispatch_token_file is refused beside it, since nothing would read it. Under `runtime: tmux`
+// each Oh My Pi pane trades a Dispatch session of its own, which the daemon registers at the
+// secrets broker before the pane opens, and the setting still needs dispatch_token_file: the
+// bearer each Claude Code pane presents, which the daemon's own calls never present, and which
+// the tmux runtime requires beside dispatch_url (tmux.New). The transition file holds the shared
 // token a pod built before the setting gets, so only kubernetes takes it, and only beside the
 // setting. A `dispatch_token_broker: false` is the setting off, which every runtime runs.
 func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) error {
@@ -1134,7 +1136,7 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 	case kubernetes && (file.Kubernetes.AgentSecrets == nil || file.Kubernetes.AgentSecrets.ExchangeAudience == ""):
 		return errors.New("dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset")
 	case !kubernetes && file.DispatchTokenFile == nil:
-		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer every pane presents to Dispatch, since a pane has no identity of its own to trade; the daemon's own calls present its traded token")
+		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token")
 	}
 	cfg.DispatchTokenBroker = true
 	if file.DispatchTokenTransitionFile != nil {
@@ -1153,6 +1155,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.DispatchTokenFile != nil {
 		cfg.DispatchTokenFile = underConfig(*file.DispatchTokenFile, configDir)
+	}
+	if file.DispatchRuntimeTokenFile != nil {
+		cfg.DispatchRuntimeTokenFile = underConfig(*file.DispatchRuntimeTokenFile, configDir)
 	}
 	workflowConfigured := file.DispatchURL != nil || file.DispatchTokenFile != nil || file.Projects != nil || file.GitHubApps != nil
 	if workflowConfigured && file.Projects == nil {

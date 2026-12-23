@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  A2 sessions on the rig submit work reports to Dispatch under their own session identity.
+  A1 sessions keep their phase handoff tools.
+time: 2026-12-23T07:15:37Z
+custom:
+    Issue: INFRA-3570

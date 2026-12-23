@@ -54,6 +54,10 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a token naming a slot reserved for the pod", func(s *SpawnSpec) { s.Claim = "legion-omp-legion-43-testpg" },
 			`spawn legion-omp-legion-43-testpg: the claim token names no agent of an issue`},
 		{"no role prompt", func(s *SpawnSpec) { s.Prompt.RolePromptPaths = nil }, "spawn legion-omp-legion-43-tester: no role prompt"},
+		{"A2 launch without its role prompt", func(s *SpawnSpec) {
+			s.Prompt.RolePromptPaths = nil
+			s.Session = SessionStart{Mode: "a2", RuntimeHandle: "rh_missing"}
+		}, "spawn legion-omp-legion-43-tester: no role prompt"},
 		{"an Env name that is not a variable name", func(s *SpawnSpec) { s.Env["BAD NAME"] = "x" }, `spawn legion-omp-legion-43-tester: Env name "BAD NAME" is not an environment variable name`},
 		{"a variable the runtime sets", func(s *SpawnSpec) { s.Env["LEGION_TREE"] = "OTHER-1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_TREE, which the runtime sets itself"},
 		{"the gh configuration directory the runtime sets", func(s *SpawnSpec) { s.Env["GH_CONFIG_DIR"] = "/home/me/.config/gh" }, "spawn legion-omp-legion-43-tester: Env sets GH_CONFIG_DIR, which the runtime sets itself"},

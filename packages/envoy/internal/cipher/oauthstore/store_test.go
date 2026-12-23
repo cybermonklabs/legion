@@ -748,6 +748,7 @@ func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 				oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
 				"urn:ietf:params:oauth:token-type:access_token",
 				oauthwire.SubjectTokenTypeRegisteredSession,
+				oauthwire.SubjectTokenTypePaneSession,
 			}},
 		{name: "requested token types", got: exchanger.GetSupportedRequestTokenTypes(),
 			want: []string{"urn:ietf:params:oauth:token-type:access_token", oauthwire.TokenTypeProxyPlaceholder}},
