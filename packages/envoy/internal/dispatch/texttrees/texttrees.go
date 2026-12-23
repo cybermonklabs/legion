@@ -371,9 +371,6 @@ type sliceConn struct {
 
 func (s *sliceConn) RewriteQuery(_ context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
 	s.conn = conn
-	if conn.PgConn().CustomData()[sliceNamesKey] != sliceNamesPrepared {
-		return "", nil, errSliceNamesUnprepared
-	}
 	return sql, args, nil
 }
 
