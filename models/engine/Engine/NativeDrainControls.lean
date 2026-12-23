@@ -161,18 +161,25 @@ private theorem reserveCapture : eligibleDrain.permitsFleet grantEligible reserv
   refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect queued
     cases kind <;> try cases queued
+    rename_i generation
     change (if decide (3 = id ∧ grantEligible.fleet.grants id = none) &&
-        (grantReserved.fleet.grants id).any (fun r => decide (r.key.issue = i)) then
+        (grantReserved.fleet.grants id).any (fun r => decide (r.key.issue = i)) &&
+        ((NativeDrain.world grantEligible).dispatch.issues i).any (fun x => decide (x.modeEpoch = generation)) then
       (NativeDrain.world grantEligible |>.dispatch.issues i).map
-        (fun x => ⟨id, .admissionGrant, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = some effect at queued
+        (fun x => (⟨id, .admissionGrant generation, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect))
+      else none) = some effect at queued
     by_cases atId : id = 3
     · subst id
       by_cases atIssue : i = 0
       · subst i
-        have exact := Option.some.inj queued
-        subst effect
-        exact ⟨rfl, rfl, _, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
-      · change (if decide (0 = i) then _ else none) = some effect at queued
+        by_cases initial : generation = 0
+        · subst generation
+          have exact := Option.some.inj queued
+          subst effect
+          exact ⟨rfl, rfl, _, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+        · change (if decide (0 = generation) then _ else none) = some effect at queued
+          simp [Ne.symm initial] at queued
+      · change (if decide (0 = i) && _ then _ else none) = some effect at queued
         simp [Ne.symm atIssue] at queued
     · simp [Ne.symm atId] at queued
   · rintro i ⟨kind, id⟩ received
@@ -192,12 +199,17 @@ private theorem replyCapture : reservedDrain.permitsFleet grantReserved grantEdg
     cases kind <;> cases queued
   · rintro i ⟨kind, id⟩ received
     cases kind <;> try cases received
+    rename_i generation
     by_cases atId : id = 3
     · subst id
       have atIssue : i = 0 := by
-        change decide (0 = i) = true at received
-        simpa [eq_comm] using received
+        change (decide (0 = i) && _) = true at received
+        exact (of_decide_eq_true (Bool.and_eq_true_iff.mp received).1).symm
       subst i
+      have initial : generation = 0 := by
+        change decide (0 = generation) = true at received
+        exact (of_decide_eq_true received).symm
+      subst generation
       refine ⟨?_, fun _ => rfl⟩
       intro effect found
       have exact := Option.some.inj found
@@ -345,12 +357,12 @@ theorem sameNumericGrantAndAttempt (merge : OpaqueMerge.State) :
       Path {} (drainRunner merge {} grantBoot) before ∧
       before.native.limits.isSome = true ∧
       before.fleet.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩) ∧
-      (before.native.drain.rows 0).receipts (.admissionGrant, 3) = some 0 ∧
+      (before.native.drain.rows 0).receipts (.admissionGrant 0, 3) = some 0 ∧
       before.fleet.pending 3 grantTicket ∧ before.fleet.sent 3 = none ∧
       Step {} before .daemon (.fleet (.send 3)) sent ∧
       sent.fleet.fleet.engine.world.daemon.runtimeOutbox 3 = some grantKey ∧
       (sent.native.drain.rows 0).effects (.executionGrant, 3) = some ⟨3, .executionGrant, .a2, 0⟩ ∧
-      (sent.native.drain.rows 0).receipts (.admissionGrant, 3) = some 0 := by
+      (sent.native.drain.rows 0).receipts (.admissionGrant 0, 3) = some 0 := by
   obtain ⟨before, earlier, fleet, drain, config, buffered, unattached, free⟩ := grantPrefix merge
   have attempt : TimedFleet.Step before.fleet .daemon (.send 3) grantSent := by rw [fleet]; exact sameIdSend
   have allowed : Rules.permitsDrainFleet {} before (.send 3) grantSent := by
@@ -383,13 +395,226 @@ private theorem commitOwner {s t : OpaqueModeDrain.State} {p effect}
   rfl
 
 theorem admissionGrantOwners {s t : OpaqueModeDrain.State} (id epoch : Nat) (mode : OpaqueModeDrain.Mode) :
-    ¬ OpaqueModeDrain.Step .original s .dispatch (.queue ⟨id, .admissionGrant, mode, epoch⟩) t ∧
-    ¬ OpaqueModeDrain.Step .original s .daemon (.commit ⟨id, .admissionGrant, mode, epoch⟩) t := by
+    ¬ OpaqueModeDrain.Step .original s .dispatch (.queue ⟨id, .admissionGrant epoch, mode, epoch⟩) t ∧
+    ¬ OpaqueModeDrain.Step .original s .daemon (.commit ⟨id, .admissionGrant epoch, mode, epoch⟩) t := by
   exact ⟨fun step => (by decide : Part.dispatch ≠ .daemon) (queueOwner step),
     fun step => (by decide : Part.daemon ≠ .dispatch) (commitOwner step)⟩
 
 #print axioms sameNumericGrantAndAttempt
 #print axioms admissionGrantOwners
+
+private def handoverIssue : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+private def handoverReservation : Admission.Reservation := ⟨3, grantKey, handoverIssue.row.basis, .needsGrant⟩
+
+private def handoverBefore (merge : OpaqueMerge.State) : State :=
+  let s := grantLaunchState merge 3
+  let f := s.fleet.fleet
+  let w := f.engine.world
+  let d := { w.dispatch with
+    issues := put w.dispatch.issues 1 (some handoverIssue)
+    rank := put w.dispatch.rank 1 (some 0) }
+  { s with fleet := { s.fleet with fleet := { f with
+    engine := { f.engine with world := { w with dispatch := d } }
+    eligibility := put f.eligibility 1 (some ⟨handoverIssue.row.basis, true⟩) } } }
+
+private def handoverFenced (merge : OpaqueMerge.State) : State :=
+  let s := handoverBefore merge
+  { s with
+    fleet := NativeDrain.reflect s.fleet 0 handoverIssue .a2 1
+    native := { s.native with
+      drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 } } }
+
+private noncomputable def handoverSwitched (merge : OpaqueMerge.State) : State :=
+  let s := handoverFenced merge
+  let ledger := s.native.drain.handoverGrants s.fleet 0 .a1 1
+  { s with
+    fleet := NativeDrain.reflect s.fleet 0 { handoverIssue with modeEpoch := 1 } .a1 1
+    native := { s.native with drain := ledger.setControl 0 { phase := .active .a1, epoch := 1 } } }
+
+private theorem heldGrantExactly (merge : OpaqueMerge.State) (id : Nat)
+    (held : NativeDrain.HeldPendingGrant (handoverFenced merge).fleet 0 id) : id = 3 := by
+  obtain ⟨row, rows, exact, _⟩ := held
+  change row ∈ [handoverReservation] at rows
+  obtain rfl := List.mem_singleton.mp rows
+  exact exact.symm
+
+private theorem handoverEligible (merge : OpaqueMerge.State) :
+    let s := handoverFenced merge
+    s.native.drain.canHandoverGrant s.fleet 0 1 3 := by
+  have held : NativeDrain.HeldPendingGrant (handoverFenced merge).fleet 0 3 :=
+    ⟨handoverReservation, List.mem_cons_self .., rfl, rfl, rfl, rfl, rfl, _, rfl, rfl, Or.inl rfl⟩
+  exact ⟨held, (by intro impossible; cases impossible), rfl, rfl, rfl⟩
+
+private theorem handoverCovers (merge : OpaqueMerge.State) :
+    let s := handoverFenced merge
+    s.native.drain.coveredAtSwitch s.fleet 0 1 := by
+  let s := handoverFenced merge
+  refine ⟨?_, ?_⟩
+  · intro id held
+    rw [heldGrantExactly merge id held]
+    exact handoverEligible merge
+  · rintro ⟨kind, id⟩ effect saved
+    have unique : (kind, id) = (.admissionGrant 0, 3) := by
+      cases kind <;> try cases saved
+      rename_i generation
+      by_cases matching : id = 3 ∧ generation = 0
+      · obtain ⟨rfl, rfl⟩ := matching
+        rfl
+      · let address : NativeDrain.Addr := (.admissionGrant generation, id)
+        have empty : NativeDrain.captureQueue eligibleDrain grantEligible grantReserved reserveEdge 0 address = none := by
+          change (if decide (3 = id ∧ grantEligible.fleet.grants id = none) &&
+              (grantReserved.fleet.grants id).any (fun r => decide (r.key.issue = 0)) &&
+              ((NativeDrain.world grantEligible).dispatch.issues 0).any (fun x => decide (x.modeEpoch = generation))
+            then _ else none) = none
+          by_cases same : id = 3
+          · subst id
+            have other : generation ≠ 0 := fun equal => matching ⟨rfl, equal⟩
+            change (if decide (0 = generation) then _ else none) = none
+            simp [Ne.symm other]
+          · simp [Ne.symm same]
+        change (NativeDrain.captureQueue eligibleDrain grantEligible grantReserved reserveEdge 0 address).orElse
+          (fun _ => none) = some effect at saved
+        rw [empty] at saved
+        cases saved
+    exact Or.inr ⟨3, unique, handoverEligible merge⟩
+
+private theorem handoverFences (merge : OpaqueMerge.State) :
+    Step {} (handoverBefore merge) .dispatch (.drain (.fence 0 .a1)) (handoverFenced merge) :=
+  .drain _ rfl (.fence _ _ 0 handoverIssue .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+
+private theorem handoverSwitches (merge : OpaqueMerge.State) :
+    Step {} (handoverFenced merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (handoverSwitched merge) :=
+  .drain _ rfl (.finishSwitch _ _ 0 { handoverIssue with modeEpoch := 1 } .a2 .a1 1
+    rfl (by intro h; cases h) rfl rfl rfl (handoverCovers merge))
+    (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+
+private noncomputable def handoverReplied (merge : OpaqueMerge.State) : State :=
+  let s := handoverSwitched merge
+  let a := s.fleet.fleet.admission
+  let result := a.answer handoverReservation
+  let f := s.fleet.fleet.applyAdmission { a with world := result.2, replies := put a.replies 3 (some result.1) }
+  nextCaptured s grantEdge (s.fleet.afterBase (.admission (.reply 3)) f)
+
+private theorem handoverReplies (merge : OpaqueMerge.State) :
+    Step {} (handoverSwitched merge) .dispatch (.fleet grantEdge) (handoverReplied merge) := by
+  let s := handoverSwitched merge
+  let t := (handoverReplied merge).fleet
+  have actual : TimedFleet.Step s.fleet .dispatch grantEdge t :=
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ _ handoverReservation rfl rfl rfl) trivial trivial) trivial trivial
+  let fenced := handoverFenced merge
+  have newStamp : (s.native.drain.rows 0).effects (.admissionGrant 1, 3) =
+      some ⟨3, .admissionGrant 1, .a1, 1⟩ :=
+    (fenced.native.drain.handoverGrantExactly .a1 (handoverEligible merge)).1
+  have capture : ({} : Rules).permitsDrainFleet s grantEdge t := by
+    refine ⟨?_, ?_, ?_⟩
+    · intro i x found
+      by_cases same : i = 0
+      · subst i
+        have equal : _ = x := Option.some.inj found
+        subst x
+        exact ⟨{ grantIssue with modeEpoch := 1, stepless := false }, rfl, rfl, rfl⟩
+      · exact ⟨x, by
+          change put ((NativeDrain.world s.fleet).dispatch.issues) 0 _ i = some x
+          simpa [put, same] using found, rfl, rfl⟩
+    · rintro i ⟨kind, id⟩ effect impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ done
+      cases kind <;> try cases done
+      rename_i generation
+      by_cases h : id = 3
+      · subst id
+        have scope : i = 0 := by
+          change (decide (0 = i) && _) = true at done
+          exact (of_decide_eq_true (Bool.and_eq_true_iff.mp done).1).symm
+        subst i
+        have current : generation = 1 := by
+          change decide (1 = generation) = true at done
+          exact (of_decide_eq_true done).symm
+        subst generation
+        refine ⟨?_, fun empty => by rw [newStamp] at empty; cases empty⟩
+        intro effect saved
+        have equiv := Option.some.inj (newStamp.symm.trans saved)
+        subst effect
+        have noReceipt := fenced.native.drain.handoverGrantKeepsReceipts fenced.fleet 0 0 .a1 1
+        have noDisposition :
+            (s.native.drain.rows 0).dispositions (.admissionGrant 1, 3) = none := by
+          change ((fenced.native.drain.handoverGrants fenced.fleet 0 .a1 1).rows 0).dispositions
+            (.admissionGrant 1, 3) = none
+          have old : fenced.native.drain.oldGrantAddr fenced.fleet 0 3 =
+              ((.admissionGrant 0, 3) : NativeDrain.Addr) := rfl
+          simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, old] <;> rfl
+        exact ⟨_, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩,
+          (congrFun noReceipt _).trans rfl, noDisposition, trivial⟩
+      · simp [NativeDrain.captureCommit, grantEdge, Ne.symm h] at done
+  exact liftCapture actual rfl rfl trivial ⟨trivial, trivial⟩ capture
+
+private def retireBeforeRegrant (s : Admission.State) : Admission.State :=
+  { s with
+    occupied := s.occupied.filter (fun r => r.id != 3)
+    world := { s.world with daemon := { s.world.daemon with slots := s.world.daemon.slots.filter (· != 0) } } }
+
+/-- The positive branch replies on the new generation with the same slot.
+In the retire-before-regrant control, the queued, higher-ranked competitor
+actually reserves the slot that the positive branch never frees. -/
+theorem grantHandoverKeepsCapacity (merge : OpaqueMerge.State) :
+    let before := handoverBefore merge
+    let fenced := handoverFenced merge
+    let switched := handoverSwitched merge
+    let replied := handoverReplied merge
+    Step {} before .dispatch (.drain (.fence 0 .a1)) fenced ∧
+    Step {} fenced .dispatch (.drain (.finishSwitch 0 1 .a1)) switched ∧
+    switched.fleet.fleet.occupied = before.fleet.fleet.occupied ∧
+    switched.fleet.fleet.engine.world.daemon.slots = [0] ∧
+    (switched.native.drain.rows 0).dispositions (.admissionGrant 0, 3) = some (.grantHandedOver 1) ∧
+    (switched.native.drain.rows 0).effects (.admissionGrant 1, 3) = some ⟨3, .admissionGrant 1, .a1, 1⟩ ∧
+    Step {} switched .dispatch (.fleet grantEdge) replied ∧
+    replied.fleet.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩) ∧
+    NativeDrain.captureCommit switched.fleet replied.fleet grantEdge 0 (.admissionGrant 0, 3) = false ∧
+    (replied.native.drain.rows 0).receipts (.admissionGrant 0, 3) = none ∧
+    (replied.native.drain.rows 0).receipts (.admissionGrant 1, 3) = some 1 ∧
+    (∀ t, ¬ Admission.Step switched.fleet.fleet.admission .daemon (.reserve 4) t) ∧
+    ∃ t, Admission.Step (retireBeforeRegrant switched.fleet.fleet.admission) .daemon (.reserve 4) t ∧
+      t.world.daemon.slots = [1] := by
+  let fenced := handoverFenced merge
+  let switched := handoverSwitched merge
+  let gap := retireBeforeRegrant switched.fleet.fleet.admission
+  have hand := fenced.native.drain.handoverGrantExactly .a1 (handoverEligible merge)
+  refine ⟨handoverFences merge, handoverSwitches merge, rfl, rfl, hand.2.1, hand.1,
+    handoverReplies merge, rfl, rfl, ?_, ?_, ?_, ?_⟩
+  · change ((switched.native.drain.rows 0).receipts (.admissionGrant 0, 3)) = none
+    exact (congrFun (fenced.native.drain.handoverGrantKeepsReceipts fenced.fleet 0 0 .a1 1) _).trans rfl
+  · let s := handoverSwitched merge
+    change ((s.native.drain.rows 0).effects (.admissionGrant 1, 3)).map OpaqueModeDrain.Effect.epoch = _
+    exact congrArg (Option.map OpaqueModeDrain.Effect.epoch) hand.1
+  · intro t move
+    cases move
+    have full : 1 < 1 := by assumption
+    omega
+  · have candidate : gap.candidate 1 handoverIssue .needsGrant := by
+      refine ⟨⟨rfl, rfl, rfl⟩, rfl, ?_⟩
+      intro _ h
+      cases h
+    have first : ∀ j x route, gap.candidate j x route → gap.precedesOrTies 1 .needsGrant j route := by
+      intro j x route offered
+      by_cases same : j = 1
+      · subst j
+        have issueEq : handoverIssue = x := Option.some.inj offered.1.1
+        subst x
+        cases route with
+        | needsGrant => exact gap.precedesSelf 1 .needsGrant
+        | alreadyWorking =>
+          have invalid := offered.2.1
+          simp [Admission.Issue.route, handoverIssue, Issue.active] at invalid
+      · change (match (some 0 : Option Nat), (put (fun _ => none) 1 (some 0)) j with
+          | some rank, some other => _
+          | some _, none => True
+          | none, some _ => False
+          | none, none => _)
+        simp [put, same]
+    exact ⟨_, .reserve gap 1 4 handoverIssue .needsGrant candidate (by change 0 < 1; decide) rfl first, rfl⟩
+
+#print axioms grantHandoverKeepsCapacity
 
 end GrantAddress
 
@@ -402,20 +627,20 @@ private def baseFleet : TimedFleet.State :=
 private def base (merge : OpaqueMerge.State) : State :=
   { attachMode baseFleet merge 0 (OpaqueModeDrain.initial .a2) with native := { limits := some {} } }
 
-private def mirror (s : State) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) : State :=
+private noncomputable def mirror (s : State) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) : State :=
   { s with
     fleet := reflectMode s.fleet 0 mode
     mode
-    native := s.native.afterAttachedMode 0 mode event
+    native := s.native.afterAttachedMode s.fleet 0 mode event
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
-private def fenced (merge : OpaqueMerge.State) : State :=
+private noncomputable def fenced (merge : OpaqueMerge.State) : State :=
   mirror (base merge) ((base merge).mode.fence .a2 .a1) (.fence .a1)
-private def crashed (merge : OpaqueMerge.State) : State :=
+private noncomputable def crashed (merge : OpaqueMerge.State) : State :=
   mirror (fenced merge) { (fenced merge).mode with process := .crashed } .crash
-private def booted (merge : OpaqueMerge.State) : State :=
+private noncomputable def booted (merge : OpaqueMerge.State) : State :=
   mirror (crashed merge) { (crashed merge).mode with process := .recovered } .boot
-private def finished (merge : OpaqueMerge.State) : State :=
+private noncomputable def finished (merge : OpaqueMerge.State) : State :=
   mirror (booted merge) { (booted merge).mode with phase := .active .a1 } (.finishSwitch 1 .a1)
 
 private theorem fenceStep (merge : OpaqueMerge.State) :
@@ -441,9 +666,13 @@ private theorem finishStep (merge : OpaqueMerge.State) :
   have nativeCovered : ((booted merge).native.drain.ledger (booted merge).fleet 0).covered := by
     intro _ _ absent
     cases absent
+  have noGrant : ∀ id, ¬ NativeDrain.HeldPendingGrant (booted merge).fleet 0 id := by
+    rintro _ ⟨_, impossible, _⟩
+    cases impossible
+  have ready := (booted merge).native.drain.coveredAtSwitchOfNoneHeld _ _ 1 nativeCovered noGrant
   exact .mode (booted merge)
     (.finishSwitch (booted merge).mode .a2 .a1 1 (by intro h; cases h) rfl rfl (Or.inl opaqueCovered)) rfl
-    ⟨_, rfl, rfl, rfl⟩ ⟨Or.inl nativeCovered, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨_, rfl, rfl, rfl⟩ ⟨Or.inl ready, fun _ => ⟨rfl, rfl, rfl⟩⟩
 
 /-- A checked attached issue can fence, crash, recover, and finish coherently.
 The old native-only finish in the middle really can write an active phase:
@@ -465,10 +694,11 @@ theorem attachedCutoverHasOnePhaseWriter (merge : OpaqueMerge.State) :
     intro _ _ absent
     cases absent
   let ungatedFleet := NativeDrain.reflect s.fleet 0 row .a1 1
-  let ungatedLedger := s.native.drain.setControl 0 { phase := .active .a1, epoch := 1 }
+  let ungatedLedger := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 { phase := .active .a1, epoch := 1 }
   have native : NativeDrain.Step s.native.drain s.fleet .dispatch (.finishSwitch 0 1 .a1)
       ungatedLedger ungatedFleet :=
-    .finishSwitch s.native.drain s.fleet 0 row .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl covered
+    .finishSwitch s.native.drain s.fleet 0 row .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl
+      (s.native.drain.coveredAtSwitchOfNoneHeld _ _ _ covered (by rintro _ ⟨_, impossible, _⟩; cases impossible))
   have frame : s.keepsMode ungatedFleet := by
     intro i attached
     have same : i = 0 := (Option.some.inj attached).symm

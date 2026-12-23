@@ -18,18 +18,18 @@ inductive Process where
   deriving DecidableEq, Repr
 
 inductive Kind where
-  | start | admissionGrant | executionGrant | reportAcceptance | request | mergeAuthorization
+  | start | admissionGrant (generation : Nat) | executionGrant | reportAcceptance | request | mergeAuthorization
   | workDecision | personAsk | terminalRequest
   | wait (deadline : Nat)
   deriving DecidableEq, Repr
 
 def Kind.consumer : Kind → Part
   | .start | .executionGrant | .wait _ => .daemon
-  | .admissionGrant | .reportAcceptance | .request | .mergeAuthorization
+  | .admissionGrant _ | .reportAcceptance | .request | .mergeAuthorization
   | .workDecision | .personAsk | .terminalRequest => .dispatch
 
 def Kind.producer : Kind → Part
-  | .admissionGrant => .daemon
+  | .admissionGrant _ => .daemon
   | .workDecision | .personAsk | .terminalRequest => .agent
   | kind => kind.consumer
 
@@ -41,7 +41,7 @@ structure Effect where
   deriving DecidableEq, Repr
 
 inductive Disposition where
-  | completed | cancelled | transferred (deadline : Option Nat)
+  | completed | cancelled | transferred (deadline : Option Nat) | grantHandedOver (generation : Nat)
   deriving DecidableEq, Repr
 
 def Kind.deadline : Kind → Option Nat
@@ -82,6 +82,7 @@ def State.mayDispose (s : State) (effect : Effect) : Disposition → Prop
   | .completed => ∃ committedAt, s.receipts effect.id = some committedAt ∧ committedAt < s.epoch
   | .cancelled => s.receipts effect.id = none
   | .transferred deadline => s.receipts effect.id = none ∧ deadline = effect.kind.deadline
+  | .grantHandedOver _ => False
 
 inductive Event where
   | queue (effect : Effect)
