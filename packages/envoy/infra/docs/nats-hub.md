@@ -29,6 +29,109 @@ other documented purge of the stream, `legacy-subjects-purge.sh`
 (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its
 literal subject, none under `dispatch-ci`'s filters.
 
+## Retiring a fixed project wake consumer after a stream rollback
+
+This is a disposable-broker test procedure, not a target-hub runbook. Do not enable live rollback
+recovery with this single-name path. Target hubs require a proved operator or owner grant, exclusion
+of all competing writers, and a measured interval before a name can be used again. Wait for the
+paired-durable procedure and its proof on the target hub.
+
+In the fixture, use `envoy-infra wake-retire` for the first restore that retains the `envoy_stream_id`
+of `ENVOY_NOTIFICATIONS` but lowers its tail below the committed wake boundary. Only activation
+generation 1 can be replaced, by generation 2. The fixture operator can delete exactly
+`legion-go-<KEY>-wake-project`; the shared `legion-go-<KEY>-wake` consumer is unchanged.
+
+1. Follow the deployment's rollback procedure to capture the lower tail and archive the old
+   consumer's raw JetStream `ConsumerInfo` JSON. Verify that the project's deployment uses
+   fixed consumer names. Install the superseding wake trust record through the deployment
+   procedure.
+2. Restart the daemon once. A running daemon does not adopt a higher generation just because
+   its mount changes. Confirm that the restarted daemon commits the new boundary and reports
+   `awaiting retire`.
+3. With the daemon still running, run the command with the superseded generation's archive
+   and the superseding record.
+   Use a new local file for the receipt. Do not do another retirement or restore in parallel:
+   JetStream deletes by name and cannot make that operation conditional on creation time.
+
+   ```sh
+   envoy-infra wake-retire \
+     --servers "$NATS_URLS" \
+     --seed-file /path/to/operator.seed \
+     --project "$PROJECT_KEY" \
+     --record superseding-wake-trust.json \
+     --before old-consumer-info.json \
+     --receipt wake-retirement.jsonl
+   ```
+
+4. Keep the receipt. Its `prepared` line contains the old consumer's information. Exit 0 and
+   a `deleted` line mean JetStream reported the exact old consumer gone. If the daemon had
+   already recreated the consumer before the command checked, the same line includes its
+   verified `replacement` information. Do not restart the daemon again. Verify that its next
+   retry opens the fixed consumer at the first sequence after the new boundary and reads a wake.
+
+On error, compare the live stream identity, consumer creation time, and start sequence with the
+saved inputs. `deleted_stream_unverified` means the consumer was retired but the final stream check
+failed. Do not send another delete after that result or after `delete_unconfirmed`. If the name
+belongs to a new consumer, the command does not delete it again.
+
+An open generation-1 give-up remains in the audit history even if generation 2 handles the same
+wake. The daemon refuses to replay the old give-up. Before discarding it, verify that generation 2
+applied the same broker message. For example, a generation-2 replay closed as `applied` records
+its event ID and broker coordinates in `intake_failures`. A broker acknowledgement is not proof of
+application; `processed_events` alone does not identify the consumer, stream, or generation.
+`legion state` does not identify the stream or generation of a give-up. Do not use it to choose an ID.
+
+From the repository root, use `psql` on the project's database to run the
+[read-only lookup](../../../daemon/internal/record/testdata/wake_discard_id.sql). Set the `project`,
+`stream_id`, `stream_seq`, `stored_at`, and `applied_event_id` variables from the verified evidence.
+Use the broker's UTC timestamp in RFC 3339 form (for example, `2000-01-01T00:00:00.123456789Z`),
+without rounding its fractional seconds. The query truncates it to the precision used by the failure
+store. It checks the committed application mark and returns an ID only if the exact broker message
+has one open give-up and that give-up belongs to generation 1.
+
+```sql
+\set ON_ERROR_STOP on
+begin read only;
+set local legion.discard_project = :'project';
+set local legion.discard_stream_id = :'stream_id';
+set local legion.discard_stream_seq = :'stream_seq';
+set local legion.discard_stored_at = :'stored_at';
+set local legion.discard_applied_event_id = :'applied_event_id';
+\i packages/daemon/internal/record/testdata/wake_discard_id.sql
+commit;
+```
+
+If the applied-wake evidence is missing, the query fails, or it returns zero or more than one row,
+do not discard anything. Otherwise set `OLD_GIVE_UP_ID` to the one returned ID and close only that
+record:
+
+```sh
+legion intake discard --operator-token-file "$OPERATOR_TOKEN_FILE" \
+  --give-up "$OLD_GIVE_UP_ID" --reason 'Generation 2 applied the same stored wake'
+```
+
+Do not discard by consumer or sequence range. A superseded wake that was not applied is not a
+duplicate; retain its give-up for investigation.
+
+Do not downgrade to a daemon that cannot read wake generations after a supersession. Before
+selecting an older release, stop every daemon on the database and keep it stopped through the
+check and any schema rollback. Prevent newer daemons from starting between the check and the
+older release's startup. Reject the older release if this read returns true or is inconclusive:
+
+```sql
+select exists (select 1 from wake_trust where record_generation > 1)
+    or exists (select 1 from wake_trust_history);
+```
+
+If the query returns false and the upgrade migration is present, run its
+[schema rollback](../../../daemon/internal/store/migrations/20261223144944_wake_record_generation.up.sql#L5-L25)
+before starting the older binary; older releases need the earlier failure key. The schema rollback
+refuses both superseded states. This precheck is manual because
+[`Migrate`](../../../daemon/internal/platform/pg/migrate.go#L30-L58) applies known missing migrations
+but does not reject unknown recorded versions; old pods can meet a newer schema during a rolling
+deploy. Do not bypass the check by changing only the image. After a supersession, keep the schema
+and use a release that supports wake generations.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after

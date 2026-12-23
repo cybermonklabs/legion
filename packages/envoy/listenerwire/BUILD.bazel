@@ -7,6 +7,7 @@ go_library(
         "expects_reply.go",
         "legion_project_token_generated.go",
         "listenerwire.go",
+        "wake_trust.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -22,6 +23,7 @@ go_test(
         "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
+        "wake_trust_test.go",
     ],
     data = ["//packages/envoy/internal/dispatch/envoy:reads_listenerwire"],  # keep
     embed = [":listenerwire"],

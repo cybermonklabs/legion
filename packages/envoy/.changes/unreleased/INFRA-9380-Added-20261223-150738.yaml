@@ -1,0 +1,5 @@
+kind: Added
+body: The envoy-infra wake-retire command verifies the old fixed project wake durable before deleting it after a stream rollback and writes an audit receipt.
+time: 2026-12-23T15:07:38Z
+custom:
+    Issue: INFRA-9380

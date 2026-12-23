@@ -1,0 +1,5 @@
+kind: Fixed
+body: A daemon using fixed consumer names can adopt a lower project wake boundary after a stream rollback. It waits for retirement of the old project durable and does not replay wake failures from the superseded boundary.
+time: 2026-12-23T15:07:38Z
+custom:
+    Issue: INFRA-9380

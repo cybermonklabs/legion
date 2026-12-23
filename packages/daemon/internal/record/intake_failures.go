@@ -73,28 +73,38 @@ const (
 )
 
 // IntakeMessage is one message of a durable consumer as the record keeps it: whose project it is,
-// the consumer that delivered it, its subject, its stream sequence and the time JetStream stored
-// it, which together with the consumer are its key, its header block (IntakeHeaders, nil for
-// none) and its payload, and the fact's source and event id, empty for a message that did not
-// decode. The subject, the header block and the payload are the publisher's bytes and are kept
+// the consumer that delivered it, its subject, its stream sequence, the time JetStream stored it,
+// and its wake activation. The consumer, sequence, time and activation are its key. The record
+// also keeps its header block (IntakeHeaders, nil for none), payload, and fact's source and event id,
+// which are empty for a message that did not decode. The subject, header block and payload are kept
 // byte for byte, so a replay decodes the subject and the payload the delivery decoded; a NUL or a
 // byte that is no UTF-8 in them never makes the record's write fail. The source and the event id
 // are kept as the store keeps text (storetext.Text), since a replay decodes them from the payload
 // again. StreamCreated is when the stream that stored the message was made, the first part of its
 // stream position (intake's StreamPoint), zero where the writer read no stream or the record
 // predates the column: a replay orders the message on that stream.
+// WakeStreamID and WakeRecordGeneration identify the activation that verified a project wake.
+// A zero generation carries no wake activation evidence.
 type IntakeMessage struct {
-	Project       string
-	Consumer      string
-	Subject       string
-	StreamSeq     uint64
-	StreamCreated time.Time
-	WakeStreamID  string
-	StoredAt      time.Time
-	Headers       []byte
-	Payload       []byte
-	EventSource   string
-	EventID       string
+	Project              string
+	Consumer             string
+	Subject              string
+	StreamSeq            uint64
+	StreamCreated        time.Time
+	WakeStreamID         string
+	WakeRecordGeneration int64
+	StoredAt             time.Time
+	Headers              []byte
+	Payload              []byte
+	EventSource          string
+	EventID              string
+}
+
+// WakeFailureKey identifies the activation within which a project wake's positions can be reused.
+// The zero value is for messages that have no wake activation.
+type WakeFailureKey struct {
+	StreamID   string
+	Generation int64
 }
 
 // IntakeFailure is one row of intake_failures. It is an open failure while GivenUpAt is zero, and
@@ -244,7 +254,7 @@ func IntakeHeaders(headers map[string][]string) []byte {
 // among them, which runs at each failed delivery and would otherwise read back a payload of up to
 // the megabyte NATS takes in one message each time for a caller that never looks at it.
 const (
-	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, wake_stream_id, `
+	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, wake_stream_id, wake_record_generation, `
 	intakeFailureRest = `, coalesce(event_source, ''), coalesce(event_id, ''), first_failed_at, updated_at, deliveries,
 	ended_delivery, last_error, given_up_at, coalesce(give_up_reason, ''), coalesce(notice_id, 0), replay_claimed_at, closed_at,
 	coalesce(closed_how, ''), coalesce(closed_by, ''), discarded_at, coalesce(discarded_by, ''), coalesce(discard_reason, '')`
@@ -267,8 +277,9 @@ func scanIntakeFailure(row scanner) (IntakeFailure, error) {
 	var seq int64
 	var givenUp, claimed, closed, discarded, streamCreated *time.Time
 	var reason, how string
-	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &streamCreated, &f.WakeStreamID, &f.Headers, &f.Payload, &f.EventSource,
-		&f.EventID, &f.FirstFailedAt, &f.UpdatedAt, &f.Deliveries, &f.EndedDelivery, &f.LastError, &givenUp, &reason, &f.NoticeID,
+	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &streamCreated, &f.WakeStreamID,
+		&f.WakeRecordGeneration, &f.Headers, &f.Payload, &f.EventSource, &f.EventID, &f.FirstFailedAt, &f.UpdatedAt,
+		&f.Deliveries, &f.EndedDelivery, &f.LastError, &givenUp, &reason, &f.NoticeID,
 		&claimed, &closed, &how, &f.ClosedBy, &discarded, &f.DiscardedBy, &f.DiscardReason); err != nil {
 		return IntakeFailure{}, err
 	}
@@ -320,6 +331,7 @@ func streamCreatedArg(message IntakeMessage) any {
 // of the same message on conflict and leaves one given up as it is, and answers the row it
 // returns; where it returns none, the record is given up, and it answers that record as it stands.
 // Either is read without the message's bytes (intakeGiveUpColumns), which no caller reads.
+// Positions reused by another wake activation have a separate row.
 func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, statement string, args ...any) (IntakeFailure, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, statement, args...))
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -329,8 +341,10 @@ func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, st
 		return failure, nil
 	}
 	failure, err = scanIntakeFailure(tx.QueryRow(ctx, `select `+intakeGiveUpColumns+` from intake_failures
-		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4`,
-		message.Project, message.Consumer, int64(message.StreamSeq), message.StoredAt.Truncate(time.Microsecond)))
+		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4
+		and wake_stream_id = $5 and wake_record_generation = $6`,
+		message.Project, message.Consumer, int64(message.StreamSeq), message.StoredAt.Truncate(time.Microsecond),
+		message.WakeStreamID, message.WakeRecordGeneration))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IntakeFailure{}, fmt.Errorf("note the failure of %s's message %d: another project's record holds its key", message.Consumer, message.StreamSeq)
 	}
@@ -348,12 +362,12 @@ func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, st
 // as it is, is a termination that was lost.
 func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, stream_created, wake_stream_id)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $12, $13)
-		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at, deliveries = excluded.deliveries
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, stream_created, wake_stream_id, wake_record_generation)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $12, $13, $14)
+		on conflict on constraint intake_failures_activation_key do update set updated_at = excluded.updated_at, deliveries = excluded.deliveries
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, streamCreatedArg(message), message.WakeStreamID)...)
+		now, delivered, streamCreatedArg(message), message.WakeStreamID, message.WakeRecordGeneration)...)
 }
 
 // NoteFailure records that delivery delivered of message failed with lastError, a far side's
@@ -364,13 +378,14 @@ func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message Intake
 // is and answers, and the intake terminates the message.
 func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created, wake_stream_id)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13, $14)
-		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at,
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created,
+		wake_stream_id, wake_record_generation)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13, $14, $15)
+		on conflict on constraint intake_failures_activation_key do update set updated_at = excluded.updated_at,
 			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message), message.WakeStreamID)...)
+		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message), message.WakeStreamID, message.WakeRecordGeneration)...)
 }
 
 // LockHeldReview takes the kept review reviewID's row for key share, where it is still there,
@@ -451,14 +466,16 @@ func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project s
 // count.
 func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, decodeError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, stream_created, wake_stream_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $9, $10, $8, $11, $12, $13)
-		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
+		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, stream_created,
+		wake_stream_id, wake_record_generation)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $9, $10, $8, $11, $12, $13, $14)
+		on conflict on constraint intake_failures_activation_key do update set given_up_at = excluded.given_up_at,
 			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, deliveries = excluded.deliveries,
 			ended_delivery = excluded.ended_delivery, updated_at = excluded.updated_at
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns,
-		append(messageArgs(message), now, delivered, storetext.FarSideError(decodeError), string(GiveUpUndecodable), streamCreatedArg(message), message.WakeStreamID)...))
+		append(messageArgs(message), now, delivered, storetext.FarSideError(decodeError), string(GiveUpUndecodable),
+			streamCreatedArg(message), message.WakeStreamID, message.WakeRecordGeneration)...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IntakeFailure{}, false, nil
 	}
@@ -486,10 +503,10 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stream_created,
 		stored_at, headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error,
-		given_up_at, give_up_reason)
-		select project, consumer, subject, stream_seq, stream_created, stored_at, headers, payload, source, event_id, $2, $2, 1, 0, $3, $2, $4
+		given_up_at, give_up_reason, wake_record_generation)
+		select project, consumer, subject, stream_seq, stream_created, stored_at, headers, payload, source, event_id, $2, $2, 1, 0, $3, $2, $4, 0
 		from kept_pull_request_facts where id = $1 and kind = 'review'
-		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
+		on conflict on constraint intake_failures_activation_key do update set given_up_at = excluded.given_up_at,
 			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, updated_at = excluded.updated_at,
 			stream_created = excluded.stream_created, replay_claimed_at = null, closed_at = null, closed_how = null, closed_by = null
 		where intake_failures.project = excluded.project
@@ -534,6 +551,20 @@ func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, f
 func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
 	if len(failures) == 0 {
 		return nil
+	}
+	// The replacement's give-up covers the same stored wake. Keep any earlier give-up as
+	// history, but remove its open failure so it cannot raise a second notice.
+	for i := range failures {
+		failure := &failures[i]
+		if failure.WakeStreamID == "" || failure.WakeRecordGeneration <= 1 {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `delete from intake_failures
+			where project = $1 and consumer = $2 and wake_stream_id = $3 and stream_seq = $4 and stored_at = $5
+				and wake_record_generation < $6 and given_up_at is null`,
+			project, failure.Consumer, failure.WakeStreamID, int64(failure.StreamSeq), failure.StoredAt, failure.WakeRecordGeneration); err != nil {
+			return fmt.Errorf("clear superseded open failures of wake record %d: %w", failure.ID, err)
+		}
 	}
 	session, err := s.ControllerSession(ctx, tx, project)
 	if err != nil || session == "" {
@@ -605,16 +636,16 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 	return row.ID, nil
 }
 
-// ClearIntakeFailure deletes project's open failure of the message consumer delivered at
-// streamSeq, stored at storedAt, once a delivery of it succeeded, its hold with it. A record given
-// up stays. It answers whether it deleted one. It takes the row of the kept review the failure's
-// hold names first (LockHeldReview).
-func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
+// ClearIntakeFailure deletes the project's open failures of this message across activation
+// generations once a delivery succeeds. It retains give-ups and failures from other streams.
+// It takes the row of the kept review an open non-wake failure names first (LockHeldReview).
+func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time, wakeStreamID string) (bool, error) {
 	storedAt = storedAt.Truncate(time.Microsecond)
 	var held *int64
 	err := tx.QueryRow(ctx, `select held_review_id from intake_failures
-		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
-		project, consumer, int64(streamSeq), storedAt).Scan(&held)
+		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4
+			and wake_stream_id = $5 and given_up_at is null and held_review_id is not null`,
+		project, consumer, int64(streamSeq), storedAt, wakeStreamID).Scan(&held)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("read the hold of %s's message %d: %w", consumer, streamSeq, err)
 	}
@@ -624,35 +655,64 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 		}
 	}
 	tag, err := tx.Exec(ctx, `delete from intake_failures
-		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
-		project, consumer, int64(streamSeq), storedAt)
+		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4
+			and wake_stream_id = $5 and given_up_at is null`,
+		project, consumer, int64(streamSeq), storedAt, wakeStreamID)
 	if err != nil {
 		return false, fmt.Errorf("clear the open failure of %s's message %d: %w", consumer, streamSeq, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return tag.RowsAffected() > 0, nil
 }
 
-// ListPassedFailures is project's open failures of consumer at or below throughSeq, in stream
-// order: what the sweep lists at or below the consumer's ack floor, and, with the highest
-// sequence, every open failure of a consumer made again.
-func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, consumer string, throughSeq uint64) ([]OpenFailure, error) {
-	rows, err := tx.Query(ctx, `select id, stream_seq from intake_failures
-		where project = $1 and consumer = $2 and stream_seq <= $3 and given_up_at is null
-		order by stream_seq, stored_at, id`, project, consumer, throughSeqArg(throughSeq))
+// A wake on another verified stream cannot reach the active reader, regardless of its sequence.
+// On the same stream the floor applies; an active-generation row already accounts for that
+// exact stored message. The write repeats this predicate after the second list.
+const sweepableIntakeFailure = `(
+		(failed.wake_stream_id = $4 and failed.wake_record_generation = $5 and failed.stream_seq <= $3)
+		or ($5 > 0 and failed.wake_stream_id <> '' and failed.wake_stream_id <> $4)
+		or ($5 > 0 and failed.wake_stream_id = $4 and failed.wake_record_generation < $5
+			and failed.stream_seq <= $3 and not exists (
+				select 1 from intake_failures as active
+				where active.project = failed.project and active.consumer = failed.consumer
+					and active.wake_stream_id = $4 and active.wake_record_generation = $5
+					and active.stream_seq = failed.stream_seq and active.stored_at = failed.stored_at
+			))
+	)`
+
+// ListPassedFailures returns open failures the consumer's active reader cannot deliver again.
+func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, consumer string, throughSeq uint64, wake WakeFailureKey) ([]OpenFailure, error) {
+	rows, err := tx.Query(ctx, `select id, stream_seq from intake_failures as failed
+		where project = $1 and consumer = $2 and given_up_at is null and `+sweepableIntakeFailure+`
+		order by stream_seq, stored_at, id`, project, consumer, throughSeqArg(throughSeq), wake.StreamID, wake.Generation)
 	if err != nil {
 		return nil, fmt.Errorf("list the open failures of %s through %d: %w", consumer, throughSeq, err)
 	}
-	failures, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OpenFailure, error) {
-		var failure OpenFailure
-		var seq int64
-		err := row.Scan(&failure.ID, &seq)
-		failure.StreamSeq = uint64(seq)
-		return failure, err
-	})
+	failures, err := pgx.CollectRows(rows, scanOpenFailure)
 	if err != nil {
 		return nil, fmt.Errorf("list the open failures of %s through %d: %w", consumer, throughSeq, err)
 	}
 	return failures, nil
+}
+
+// ListRemadeFailures identifies messages whose successful redelivery must clear an open failure.
+// Unlike the sweep, it includes earlier generations: the same stored wake can be delivered again
+// by a replacement consumer. It does not include other streams.
+func (s *Postgres) ListRemadeFailures(ctx context.Context, tx pgx.Tx, project, consumer, wakeStreamID string) ([]OpenFailure, error) {
+	rows, err := tx.Query(ctx, `select id, stream_seq from intake_failures
+		where project = $1 and consumer = $2 and wake_stream_id = $3 and given_up_at is null`,
+		project, consumer, wakeStreamID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanOpenFailure)
+}
+
+func scanOpenFailure(row pgx.CollectableRow) (OpenFailure, error) {
+	var failure OpenFailure
+	var seq int64
+	err := row.Scan(&failure.ID, &seq)
+	failure.StreamSeq = uint64(seq)
+	return failure, err
 }
 
 // SweepPassedFailures gives up, at now, each of project's open failures among ids that no
@@ -661,14 +721,16 @@ func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, c
 // ConsumerMovedPastError, and each is counted in a notice as a give-up is. A failure written since
 // is one a delivery reached, which the next pass lists again or finds gone. It answers the records
 // it gave up, in stream order.
-func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project string, ids []int64, listedAt, now time.Time) ([]IntakeFailure, error) {
+func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project string, ids []int64, throughSeq uint64, wake WakeFailureKey, listedAt, now time.Time) ([]IntakeFailure, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `update intake_failures
-		set given_up_at = $3, give_up_reason = $4, last_error = $5, updated_at = $3
-		where project = $1 and id = any($2) and given_up_at is null and updated_at < $6
-		returning `+intakeGiveUpColumns, project, ids, now, string(GiveUpConsumerMovedPast), ConsumerMovedPastError, listedAt)
+	rows, err := tx.Query(ctx, `update intake_failures as failed
+		set given_up_at = $6, give_up_reason = $7, last_error = $8, updated_at = $6
+		where project = $1 and id = any($2) and given_up_at is null and updated_at < $9
+			and `+sweepableIntakeFailure+`
+		returning `+intakeGiveUpColumns, project, ids, throughSeqArg(throughSeq), wake.StreamID, wake.Generation,
+		now, string(GiveUpConsumerMovedPast), ConsumerMovedPastError, listedAt)
 	if err != nil {
 		return nil, fmt.Errorf("give up %s's open failures its consumers moved past: %w", project, err)
 	}
@@ -833,14 +895,24 @@ func (s *Postgres) CloseIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 	default:
 		return false, fmt.Errorf("close give-up %d: %q is no close a replay makes", id, how)
 	}
-	tag, err := tx.Exec(ctx, `update intake_failures
+	var closed bool
+	err := tx.QueryRow(ctx, `with closed as (
+		update intake_failures
 		set closed_at = $4, closed_how = $3, closed_by = $5, replay_claimed_at = null, updated_at = $4
-		where id = $1 and project = $2 and `+replayClosable,
-		id, project, string(how), now, by)
+		where id = $1 and project = $2 and `+replayClosable+`
+		returning consumer, stream_seq, stored_at, wake_stream_id
+	), cleared_wake_failures as (
+		delete from intake_failures as failed using closed
+		where failed.project = $2 and failed.consumer = closed.consumer
+			and failed.wake_stream_id = closed.wake_stream_id and closed.wake_stream_id <> ''
+			and failed.stream_seq = closed.stream_seq and failed.stored_at = closed.stored_at
+			and failed.given_up_at is null
+	)
+	select exists (select 1 from closed)`, id, project, string(how), now, by).Scan(&closed)
 	if err != nil {
 		return false, fmt.Errorf("close give-up %d as %s: %w", id, how, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return closed, nil
 }
 
 // FailIntakeReplay keeps lastError, the error of a replay of project's give-up id that failed, as

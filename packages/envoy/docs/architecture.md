@@ -1995,7 +1995,10 @@ The listener's publish route refuses those subjects, while the stream can retain
 A daemon without a committed project wake record reads the shared subject alone.
 A daemon with the record also reads its project's subject, `private.<PROJECT>.notifications.legion.<project token>.wake` for a private project.
 It uses the retained stream identity and sequence from `/etc/legion-wake-trust/wake-trust.json`; it does not choose a boundary at boot.
-The daemon records the two copies as one event and holds the same boundary across restarts and give-up replay.
+The daemon records the two copies as one event. It uses the committed boundary for live intake and replay of failed wakes.
+After a stream rollback, a daemon with fixed consumer names can replace generation 1 with generation 2 at startup. It refuses another supersession.
+It waits for the stale durable to be retired before reading at the new boundary, and refuses to replay failures from the earlier generation.
+See [project wake recovery](../infra/docs/nats-hub.md#retiring-a-fixed-project-wake-consumer-after-a-stream-rollback).
 
 ### Followed-topic wakes
 

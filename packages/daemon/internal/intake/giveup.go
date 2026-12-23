@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -174,11 +173,11 @@ func (r *remadeFailures) forget(consumer string, seq uint64) {
 
 // readRemadeFailures adds to remade every open failure consumer has, which createConsumer is
 // making again at a stored position.
-func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consumer string, remade *remadeFailures) error {
+func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consumer, wakeStreamID string, remade *remadeFailures) error {
 	var failures []record.OpenFailure
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		failures, err = record.NewStore().ListPassedFailures(ctx, tx, project, consumer, math.MaxUint64)
+		failures, err = record.NewStore().ListRemadeFailures(ctx, tx, project, consumer, wakeStreamID)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the open failures of durable consumer %s: %w", consumer, err)
@@ -234,10 +233,19 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
 // the fact's source and event id where it decoded, on the stream the consumer opened.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
+	wake := r.wakeFailureKey()
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, WakeStreamID: r.wakeStreamID,
-		StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
+		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, WakeStreamID: wake.StreamID,
+		WakeRecordGeneration: wake.Generation, StoredAt: metadata.Timestamp,
+		Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
 		EventSource: source, EventID: eventID}
+}
+
+func (r consumerRun) wakeFailureKey() record.WakeFailureKey {
+	if r.wakeStreamID == "" || r.projectWake == nil {
+		return record.WakeFailureKey{}
+	}
+	return r.projectWake.failureKey()
 }
 
 // mayHaveFailed says whether a delivery's message may have an open failure: JetStream has
@@ -253,7 +261,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 		return nil
 	}
 	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), seq: metadata.Sequence.Stream,
-		time: metadata.Timestamp, openFailure: mayHaveFailed}
+		time: metadata.Timestamp, wakeStreamID: r.wakeStreamID, openFailure: mayHaveFailed}
 }
 
 // cleared is a delivery that succeeded with no transaction, acknowledged: its open failure is
@@ -263,7 +271,7 @@ func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadat
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	consumer := logicalConsumer(metadata)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp)
+		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp, r.wakeStreamID)
 		return err
 	}); err != nil {
 		r.spec.Logger.Warn("intake: the open failure of a message acknowledged with no transaction was not deleted; the sweep may give it up",
@@ -611,6 +619,8 @@ type failureSweep struct {
 	pool     store.TxPool
 	info     func(context.Context, string) (*jetstream.ConsumerInfo, error)
 	names    []string
+	js       jetstream.JetStream
+	project  *projectWake
 	previous map[string]sweptPass
 }
 
@@ -620,29 +630,27 @@ type sweptPass struct {
 	listed map[int64]bool
 }
 
-// failureSweep is the sweep of the three durable consumers.
+// failureSweep is the sweep of the daemon's shared durables and its project wake durable.
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
 	names := []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
-	if p := c.projectWake.Load(); p != nil {
-		names = append(names, p.progress.name)
-	}
-	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
+	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names, js: c.js}
 }
 
 // sweepFailures settles delivery failures and saves the project wake reader's acknowledgement floor.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
 	sweep := c.failureSweep()
-	seen := make(map[string]uint64)
+	var seen wakeFloorProgress
 	return runFailureSweep(ctx, c.sweepEvery, func(ctx context.Context) {
 		p := c.projectWake.Load()
+		sweep.project = p
 		if p != nil && !slices.Contains(sweep.names, p.progress.name) {
 			sweep.names = append(sweep.names, p.progress.name)
 		}
 		sweep.pass(ctx)
 		if p != nil {
 			read, cancel := context.WithTimeout(ctx, consumerLagBound)
-			c.saveWakeFloors(read, seen)
+			c.saveWakeFloors(read, &seen)
 			cancel()
 		}
 	})
@@ -681,9 +689,29 @@ func (s *failureSweep) pass(ctx context.Context) {
 // naming (Consumers.consumerInfo), as every reader of a durable reads it: the fixed name itself on
 // fixed names, and the consumer the selection record selects on fresh ones.
 func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPass, bool) {
+	var wake record.WakeFailureKey
+	if name == projectWakeConsumerName(s.spec.Project) {
+		if s.project == nil {
+			return sweptPass{}, false
+		}
+		wake = s.project.failureKey()
+	}
 	spec := s.spec
 	at := spec.Clock.Now()
 	read, cancel := context.WithTimeout(ctx, consumerLagBound)
+	if wake.Generation > 0 {
+		stream, err := s.js.Stream(read, notificationStream)
+		if err == nil {
+			err = validateWakeTrust(s.project.trust, spec.Project, stream.CachedInfo())
+		}
+		if err != nil {
+			cancel()
+			if ctx.Err() == nil {
+				spec.Logger.Warn("intake: the failure sweep could not verify the project wake stream", "error", err)
+			}
+			return sweptPass{}, false
+		}
+	}
 	info, err := s.info(read, name)
 	cancel()
 	if err != nil {
@@ -692,16 +720,20 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 		}
 		return sweptPass{}, false
 	}
+	if wake.Generation > 0 && (projectDurableGeneration(info.Config) != wake.Generation ||
+		info.Config.FilterSubject != s.project.subject || len(info.Config.FilterSubjects) != 0) {
+		return sweptPass{}, false
+	}
 	floor := info.AckFloor.Stream
 	pass := sweptPass{at: at, listed: map[int64]bool{}}
-	if floor == 0 {
+	if floor == 0 && wake.Generation == 0 {
 		return pass, true
 	}
 	records := record.NewStore()
 	var listed []record.OpenFailure
 	if err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var listErr error
-		listed, listErr = records.ListPassedFailures(ctx, tx, spec.Project, name, floor)
+		listed, listErr = records.ListPassedFailures(ctx, tx, spec.Project, name, floor, wake)
 		return listErr
 	}); err != nil {
 		if ctx.Err() == nil {
@@ -720,7 +752,7 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 	if len(passed) == 0 {
 		return pass, true
 	}
-	if err := s.giveUpPassed(ctx, passed, previous.at, floor); err != nil {
+	if err := s.giveUpPassed(ctx, passed, previous.at, floor, wake); err != nil {
 		if ctx.Err() == nil {
 			spec.Logger.Warn("intake: the failure sweep could not give up the open failures a consumer moved past; the next pass tries again",
 				"consumer", name, "error", err)
@@ -733,11 +765,11 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 // giveUpPassed gives up passed, the open failures of one consumer that both this pass and the
 // previous one, which began at listedAt, listed at or below its ack floor (SweepPassedFailures),
 // in one transaction, and logs each give-up with floor, this pass's ack floor, once it commits.
-func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedAt time.Time, floor uint64) error {
+func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedAt time.Time, floor uint64, wake record.WakeFailureKey) error {
 	spec := s.spec
 	now := spec.Clock.Now()
 	return store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		given, err := record.NewStore().SweepPassedFailures(ctx, tx, spec.Project, passed, listedAt, now)
+		given, err := record.NewStore().SweepPassedFailures(ctx, tx, spec.Project, passed, floor, wake, listedAt, now)
 		if err != nil {
 			return err
 		}

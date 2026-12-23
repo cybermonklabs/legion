@@ -54,7 +54,7 @@ func TestARecordingThatClearsAHeldFailureAndADeleteOfItsReviewBothCommit(t *test
 	recorded := make(chan error, 1)
 	go func() {
 		recorded <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := NewStore().ClearIntakeFailure(ctx, tx, message.Project, message.Consumer, message.StreamSeq, message.StoredAt); err != nil {
+			if _, err := NewStore().ClearIntakeFailure(ctx, tx, message.Project, message.Consumer, message.StreamSeq, message.StoredAt, ""); err != nil {
 				return err
 			}
 			_, err := TakeKeptPullRequestFacts(ctx, tx, []string{"sjawhar/legion"}, 42)

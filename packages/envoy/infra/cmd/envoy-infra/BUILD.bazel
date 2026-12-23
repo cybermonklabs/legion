@@ -4,16 +4,24 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "envoy-infra_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "wake_retire.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -37,6 +45,7 @@ go_test(
     srcs = [
         "generation_test.go",
         "main_test.go",
+        "wake_retire_test.go",
     ],
     # TestRolesGenerationCommandNeedsNoNATS's go list -deps of package roles runs the declared go
     # with its module proxy in the tree of the files declared here (source_tree, testcheckout): this
@@ -92,7 +101,64 @@ go_test(
         "//packages/envoy/rolegeneration",
         "//packages/envoy/rolegeneration/rolegenerationtest",
         "//packages/envoy/testcheckout",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/testnats",
+            "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_stretchr_testify//require",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # The sources of roles and of every package of this repository it imports, which
