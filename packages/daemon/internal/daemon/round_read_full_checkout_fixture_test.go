@@ -331,11 +331,6 @@ func (f *fullCheckoutRun) taskTitle() string { return "full-checkout round-read 
 // of the reviewer; every later version gives b a step of the implementer's role under a key of its
 // own, whose agent the workflow names implementer-2, since a's agent holds the role's own name,
 // and then the reviewer.
-//
-// The fixture gives each implementation task a later step that attests its work. The tester and
-// reviewer keep their roles' own names, which the pod was built with. This leaves implementer-2 as
-// the only slot the pod lacks. Task b uses the reviewer because a's tester holds tester, and a
-// second tester would need another slot.
 func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
 	followUp := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
 	if version > 1 {

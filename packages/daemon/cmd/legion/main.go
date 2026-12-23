@@ -272,15 +272,6 @@ func pluginsLine(cfg config.Config) string {
 // public key when there is one, never the seed, and the account the daemon's service token names
 // (`nats-daemon-service-account=`) when nats_daemon_service_token_file, or
 // NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
-// Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
-// still sets that this daemon no longer reads, whether a project sets it or the file does at its
-// top level — in the words boot logs it with: what the key would have been refused for, and what
-// to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused. Then one line per warning boot logs of what the
-// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
-// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
-// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
-// there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back

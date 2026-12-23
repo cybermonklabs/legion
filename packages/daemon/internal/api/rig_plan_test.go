@@ -65,11 +65,7 @@ func TestRigPlanCheck(t *testing.T) {
 		holds string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// The rig probes this shape to distinguish releases that require an attester from those
-		// that accept an implementer alone.
 		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// A repository role keeps the type its file gives it. A reader that typed every file
-		// role as review would take both of these plans.
 		{"a file role of the type review is taken", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
 			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
 		{"a file role of the type implementation after the implementer is refused", []rigPlanBlock{task("rig-a", "implementer rig-coder")},
@@ -180,9 +176,6 @@ func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.
 // rigPlanCheck gives req's blocks to Dispatch as version req.Version of the document req.ArtifactID
 // of the tree root LEGION-208, recorded at admitted in its first run, whose latest version is
 // req.LatestVersion, and answers what register_plan answers the root's architect for that version.
-// The route answers on the daemon's own workflow (newWorkflowHarnessWith), which judges the version
-// after the route's checks. Both judge against Legion's roles, the plan's, and, where RolesDir is
-// set, the roles its files define (rolesDirReader).
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
 	var withRoles func(*Options)

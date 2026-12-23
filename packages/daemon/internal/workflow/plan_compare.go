@@ -19,9 +19,6 @@ import (
 // for the run that will take it, in the giver's tree if the plan waits for a release. Later
 // versions are judged against the same version the route read.
 //
-// A first plan that leaves out work is refused for that work alone.
-// A later version can be refused for more than one reason.
-//
 // A version removes a task where it leaves the task's slug out and where it gives the slug to a new
 // block (plan.TaskChanges.Removes), and removalRefusal decides both alike. When both block IDs are
 // known, plan.CompareTasks keeps the held ID for a run Dispatch dates from at or before the held

@@ -1,10 +1,5 @@
 package plan
 
-// validate_steps.go holds the rules a plan's steps are checked by: Validate's check of the keys of
-// one join (joinKeyReasons), Supported's causes in the steps of a task (stepReasons, entered
-// through taskReasons, with the roles that read the implementer's pull request, readsPullRequest),
-// and the roles whose steps this release runs together (runsTogether, RolesThatRunTogether).
-
 import (
 	"fmt"
 	"maps"

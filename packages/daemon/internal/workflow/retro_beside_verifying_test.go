@@ -433,8 +433,6 @@ func TestALaterVersionCannotRemoveATaskStoppedInMerging(t *testing.T) {
 	}
 }
 
-// mergeMoved is version 2 of LEGION-208's plan: task a as version 1 gave it, and task d, which
-// needs it, so d is the task that merges and a merges no more.
 func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	t.Helper()
 	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")

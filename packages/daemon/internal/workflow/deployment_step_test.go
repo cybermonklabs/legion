@@ -834,7 +834,6 @@ func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
 		return
 	}
 
-	// z waits for a, so it starts no agent here.
 	// The version gives the checker's block as the plan in force defines it.
 	version := laterVersion(t, held.Key, held.Generation, 3,
 		givenTask(t, "Build the widget.", "implementer", "checker"),

@@ -895,15 +895,6 @@ func (r *upgradeRun) planSlot(s *upgradeStep) {
 // taskTitle is the issue's title, which is also the text of its plan's task a.
 func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r.issue }
 
-// upgradePlan is the owner's plan at version, as its document gives it. Version 1 holds task a,
-// whose one step is the implementer's, and task b, which needs a and so is the plan's one task that
-// merges, whose one step is the reviewer's, which attests a's work. Every later version keeps a,
-// changes b to a step of the implementer's role under a key of its own, and adds task c, which
-// needs a and b and so is the plan's one task that merges, whose one step is the reviewer's: once b
-// implements, c's reviewer attests the work of both. The workflow takes such a version while a
-// runs and b and c wait. It names b's agent implementer-2
-// (record.NameAgents), since a's agent holds the role's own name, and c's agent reviewer, the name
-// version 1 gave b's agent, so implementer-2 is the one slot a later version adds.
 func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
 	reviewer := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
 	a := planmodel.Task{ID: "a", Text: r.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}}}
