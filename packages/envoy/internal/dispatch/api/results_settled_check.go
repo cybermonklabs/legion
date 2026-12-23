@@ -31,9 +31,10 @@ import (
 // UNKNOWN_CHECK.
 //
 // caller is the one project the request's credential names, empty for a credential that names
-// none. A check outside the caller's sight is left out before counting matches: a hidden check
-// alone answers 400 UNKNOWN_CHECK just like a missing check, and a 409 CHECK_AMBIGUOUS names only
-// visible issues.
+// none. Such a caller does not see a check of an issue of a private project that the credential
+// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
+// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
+// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {

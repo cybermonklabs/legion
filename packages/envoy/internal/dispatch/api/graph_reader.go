@@ -189,10 +189,8 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 // the grants of that same snapshot, so a project the caller lost after the sight gate's read, which
 // judged the request before its body was read, holds back every row of it, whenever written. It
 // reads on q, the snapshot's own connection, and never on a second one from the pool, which would
-// read outside the snapshot. A caller with no transaction passes the pool: the grants are then
-// read in a statement after that caller's own reads, not in the same snapshot.
-// It resolves exactly the caller the carried read is of (requestViewerOf). The viewer it answers
-// is that person's own read, as requestViewer answers it;
+// read outside the snapshot. It resolves exactly the caller the carried read is of
+// (requestViewerOf). The viewer it answers is that person's own read, as requestViewer answers it;
 // a project-scoped credential's write keeps on the context the project its token lists, as the
 // carried read did (holdListedProject, R-35), so a hold behind it (viewerFrom) reads that project
 // as before. A viewer held for no credential (withHeldViewer, held) is no caller's read: it is

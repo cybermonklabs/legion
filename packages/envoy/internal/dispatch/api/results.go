@@ -324,7 +324,6 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 			return err
 		}
 	}
-	// Preflight can wait for GitHub even when there is no new document version to resolve.
 	return refuseHiddenResultCheck(ctx, pool, request.callerProject, request.check.IssueKey, request.input.Check)
 }
 
@@ -440,7 +439,6 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// (refuseUnknownCommit, results_linked.go).
 	linkedCommitRepo, err := s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
 	if err != nil {
-		// A caller can lose access while GitHub answers, and lookup errors name repositories.
 		if accessErr := refuseHiddenResultCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); accessErr != nil {
 			return refused(accessErr)
 		}
@@ -484,7 +482,6 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	return nil
 }
 
-// freshResultViewer reads grants after the version or index stamp that the answer can expose.
 func freshResultViewer(ctx context.Context, q queryer) (context.Context, error) {
 	if _, held := viewerFrom(ctx); !held {
 		return ctx, nil
