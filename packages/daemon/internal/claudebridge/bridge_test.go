@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/signal"
@@ -782,8 +783,8 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
 	dir := t.TempDir()
-	// Run opens the inbox under the process TMPDIR, so the rig places that directory itself, with
-	// room for the inbox's socket.
+	// The rig places the process TMPDIR itself, with room for the inbox's socket, so Run opens the
+	// inbox in a directory of the test's own (inboxBase).
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
@@ -1780,8 +1781,8 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	// A refusal repeats its request's id, so a long id fills the pipe within a few dozen refusals.
 	controlRequest := `{"type":"control_request","request_id":"` + strings.Repeat("r", 1000) + `","request":{"subtype":"can_use_tool"}}`
-	// The inbox is opened under the process TMPDIR, so the test places that directory, with room
-	// for the inbox's socket.
+	// The test places the process TMPDIR, with room for the inbox's socket, so the inbox opens there
+	// (inboxBase) and the check below that the bridge left nothing in TMPDIR reaches it.
 	tmp := testtmp.Dir(t, InboxLongestPath)
 	t.Setenv("TMPDIR", tmp)
 	dir := t.TempDir()
@@ -1835,6 +1836,94 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	if len(left) > 0 {
 		t.Errorf("the bridge left %q in TMPDIR", left)
 	}
+}
+
+// The inbox opens under a TMPDIR of any length. Its socket's path is TMPDIR, then 26 bytes and
+// os.MkdirTemp's suffix of 1 to 10 digits, and no path past testtmp.MaxSocketPath binds (107 bytes
+// on Linux, 103 on macOS): on Linux, from a TMPDIR of 72 bytes a ten-digit suffix passes that, from
+// 81 bytes every suffix does, and past 107 bytes TMPDIR alone does. A TMPDIR with room for the
+// widest suffix still holds the inbox, where readers such as
+// scripts/e2e/envoy-session-delivery.sh look for it.
+//
+//nolint:paralleltest // each row sets TMPDIR with t.Setenv.
+func TestTheInboxOpensUnderATMPDIROfAnyLength(t *testing.T) {
+	limit := testtmp.MaxSocketPath
+	for _, row := range []struct {
+		bytes       int
+		opens       int
+		underTMPDIR bool
+	}{
+		{bytes: limit - 36, opens: 1, underTMPDIR: true},
+		// Only a ten-digit suffix, about 77% of draws, passes the limit here, so an inbox that binds
+		// under this TMPDIR opens 32 times without drawing one about once in 1e20 runs.
+		{bytes: limit - 35, opens: 32},
+		{bytes: limit - 26, opens: 1},
+		{bytes: 200, opens: 1},
+	} {
+		t.Run(fmt.Sprintf("%d bytes", row.bytes), func(t *testing.T) {
+			tmp := tmpDirOfLength(t, row.bytes)
+			t.Setenv("TMPDIR", tmp)
+			for range row.opens {
+				stop := make(chan struct{})
+				in, err := listenInbox(make(chan event), stop, wallClock{}, log.New(io.Discard, "", 0))
+				if err != nil {
+					t.Fatalf("under a TMPDIR of %d bytes: %v", len(tmp), err)
+				}
+				dir := filepath.Dir(in.path)
+				answer, answerErr := answerToALineWithNoID(in.path, waitBound(t))
+				info, statErr := os.Stat(dir)
+				close(stop)
+				in.close()
+				if answerErr != nil || !strings.Contains(answer, malformedDelivery) {
+					t.Errorf("the inbox %s answered a line with no id %q, %v; want its refusal", in.path, answer, answerErr)
+				}
+				if statErr != nil {
+					t.Errorf("the inbox's directory: %v", statErr)
+				} else if perm := info.Mode().Perm(); perm != 0o700 {
+					t.Errorf("the inbox's directory %s has mode %v, want 0700: this user's alone", dir, perm)
+				}
+				if row.underTMPDIR && filepath.Dir(dir) != tmp {
+					t.Errorf("the inbox %s is not in TMPDIR %s, which has room for it", in.path, tmp)
+				}
+				if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the inbox's directory %s is still there after close (%v)", dir, err)
+				}
+			}
+		})
+	}
+}
+
+// tmpDirOfLength is a fresh directory whose path is n bytes: a directory of the test's own, asked
+// for room enough that its path is shorter than n, and one directory in it named to pad the path
+// to n.
+func tmpDirOfLength(t *testing.T, n int) string {
+	t.Helper()
+	base := testtmp.Dir(t, strings.Repeat("x", max(testtmp.MaxSocketPath+1-n, 0)))
+	dir := filepath.Join(base, strings.Repeat("x", n-len(base)-1))
+	if len(dir) != n {
+		t.Fatalf("the directory %s is %d bytes, not %d: the test's TMPDIR is not in clean form", dir, len(dir), n)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// answerToALineWithNoID is what the inbox at path writes back to a client's line with no id, read
+// within bound.
+func answerToALineWithNoID(path string, bound time.Duration) (string, error) {
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(bound)); err != nil {
+		return "", err
+	}
+	if _, err := conn.Write([]byte("{}\n")); err != nil {
+		return "", err
+	}
+	return bufio.NewReader(conn).ReadString('\n')
 }
 
 // lockedBuffer is a log the bridge's goroutines write while a test reads it.
