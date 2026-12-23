@@ -55,6 +55,7 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 	}{
 		{"review.ready_changed", 31},
 		{"evidence.standing_changed", 32},
+		{"session.fact_recorded", 33},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			code, body := dispatchAnswerWith(t, d.base, http.MethodPost, "/api/v1/issues",
@@ -116,6 +117,10 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 					gotID, gotState = fact.Payload.RoundID, fact.Payload.State
 				case *engineevent.EvidenceStandingChangedEngine:
 					gotID, gotState = fact.Payload.EvidenceID, fact.Payload.Standing
+				case *engineevent.SessionFactRecordedEngine:
+					if fact.Payload.RequestID != nil {
+						gotID, gotState = *fact.Payload.RequestID, fact.Payload.State
+					}
 				}
 				if event.Type != tc.kind || event.IssueKey != key || gotID != id || gotState != state {
 					t.Fatalf("Dispatch published %s for %s: %q is %q; want %s for %s: %q is %q", event.Type, event.IssueKey, gotID, gotState, tc.kind, key, id, state)
@@ -128,28 +133,39 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 
 			var id, state string
 			var produce func()
-			if tc.kind == "review.ready_changed" {
+			requestSession := func(role string) string {
+				t.Helper()
+				action, err := json.Marshal(engineevent.EngineSessionRequestAction{ActionID: uuid.NewString(), Kind: "session_request",
+					TaskID: "build", Role: role, Brief: "Check the bound head", Checkout: engineevent.EngineCheckout{Repo: repo, Commit: new(head)}, Inputs: []string{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire := send(http.MethodPost, "/work-record/decisions", engineevent.EngineWorkDecisionRequest{
+					RequestID: uuid.NewString(), RunEpoch: runEpoch, ModeEpoch: modeEpoch, ExpectedRevision: revision,
+					AuthorityEpoch: new(int64(1)), ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{},
+					Actions: []json.RawMessage{action},
+				})
+				var answer engineevent.EngineHTTPAnswer
+				if err := json.Unmarshal(wire, &answer); err != nil || answer.Answer != "committed" {
+					t.Fatalf("request the %s session: %s (%v)", role, wire, err)
+				}
+				var result engineevent.EngineRequestWorkDecisionResult
+				if err := json.Unmarshal(answer.Result, &result); err != nil ||
+					len(result.Actions) != 1 || result.Actions[0].RequestID == nil {
+					t.Fatalf("read the %s request ID: %s (%v)", role, answer.Result, err)
+				}
+				revision = answer.CurrentRevision
+				return *result.Actions[0].RequestID
+			}
+			predicate := record.WaitPredicate{Type: tc.kind}
+			switch tc.kind {
+			case "review.ready_changed":
 				id, state = uuid.NewString(), "ready"
 				heads := []engineevent.EnginePullRequestHead{{Repo: repo, Number: tc.number, Head: head}}
 				exec(`insert into work_review_rounds(round_id,issue_key,task_id,run_epoch,mode_epoch,pull_requests,state)
 					values ($1,$2,'build',$3,$4,$5,'pending')`, id, key, runEpoch, modeEpoch, heads)
-				produce = func() {
-					action, err := json.Marshal(engineevent.EngineSessionRequestAction{ActionID: uuid.NewString(), Kind: "session_request",
-						TaskID: "build", Role: "reviewer", Brief: "Review the bound head", Checkout: engineevent.EngineCheckout{Repo: repo, Commit: new(head)}, Inputs: []string{}})
-					if err != nil {
-						t.Fatal(err)
-					}
-					wire := send(http.MethodPost, "/work-record/decisions", engineevent.EngineWorkDecisionRequest{
-						RequestID: uuid.NewString(), RunEpoch: runEpoch, ModeEpoch: modeEpoch, ExpectedRevision: revision,
-						AuthorityEpoch: new(int64(1)), ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{},
-						Actions: []json.RawMessage{action},
-					})
-					var answer engineevent.EngineHTTPAnswer
-					if err := json.Unmarshal(wire, &answer); err != nil || answer.Answer != "committed" {
-						t.Fatalf("open reviewer request: %s (%v)", wire, err)
-					}
-				}
-			} else {
+				produce = func() { requestSession("reviewer") }
+			case "evidence.standing_changed":
 				wire := send(http.MethodPost, "/acceptances", engineevent.EngineAcceptanceRequest{RequestID: uuid.NewString(),
 					RunEpoch: runEpoch, ModeEpoch: modeEpoch, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
 					TaskID: "build", WorkRound: 1, AcceptedCommit: head})
@@ -167,6 +183,32 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 				produce = func() {
 					exec(`update pull_request_heads set state='closed',event_at=clock_timestamp() where repo=$1 and number=$2`, repo, tc.number)
 				}
+			case "session.fact_recorded":
+				id, state = requestSession("merger"), "running"
+				merger := r.caller(r.token("worker", project)).Session
+				daemon := r.token("daemon", project)
+				attempt := uuid.NewString()
+				publish := func(state string) {
+					t.Helper()
+					fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: runEpoch,
+						ModeEpoch: modeEpoch, ExpectedRevision: revision, AuthorityEpoch: json.RawMessage("null"),
+						SessionAttempt: attempt, RequestIDOfSession: &id, Role: "merger",
+						State: state, Cause: state, SessionID: &merger}
+					code, wire := dispatchAnswerWith(t, d.base, http.MethodPost, path+"/session-facts", fact, daemon)
+					var answer engineevent.EngineHTTPAnswer
+					if code != http.StatusOK || json.Unmarshal(wire, &answer) != nil || answer.Answer != "committed" {
+						t.Fatalf("record merger's %s fact: HTTP %d: %s", state, code, wire)
+					}
+					revision = answer.CurrentRevision
+				}
+				publish("starting")
+				receive(id, "starting")
+				produce = func() { publish(state) }
+			}
+			if tc.kind == "session.fact_recorded" {
+				predicate.RequestID, predicate.State = id, state
+			} else {
+				predicate.ID = id
 			}
 
 			at := time.Now().UTC()
@@ -174,7 +216,7 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 				Claim: "fixture-" + key, RunEpoch: runEpoch, ModeEpoch: modeEpoch, IntentAt: at}
 			wanted := record.EngineWaitKey{AttemptID: attempt.ID, WaitID: "evidence-wait"}
 			wait := record.EngineWait{ID: wanted.WaitID, Issue: key, SessionID: session, WaitingOn: tc.kind, DeclaredAt: at,
-				Deadline: at.Add(time.Hour), EndsOn: []record.WaitPredicate{{Type: tc.kind, ID: id}}}
+				Deadline: at.Add(time.Hour), EndsOn: []record.WaitPredicate{predicate}}
 			transact := func(fn func(pgx.Tx) error) {
 				t.Helper()
 				if err := store.Transact(ctx, pool, func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
