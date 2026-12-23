@@ -2,8 +2,10 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgx/v5"
 
@@ -102,6 +105,56 @@ func appendParagraph(text string) func(*pmdoc.Node) *pmdoc.Node {
 		next := *tree
 		next.Children = append(append([]*pmdoc.Node(nil), tree.Children...), paragraph)
 		return &next
+	}
+}
+
+// A request's context can outlive it: an idle pooled connection keeps its last pipeline's context
+// until its next use. The run that context carries keeps none of the trees the request spelled, and
+// a later spelling through that context spells as one with no run does, holding no place after.
+func TestAContextKeptPastItsRequestKeepsNoneOfItsSpellings(t *testing.T) {
+	t.Parallel()
+	service := &Service{places: newSpellPlaces(1, holdBound, time.Now)}
+	parse := func() *pmdoc.Node {
+		tree, err := pmdoc.Parse(craftedDocument)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pmdoc.EnsureBlockIDs(tree)
+		return tree
+	}
+	written := parse()
+	var kept context.Context
+	var writtenHandle, spelledHandle weak.Pointer[pmdoc.Node]
+	var tryErr error
+	err := service.SpellingTries(context.Background(), nil, func(ctx context.Context) {
+		kept = ctx
+		spelling, err := service.spellInRun(ctx, "document", pathReplace, pmdoc.Form{}, written)
+		if errors.Is(err, errSpellBeforeLock) {
+			return
+		}
+		tryErr = err
+		writtenHandle, spelledHandle = weak.Make(written), weak.Make(spelling.Tree)
+	})
+	if err != nil || tryErr != nil {
+		t.Fatalf("the request ended with %v, its last try with %v, want it spelled", err, tryErr)
+	}
+	written = nil
+	runtime.GC()
+	if writtenHandle.Value() != nil || spelledHandle.Value() != nil {
+		t.Fatalf("a context kept past its request keeps the written tree (%t) or its spelling's tree (%t), want neither",
+			writtenHandle.Value() != nil, spelledHandle.Value() != nil)
+	}
+	again := parse()
+	want, err := pmdoc.Form{}.Spell(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.spellInRun(kept, "document", pathReplace, pmdoc.Form{}, again)
+	if err != nil || got.Markdown != want.Markdown {
+		t.Fatalf("a spelling through the kept context answered %q, %v, want %q", got.Markdown, err, want.Markdown)
+	}
+	if held, _ := service.SpellPlacesHeldForTest(); held != 0 {
+		t.Fatalf("a spelling through the kept context left %d places held, want none", held)
 	}
 }
 

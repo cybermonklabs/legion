@@ -48,6 +48,7 @@ type spellRun struct {
 	measured       map[string]pmdoc.DocumentSize
 
 	locked atomic.Bool
+	ended  atomic.Bool
 	spellGuard
 	holds []ownerLockHold
 }
@@ -84,8 +85,13 @@ func withSpellRun(ctx context.Context, run *spellRun) context.Context {
 	return store.WithOwnerLockObserver(context.WithValue(ctx, spellRunKey{}, run), run)
 }
 
+// spellRunFrom is ctx's run while it runs. A context can outlive its request (spellRun.end), so an
+// ended run is none.
 func spellRunFrom(ctx context.Context) *spellRun {
 	run, _ := ctx.Value(spellRunKey{}).(*spellRun)
+	if run == nil || run.ended.Load() {
+		return nil
+	}
 	return run
 }
 
@@ -233,10 +239,12 @@ func (r *spellRun) measure(markdown string) pmdoc.DocumentSize {
 	}
 	size = pmdoc.MeasureDocument(markdown)
 	r.measuredMu.Lock()
-	if r.measured == nil {
-		r.measured = make(map[string]pmdoc.DocumentSize)
+	if !r.ended.Load() {
+		if r.measured == nil {
+			r.measured = make(map[string]pmdoc.DocumentSize)
+		}
+		r.measured[markdown] = size
 	}
-	r.measured[markdown] = size
 	r.measuredMu.Unlock()
 	return size
 }
@@ -476,11 +484,22 @@ func (r *spellRun) missed() bool {
 	return r.wanted != nil || len(r.needs) > 0
 }
 
+// end releases the run's place and lets go of every tree, spelling and measure it kept for its
+// tries. A context it rode on can outlive the request: pgx keeps a connection's last pipeline
+// context until the connection's next pipeline, so a pooled connection would otherwise keep a
+// request's spellings alive while it sits idle.
 func (r *spellRun) end() {
+	r.ended.Store(true)
 	r.mu.Lock()
 	place := r.place
 	r.place = nil
+	r.spelled, r.used, r.logged, r.holds = nil, nil, nil, nil
+	r.wanted, r.refused, r.answered, r.needs = nil, nil, nil, nil
+	r.memo, r.foreseen = pmdoc.Spellings{}, nil
 	r.mu.Unlock()
+	r.measuredMu.Lock()
+	r.measured = nil
+	r.measuredMu.Unlock()
 	place.release()
 }
 
