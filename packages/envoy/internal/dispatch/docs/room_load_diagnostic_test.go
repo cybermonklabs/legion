@@ -186,6 +186,7 @@ type roomLoadReach struct {
 // onLoadDocument fails the room for, and a room failure onLoadDocument refuses before it fails any
 // room. Each confirms its fault reached the callback it names, the failed room's cause and its
 // recovery, and a reconnect once it recovered.
+// If this test fails because it is brittle, delete it.
 func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

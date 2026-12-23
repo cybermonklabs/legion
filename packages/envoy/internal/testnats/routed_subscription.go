@@ -81,7 +81,6 @@ func WithholdRoutedSubscription(t testing.TB, conn *natsgo.Conn, subject string)
 	srv.SetLoggerV2(hold, true, true, false)
 	t.Cleanup(func() {
 		hold.Release()
-		// SetLogger takes the logging write lock; the parked Tracef holds its read lock.
 		srv.SetLoggerV2(server.log, false, true, false)
 	})
 	return hold

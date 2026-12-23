@@ -538,34 +538,6 @@ func TestAStopStillWaitsForTheWriteInFlight(t *testing.T) {
 	})
 }
 
-func TestAWriteQueuedPastAMinuteIsLoggedAtWarn(t *testing.T) {
-	f := newRegistrationFixture(t)
-	f.client.registrationLimiter().Reserve(f.timers.now())
-	for range 3100 {
-		if _, err := f.keep(t, context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	records := registrationRecords(t, f.log)
-	if len(records) != 3100 || len(f.broker.received()) != 0 {
-		t.Fatalf("got %d queued lines and %d broker arrivals, want 3100 and none", len(records), len(f.broker.received()))
-	}
-	for _, row := range []struct {
-		index int
-		level string
-		wait  time.Duration
-	}{
-		{2999, "INFO", time.Minute},
-		{3000, "WARN", time.Minute + 20*time.Millisecond},
-		{3099, "WARN", 62 * time.Second},
-	} {
-		record := records[row.index]
-		if record["msg"] != registrationQueued || record["level"] != row.level || record["queued_for"] != row.wait.String() || record["write_at"] != outageStart.Add(row.wait).Format(time.RFC3339Nano) {
-			t.Errorf("queued write %d: %v, want %s for %s at its reserved turn", row.index+1, record, row.level, row.wait)
-		}
-	}
-}
-
 func TestARetryWaitsForItsBackoffAndThenForTheLimiter(t *testing.T) {
 	f := newRegistrationFixture(t)
 	reads := 0

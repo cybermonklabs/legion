@@ -111,14 +111,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage == nil {
-		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {
+	if outage != nil && !caller.provesProjectDaemon(input.Project) {
 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+		return
+	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
+		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	actor := caller.actor

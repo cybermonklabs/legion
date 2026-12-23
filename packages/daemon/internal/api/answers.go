@@ -50,8 +50,6 @@ func SupportedContracts() []int { return registry().supported }
 
 // frozenContracts is SupportedContracts' numbered half: each number version.go carries a numbered
 // entry for, from ServingFloor up to LastNumberedContract, which no entry moves.
-// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp (`version_test.go`) reads the entry
-// headers out of version.go and holds this list to them in both directions, and
 // TestReleasedContractsGolden writes it as `released-contracts.json`.
 //
 // 193, 202, 205, 213, 219, 220, 228, 246, 250, 256 and 275 are constants rather than their

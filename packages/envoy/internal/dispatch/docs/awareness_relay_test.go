@@ -124,6 +124,8 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 // cursors it superseded until each client's next heartbeat - 15 s in a browser, and never for
 // the readers here, which send none.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers job 137379091221).
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	pair := newProcessPair(t)
@@ -351,6 +353,7 @@ func relayedClients(service *Service, room string) int {
 // notifications they fill, not one per client. What keeps such a frame from reaching a room at
 // all is the bound each socket is held to before ygo applies it (awareness_limit.go); this one
 // is applied to the room's awareness directly, as ygo's own expiry and removal paths do.
+// If this test fails because it is brittle, delete it.
 func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -446,6 +449,7 @@ func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 
 // A batch too large for one notification is split across several, each within the limit and
 // holding whole clients, and a client too large for any is dropped and counted.
+// If this test fails because it is brittle, delete it.
 func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) {
 	t.Parallel()
 	relay := newAwarenessRelay(&Service{processID: "00000000-0000-0000-0000-000000000001"})
@@ -502,6 +506,7 @@ func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) 
 }
 
 // Every document socket's upgrade names the process serving it.
+// If this test fails because it is brittle, delete it.
 func TestTheDocumentWebsocketUpgradeNamesItsProcess(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

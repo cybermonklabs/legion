@@ -60,6 +60,13 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    # The programs the clustered NATS hub live tests start, each from its Bazel runfile.
+    "clustered_hub": struct(files = {
+        "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
+        "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
+        "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
+        "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
+    }),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
@@ -121,8 +128,25 @@ TOOLS = {
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
     ),
+    # The formal model runner also needs Apalache and Java. It takes their versions from the rows.
+    "model_tools": struct(
+        path = ["//bazel/tools:quint"],
+        files = {
+            "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
+            "QUINT": "//bazel/tools:quint",
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_HOME": "//bazel/tools:model_quint_home",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
+        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
+        data = ["//bazel/tools:temurin_jre_files"],
+    ),
     "quint": struct(
         path = ["//bazel/tools:quint"],
+        files = {
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
@@ -135,6 +159,7 @@ TOOLS = {
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"

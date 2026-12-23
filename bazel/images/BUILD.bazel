@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "ci_image_loaders")
 
 exports_files(
-    ["tags.bzl"],
+    [
+        "images.MODULE.bazel",
+        "tags.bzl",
+    ],
     visibility = ["//visibility:public"],
 )
 

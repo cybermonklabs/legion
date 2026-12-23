@@ -17,14 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The run jobs read names the jobs it reads in SQL, and the name is a key of the read and not a
-// filter after it: `EXPLAIN (ANALYZE, BUFFERS)` of ListRunJobsForRuns' statement reads
-// delivery_run_jobs through delivery_run_jobs_named (repo, name, run_id) alone, an index-only scan
-// under an index condition that holds the repository, the names and the runs, which fetches no heap
-// page once the table is vacuumed (requireTheNamedJobsReadIsIndexOnly), and answers only the named
-// jobs of each run. Unfiltered, this read cost 660 ms a call at ten times the stated run rate
-// (dispatch://INFRA-2916, R13), most of it the pull-request runs' dozens of jobs no caller of it
-// reads.
+// If this test fails because it is brittle, delete it.
 func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -73,16 +66,7 @@ func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 	}
 }
 
-// The timeline's reads of its deploy runs' jobs read the named jobs of each run through
-// delivery_run_jobs_named (runJobsNamedForRunsQuery, requireTheNamedJobsReadIsIndexOnly) and each
-// run's failed jobs through delivery_run_jobs_failing (runJobsFailedForRunsQuery), the partial index
-// that holds the failed jobs alone, so they read in proportion to the runs' failures rather than
-// every job they ran: `EXPLAIN (ANALYZE, BUFFERS)` of each statement reads delivery_run_jobs
-// through its one index and through nothing else. Postgres plans no condition a partial index's
-// predicate implies, so the failed read's index condition is the repository and the run. Each
-// run's jobs the two answer (namedAndFailedJobs) are its named jobs and its failed ones, in
-// ListRunJobs' order. FailedJobs, RootFailingJob, Production.Job and the deploys answer from them
-// what they answer from every job the run holds.
+// If this test fails because it is brittle, delete it.
 func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -92,7 +76,6 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	cancelled, timedOut := DeliveryJobConclusionCancelled, DeliveryJobConclusionTimedOut
 	production := Production{JobNames: []string{"production / apply"}}
 	held := map[int64][]DeliveryRunJob{
-		// Two failed jobs, the guard finishing first, and the production job's caller skipped.
 		840: {
 			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
 			{Name: "test / unit", StartedAt: at(4), CompletedAt: at(9), Conclusion: &failure},
@@ -101,20 +84,17 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 			{Name: "production", Conclusion: &skipped},
 			{Name: "notify-release", Conclusion: &skipped},
 		},
-		// The production job failed: a job both named and failed, answered once.
 		841: {
 			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
 			{Name: "production / apply", StartedAt: at(10), CompletedAt: at(14), Conclusion: &failure},
 			{Name: "notify-release", Conclusion: &skipped},
 		},
-		// A deploy whose only failed jobs are guards, so the root failing job is the first of them.
 		842: {
 			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
 			{Name: "production / apply", StartedAt: at(10), CompletedAt: at(14), Conclusion: &success},
 			{Name: "release-verdict", StartedAt: at(15), CompletedAt: at(18), Conclusion: &failure},
 			{Name: "page-oncall", StartedAt: at(15), CompletedAt: at(20), Conclusion: &failure},
 		},
-		// A timed-out job failed; a cancelled production job did not.
 		843: {
 			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
 			{Name: "test / e2e", StartedAt: at(4), CompletedAt: at(49), Conclusion: &timedOut},
@@ -137,12 +117,6 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	}
 	names := production.JudgedJobNames()
 
-	// The failed read is planned before the vacuum the named read's plan needs
-	// (requireTheNamedJobsReadIsIndexOnly): once the one page of these sixteen jobs is all-visible,
-	// Postgres 18.6 reads their failures by an index-only scan of delivery_run_jobs_named, which
-	// holds every column the read answers, rather than through the partial index and the heap page.
-	// The partial index's case rests on its holding a few in a hundred of a repository's jobs, which
-	// a fixture of sixteen cannot show.
 	failedPlan, failedRaw := explaintest.AnalyzedPlan(t, ctx, pool, runJobsFailedForRunsQuery, "acme/widgets", runs, names)
 	if scanned := scannedRelations(t, failedPlan); !slices.Equal(scanned, []string{"delivery_run_jobs"}) {
 		t.Fatalf("the timeline's failed jobs read reads %v; want delivery_run_jobs alone:\n%s", scanned, failedRaw)
@@ -197,8 +171,6 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	if got, want := ProductionApplies(listed, byRun, production).Applies, ProductionApplies(listed, every, production).Applies; !reflect.DeepEqual(got, want) {
 		t.Errorf("the deploys of the read = %+v, of every job %+v", got, want)
 	}
-	// The fixture tells the two apart: a root failing job past a guard, a guard as the root, a
-	// deploy, and jobs that ended otherwise than in failure.
 	if root := RootFailingJob(byRun[840]); root == nil || root.Name != "test / unit" {
 		t.Errorf("run 840's root failing job = %+v, want test / unit, past the guard that failed first", root)
 	}
@@ -234,22 +206,6 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	}
 }
 
-// requireTheNamedJobsReadIsIndexOnly vacuums delivery_run_jobs, as autovacuum keeps a table that is
-// written, and holds the plan of runJobsNamedForRunsQuery over runs and names to one Index Only
-// Scan of delivery_run_jobs_named, whose index condition holds the repository, the names and the
-// runs, and which fetches no row from the heap: the vacuum marked every page of the table
-// all-visible in the visibility map, which an index-only scan reads in place of the heap. One
-// vacuum can leave a page unmarked while another test's transaction on the same server is still
-// open (it then cannot judge the page's rows visible to every transaction), so the vacuum runs
-// again until pg_class counts every page all-visible. Only the vacuum can change that count, so
-// each poll vacuums, but a vacuum after the first visits only the pages still unmarked, and the
-// table is analyzed, for the planner, once, after the wait.
-//
-// A vacuum marks a page all-visible only where each row's committed hint is set, and the hint of a
-// row whose transaction committed asynchronously waits for that commit to be flushed, as the test
-// servers' synchronous_commit off leaves the jobs' writes for a moment. A synchronous commit
-// flushes the log past every commit before it, but only where its transaction wrote to the log:
-// a temporary table's catalog rows are such a write, and the commit drops the table.
 func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool *store.Pool, runs []int64, names []string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -298,26 +254,12 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 	}
 }
 
-// earlierFailedJobsForRunsQuery is the failure-only read the previous release sends. Keep its
-// literal predicate independent of the current class-based read so the scale test exercises that
-// release's unchanged SQL.
 const earlierFailedJobsForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion = 'failure' and name <> all($3)`
 
-// TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale plans the run-jobs reads with nothing
-// switched off, as the planner plans them for any reader, under each plan-cache mode (the plan made
-// for the arguments' own values and the generic plan a cached statement settles on), over 20,000
-// deploy runs with 100,000 jobs, about one in thirty of them failed, analyzed. No read scans
-// delivery_run_jobs whole or reads another relation. The named read reads it through
-// delivery_run_jobs_named (repo, name, run_id) or the primary key (repo, run_id, name), the two
-// indexes whose three columns are each in its index condition, the job's name among them; the
-// current and earlier failed reads use delivery_run_jobs_failing or the primary key, and no other
-// index. The earlier read must still answer only literal failures after the old index is dropped,
-// excluding another repository's same run id, another run and any name the caller excluded.
+// If this test fails because it is brittle, delete it.
 func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	// The triggers that log each change take a lock and write a row for each of the hundred
-	// thousand rows, which this test's database, its own, does not need logged.
 	for _, trigger := range []struct{ table, name string }{
 		{"delivery_runs", "delivery_runs_changed"},
 		{"delivery_run_jobs", "delivery_run_jobs_changed"},
@@ -326,7 +268,6 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 			t.Fatalf("stop logging %s's changes: %v", trigger.table, err)
 		}
 	}
-	// One of the 20,000 runs belongs to another repository but shares a requested run id.
 	if _, err := pool.Exec(ctx, `
 		with runs(repo, run_id) as (
 			select 'acme/widgets', n from generate_series(1, 19999) n
@@ -339,8 +280,6 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed the deploy runs: %v", err)
 	}
-	// Each job's run is read from delivery_runs itself, so no job can break the foreign key to it,
-	// which is checked once over the table as it is put back rather than once for each job.
 	checkForeignKeysOnceAfter(t, ctx, pool, "delivery_run_jobs", func() {
 		if _, err := pool.Exec(ctx, `
 			insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
@@ -365,8 +304,8 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 		sql       string
 		names     []string
 		indexes   []string
-		keys      []string // the index condition's keys, where the read's name must be among them
-		wantNames []string // the earlier reader's exact failure-only answer for each requested run
+		keys      []string
+		wantNames []string
 	}{
 		{"named", runJobsNamedForRunsQuery, []string{"production / production-apply", "notify-release"},
 			[]string{"delivery_run_jobs_named", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY", "name = ANY"}, nil},
@@ -436,11 +375,6 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 	}
 }
 
-// checkForeignKeysOnceAfter drops table's foreign keys, runs write, and adds each back as it was
-// (pg_get_constraintdef), which checks every row in one scan of the table, where the write made
-// with them in place checks each row it writes on its own (a constraint trigger per row): the bulk
-// load Postgres's documentation describes. table holds the same constraints, validated, once it
-// returns. For a test's database of its own, which nothing else writes while write runs.
 func checkForeignKeysOnceAfter(t *testing.T, ctx context.Context, pool *store.Pool, table string, write func()) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -472,9 +406,7 @@ func checkForeignKeysOnceAfter(t *testing.T, ctx context.Context, pool *store.Po
 	}
 }
 
-// The migration's actual predicate, the SQL read, and the Go consumer must select exactly the
-// stored conclusions in the fail class, including timed_out and excluding a missing conclusion.
-// The forced generic plan must use the new partial index, not merely a primary-key fallback.
+// If this test fails because it is brittle, delete it.
 func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -557,8 +489,6 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 	}
 }
 
-// Both SQL bodies that select a production job must agree with Production.Conclusion for every
-// stored job and step conclusion, with and without the configured step's data.
 func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

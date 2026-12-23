@@ -64,6 +64,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 // one whose row has gone: a room left open would take a person's typing, which settlement stores
 // and writes no version of. The service here runs no notification hub, so the announcement reaches
 // it never, as it reaches no process whose listener was down.
+// If this test fails because it is brittle, delete it.
 func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

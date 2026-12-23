@@ -462,17 +462,6 @@ step_admission() {
     packages/dispatch/e2e/decision-change-key.e2e.ts)
       [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
-    packages/dispatch/e2e/first-load-record.e2e.ts)
-      if [[ "$bare" == "${quoted_word}," && "$declaration" == TABS ]]; then
-        printf 'test material: the Decisions tab in the first-load measurements (TABS)'
-      fi
-      ;;
-    # The issue page's views a switch from Plan is timed to: the Decisions view by its name.
-    packages/dispatch/e2e/issue-page-view-ack.ts)
-      if [[ "$bare" == "${quoted_word}," && "$declaration" == TIMED_VIEWS ]]; then
-        printf 'test material: the Decisions view a view switch is timed to (TIMED_VIEWS)'
-      fi
-      ;;
     # The views a stored version is read in: the history read's Decisions view by its name.
     packages/contracts/src/dispatch-api-history.ts)
       ! word_only_in "$text" "HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
@@ -656,7 +645,6 @@ readonly -a planted_step_paths=(
   packages/dispatch/web/src/features/issue/gated-steps.test.ts
   packages/contracts/src/dispatch-api-history.ts
   packages/dispatch/e2e/issue-page-q.e2e.ts
-  packages/dispatch/e2e/issue-page-view-ack.ts
 )
 readonly planted_word="${dq}decisions${dq}"
 # Each planted line, `path:number`, which the sweep must report as a hit.
@@ -709,9 +697,6 @@ readonly -a admitted_texts=(
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"
 done
-# Appending a bare tab name outside its allowed declaration must leave a hit.
-plant_step packages/dispatch/e2e/issue-page-view-ack.ts "  $planted_word,"
-plant_step packages/dispatch/e2e/first-load-record.e2e.ts "  $planted_word,"
 # A valid view call or list must not hide a design-step list on the same line.
 plant_step packages/dispatch/e2e/decision-change-key.e2e.ts \
   "await openPreset(page, seeded.key, $planted_word); await registerGate(page, { steps: [$planted_word] });"

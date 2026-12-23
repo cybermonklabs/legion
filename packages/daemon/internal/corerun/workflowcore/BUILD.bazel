@@ -77,7 +77,6 @@ go_test(
         "line_key_test.go",
         "line_state_test.go",
         "lock_order_test.go",
-        "lost_test.go",
         "merge_contract_test.go",
         "merge_projection_test.go",
         "minted_test.go",

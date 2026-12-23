@@ -65,9 +65,10 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	for i := range 50 {
 		live = append(live, create(i))
 	}
-	// Warm the HTTP and Postgres paths before measuring supervisor growth.
-	for i := 1050; i < 2050; i++ {
-		stop(create(i))
+	// Warm the HTTP and PostgreSQL paths with one claim per live machine before
+	// taking the heap baseline. The measured batch below still retires 1,000.
+	for i := range len(live) {
+		stop(create(1050 + i))
 	}
 	if got := sup.count(); got != len(live) {
 		t.Fatalf("after warmup the supervisor holds %d machines, want %d", got, len(live))

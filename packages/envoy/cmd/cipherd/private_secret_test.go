@@ -137,13 +137,8 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 	}
 
 	t.Run("while Dispatch cannot answer for a project a tagged secret is refused 503 and an untagged one is served", func(t *testing.T) {
-		// The project route alone goes down: the person route goes on answering, so carol's
-		// member kind is read as ever, and no answer the broker's client cached under
-		// projectaccess.CacheTTL decides this row.
 		dispatch.SetProjectsDown(true)
 		defer dispatch.SetProjectsDown(false)
-		// LATE_KEY's project was never asked about, so no answer the broker's client still holds
-		// (projectaccess.CacheTTL) stands in for Dispatch.
 		code, stdout, stderr := named.run(t, cli, base, lateSecret, "--", "sh", "-c", "echo ran")
 		if code == 0 || strings.Contains(stdout, "ran") || !strings.Contains(stderr, "PROJECT_ACCESS_UNAVAILABLE") {
 			t.Fatalf("agent-secrets %s while Dispatch is down exited %d with stdout %q, want a failure naming PROJECT_ACCESS_UNAVAILABLE and nothing run\nstderr: %s",

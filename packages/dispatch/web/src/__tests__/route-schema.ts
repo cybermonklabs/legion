@@ -1,21 +1,7 @@
-/**
- * The schema one route of Dispatch's OpenAPI document declares for its answer, with only the
- * components that schema reaches: what a test needs to hold a recorded answer to the schema of a
- * build it no longer has. `api/answers-read-compat.test.ts` reads the answers read's schema at
- * the merge base of INFRA-8121 from `api/__fixtures__/answers-read-*-at-8added0b.json`, which this
- * file wrote:
- *
- *     jj file show --ignore-working-copy -r 8added0b packages/contracts/schemas/dispatch-openapi.json > "$dir/v1.json"
- *     bun web/src/__tests__/route-schema.ts "$dir/v1.json" "GET /api/v1/me/answers" > web/src/api/__fixtures__/answers-read-v1-at-8added0b.json
- *
- * and the same for `dispatch-openapi-v2.json` and `GET /api/v2/me/answers`, run in
- * `packages/dispatch` with `$dir` from `mktemp -d`.
- */
 import { readFileSync } from "node:fs";
 
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
-/** The parts of an OpenAPI document a route's answer is read from. */
 export interface OpenApiDocument {
   readonly components: { readonly schemas: Readonly<Record<string, Json>> };
   readonly paths: Readonly<
@@ -35,7 +21,6 @@ export interface OpenApiDocument {
   >;
 }
 
-/** One route's answer schema, and every component it reaches by `$ref`, by name. */
 export interface RouteSchema {
   readonly route: string;
   readonly status: string;
@@ -45,7 +30,6 @@ export interface RouteSchema {
 
 const COMPONENT_REF = "#/components/schemas/";
 
-/** The component names `value` refers to, at any depth. */
 function refsIn(value: Json, into: Set<string>): void {
   if (value === null || typeof value !== "object") return;
   if (Array.isArray(value)) {
@@ -61,9 +45,6 @@ function refsIn(value: Json, into: Set<string>): void {
   }
 }
 
-/** The JSON answer schema `route` (`"GET /api/v1/me/answers"`) declares for `status`, and the
- *  components it reaches, sorted by name. Throws where the document declares no such answer or
- *  a `$ref` names a component it does not hold. */
 export function routeSchema(document: OpenApiDocument, route: string, status = "200"): RouteSchema {
   const [method = "", path = ""] = route.split(" ");
   const schema =
@@ -73,7 +54,6 @@ export function routeSchema(document: OpenApiDocument, route: string, status = "
   const reached = new Set<string>();
   const pending = new Set<string>();
   refsIn(schema, pending);
-  // A Set's iterator also visits what is added while it runs, so this walks every reached name.
   for (const name of pending) {
     pending.delete(name);
     if (reached.has(name)) continue;

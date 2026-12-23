@@ -48,8 +48,7 @@
  *
  * (off) marks a host move that takes the composer off the screen. The reload row ends the whole
  * page, as any reload does (`endAsAReload`), and loads it again over the same tab: a new query
- * client and write store over the tab's `sessionStorage`, with the reader signed in as before. It
- * is the composer's lifetime the census finds (`lifetime.ts`).
+ * client and write store over the tab's `sessionStorage`, with the reader signed in as before.
  *
  * On a phone a comment's Reply answers in the comment's full-screen thread, by the thread view's
  * own composer (`usePhoneThread`), rather than moving this one, which changes what that move does
@@ -60,11 +59,6 @@
  * | A comment's Reply, then Back (hidden)   | cell  | cell    | cell    |
  *
  * (hidden) marks a host move that keeps the composer mounted but out of sight.
- *
- * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
- * census found above `ConversationTab` and in it that the rows do not make - are `REASONS` in
- * `draft-matrix.docked.coverage.ts`, which holds each census item this file answers for to a test
- * above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";

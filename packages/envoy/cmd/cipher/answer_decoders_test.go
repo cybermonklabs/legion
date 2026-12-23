@@ -30,7 +30,6 @@ import (
 // decoder prints.
 func TestTheAnswerDecodersPrintTheAnswerOnlyAsTheAddressLetsItPrint(t *testing.T) {
 	t.Parallel()
-	// Built from parts, so no line of this file reads as a credential.
 	password := "hunter2pw-" + "decoders-5e1b"
 	echo := `"` + password + `"`
 	key, err := proof.NewKey()

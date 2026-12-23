@@ -17,7 +17,7 @@ import (
 func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 	t.Parallel()
 	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}
-	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}},
+	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}, podLoadSettle: idleRigFastPodLoadSettle},
 		idleRigSeed{name: "pair", roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, pull: true, plan: &plan})
 	pair := rig.issue("pair")
 	rig.launchAll()

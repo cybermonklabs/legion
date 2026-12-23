@@ -43,26 +43,23 @@ go_test(
     ],
 )
 
-# The tests of eventstore_test's //go:build clickhouselive files, in its build with that tag, by
-# hand only: they run the ClickHouse release the store runs, a static binary no CI runner holds,
-# which EVENTSTORE_CLICKHOUSE names (backup_live_test.go's header says where it comes from), and
-# call GNU wget, as the server's image ships it. So the target is tagged manual and ci-excluded,
-# and no CI selection names it:
-#   EVENTSTORE_CLICKHOUSE=<path to the clickhouse binary> \
-#     bazel test //packages/envoy/infra/eventstore:eventstore_clickhouselive_test
+# The backup and restore test starts ClickHouse on the rendered deployment configuration
+# and runs the backup script with GNU wget. Both binaries are declared inputs.
 # keep
 go_tagged_test(
     name = "eventstore_clickhouselive_test",
+    size = "medium",
+    timeout = "moderate",
     of = "eventstore_test",
     data = glob(["testdata/**"]) + [
+        "//bazel/clickhouse",
+        "//bazel/clickhouse:wget",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
     ],
-    deadline = 600,
-    env_inherit = ["EVENTSTORE_CLICKHOUSE"],
+    deadline = 180,
+    env = {
+        "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
+        "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
+    },
     tag = "clickhouselive",
-    tags = [
-        "ci-excluded",
-        "manual",
-        "no-sandbox",
-    ],
 )

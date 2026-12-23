@@ -12,20 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// R12 of the auth service's spec (unchanged without the callout): a hub configured with no auth
-// service, and clients configured with none, run exactly as they run today. Today (the merge base,
-// 1610472cb1) a bus connection that holds a stored nkey seed, and that the hub refuses twice in a
-// row - a seed rotated or revoked on the hub - closes for good, as nats.go does by default
-// (nats.go v1.55.0, nats.go:4217-4222). It must still do so: IgnoreAuthErrorAbort is what a connection
-// the auth service decides needs, and natscred.Session and natscred.Service set it on those
-// connections. internal/bus's background connect (connectInBackground) sets it too, on every
-// connection it makes, nkey ones included, as it did at the merge base; this test's connection is
-// not a background one.
-//
-// Measured at 40c57f5ee5 on nats:2.15.1 (testnats.HubImage at that commit) with static nkey users
-// only, the hub restarted without the client's user for 12 s: the client built at the merge base
-// logged two authorization violations and "envoy nats connection closed"; the client built at the
-// head logged one authorization violation a second for 12 s and never closed.
+// If this test fails because it is brittle, delete it.
 func TestANkeyConnectionRefusedTwiceClosesAsAtTheMergeBase(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

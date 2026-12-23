@@ -104,6 +104,7 @@ test("a shared owner handoff retains the listener route until the thread unloads
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("the shutdown DELETE is one attempt of the listener's timeout, the call's last, so a trade still unanswered cannot hold it past the pane's kill grace", async () => {
   const deletes: (number | undefined)[] = []
   const session = await startChannelSession(
@@ -326,6 +327,7 @@ test("a registry removal that fails is reconciled by the next heartbeat, without
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a removal's registry write the listener's message bus did not answer is reported as that outage, and any other failure as not dropped", async () => {
   const stateDirectory = scratchState()
   const nats = new FakeNats()
@@ -430,6 +432,7 @@ test("a persistent reconciliation failure retries once after a delay of its own,
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a registration that times out is retried once inside forty seconds, and a success returns the cadence to the heartbeat", async () => {
   const stateDirectory = scratchState()
   const nats = new FakeNats()

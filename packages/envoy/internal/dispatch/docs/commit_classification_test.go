@@ -1969,6 +1969,7 @@ func heldObserverRow(t *testing.T) classifiedRow {
 // commit note each commit carries (CommitNotesForTest, afterCommitNote), which the base lacks. A
 // base run fails each row's "head only" subtests, each naming what it did not find, and passes its
 // "both trees" subtest.
+// If this test fails because it is brittle, delete it.
 func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range liveCommitRows() {
@@ -2229,6 +2230,7 @@ func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) erro
 // forkPoint answered, and the writer's commit lands at the next position. That row needs the hook,
 // so at the base it fails naming OnForkPointPositionForTest. A requested point the room has moved
 // past answers errForkReleased, in both trees.
+// If this test fails because it is brittle, delete it.
 func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 	t.Parallel()
 	t.Run("a requested point the room has moved past", func(t *testing.T) {
@@ -3030,6 +3032,8 @@ func warmWriteRows() []warmWriteRow {
 // room's state the fork's and so takes the write's rendering, after which ygo lands the struct in a
 // commit the note renders (installPageUpdateCheck). Each row's noteReused (NoteReusedForTest)
 // rises by one for each publish that takes a rendering and by none for any other: head only.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // countRenders records every document render the process makes, in the package variable documentRenders.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {

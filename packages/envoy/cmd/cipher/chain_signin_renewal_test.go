@@ -143,6 +143,7 @@ func TestASignInThisMachineCannotRenewGivesWay(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew: `identity --source` takes
 // the source the use command takes, and writes the same line.
 func TestIdentitySourceNamesTheSourceAfterASignInThisMachineCannotRenew(t *testing.T) {

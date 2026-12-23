@@ -68,6 +68,7 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		{name: "production_check_open", production: claim.RoleTester, open: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			mergedIssueWaitsForCheck(t, tt.production, tt.unowned, tt.open)
 		})
 	}

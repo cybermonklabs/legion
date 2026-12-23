@@ -113,12 +113,8 @@ import (
 
 const exitUsageError = 2
 
-// tokenLifetime is how long each minted token lives: the longest a listed caller's token may live
-// from its issue, so the files serve the broker's API routes as well as enrolment and exchange.
 const tokenLifetime = machine.MaxTokenLoginLifetime
 
-// actionsTokenLifetime is how long each Actions token lives: ten minutes, well inside the hour of
-// exp ahead of now that the broker's exchange takes a GitHub token with.
 const actionsTokenLifetime = 10 * time.Minute
 
 func main() {
@@ -127,8 +123,6 @@ func main() {
 	os.Exit(run(ctx, clock.Real(), os.Args[1:], os.Stderr))
 }
 
-// run parses args and serves the issuer they ask for on c until ctx ends (serve); args it refuses
-// exit exitUsageError before any issuer runs.
 func run(ctx context.Context, c clock.Clock, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-oidc-issuer", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -177,29 +171,19 @@ func run(ctx context.Context, c clock.Clock, args []string, stderr io.Writer) in
 	return serve(ctx, c, tokens, actions, flow, tokenLifetime, stderr)
 }
 
-// codeFlow is --code-flow, --device-flow, --sign-in-as and --sign-in-group: the clients each
-// grant serves, the email of the person an authorization or a device approval signs in as when
-// none is queued, empty for none, and the sign-in pool group that person is a member of, empty
-// for none. With no client it serves no sign-in at all.
 type codeFlow struct {
 	codeClients, deviceClients clientFlags
 	signInAs, signInGroup      string
 }
 
-// serves says whether any client signs a person in here, through either grant.
 func (f codeFlow) serves() bool {
 	return len(f.codeClients.clients)+len(f.deviceClients.clients) > 0
 }
 
-// clientSpec is one --code-flow or --device-flow: a confidential client the issuer serves, its
-// secret, and for --code-flow its registered redirect URI.
 type clientSpec struct {
 	clientID, clientSecret, redirectURI string
 }
 
-// clientFlags is one repeated client flag, --code-flow or --device-flow: the clients it names,
-// its own name, which its refusals carry, and whether each client names its redirect URI, as a
-// --code-flow client does.
 type clientFlags struct {
 	flagName string
 	redirect bool
@@ -208,7 +192,6 @@ type clientFlags struct {
 
 func (f *clientFlags) String() string { return "" }
 
-// ids names every client the flag serves, in the order it gave them.
 func (f clientFlags) ids() []string {
 	ids := make([]string, len(f.clients))
 	for i, client := range f.clients {
@@ -257,18 +240,8 @@ func (f *clientFlags) Set(value string) error {
 	return nil
 }
 
-// devProvider is the federated identity provider every default person's sign-in pool username
-// names, as a Cognito pool names the SAML or OIDC provider a person signed in through.
 const devProvider = "DevIdP"
 
-// person is the ID token claims of the person email, in both shapes Dispatch reads. The Google
-// Workspace account its domain rule (identity.DomainRule) reads: a subject, the email,
-// email_verified true, and hd the email's domain. The subject is the address itself, lowercased,
-// so every sign-in as one address is one Google account, as it is at Google: a subject that
-// changed between sign-ins would read to Dispatch as another account taking the address over.
-// And the Cognito sign-in pool user its group rule (identity.GroupRule) reads: the username
-// `<provider>_<email>` of a user federated from devProvider, which the identities name, and, when
-// group is set, cognito:groups naming it.
 func person(email, group string) map[string]any {
 	email = strings.ToLower(email)
 	_, domain, _ := strings.Cut(email, "@")
@@ -283,9 +256,6 @@ func person(email, group string) map[string]any {
 	return claims
 }
 
-// loopbackCaller reports whether r comes from this machine's loopback, and otherwise refuses it,
-// 403 with "<what> answers loopback callers only". Each control below answers loopback callers
-// only, since whoever can reach one acts for the person or the run it stands in for.
 func loopbackCaller(w http.ResponseWriter, r *http.Request, what string) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
@@ -295,9 +265,6 @@ func loopbackCaller(w http.ResponseWriter, r *http.Request, what string) bool {
 	return true
 }
 
-// signInAsHandler is POST /_dev/sign-in-as: it queues the JSON object of claims its body holds as
-// the person the next authorization signs in as. It answers loopback callers only: whoever can
-// reach it chooses who signs in, so a listener opened wider than loopback must not open it too.
 func signInAsHandler(issuer *oidctest.Issuer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackCaller(w, r, "the sign-in control") {
@@ -313,12 +280,6 @@ func signInAsHandler(issuer *oidctest.Issuer) http.Handler {
 	})
 }
 
-// approveDeviceCodeHandler is POST /_dev/approve-device-code: it approves the pending device
-// authorization whose user code its JSON body names, as the person who typed that code in at
-// Google does, signing in whoever is queued at /_dev/sign-in-as or, with none queued,
-// --sign-in-as's person. A user code nothing is waiting on is refused, naming it. It answers
-// loopback callers only, for the reason the sign-in control does: whoever can reach it approves
-// a sign-in nobody asked for.
 func approveDeviceCodeHandler(issuer *oidctest.Issuer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackCaller(w, r, "the device approval control") {
@@ -339,12 +300,6 @@ func approveDeviceCodeHandler(issuer *oidctest.Issuer) http.Handler {
 	})
 }
 
-// mintHandler is POST /_dev/mint: it mints one ServiceAccount token for the subject, audience and
-// pod uid its JSON body names, as a --token file's token is minted, and answers {"token": "…"}.
-// A caller that names no pod uid gets a random one, as the API server assigns a pod's. The token
-// is issued at c's present and lives lifetime, the same span a file's does. It answers loopback
-// callers only, for the reason the sign-in control does: whoever can reach it mints a token for
-// any account the broker lists.
 func mintHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, lifetime time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackCaller(w, r, "the mint control") {
@@ -368,13 +323,10 @@ func mintHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *p
 	})
 }
 
-// tokenSpec is one --token: the audience and the service account a token is minted for, the file
-// it is kept in, and the uid of the pod it is bound to.
 type tokenSpec struct {
 	audience, account, file, podUID string
 }
 
-// tokenFlags is the repeated --token flag.
 type tokenFlags []tokenSpec
 
 func (f *tokenFlags) String() string { return "" }
@@ -395,14 +347,10 @@ func (f *tokenFlags) Set(value string) error {
 	return nil
 }
 
-// actionsSpec is one --actions-token: the GitHub Actions run whose token request the issuer
-// answers, the file it writes that run's request token to, and the request token itself, made as
-// the issuer starts.
 type actionsSpec struct {
 	repository, workflow, ref, file, requestToken string
 }
 
-// actionsFlags is the repeated --actions-token flag.
 type actionsFlags []actionsSpec
 
 func (f *actionsFlags) String() string { return "" }
@@ -433,21 +381,12 @@ func (f *actionsFlags) Set(value string) error {
 	return nil
 }
 
-// actionsRefusal is the body GitHub answers a token request whose bearer is not the run's request
-// token (internal/cipherclient/testdata/github-actions-token.json, refused), with this issuer as
-// its source.
 type actionsRefusal struct {
 	Source       string `json:"source"`
 	StatusCode   int    `json:"statusCode"`
 	ErrorMessage string `json:"errorMessage"`
 }
 
-// actionsTokenHandler is GET /_actions/token/<n>, GitHub's token request for spec's run: a
-// request whose bearer is spec's request token is answered {"value": "…"}, a token the issuer's
-// key signs for the request's audience, else for https://github.com/<owner>, in the claims GitHub
-// writes of that run, issued at c's present, with a new jti each time; any other is answered 401
-// in GitHub's refusal shape. It answers loopback callers only, for the reason the sign-in control
-// does: whoever can reach it mints a token the broker takes for that workflow's run.
 func actionsTokenHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, spec actionsSpec) http.Handler {
 	owner, _, _ := strings.Cut(spec.repository, "/")
 	run := spec.repository + "/" + spec.workflow + "@" + spec.ref
@@ -480,12 +419,6 @@ func actionsTokenHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.K
 	})
 }
 
-// serve runs the issuer until ctx ends, writing every spec's token before it reports its URL and
-// again each time four fifths of lifetime has passed, writing each run's request token and
-// answering that run's token request, and serving the code flow for every client flow names it
-// for and the device grant for every client it names for that. Every moment it reads is c's: the
-// issuer's own (oidctest.NewOn), each token's iat and exp, and the rewrites' cadence. A token or a
-// request token it cannot write ends it, 1.
 func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []actionsSpec, flow codeFlow, lifetime time.Duration, stderr io.Writer) int {
 	p := &process{stderr: stderr}
 	defer p.stop()
@@ -507,8 +440,6 @@ func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []acti
 		issuer.Handle("POST /_dev/approve-device-code", approveDeviceCodeHandler(issuer))
 	}
 	issuer.Handle("POST /_dev/mint", mintHandler(c, issuer, key, p, lifetime))
-	// Each account's pod, a random UUID as the API server assigns a pod's uid, shared by every
-	// token of that account: one pod carries one projected token per audience.
 	uids := map[string]string{}
 	for i, spec := range specs {
 		if _, known := uids[spec.account]; !known {
@@ -531,7 +462,6 @@ func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []acti
 	for _, spec := range specs {
 		fmt.Fprintf(stderr, "dev-oidc-issuer: %s holds %s's token for audience %s (pod %s)\n", spec.file, spec.account, spec.audience, spec.podUID)
 	}
-	// Each run's request token, written once: GitHub hands a job one for the whole run.
 	for i := range actions {
 		actions[i].requestToken = rand.Text()
 		if err := replaceFile(actions[i].file, actions[i].requestToken+"\n"); err != nil {
@@ -554,8 +484,6 @@ func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []acti
 		fmt.Fprintf(stderr, "dev-oidc-issuer: device flow serves client %s; an approval at /_dev/approve-device-code with none queued at /_dev/sign-in-as signs in %s\n", strings.Join(flow.deviceClients.ids(), ", "), signsIn)
 	}
 	fmt.Fprintf(stderr, "dev-oidc-issuer: issuer listening url=%s\n", issuer.URL())
-	// The rewrites run on clock.Ticker, which arms each tick only once the rewrite before it is
-	// done: a test that sees the next tick armed on its fake knows the file holds the new token.
 	ticks := clock.NewTicker(c, lifetime*4/5, false)
 	defer ticks.Stop()
 	for {
@@ -573,10 +501,6 @@ func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []acti
 	}
 }
 
-// mintToken mints one ServiceAccount token: the claims a projected service-account token carries
-// for account at audience, bound to the pod podUID, issued at c's present and expiring lifetime
-// from then. Both the token a --token file holds and the one the mint control answers are minted
-// here, so the two can never drift.
 func mintToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, account, audience, podUID string, lifetime time.Duration) string {
 	now := c.Now()
 	claims := issuer.Claims(account, audience)
@@ -586,14 +510,10 @@ func mintToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *pro
 	return issuer.Mint(p, key, claims)
 }
 
-// writeToken mints spec's token, issued at c's present and expiring lifetime from then, and
-// replaces spec.file with it.
 func writeToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, spec tokenSpec, lifetime time.Duration) error {
 	return replaceFile(spec.file, mintToken(c, issuer, key, p, spec.account, spec.audience, spec.podUID, lifetime)+"\n")
 }
 
-// replaceFile replaces file with content in one rename, so a reader sees the old content or the
-// new and never a part of either, in a file its owner alone may read (os.CreateTemp's 0600).
 func replaceFile(file, content string) error {
 	temporary, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+".*")
 	if err != nil {
@@ -613,8 +533,6 @@ func replaceFile(file, content string) error {
 	return nil
 }
 
-// process is oidctest.TB for a command rather than a test: a failure ends the process, as it ends
-// a test, and the cleanups run when the command stops serving.
 type process struct {
 	stderr   io.Writer
 	cleanups []func()

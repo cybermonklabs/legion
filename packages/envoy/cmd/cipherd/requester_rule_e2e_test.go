@@ -216,10 +216,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
 
-	// One local provider stands in for all three issuers the binary is told about, as one
-	// provider is two of them in production: the cluster's ServiceAccount tokens
-	// (BROKER_K8S_OIDC_ISSUER), the Google identity tokens a machine and a person present
-	// (BROKER_GOOGLE_OIDC_ISSUER), and the approval page's own sign-in (BROKER_SIGNIN_ISSUER).
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "cluster-key")
 	googleKey := issuer.PublishKey(t, "google-key")
@@ -246,14 +242,8 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInClientSecretFile(t),
 		"BROKER_SIGNIN_DOMAIN=" + ciphertest.SignInDomain,
 		"BROKER_SERVICES=" + requesterDaemonService + "=" + requesterDaemonAccount,
-		// The daemon's login account, which is how it gets the launcher credential its pods enrol
-		// under. It is an account of its own because this leg enrols pods of requesterDaemonAccount.
 		"BROKER_SERVICE_LOGINS=" + requesterDaemonService + "=" + requesterDaemonLoginAccount,
 		"BROKER_VM_SERVICES=" + requesterBoxService + "=" + requesterBoxAccount,
-		// Each google-service-account secret mints for the one account the deployment binds it
-		// to, so without its entry here the grant below releases nothing and the mint is refused
-		// as not bound, whatever the secret's stored value names. GCP_UNBOUND is deliberately
-		// absent: that refusal is a row of its own.
 		"BROKER_SERVICE_ACCOUNT_SECRETS=" + requesterDevAditya + "=" + requesterServiceAccount +
 			" " + requesterGCPAdmin + "=" + requesterGCPAdminAccount,
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount + " " + reviewCaller + "=" + reviewAccount,
@@ -266,12 +256,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 
 	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
-	// The access review below reads a period whose end is at least an hour old, which the route
-	// requires because an audit id is not commit order: a row of a period still open could be
-	// written after the review read it. audit is only appended to (migration 0054), so this run's
-	// rows are not moved into such a period afterwards: before the first request, the default of
-	// audit.at in this test's own database is set to an instant two days back, and every row the
-	// broker writes takes it, exactly as internal/cipher/api's own TestGrantLog does.
 	reviewedAt := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
 	if _, err := db.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, reviewedAt.Format(time.RFC3339))); err != nil {
 		t.Fatalf("date this run's audit rows in a closed period: %v", err)
@@ -295,8 +279,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	daemonPod := enrolCLIPod(t, cli, pods, pods.logIn(requesterDaemonService, requesterDaemonLoginAccount),
 		requesterDaemonService, requesterDaemonAccount, requesterDaemonPod)
 
-	// Each refusal's request id, read off the client's own denial line, so the grant-log row the
-	// review reads below is held against the very request the session was refused.
 	refused := map[string]string{}
 
 	for _, row := range []struct {
@@ -306,9 +288,7 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		proves  string
 	}{
 		{
-			name: "jason's session is refused DEV_PERSON, which lists aditya alone",
-			// The google-service-account type is served to the one person who owns it, so the
-			// list is exactly aditya and jason is off it whatever the tier would have given him.
+			name:    "jason's session is refused DEV_PERSON, which lists aditya alone",
 			session: jasonSession, secret: requesterDevAditya,
 			proves: "a secret whose requesters name one person is refused to every other session before owner and tier are read",
 		},
@@ -360,9 +340,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 	})
 
-	// This issue's own case, end to end through the binaries: a Legion pod asks for an
-	// administrator's Google service-account grant, the owner approves it, and the token the
-	// broker mints carries exactly the Workspace scopes the secret lists.
 	t.Run("a pod of legion-daemon is granted GCP_ADMIN by its owner and reads a token of exactly its scopes", func(t *testing.T) {
 		code, stdout, stderr := daemonPod.run(t, cli, base, "request", requesterGCPAdmin, "--ttl", requesterTTL,
 			"--reason", "the daemon pod needs its owner's admin grant")
@@ -381,7 +358,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 		recordID := path.Base(approveURLFrom(t, stdout))
 
-		// jason approves it on the broker's own page, as the owner does.
 		browser := ciphertest.NewBrowser(t, base, http.DefaultTransport, issuer)
 		browser.SignIn(t, recordID, ciphertest.Person(jason))
 		form := ciphertest.DecisionForm(t, browser.Page(t, recordID).Body, recordID)
@@ -393,10 +369,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 			t.Fatalf("jason's Approve = %d to %q, want 303 to %s:\n%s", res.Status, res.Header.Get("Location"), want, res.Body)
 		}
 
-		// The grant his approval made is the pod's to release: this ask names the same secret
-		// and the same lifetime under the same enrollment, so the broker hands back that live
-		// grant rather than asking him a second time (requests.Machine.reuseLiveGrant), and the
-		// release is what mints.
 		code, stdout, stderr = daemonPod.run(t, cli, base, requesterGCPAdmin, "--ttl", requesterTTL,
 			"--", "sh", "-c", `printf %s "$`+requesterGCPAdmin+`"`)
 		if code != 0 || stdout != requesterGCPAdminToken {
@@ -422,8 +394,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 	})
 
-	// The leg's negative case: the deployment, not the stored value, chooses the account, so a
-	// secret the deployment binds to none releases nothing however well-formed its tags are.
 	t.Run("a google-service-account secret the deployment binds to no account is refused at the mint", func(t *testing.T) {
 		before := len(google.mints())
 		code, stdout, stderr := adityaSession.run(t, cli, base, requesterUnboundSecret, "--ttl", requesterTTL,
@@ -437,13 +407,10 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 				t.Fatalf("the client's own output does not carry %q:\nstderr: %s\nthe session must read which secret released nothing and that its binding is why", want, stderr)
 			}
 		}
-		// The operator's own line, the one that says the deployment's binding is what to fix.
 		record := broker.AwaitRecord(t, requests.MintFailedMessage, map[string]any{"name": requesterUnboundSecret})
 		if record["class"] != "binding" {
 			t.Fatalf("the broker's %q line for %s carries class %v, want binding: %v", requests.MintFailedMessage, requesterUnboundSecret, record["class"], record)
 		}
-		// Nothing reached Google at all: the minter refuses an unbound secret before it resolves
-		// the broker's own credential and before it makes any call.
 		for _, got := range google.mints() {
 			if strings.Contains(got, requesterUnboundAccount) {
 				t.Fatalf("the IAM endpoint was asked for %s: a secret the deployment binds to no account must reach Google not at all", got)
@@ -454,8 +421,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		}
 	})
 
-	// The negative control, in this same run: a secret that lists nobody is decided by owner and
-	// tier alone, exactly as it was before the requesters tag existed.
 	var openRecordID string
 	t.Run("a secret with no requesters is still an approval request to its owner", func(t *testing.T) {
 		code, stdout, stderr := jasonSession.run(t, cli, base, "request", requesterOpenSecret,
@@ -481,8 +446,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		t.Logf("%s waits on %s at %s", requesterOpenSecret, sami, approve)
 	})
 
-	// The approver's own path, which no other row reaches: a request that was pending while the
-	// list still named its person, approved after the list dropped them.
 	t.Run("approving a pending request the list no longer allows records a policy denial", func(t *testing.T) {
 		code, stdout, stderr := jasonSession.run(t, cli, base, "request", requesterAzureAdmin, "--ttl", requesterTTL,
 			"--reason", "checking an approval after the list drops the requester")
@@ -493,13 +456,9 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		requestID := cliField(t, stdout, "request_id")
 		recordID := path.Base(approveURLFrom(t, stdout))
 
-		// The list drops jason while his request waits. The store is the file the broker follows,
-		// so the retag is a write to it and a reread of that one name, as a `agent-secrets secret
-		// retag` would be in production.
 		fakeStore.retag(t, requesterAzureAdmin, policy.TagRequesters, requesterDaemonService+" "+sami)
 		fakeStore.reread(t, broker, databaseURL, requesterAzureAdmin)
 
-		// sami approves it on the broker's own page, as the owner does.
 		browser := ciphertest.NewBrowser(t, base, http.DefaultTransport, issuer)
 		browser.SignIn(t, recordID, ciphertest.Person(sami))
 		form := ciphertest.DecisionForm(t, browser.Page(t, recordID).Body, recordID)
@@ -535,8 +494,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 			t.Fatalf("request %s holds %d grants, want none: an approval the policy denied releases nothing", requestID, grants)
 		}
 
-		// The session reads that answer itself, through the client, which is the only way it ever
-		// learns why its request died.
 		code, stdout, stderr = jasonSession.run(t, cli, base, "status", requestID)
 		if code != 0 {
 			t.Fatalf("agent-secrets status %s exited %d:\nstdout: %s\nstderr: %s", requestID, code, stdout, stderr)
@@ -556,8 +513,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	})
 
 	t.Run("the access review reads every refusal in the grant log, with its session and its person", func(t *testing.T) {
-		// Every row this run wrote is dated reviewedAt (above), in a period that closed two days
-		// back, rather than seconds ago, so the route reads it.
 		params := url.Values{
 			"since": {reviewedAt.Add(-time.Hour).Format(time.RFC3339)},
 			"until": {reviewedAt.Add(time.Hour).Format(time.RFC3339)},
@@ -687,8 +642,6 @@ func enrolCLISession(t *testing.T, cli, base string, by launcher, person, runtim
 	if status != http.StatusCreated || enrolled.EnrollmentID == "" {
 		t.Fatalf("enrol %s's session %s = %d %s, want 201 with an enrollment_id", person, sessionName, status, answer)
 	}
-	// Written whole and renamed into place, as a launcher writes it, so no agent-secrets call
-	// ever reads half an enrollment id.
 	writeWhole(t, filepath.Join(keyDir, "enrollment"), enrolled.EnrollmentID+"\n")
 	return requesterSession{keyDir: keyDir, enrollmentID: enrolled.EnrollmentID, name: sessionName, runtimeID: runtimeID, person: person}
 }
@@ -712,8 +665,6 @@ func enrolCLIPod(t *testing.T, cli string, pods podBroker, by launcher, service,
 	enrollmentID := enrollKey(pods, by, podUID, strings.TrimSpace(string(thumbprint)),
 		mintPodToken(t, pods.issuer, pods.key, account, pods.audience, podUID))
 	writeWhole(t, filepath.Join(keyDir, "enrollment"), enrollmentID+"\n")
-	// A pod enrols under no session name, so the pod UID its token proved is both its runtime id
-	// and the name this test's lines call it by.
 	return requesterSession{keyDir: keyDir, enrollmentID: enrollmentID, name: podUID, runtimeID: podUID, service: service}
 }
 
@@ -779,8 +730,6 @@ func machineLoginFor(t *testing.T, live *liveBroker, base, person, host, dispatc
 // is that person's to the requesters rule and no one else's.
 func signInOnSharedBox(t *testing.T, live *liveBroker, boxKey *ecdsa.PrivateKey, issuer *oidctest.Issuer, key *oidctest.Key, person, session string) launcher {
 	t.Helper()
-	// The box is a fleet BROKER_VM_SERVICES lists and pins nothing of, so its token carries no
-	// Compute Engine claims, as a shared box reached through a workload identity pool does not.
 	status, body := live.exchange(t, signInForm(
 		mintPersonToken(t, issuer, key, person, deviceAudience, true, ciphertest.SignInDomain),
 		mintMachineToken(t, issuer, key, requesterBoxAccount, machineAudience, true, "", ""), session))
@@ -788,8 +737,6 @@ func signInOnSharedBox(t *testing.T, live *liveBroker, boxKey *ecdsa.PrivateKey,
 	if status != http.StatusOK || credentialID == "" {
 		t.Fatalf("%s's sign-in on %s = %d %v, want 200 with the launcher credential the sign-in holds", person, requesterBoxAccount, status, body)
 	}
-	// The credential is keyed on the box key the trade's own DPoP proof presented, so that key
-	// is what signs the launcher proof enrolling a session under it.
 	return launcher{key: boxKey, credentialID: credentialID}
 }
 
@@ -856,20 +803,11 @@ func newRequesterStore(t *testing.T) *requesterStore {
 			policy.TagRequesters: jason + " " + requesterDaemonService + " " + sami,
 			policy.TagMaxGrant:   requesterMaxGrant,
 		}),
-		// A google-service-account secret at agent tier is served to the one person who owns it,
-		// so its requesters are exactly that person (policy.TagRules; a human-tier one, such as
-		// GCP_ADMIN below, may name registered services beside its owner), and its stored value
-		// names the account the broker impersonates.
 		requesterRow(requesterDevAditya, aditya, policy.TierAgent, `{"service_account":"`+requesterServiceAccount+`"}`, map[string]string{
 			policy.TagType:       policy.TypeGoogleServiceAccount,
 			policy.TagRequesters: aditya,
 			policy.TagMaxGrant:   requesterMaxGrant,
 		}),
-		// This issue's own case: an administrator's grant, asked for by a Legion pod and
-		// approved by the person who owns it. admin: "true" with human tier puts every release
-		// in jason's hands, the requesters name the daemon whose pods ask beside him, the hour
-		// cap keeps each grant reviewable while it is live, and the scopes are the two Workspace
-		// scopes its token carries and nothing wider.
 		requesterRow(requesterGCPAdmin, jason, policy.TierHuman, `{"service_account":"`+requesterGCPAdminAccount+`"}`, map[string]string{
 			policy.TagType:       policy.TypeGoogleServiceAccount,
 			policy.TagRequesters: jason + " " + requesterDaemonService,
@@ -877,15 +815,11 @@ func newRequesterStore(t *testing.T) *requesterStore {
 			policy.TagAdmin:      requesterAdminTrue,
 			policy.TagScopes:     requesterDirectoryScope + " " + requesterGroupsScope,
 		}),
-		// The leg's negative case: tagged exactly as a well-formed google-service-account secret,
-		// so the policy serves it and its owner's own session is granted it at once, and left out
-		// of BROKER_SERVICE_ACCOUNT_SECRETS, so the release mints nothing.
 		requesterRow(requesterUnboundSecret, aditya, policy.TierAgent, `{"service_account":"`+requesterUnboundAccount+`"}`, map[string]string{
 			policy.TagType:       policy.TypeGoogleServiceAccount,
 			policy.TagRequesters: aditya,
 			policy.TagMaxGrant:   requesterMaxGrant,
 		}),
-		// The negative control: no requesters tag at all, and so no max-grant either.
 		requesterRow(requesterOpenSecret, sami, policy.TierHuman, requesterOpenValue, nil),
 	}}
 	s.write(t)
@@ -993,8 +927,6 @@ func (g *fakeGoogle) env() []string {
 		"GOOGLE_APPLICATION_CREDENTIALS=" + g.credentialsFile,
 		"HTTPS_PROXY=" + g.proxyURL,
 		"https_proxy=" + g.proxyURL,
-		// Emptied rather than left to the test process's own: a NO_PROXY naming this host would
-		// send the mint straight at the real Google instead of at this endpoint.
 		"NO_PROXY=",
 		"no_proxy=",
 		"SSL_CERT_FILE=" + g.caFile,
@@ -1033,9 +965,6 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 	t.Helper()
 	g := &fakeGoogle{}
 
-	// The broker's own credential: gcloud's authorized_user shape, whose token_uri this file
-	// names, so the credential is resolved from this endpoint and never from the machine's HOME
-	// or a metadata server.
 	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/token" {
 			t.Errorf("the broker's own-credential endpoint was asked %s %s", r.Method, r.URL.Path)
@@ -1072,10 +1001,6 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 	}
 
 	iam := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The body is read before anything is answered, because the scopes it names are half of
-		// what this endpoint is here to record: the broker puts the secret's own scopes tag in
-		// it (policy.Secret.ScopeURLs), and a run that sent something else must fail on what it
-		// sent rather than on the token it got back.
 		var asked struct {
 			Scope []string `json:"scope"`
 		}
@@ -1090,14 +1015,10 @@ func startFakeGoogle(t *testing.T) *fakeGoogle {
 			http.Error(w, `{"error":{"message":"unauthenticated"}}`, http.StatusUnauthorized)
 			return
 		}
-		// Each impersonated account answers a token of its own, so a row that reads one off the
-		// injected command's environment has read the mint of its own secret and no other's.
 		minted := requesterMintedToken
 		if strings.Contains(r.URL.Path, requesterGCPAdminAccount) {
 			minted = requesterGCPAdminToken
 		}
-		// An expireTime as IAM answers one: the group reader's and the cluster reader's token
-		// sources refuse a mint with none.
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": minted, "expireTime": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
 	}))
@@ -1154,8 +1075,6 @@ func proxyOneTunnel(g *fakeGoogle, client net.Conn, upstream string) {
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
-	// The buffered reader, not the connection: a client that sent its first TLS bytes with the
-	// CONNECT would have left them in the buffer, and reading the connection would lose them.
 	go func() {
 		_, _ = io.Copy(server, buffered)
 		if half, ok := server.(interface{ CloseWrite() error }); ok {

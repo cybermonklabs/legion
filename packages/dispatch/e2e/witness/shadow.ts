@@ -24,7 +24,7 @@ import { sql } from "../psql";
 import { updateOf, type WireFrame } from "./doc-wire";
 
 /** The fragment Dispatch's editor binds (`packages/proof-editor/src/lib.ts`). */
-export const FRAGMENT = "prosemirror";
+const FRAGMENT = "prosemirror";
 
 /** y-prosemirror's suffix on a mark it stores under a hashed name, so two marks of one type can
  *  overlap (`hashedMarkNameRegex`, `yattr2markname`). */
@@ -183,7 +183,7 @@ export function applyAndRead(
 }
 
 /** One stored row a load reads. */
-export interface StoredRow {
+interface StoredRow {
   readonly version: number;
   readonly bytes: number;
   readonly contentChanged: boolean;

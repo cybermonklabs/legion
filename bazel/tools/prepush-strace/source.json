@@ -19,6 +19,10 @@
     {
       "file": "sched-attr.patch",
       "sha256": "d4a51e5f8e2083692a2c76402982b6cb82b15b9935e248f74557265ae239cdf2"
+    },
+    {
+      "file": "sigreturn-unused.patch",
+      "sha256": "73c6605c9c1b9d3f82efa846a019bf466fc4ccd582c283d0294431acb0a20659"
     }
   ]
 }

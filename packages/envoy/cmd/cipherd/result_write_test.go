@@ -399,9 +399,6 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 		where placeholder_sha256 = $1`, hash).Scan(&session, &createdAt, &expiresAt); err != nil {
 		t.Fatalf("read the result grant: %v", err)
 	}
-	// created_at is Postgres's now() at the start of the exchange transaction, while expires_at
-	// comes from the provider's time.Now() later in it. Allow the same 10-second tolerance as
-	// internal/cipher/oauth/result_grant_test.go.
 	if lifetime := expiresAt.Sub(createdAt); (lifetime - time.Minute).Abs() > 10*time.Second {
 		t.Fatalf("result grant lifetime = %v, want 60s within 10s (BROKER_RESULT_GRANT_TEST_SECONDS)", lifetime)
 	}
@@ -440,8 +437,6 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	if received := len(e.dispatch.service.Requests()); received != 1 {
 		t.Errorf("the stand-in for Dispatch received %d writes, want the one inside the grant", received)
 	}
-	// e.introspect reads a live answer and refuses one whose exp is not ahead; an inactive answer
-	// carries exp 0, so the ended grant's token is read through requireActive instead.
 	newPlainBroker(b.Addr).requireActive(t, token, e.apiToken, false, "the grant the token was minted for has ended")
 }
 

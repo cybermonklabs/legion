@@ -278,15 +278,13 @@ func rowStored(t *testing.T, database *store.Store, artifactID string, row other
 	return false
 }
 
-const lockHeldPast = 6 * time.Second
-
 // A socket's token is answered from its admission alone, as the release before the count of
 // deletes answers it, for a page that carries a count and for one that carries none: the answer
 // takes no lock and reads no row. A writer that holds the document's advisory lock - a settlement
 // rendering the document, the transaction of a write - delays no page's authentication: a page the
 // admission found writable is answered read-write while the lock is held, so it keeps the saved
 // row of another client it holds (otherClientsRow) and sends it, its socket stays open while the
-// writer holds the lock past five seconds, and the row is stored once the writer gives the lock
+// writer holds the lock, and the row is stored once the writer gives the lock
 // back. The control, in the same run: a page the live fleet does not admit, which the release
 // before admits read-only too, is answered read-only while the lock is held, the answer on which a
 // page prunes that row.
@@ -333,7 +331,7 @@ func TestATokenIsAnsweredFromItsAdmissionWhileAWriterHoldsTheDocumentsLock(t *te
 				t.Fatalf("the seeded row's client %d is stored before the page sent its row, so the check below tests nothing", seeded.client)
 			}
 			sendUpdate(t, socket, artifactID, seeded.update)
-			time.Sleep(lockHeldPast)
+			waitForDatabaseLock(t, database)
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatalf("give the document's lock back: %v", err)
 			}

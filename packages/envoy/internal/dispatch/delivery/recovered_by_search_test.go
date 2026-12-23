@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// recoveredLines is each recovered_by_search record of logs, by what it names: the repository
-// and the pull request or run, then what it recovered.
 func recoveredLines(logs []map[string]any) map[string]map[string]any {
 	lines := map[string]map[string]any{}
 	for _, record := range logs {
@@ -28,11 +26,6 @@ func recoveredLines(logs []map[string]any) map[string]map[string]any {
 	return lines
 }
 
-// TestTheMergedPullRequestSearchLogsWhatNoDeliveryBrought: the search finds two merged pull
-// requests of the population. #501's delivery reached Dispatch, which stored it; #502's did not.
-// The pass logs recovered_by_search for #502 alone, naming the delivery to look for (the
-// pull_request closed event of acme/widgets#502 at its merge) and how long after the merge the
-// pass found it, and stores both as before. A pass that logs nothing, or logs #501 too, fails.
 func TestTheMergedPullRequestSearchLogsWhatNoDeliveryBrought(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -95,20 +88,11 @@ func TestTheMergedPullRequestSearchLogsWhatNoDeliveryBrought(t *testing.T) {
 	}
 }
 
-// deployRunListed is one run of the deploy workflow's listing in the row below.
 type deployRunListed struct {
 	id, attempt int
 	ended       bool
 }
 
-// TestTheDeployRunListingLogsWhatNoDeliveryBrought: the deploy workflow's listing names five
-// runs, each concluded, with every job finished. The pass logs recovered_by_search once for each
-// run whose stored row lacked what the listing gave, with the first thing it lacked: run 960 is not
-// stored at all (run); 964 is stored at attempt 1 and listed at attempt 2 (attempt); 961 is stored
-// running (conclusion); 963 is stored concluded with only a running job (jobs). Run 962 is stored
-// as the listing gives it, and logs nothing; nor does a PR-checks run that is not stored, since
-// only the deploy-run listing is read for this. A pass that logs nothing, logs 962, or names
-// another lack, fails.
 func TestTheDeployRunListingLogsWhatNoDeliveryBrought(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

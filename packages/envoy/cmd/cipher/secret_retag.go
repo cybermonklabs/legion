@@ -101,9 +101,6 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	flags := secretFlags(form, stderr)
 	newOwner := flags.String("owner", "", "the new owner: me (the email of the person your AWS or Google sign-in names), shared, a person's email, or group: and a Google group's lowercase email")
 	newTier := flags.String("tier", "", "the new tier: agent or human")
-	// f is every tag flag's value, each registered straight into its field, so the tags the retag
-	// sets and removes read the flags themselves (tagFlagTable), and the checks below write each
-	// value's canonical form back into it.
 	var f tagFlags
 	flags.StringVar(&f.Type, "type", "", strings.Join(policy.Types, ", ")+" or none")
 	flags.StringVar(&f.GitHubOwners, "github-owners", "", `the GitHub accounts a github-app or github-app-kms secret mints for, or a github-installations secret hands stored tokens over for, separated by spaces ("<login> <login>"), or none`)
@@ -185,8 +182,6 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	// after is the secret's tags once this retag lands: the tags held, less those it removes, with
-	// those it sets.
 	after := maps.Clone(held.Tags)
 	if after == nil {
 		after = map[string]string{}
@@ -215,9 +210,6 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 		return secretFailIn(stderr, form, s, err)
 	}
 	owner, tier := after[policy.TagOwner], after[policy.TagTier]
-	// The store's own limit on a tag value (checkTagValues), over every tag this retag
-	// writes: each it sets or changes, the requesters a guard rewrite writes, and the owner and tier
-	// every AWS tag write sends again. A value it leaves as the secret holds it is not written.
 	written := map[string]string{}
 	for key, value := range after {
 		if held.Tags[key] != value || key == policy.TagOwner || key == policy.TagTier {
@@ -254,13 +246,9 @@ func cmdSecretRetag(opts secretstore.WriterOptions, args []string, stdout, stder
 			if err := writeGuardRewrite(s, id, after, rewrite); err != nil {
 				reportRewriteFailure(s, stderr, form, name, rewrite, held, err)
 				if secretstore.Unknown(err) {
-					// The removal landed, and whether the rewrite did is open, so the reread
-					// claims nothing of a write: rereadRetag would say "the write … stands", and a
-					// person who reads that may leave the secret without its guard.
 					rereadOpen(s, stdout, stderr, form, name)
 					return 1
 				}
-				// The removal landed, so the broker is asked to reread whatever the rewrite did.
 				rereadRetag(s, stdout, stderr, form, name, policy.TypeFromTags(after))
 				return 1
 			}
@@ -432,25 +420,12 @@ func reportRewriteFailure(s *secretSession, stderr io.Writer, form, name, rewrit
 	show := fmt.Sprintf("looked in %s. Read the tags as they now stand with `%s`", s.storeName(), secretShowCommand(s, name))
 	switch {
 	case secretstore.Landed(err):
-		// AWS: the rewrite landed, and its read-back then found another writer's retag beside
-		// it, or could not be read (githubOwnersCheck). The requesters tag holds what this
-		// retag wrote.
 		fmt.Fprintf(stderr, "agent-secrets %s: the removal stands, and %s's requesters were written as %q, but %v; %s\n", form, name, rewrite, s.refusedAs(err), show)
 	case secretstore.Unknown(err):
-		// The store's answer to the rewrite leaves open whether it landed: the requesters tag
-		// holds what this retag wrote or what it held before, and only reading it tells which.
 		fmt.Fprintf(stderr, "agent-secrets %s: the removal stands, but whether %s's requesters were written as %q is unknown: %v; %s\n", form, name, rewrite, err, show)
 	case errors.Is(err, secretstore.ErrTagsChanged):
-		// GCP: the store refused the rewrite before acting, because another writer changed the
-		// secret after the removal. The requesters tag holds what that writer left, which only
-		// reading it tells.
 		fmt.Fprintf(stderr, "agent-secrets %s: the removal stands, but another writer changed %s's tags after it, so its requesters were not written as %q: %v; %s\n", form, name, rewrite, s.refusedAs(err), show)
 	default:
-		// The store refused the rewrite before acting on it, or the read made before it failed
-		// and nothing was sent, so what the requesters tag holds now is what it held before this
-		// retag: the removal did not touch it. Each of rollbackGuards was either leaving it
-		// (harmless to leave) or joining it (the secret keeps one of its tags with no guard,
-		// which a broker from before those tags would serve), and the two need different words.
 		_, heldProject, heldKinds := policy.SplitGuards(held.Tags[policy.TagRequesters])
 		_, wantProject, wantKinds := policy.SplitGuards(rewrite)
 		holds, wants := [2]bool{heldProject, heldKinds}, [2]bool{wantProject, wantKinds}

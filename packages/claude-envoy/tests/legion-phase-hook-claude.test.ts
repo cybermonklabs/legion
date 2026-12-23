@@ -783,6 +783,7 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
   )
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "each role loads its own generated plugins: the skills of its row under each source's own plugin name, and no question tool",
   async () => {

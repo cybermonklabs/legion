@@ -27,8 +27,6 @@ import (
 func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:55); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	const (
-		// probeWait is the bound of the email read, written here and never read from the code
-		// under test, so a changed bound fails the row.
 		probeWait = 1500 * time.Millisecond
 	)
 	start := time.Date(2026, time.November, 28, 9, 0, 0, 0, time.UTC)
@@ -62,8 +60,6 @@ func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
 				_, stderr, code = runSecretOn(t, stores, "show", "SCRATCH_TEST")
 				close(done)
 			}()
-			// A row that ends before the command returned lets every held read go, so the command
-			// returns before the server, the broker and the settings it reads are taken back.
 			t.Cleanup(func() {
 				release()
 				testwait.Receive(t, "the command to return once the metadata server let its reads go", done)
@@ -72,7 +68,6 @@ func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
 				if path := testwait.Receive(t, "the metadata server to hold a read of the command", holding); path != row.held {
 					t.Fatalf("the metadata server holds a read of %s, want %s", path, row.held)
 				}
-				// The code arms a read's bound before it sends the read, so the bound is armed now.
 				if armed, want := clk.Armed(), start.Add(row.endsAfter); len(armed) != 1 || !armed[0].Equal(want) {
 					t.Fatalf("while the server holds %s the metadata client has armed %v on its clock, want only %s (%s after %s)", row.held, armed, want, row.endsAfter, start)
 				}

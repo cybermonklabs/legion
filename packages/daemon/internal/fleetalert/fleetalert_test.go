@@ -183,6 +183,7 @@ func TestTheWriterKnowsEachCaseOfR6(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
 	if ListSilentFor != 20*time.Minute {
 		t.Errorf("ListSilentFor = %s, want 20 minutes", ListSilentFor)

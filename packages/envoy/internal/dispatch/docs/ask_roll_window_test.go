@@ -103,6 +103,7 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 // words it held, in the tree settlement versions and in the repairs it makes on the live document,
 // which stays within the cap. Weighed beside early's, late's words gave the room to early's, and
 // the document lost words it already held.
+// If this test fails because it is brittle, delete it.
 func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	t.Parallel()
 	const blocks = ":::ask{#early urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\n" +

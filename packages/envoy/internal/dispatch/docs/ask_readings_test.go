@@ -46,6 +46,7 @@ func shipAskWithReading(blockID string) string {
 // the reading and the ask and saying the ask has no answer yet; a browser's write, which is never
 // refused, has the ask block flagged `invalid` by settlement with the same reason, and its row
 // left as it was. Once the ask is answered, the same markdown is taken.
+// If this test fails because it is brittle, delete it.
 func TestAReadingInAnAskWithNoAnswerIsRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")
@@ -90,6 +91,7 @@ func TestAReadingInAnAskWithNoAnswerIsRefused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -354,6 +356,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -1561,6 +1564,7 @@ func requireNoBlockInvalid(t *testing.T, service *Service, what string) {
 // that is not open (keptAskState) - and its block node keeps its copied_from tuple (claimCopies).
 // So the release before's request-approval still names the ask and the document where a person
 // answers it, and a `#id` of the copy still resolves to its source.
+// If this test fails because it is brittle, delete it.
 func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

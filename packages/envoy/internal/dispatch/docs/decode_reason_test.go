@@ -16,6 +16,7 @@ import (
 // state words it so: the check a rebuild makes, the room's load, the cold read, the admission of a
 // browser's socket (loadTree) and the fork a write of a document no room holds makes (coldFork).
 // Each refusal is still an invalid update.
+// If this test fails because it is brittle, delete it.
 func TestAHistoryThatDoesNotDecodeIsRefusedNamingItsReasonOnce(t *testing.T) {
 	t.Parallel()
 	row := newProofHistory(t, 101).write("A first paragraph.\n\nA second paragraph, longer than the first.\n")

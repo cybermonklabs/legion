@@ -13,94 +13,52 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// eventStoreType is the component's token, for the reason clusteredHubType gives.
 const eventStoreType = "envoy-infra:gcp:EventStore"
 
 const (
-	defaultEventStoreName = "event-store"
-	// maxEventStoreNameBytes keeps the longest name the component derives, the reader's
-	// Deployment <name>-reader, within the 52 bytes a StatefulSet's or Deployment's name may have,
-	// as gcp:ClusteredNatsHub keeps its <name>-listener.
-	maxEventStoreNameBytes  = 52 - len("-reader")
-	defaultEventStoreDiskGb = 100
-	// minEventStoreDiskGb is the least size of a pd-balanced disk.
-	minEventStoreDiskGb     = 10
-	defaultEventStoreCPU    = "2"
-	defaultEventStoreMemory = "8Gi"
-	// The access-sync sidecar's fixed size: clickhouse-client, run for one small query every
-	// 30 seconds.
+	defaultEventStoreName      = "event-store"
+	maxEventStoreNameBytes     = 52 - len("-reader")
+	defaultEventStoreDiskGb    = 100
+	minEventStoreDiskGb        = 10
+	defaultEventStoreCPU       = "2"
+	defaultEventStoreMemory    = "8Gi"
 	eventStoreAccessSyncCPU    = "100m"
 	eventStoreAccessSyncMemory = "256Mi"
-	// The reader's fixed size: Redpanda Connect inserting at most 100 messages at a time, at
-	// Autopilot's least pod size.
-	eventStoreReaderCPU    = "250m"
-	eventStoreReaderMemory = "512Mi"
-	// maxEventStoreReplicas is the most servers a store runs: as many as the Keeper ensemble has
-	// members, one for each zone of a region of three.
-	maxEventStoreReplicas = 3
+	eventStoreReaderCPU        = "250m"
+	eventStoreReaderMemory     = "512Mi"
+	maxEventStoreReplicas      = 3
 )
 
 // EventStoreArgs are the inputs of an envoy-infra:gcp:EventStore. Every field of a plain Go type
 // is a value the consumer's program knows when it runs; kubeconfig and natsUrls may come from
 // another resource or stack.
 type EventStoreArgs struct {
-	// The kubeconfig of the cluster the store runs on, from which the component builds its own
-	// Kubernetes provider.
-	Kubeconfig pulumi.StringInput `pulumi:"kubeconfig" provider:"secret"`
-	// The existing namespace the store runs in; the component never creates it.
-	Namespace string `pulumi:"namespace"`
-	// The StatefulSet's and its headless Service's name, and the stem of every other child's: a
-	// DNS-1035 label of at most 45 bytes. event-store when unset.
-	Name *string `pulumi:"name,optional"`
-	// The ClickHouse server, pinned: <name>@sha256:<digest>. It also runs the access-sync sidecar.
-	Image string `pulumi:"image"`
-	// Redpanda Connect, the bus reader, pinned: <name>@sha256:<digest>.
-	ReaderImage string `pulumi:"readerImage"`
-	// The server's volume in whole GiB, at least 10: 100 when unset.
-	DiskSizeGb *int `pulumi:"diskSizeGb,optional"`
-	// The volume's StorageClass. Unset, the component declares its own: pd-balanced, reclaim
-	// policy Retain, bound when the pod is scheduled, and expandable.
-	StorageClassName *string `pulumi:"storageClassName,optional"`
-	// The server container's size, a Kubernetes quantity each, set as both its request and its
-	// limit: 2 CPU and 8Gi when unset.
-	Cpu    *string `pulumi:"cpu,optional"`
-	Memory *string `pulumi:"memory,optional"`
-	// The NATS servers the reader reads the bus from, at least one.
-	NatsUrls pulumi.StringArrayInput `pulumi:"natsUrls"`
-	// The existing Secret in namespace, and its key, holding the reader's NATS nkey seed, which
-	// the component mounts by reference and never reads.
-	NatsSeedSecretName string `pulumi:"natsSeedSecretName"`
-	NatsSeedSecretKey  string `pulumi:"natsSeedSecretKey"`
-	// The namespaces admitted to the server's HTTP and native ports: at least one.
-	ClientNamespaces []string `pulumi:"clientNamespaces"`
-	// How many ClickHouse servers run, each a replica of the database events: 1, 2 or 3, 1 when
-	// unset. Above 1, ClickHouse Keeper runs as a StatefulSet of three pods of its own. A running
-	// store moves between 1 and more only by a backup and a restore (README.md).
-	Replicas *int `pulumi:"replicas,optional"`
-	// A scheduled backup of the store into a Cloud Storage bucket; unset, none. It needs the
-	// consumer's gcp provider.
-	Backup *EventStoreBackupArgs `pulumi:"backup,optional"`
+	Kubeconfig         pulumi.StringInput      `pulumi:"kubeconfig" provider:"secret"`
+	Namespace          string                  `pulumi:"namespace"`
+	Name               *string                 `pulumi:"name,optional"`
+	Image              string                  `pulumi:"image"`
+	ReaderImage        string                  `pulumi:"readerImage"`
+	DiskSizeGb         *int                    `pulumi:"diskSizeGb,optional"`
+	StorageClassName   *string                 `pulumi:"storageClassName,optional"`
+	Cpu                *string                 `pulumi:"cpu,optional"`
+	Memory             *string                 `pulumi:"memory,optional"`
+	NatsUrls           pulumi.StringArrayInput `pulumi:"natsUrls"`
+	NatsSeedSecretName string                  `pulumi:"natsSeedSecretName"`
+	NatsSeedSecretKey  string                  `pulumi:"natsSeedSecretKey"`
+	ClientNamespaces   []string                `pulumi:"clientNamespaces"`
+	Replicas           *int                    `pulumi:"replicas,optional"`
+	Backup             *EventStoreBackupArgs   `pulumi:"backup,optional"`
 }
 
 // EventStoreBackupArgs is gcp:EventStore's backup: when it runs, how many backups it keeps, and
 // the bucket it writes them to.
 type EventStoreBackupArgs struct {
-	// When the backup runs, a Kubernetes CronJob schedule in UTC: five fields, or a macro such as
-	// @daily.
-	Schedule string `pulumi:"schedule"`
-	// How many backups the prefix keeps, the newest: 7 when unset, 1 to 1000.
-	Keep *int `pulumi:"keep,optional"`
-	// An existing bucket the deployment owns, which the backups go to, by name, which may come
-	// from another resource; unset, the component makes one in location.
-	Bucket pulumi.StringInput `pulumi:"bucket,optional"`
-	// The location of the bucket the component makes, such as us-central1; refused with bucket.
-	Location *string `pulumi:"location,optional"`
-	// The prefix of each backup's object name: lowercase letters, digits, '.', '_' and '-' in
-	// segments, each ending in '/'. events/ when unset.
-	Prefix *string `pulumi:"prefix,optional"`
-	// The id of the Google service account the component makes for the backups, which the
-	// servers sign their writes with and the backup job its deletes: <name>-backup when unset.
-	AccountId *string `pulumi:"accountId,optional"`
+	Schedule  string             `pulumi:"schedule"`
+	Keep      *int               `pulumi:"keep,optional"`
+	Bucket    pulumi.StringInput `pulumi:"bucket,optional"`
+	Location  *string            `pulumi:"location,optional"`
+	Prefix    *string            `pulumi:"prefix,optional"`
+	AccountId *string            `pulumi:"accountId,optional"`
 }
 
 func (b *EventStoreBackupArgs) Annotate(a infer.Annotator) {
@@ -112,42 +70,34 @@ func (b *EventStoreBackupArgs) Annotate(a infer.Annotator) {
 // with backup, the scheduled backup.
 type EventStore struct {
 	pulumi.ResourceState
-	Namespace     pulumi.StringOutput `pulumi:"namespace"`
-	HttpUrl       pulumi.StringOutput `pulumi:"httpUrl"`       // http://<name>.<namespace>.svc.cluster.local:8123
-	NativeAddress pulumi.StringOutput `pulumi:"nativeAddress"` // <name>.<namespace>.svc.cluster.local:9000
-	// The schema runner's login, Dispatch's DISPATCH_CLICKHOUSE_SCHEMA_USER and its password.
-	SchemaUser     pulumi.StringOutput `pulumi:"schemaUser"`
-	SchemaPassword pulumi.StringOutput `pulumi:"schemaPassword" provider:"secret"`
-	// The login of the role legion_reader and its password.
-	ReaderUser     pulumi.StringOutput `pulumi:"readerUser"`
-	ReaderPassword pulumi.StringOutput `pulumi:"readerPassword" provider:"secret"`
-	// The login of the role legion_dispatch_reader and its password.
+	Namespace              pulumi.StringOutput `pulumi:"namespace"`
+	HttpUrl                pulumi.StringOutput `pulumi:"httpUrl"`
+	NativeAddress          pulumi.StringOutput `pulumi:"nativeAddress"`
+	SchemaUser             pulumi.StringOutput `pulumi:"schemaUser"`
+	SchemaPassword         pulumi.StringOutput `pulumi:"schemaPassword" provider:"secret"`
+	ReaderUser             pulumi.StringOutput `pulumi:"readerUser"`
+	ReaderPassword         pulumi.StringOutput `pulumi:"readerPassword" provider:"secret"`
 	DispatchReaderUser     pulumi.StringOutput `pulumi:"dispatchReaderUser"`
 	DispatchReaderPassword pulumi.StringOutput `pulumi:"dispatchReaderPassword" provider:"secret"`
-	// With backup, the bucket the backups are in and the prefix of their names; empty without.
-	BackupBucket pulumi.StringOutput `pulumi:"backupBucket"`
-	BackupPrefix pulumi.StringOutput `pulumi:"backupPrefix"`
+	BackupBucket           pulumi.StringOutput `pulumi:"backupBucket"`
+	BackupPrefix           pulumi.StringOutput `pulumi:"backupPrefix"`
 }
 
-// eventStoreSettings are the store's plain inputs, validated, with the defaults applied, and what
-// they alone render, so all of it is known at preview.
 type eventStoreSettings struct {
 	name, namespace               string
 	image, readerImage            string
 	diskSizeGb                    int
-	storageClassName              string // "" for the component's own class
+	storageClassName              string
 	cpu, memory                   string
 	seedSecretName, seedSecretKey string
 	clientNamespaces              []string
 	configXML, accessSync         string
 	readerConfig                  string
-	// replicas is the servers' count; keeperHosts, above one, the Keeper ensemble's members.
-	replicas    int
-	keeperHosts []string
-	backup      *eventStoreBackup // nil without backup
+	replicas                      int
+	keeperHosts                   []string
+	backup                        *eventStoreBackup
 }
 
-// address is the server's in-cluster DNS name, its headless Service's.
 func (s eventStoreSettings) address() string {
 	return clusterLocal(s.name, s.namespace)
 }
@@ -160,9 +110,6 @@ func (s eventStoreSettings) nativeAddress() string {
 	return s.address() + ":" + strconv.Itoa(eventstore.NativePort)
 }
 
-// eventStoreSeededInput names the first plain string input of args that holds an nkey seed
-// (bus.HoldsSeed), by its path and never its value: each reaches a Kubernetes object or a refusal
-// that quotes it. kubeconfig and natsUrls are Inputs, checked once they resolve.
 func eventStoreSeededInput(args *EventStoreArgs) (string, bool) {
 	type field struct{ path, value string }
 	fields := []field{
@@ -193,8 +140,6 @@ func eventStoreSeededInput(args *EventStoreArgs) (string, bool) {
 	return "", false
 }
 
-// newEventStoreSettings validates args and renders what the plain inputs alone decide. Every
-// refusal is a core.InputError naming the input, a seed in any plain string input first.
 func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 	if input, ok := eventStoreSeededInput(args); ok {
 		return eventStoreSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
@@ -285,8 +230,6 @@ func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 // Kubernetes children on the provider it builds from kubeconfig (newEventStoreKubernetes), and
 // sets the outputs after the component registers.
 func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts ...pulumi.ResourceOption) (*EventStore, error) {
-	// The name is quoted in every refusal below and the component registers under it, so a seed
-	// there is refused first, as NewNatsHub refuses one in its own name.
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", eventStoreType, core.SeedRefusal("the component's name"))
 	}
@@ -317,8 +260,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 			return nil, err
 		}
 	}
-	// Registering replaces every output field with one the engine's answer resolves, so the
-	// outputs are set after it.
 	comp.Namespace = pulumi.String(s.namespace).ToStringOutput()
 	comp.HttpUrl = pulumi.String(s.httpURL()).ToStringOutput()
 	comp.NativeAddress = pulumi.String(s.nativeAddress()).ToStringOutput()

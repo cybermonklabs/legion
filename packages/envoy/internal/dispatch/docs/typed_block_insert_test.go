@@ -129,6 +129,7 @@ func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 // writes the markdown beside the typed block instead. A paragraph after an ask's options is
 // anchored on the options list's own block: one anchored on an option's text lands in that
 // option's item, beside its text (TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor).
+// If this test fails because it is brittle, delete it.
 func TestAnInsertATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -268,6 +269,7 @@ var namedAnchor = regexp.MustCompile(`\((after|before): "block:([^"]*)"\)`)
 // and a reading lands among the children of the decision its anchor's reading stands in, though
 // a decision enclosing that one carries its id. Each row says main's answer, and why the edit's
 // answer differs where it does.
+// If this test fails because it is brittle, delete it.
 func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.ParseRendering(readingFixture)
@@ -776,6 +778,7 @@ func TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 // text, so a heading before it cannot stand there. The refusal names the list item, its rule and
 // what breaks it, and the anchor on the list item itself, which writes the markdown before the
 // whole list.
+// If this test fails because it is brittle, delete it.
 func TestAnInsertAListItemCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(listAndQuoteFixture)
@@ -1135,6 +1138,7 @@ const refusedMoveFixture = "## Latency\n\n:::requirement{#r1}\nThe read succeeds
 // moved block outside it: a heading beside a requirement's paragraph, by its block or by a quote of
 // it, after it or before it, and a heading before a list item's text, where the anchor on the item
 // lands it before the whole list. The refusal is the batch's, which writes nothing.
+// If this test fails because it is brittle, delete it.
 func TestAMovedBlockATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	requirement := func(*testing.T, *pmdoc.Node) string { return "r1" }

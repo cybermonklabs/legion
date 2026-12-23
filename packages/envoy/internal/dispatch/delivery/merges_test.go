@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The commits these tests name: a merge commit of each pull request and its final head, 40 hex
-// each, so every one is a commit a row can hold.
 const (
 	mergeOfFive  = "5555555555555555555555555555555555555555"
 	mergeOfSix   = "6666666666666666666666666666666666666666"
@@ -30,7 +28,6 @@ const (
 	headOfTen    = "fafafafafafafafafafafafafafafafafafafafa"
 )
 
-// mergeTestTime reads an RFC 3339 time a test writes as a literal.
 func mergeTestTime(t *testing.T, value string) time.Time {
 	t.Helper()
 	at, err := time.Parse(time.RFC3339, value)
@@ -40,8 +37,6 @@ func mergeTestTime(t *testing.T, value string) time.Time {
 	return at
 }
 
-// storedMerge is what a row holds of its merge, as a test reads it: the title too, so a test can
-// tell that a later write applied at all.
 type storedMerge struct {
 	title          string
 	mergeCommitSHA string
@@ -59,7 +54,6 @@ func readMerge(t *testing.T, ctx context.Context, pool *store.Pool, repo string,
 	return merge
 }
 
-// numbersOf is the pull request numbers of merged, in its order, which is what a failure names.
 func numbersOf(merged []MergedPullRequest) []int {
 	numbers := make([]int, len(merged))
 	for i, pull := range merged {
@@ -68,10 +62,6 @@ func numbersOf(merged []MergedPullRequest) []int {
 	return numbers
 }
 
-// A merged head keeps the commit GitHub merged it as and the time it merged, and a later write
-// of the same pull request that carries neither, such as an edit delivered by a listener of the
-// release before this one, keeps both. An open pull request's answer names a test merge commit,
-// which is no merge, so its row stores none.
 func TestAMergedHeadRowKeepsItsMergeCommitAndItsTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -114,8 +104,6 @@ func TestAMergedHeadRowKeepsItsMergeCommitAndItsTime(t *testing.T) {
 	}
 }
 
-// pullRequestWebhook is the body GitHub posts for one `pull_request` event of acme/widgets: a
-// merged pull request of issue's branch, carrying its merge commit and the time it merged.
 func pullRequestWebhook(issue, action string, number int, head, base, mergeCommit, mergedAt, updatedAt string) map[string]any {
 	return map[string]any{
 		"action":     action,
@@ -134,8 +122,6 @@ func pullRequestWebhook(issue, action string, number int, head, base, mergeCommi
 	}
 }
 
-// envelopePayload is the payload the listener's normalizer makes of a GitHub webhook body, as
-// the intake decodes it from the envelope it publishes.
 func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 	t.Helper()
 	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
@@ -148,11 +134,6 @@ func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 	return payload
 }
 
-// The newest merge of an issue is the pull request that merged last, not the one whose newest
-// event came last: an edit of a pull request merged earlier moves its event_at past a later
-// merge. #6 merges first, #5 after it, and #6 is then edited, so the order by event_at and the
-// order by number both answer #6, and only the time of each merge answers #5. Both writers carry
-// that time: a head GitHub answered, and the envelope the listener makes of a webhook.
 func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	t.Parallel()
 	first, second, edited := "2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z", "2026-03-03T10:00:00Z"
@@ -214,10 +195,6 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	})
 }
 
-// The rule this build judges by is above the rule every merged row stored before it was judged
-// by, so the reconcile's rule arm offers each such row once, and its refresh stores the merge
-// commit and the time GitHub answers for it. A row whose pull request GitHub no longer answers
-// is stamped at the current rule and keeps no time, and neither row is offered again.
 func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -231,7 +208,6 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("store #%d: %v", number, err)
 		}
-		// The rule the release before this one stamped every row it read with.
 		if _, err := pool.Exec(ctx, `
 			update pull_request_heads set attribution_rule = 2 where repo = 'acme/widgets' and number = $1
 		`, number); err != nil {
@@ -297,11 +273,6 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	}
 }
 
-// Whether a commit holds a merge is read from GitHub once and kept for good, a no as a yes,
-// since two commits never change. GitHub's compare of the commit with the merge commit answers
-// it: `behind` is a yes, `diverged` a no. A read that fails tells nothing and is kept nowhere,
-// so the next asks again. The answer is kept under the lowercased repository, as branch_commits
-// keeps its own, so a caller that spells the repository with capitals reads it too.
 func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -382,10 +353,6 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	}
 }
 
-// The landing of a branch on the base it merged into is a merged pull request whose head is
-// that branch: LandingOf lists each, newest merge first, with its merge commit and final head,
-// whatever spelling of the repository its row carries. A pull request still open from that
-// branch, one merged from another branch and one of another repository are none of it.
 func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -426,9 +393,6 @@ func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMe
 	}
 }
 
-// An issue's merge in a repository it links a pull request of is the newest of the merged pull
-// requests it links there: MergeIn lists them, newest merge first, with each one's base. Asked of
-// the issue's own repository, which no link of it can name, it answers nothing.
 func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -450,8 +414,6 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 			t.Fatalf("store acme/tools#%d: %v", number, err)
 		}
 	}
-	// #10 merged first and was edited last, so the order by event_at and the order by number
-	// both answer #10.
 	write(10, headOfSix, "release", mergeOfSix, "2026-03-01T10:00:00Z", "2026-03-03T10:00:00Z")
 	write(9, headOfFive, "main", mergeOfFive, "2026-03-02T10:00:00Z", "2026-03-02T10:00:00Z")
 
@@ -471,14 +433,6 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	}
 }
 
-// The merged pull request that merged last holds the lowest MergeRank among an issue's heads
-// (HeadsAttributedTo), by NewestMergeFirst, across every repository, and so within each
-// repository too, its name compared without case. The issue holds acme/widgets#5, which merged
-// last there; acme/widgets#6, which merged before it, with the higher number; Acme/Widgets#7, the
-// same repository spelled with capitals, which merged between them; acme/tools#9, which merged
-// after all three; and acme/tools#10, which is open. The lowest rank of the merged heads names #9
-// in the issue, and #5 and #9 in their repositories: never #6 or #7, which an order by number or
-// a repository compared with its case would name.
 func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -510,8 +464,6 @@ func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing
 	if len(heads) != 5 {
 		t.Fatalf("HeadsAttributedTo(%s) = %+v, want the five pull requests stored for it", issue, heads)
 	}
-	// newest names the merged head of the lowest MergeRank of each group: "" for the whole issue,
-	// and each repository under its lower-cased name.
 	newest, rank := map[string]string{}, map[string]int{}
 	for _, head := range heads {
 		if head.Open {
@@ -532,12 +484,6 @@ func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing
 	}
 }
 
-// Two merged pull requests of one number and one merge time in two repositories are ordered by
-// repository (NewestMergeFirst) in the reads that take rows in scan order: NewestPullRequestHead
-// and MergeOfIssue. acme/z#70 is written first, so a sequential scan meets it first, and at the
-// lower head commit, so the index on (issue_key, head_sha) does too. Each read runs as planned and
-// again with index scans off; without the repository key the scan order decides and a read
-// answers acme/z#70, and with the key every plan answers acme/a#70.
 func TestTheNewestMergeReadsBreakATieByRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -577,10 +523,6 @@ func TestTheNewestMergeReadsBreakATieByRepository(t *testing.T) {
 	read("sequential scan", tx)
 }
 
-// One merged pull request is read by its repository, compared without case, and its number, with
-// what MergeOfIssue reads of each: the read a results read makes of a row it has just refreshed,
-// to learn the merge commit and the time the refresh stored. An open pull request, a number with
-// no row and a pull request of another repository are none.
 func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

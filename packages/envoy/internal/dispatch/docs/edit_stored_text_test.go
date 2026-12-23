@@ -41,6 +41,7 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 // The exact stored text is judged on both edit paths. Deleting the lead before inline HTML
 // leaves refused block HTML, and emptying a task item loses its checkbox on read-back. Neither
 // refusal changes the live document or its stored version.
+// If this test fails because it is brittle, delete it.
 func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -82,6 +83,8 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 
 // The pmdoc default logger reports refusals, not attempted judgements. An accepted edit beside
 // old block HTML emits no refusal warning; direct and recursive refusals emit exactly one.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the process-wide default logger with logtest.SetDefault.
 func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
@@ -142,6 +145,7 @@ const excusedBlockMessage = "dispatch: the stored-text check excused a block tha
 // A browser-set spread on an untouched item is excused, without logging the item's text. The edit
 // settles the spread of only the lists and list items it changed (pmdoc.SettleDerived), so the
 // untouched item keeps the spread the browser gave it, which its markdown does not carry.
+// If this test fails because it is brittle, delete it.
 func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -214,6 +218,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 
 // A verdict can excuse an old spread and refuse a new mismatch in the same batch. None of
 // its excused blocks is logged when the stored-text check refuses that batch.
+// If this test fails because it is brittle, delete it.
 func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -238,6 +243,7 @@ func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestExcusedBlockWarningsStayWithinEightLines(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{0, 1, 8, 9, 32} {

@@ -70,6 +70,7 @@ function requests(dispatch: FakeDispatchFetch): string[] {
 }
 
 describe("dispatch followers --comment", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints each session the thread lists, then no longer the one that left", async () => {
     const routes: Record<string, unknown> = {
       [THREAD_FOLLOWERS]: { followers: [writer, follower] },
@@ -105,6 +106,7 @@ describe("dispatch followers --comment", () => {
     expect(result.text).toBe(`Thread of comment ${COMMENT}: 0 followers`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a session the issue's spec credits prints spec as its how", async () => {
     const dispatch = fakeDispatchFetch({
       routes: { [THREAD_FOLLOWERS]: { followers: [writer, specWriter] } },
@@ -136,6 +138,7 @@ describe("dispatch followers --comment", () => {
     expect(messageFor(error)).toBe(`COMMENT_NOT_FOUND: no comment has the id ${COMMENT}`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["a bare prefix", PREFIX, [`GET /api/v1/comments/${PREFIX}`]],
     [
@@ -186,6 +189,7 @@ describe("dispatch followers --comment", () => {
 });
 
 describe("dispatch followers --issue", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints each subscriber Dispatch lists, then none once it is gone", async () => {
     const routes: Record<string, unknown> = { [ISSUE_SUBSCRIBERS]: [subscriber] };
     const dispatch = fakeDispatchFetch({ routes });

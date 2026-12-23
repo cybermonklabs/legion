@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The published `POST /api/v2/projects/{key}/legion-outages` contract lists
+  `403 ISSUE_CREATE_SCOPE_REQUIRED`: with `DISPATCH_ISSUE_CREATE_SCOPE` on, a join that opens the
+  project's outage issue needs the project in `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS`, and is
+  refused naming `issue-create` without it, writing nothing and releasing its request key.
+time: 2026-12-22T06:54:26Z
+custom:
+  Issue: INFRA-3570

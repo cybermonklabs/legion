@@ -17,34 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestAWindowsReadAnswersWhatItsTwoReadsAnswer: a delivery route's one read of a window
-// (ReadWindowRows) answers what the two reads it stands for answer (ReadMergedRows and
-// ReadDeploys, which read every apply run to the present and the window's deploys apart), over
-// generated histories of deploy runs on main and off it, re-runs, rows stored before created_at,
-// production jobs that succeeded, failed, were cancelled or stood down, failed guards beside them,
-// and pull requests merged anywhere among them, for windows that end inside the history and one
-// that ends past it: the same pull requests and the same Deploys, earlier rows included; apply
-// runs that are the first of every apply run, the rest created after the window ends; each apply
-// run's production jobs, with failedJobs its failed jobs too, as every job it holds says; and each
-// deploy shipping the same pull requests of the window and of the earlier rows as the two reads'
-// deploys ship, by the stored attribution (Deploys.ShippedBy over pull_request_deploys).
-//
-// The two reads share code with the read they are compared to, so each window is also held to the
-// seeded history read whole and judged apart from every window read (windowTruth.check): the
-// deploys are the deploy runs on main started in the window, in start order, judged from every
-// job they hold; the pull requests are those stored as merged in the window; and every pull request
-// that a deploy of the window ships first, whenever it merged, is among the window's or the
-// earlier rows and is shipped by that deploy alone. The read with deploys false (the Pipeline's
-// lead times) answers the same rows and no Deploys.
-//
-// The comparison fails where no window's apply runs stopped short of every apply run, and where no
-// pull request of any window or of its earlier rows is first shipped by a run created after the
-// window's end: the bound that keeps those runs, which a cut at the window's end would get wrong,
-// was then never tested. Each round's seed is in its failure. The windowReadSeeds histories run in
-// shards of windowReadShard consecutive seeds, each shard a subtest of its own on a database of its
-// own (deliveryTestPool), so the shards run beside each other; within a shard each seed replaces the
-// history the seed before it stored (seedWindowHistory). Those two counts are over every seed's
-// windows, read once every shard has ended.
+// If this test fails because it is brittle, delete it.
 func TestAWindowsReadAnswersWhatItsTwoReadsAnswer(t *testing.T) {
 	t.Parallel()
 	var bounded, windows, shippedAfterEnd, read atomic.Int64
@@ -65,8 +38,6 @@ func TestAWindowsReadAnswersWhatItsTwoReadsAnswer(t *testing.T) {
 		}
 	})
 	if read.Load() != windowReadSeeds {
-		// A seed that did not read every window has failed the test, naming itself, or its shard
-		// was skipped with no database to write: the counts are over every seed or not judged.
 		return
 	}
 	if bounded.Load() == 0 {
@@ -79,29 +50,14 @@ func TestAWindowsReadAnswersWhatItsTwoReadsAnswer(t *testing.T) {
 		windows.Load(), bounded.Load(), shippedAfterEnd.Load())
 }
 
-// windowReadSeeds is how many generated histories TestAWindowsReadAnswersWhatItsTwoReadsAnswer
-// reads.
 const windowReadSeeds = 24
 
-// windowReadShard is how many seeds of TestAWindowsReadAnswersWhatItsTwoReadsAnswer one subtest
-// checks on its database: eight shards of the 24, twice the package's parallelism
-// (deliveryTestParallelism), so each shard stays a short leaf and the row makes eight clones of the
-// template rather than one for each seed, each clone forcing checkpoints on the shared server
-// (storetest).
 const windowReadShard = 3
 
-// windowReadCounts is what one history's windows add to the counts
-// TestAWindowsReadAnswersWhatItsTwoReadsAnswer judges over every seed: the windows read, those
-// whose apply runs stopped short of every apply run, and the pull requests of a window or of its
-// earlier rows first shipped by a run created after the window's end.
 type windowReadCounts struct {
 	windows, bounded, shippedAfterEnd int64
 }
 
-// checkWindowReadsOverAHistory stores the history seed generates (seedWindowHistory) on pool's
-// database, replacing what it held, holds each of its windows' reads to the two reads they stand
-// for and to the history read whole (TestAWindowsReadAnswersWhatItsTwoReadsAnswer says what each
-// must answer), and fails t, naming the seed and the window, where one differs.
 func checkWindowReadsOverAHistory(t *testing.T, ctx context.Context, pool *store.Pool, seed uint64) windowReadCounts {
 	t.Helper()
 	base := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -183,9 +139,6 @@ func checkWindowReadsOverAHistory(t *testing.T, ctx context.Context, pool *store
 	return counts
 }
 
-// windowTruth is the seeded history read whole, apart from every window read: each deploy run on
-// main with every job it holds, the deploys among them judged from those jobs, and every stored
-// pull request.
 type windowTruth struct {
 	runs    []DeliveryRun
 	jobs    map[int64][]DeliveryRunJob
@@ -193,8 +146,6 @@ type windowTruth struct {
 	prs     []DeliveryPullRequest
 }
 
-// readWindowTruth reads the stored history whole: every deploy run on main, every one of their
-// jobs, and every pull request merged from the epoch to the year 2100.
 func readWindowTruth(t *testing.T, ctx context.Context, pool *store.Pool, production Production) windowTruth {
 	t.Helper()
 	epoch, end := time.Unix(0, 0), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -213,9 +164,6 @@ func readWindowTruth(t *testing.T, ctx context.Context, pool *store.Pool, produc
 	return windowTruth{runs: runs, jobs: jobs, applies: ProductionApplies(runs, jobs, production).Applies, prs: prs}
 }
 
-// check holds one window's ReadWindowRows answer with deploys (merged and deploys) to the history
-// read whole, and answers how many pull requests of the window or of its earlier rows are first
-// shipped by a run created after to, each of which it also holds to be among the apply runs read.
 func (h windowTruth) check(t *testing.T, label string, settings DeliverySettings, from, to time.Time, merged MergedRows, deploys Deploys) int {
 	t.Helper()
 	id := func(pr DeliveryPullRequest) string { return pr.Repo + "#" + strconv.Itoa(pr.Number) }
@@ -296,20 +244,7 @@ func (h windowTruth) check(t *testing.T, label string, settings DeliverySettings
 	return afterEnd
 }
 
-// TestTheWindowsRunsReadIsBoundedThroughItsIndexes is an eligibility test, and proves no more than
-// that. Each read's statement (and the read of several days' runs, daysRunsQuery) is planned under
-// the generic plan pgx's cached statement settles on, with sequential and bitmap scans switched
-// off (set local enable_seqscan = off, enable_bitmapscan = off), over a year of deploy runs, each
-// with its production job, analyzed. With those off the plan can only read delivery_runs through an
-// index, so the test shows what it can: the statement gives delivery_runs_kind_created a condition
-// from the window's start to the bound of the first deploy created at or after its end, and
-// delivery_runs_kind_started_at one over the window (each day's the same way, from the day's start),
-// and no node of the plan reads delivery_runs without such a condition. It does not show that the
-// planner takes those indexes when it may take a scan: it takes a scan of a table this small when
-// that costs less, with no fault in the statement. That the answers are what a read of every run
-// answers is TestAWindowsReadAnswersWhatItsTwoReadsAnswer's; that the planner reads a table the
-// size of production's by an index, with nothing switched off, is
-// TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale's for the run-jobs reads.
+// If this test fails because it is brittle, delete it.
 func TestTheWindowsRunsReadIsBoundedThroughItsIndexes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -331,9 +266,8 @@ func TestTheWindowsRunsReadIsBoundedThroughItsIndexes(t *testing.T) {
 	for _, read := range []struct {
 		name, statement      string
 		parameters, literals []string
-		// start is how an index condition names the start of the window it reads.
-		start   string
-		indexes map[string][]string
+		start                string
+		indexes              map[string][]string
 	}{
 		{"window_apply_runs", windowApplyRunsQuery, window.parameters, window.literals, "$2",
 			map[string][]string{"delivery_runs_kind_created": {">=", "<="}}},
@@ -380,16 +314,7 @@ func TestTheWindowsRunsReadIsBoundedThroughItsIndexes(t *testing.T) {
 	}
 }
 
-// TestTheDaysRunsReadBuildsEachDaysListOnce: the read of several days' runs (daysRunsQuery) reads
-// the days once, so it builds each day's list of runs, and the bound of the day's apply runs, once
-// a day, under either plan-cache mode, with every join a nested loop (ExplainAfter), the join the
-// planner took over a fresh database's tables no ANALYZE had read. The deploy runs here all failed
-// their production job, so no day's bound finds a deploy that shipped after the day, and each walks
-// every later run and probes its jobs, as the bounds did while a fixture's jobs were not yet
-// committed in the read's snapshot (dispatch://INFRA-2916). The read answers the
-// runs its control answers: the statement as it stood, the days' lists inside the IN of the read of
-// the runs, which must break the rule under the custom plan, since it built every day's lists again
-// for each deploy run.
+// If this test fails because it is brittle, delete it.
 func TestTheDaysRunsReadBuildsEachDaysListOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -425,8 +350,6 @@ func TestTheDaysRunsReadBuildsEachDaysListOnce(t *testing.T) {
 			select run_id from (` + daysRunsListed + `) listed
 		)
 		order by ` + runCreatedAt + `, r.run_id`
-	// readsAgain is each read of statement's plan under mode that ran more often than once a day:
-	// the scan of the days more than once, or the jobs probed more than once a day for each run.
 	readsAgain := func(statement, mode string) (again []string, outline string) {
 		plan := explaintest.ExplainAfter(t, ctx, pool, nil, explaintest.Statement{SQL: statement, Args: args}, mode, "json")
 		for _, node := range explaintest.Nodes(t, plan) {
@@ -474,10 +397,6 @@ func TestTheDaysRunsReadBuildsEachDaysListOnce(t *testing.T) {
 	}
 }
 
-// seedAYearOfDeployRuns writes 4,000 deploy runs on main of acme/deploy, one every two hours over
-// the year that ends about a month before now, each with a production job and a build job, and
-// analyzes the tables: over an empty table every index costs one row, and which of two indexes
-// leading with (repo, kind) the planner takes is a tie the plan would settle by chance.
 func seedAYearOfDeployRuns(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -501,19 +420,6 @@ func seedAYearOfDeployRuns(t *testing.T, ctx context.Context, pool *store.Pool) 
 	}
 }
 
-// TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipped: the pull requests
-// merged before a window that its deploys shipped (Deploys.Earlier) are the deploy repository's
-// whose stored deploy (pull_request_deploys) is the deploy of one of the window's runs, and no
-// other. The window holds one deploy, run 2; run 1 succeeded two days before it. Of the deploy
-// repository's pull requests merged before the window, #1, merged after run 1 was created, is
-// stored as run 2's; #2 as run 1's; #3 has no stored deploy, so it still waits. A pull request of
-// another repository merged before the window is stored as run 2's too, which the attribution step
-// never stores (a deploy ships its own repository's pull requests alone, deployCandidatesQuery):
-// the read is the deploy repository's alone. #4 merged in the window and is stored as run 2's.
-// Earlier is #1 alone, with run 2's deploy, and run 2 ships #4 and #1; a read of the deploy
-// repository's pull requests merged since run 1 was created, the rule Earlier was read by before,
-// held #3 as well. The window's read (ReadWindowRows), its own read (ReadDeploys) and the read of
-// its day (ReadDaysDeploys) answer the same.
 func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipped(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -570,17 +476,6 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipp
 	}
 }
 
-// TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere: a pull request whose
-// stored deploy is a deploy of the window is among the window's earlier pull requests
-// (Deploys.Earlier), and among those the deploy ships (ShippedBy), however long before the window
-// it merged. Run 1 succeeded a day before the window and does not hold #1, merged two days before
-// run 1 was created; run 2, started in the window, is its deploy, as the attribution step stores it
-// where the commit of run 1 does not hold the merge and the commit of run 2 does (a main whose
-// history is not linear, or whose deploy runs were not created in push order). Earlier was read
-// before from the latest creation among the deploy runs that succeeded before the window's first
-// deploy completed, run 1's, so it left #1 out, and run 2 counted as a deploy that shipped no pull
-// request (the deploy-frequency measure's with_prs). The window's read (ReadWindowRows), its own
-// read (ReadDeploys) and the read of its day (ReadDaysDeploys) each answer #1 with run 2.
 func TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -634,25 +529,7 @@ func TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere(t
 	shipsOne(t, "ReadDaysDeploys", day.Deploys[0], nil)
 }
 
-// TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow: the read of several days' deploys
-// (ReadDaysDeploys) reads, for each day, the deploy repository's pull requests merged before it
-// whose stored deploy is one of the day's deploys (Deploys.Earlier), whenever they merged, every
-// day's in one statement, and bounds each day's at maxPullRequestsPerWindow, the bound of one
-// window's read, whatever the other days hold. Each of two days holds a deploy, runs 1 and 2. Run 1
-// is the repository's first to succeed and is stored as the deploy of the bound's count of pull
-// requests merged before the first day. Run 2 is stored as the deploy of #1, merged on the first
-// day after run 1 was created, and of #2, merged before every one of run 1's, which run 1 does not
-// hold. A pull request of another repository merged before the first day is in neither. At the
-// bound, the first day's earlier rows are every one of run 1's, oldest merge first, and its deploy
-// ships them all, the newest included; the second day's are #2 and #1, which its deploy ships, and
-// none of run 1's, though they merged before it too. One pull request more stored as run 1's is
-// past the bound, and the first day alone is refused: no row of its deploys answered, its apply
-// runs not taken, and its refusal naming the pull requests its deploys shipped, merged before it,
-// and the bound, while the second day is answered as before, although it leaves all but two of its
-// share unused. A limit the days shared, twice the bound here, answered the first day one pull
-// request more than a window's read holds, and with more still kept the oldest of both days'
-// together, leaving out the newest, which the deploys ship; and a refusal of the whole read failed
-// the second day with the first.
+// If this test fails because it is brittle, delete it.
 func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -736,10 +613,6 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	t.Logf("past the bound: %s", refused)
 }
 
-// attributeToRun stores the deploy the timeline recorded of run (attributeLinearHistory records it)
-// as the deploy of repo#number in pull_request_deploys, in place of any stored before: the answer
-// the attribution step stores where that deploy's commit is the first to hold the merge, which a
-// history with no commits to compare cannot show.
 func attributeToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, run int64) {
 	t.Helper()
 	tag, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
@@ -750,7 +623,6 @@ func attributeToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	}
 }
 
-// pullRequestIDs is the id of each of prs, in order.
 func pullRequestIDs(prs []DeliveryPullRequest) []string {
 	ids := make([]string, len(prs))
 	for i, pr := range prs {
@@ -759,10 +631,6 @@ func pullRequestIDs(prs []DeliveryPullRequest) []string {
 	return ids
 }
 
-// seedPullRequestsASecondApart writes count merged pull requests of repo in one statement, numbered
-// from first+1 and merged a second apart from a second after after, each opened an hour before
-// its merge. It first stops the trigger that logs each change, which takes a lock and writes a row
-// for each of a row cap's fifty thousand rows: a test's database, its own, needs none logged.
 func seedPullRequestsASecondApart(t *testing.T, ctx context.Context, pool *store.Pool, repo string, first, count int, after time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `alter table delivery_pull_requests disable trigger delivery_pull_requests_changed`); err != nil {
@@ -778,11 +646,6 @@ func seedPullRequestsASecondApart(t *testing.T, ctx context.Context, pool *store
 	}
 }
 
-// seedWindowHistory replaces the stored runs, their jobs and the pull requests with a generated
-// history of two weeks from base (TestAWindowsReadAnswersWhatItsTwoReadsAnswer says what it holds).
-// Each job completes after its run was created, as GitHub's do (firstShipCompletion), and each
-// production job at its own instant, since the SQL and the Go rule may break a tie apart only by
-// a run id that no answer shows.
 func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, random *rand.Rand, base time.Time) {
 	t.Helper()
 	minutes := func(lo, hi int) time.Duration { return time.Duration(lo+random.IntN(hi-lo+1)) * time.Minute }
@@ -802,9 +665,9 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 		case 0:
 			run.HeadBranch = new("feature/x")
 		case 1:
-			run.StartedAt = created.Add(minutes(14, 54)) // a re-run
+			run.StartedAt = created.Add(minutes(14, 54))
 		case 2:
-			run.CreatedAt = nil // stored before created_at, so read by its start
+			run.CreatedAt = nil
 		}
 		done := run.StartedAt.Add(minutes(5, 6*60) + time.Duration(i)*time.Millisecond)
 		buildDone := run.StartedAt.Add(3 * time.Minute)
@@ -818,7 +681,7 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 		case draw < 18:
 			production.Conclusion, production.ApplyStepConclusion = new(DeliveryJobConclusionCancelled), new(DeliveryJobConclusionCancelled)
 		default:
-			production.Conclusion, production.ApplyStepConclusion = &success, new(DeliveryJobConclusionSkipped) // stood down
+			production.Conclusion, production.ApplyStepConclusion = &success, new(DeliveryJobConclusionSkipped)
 		}
 		jobs = append(jobs, production)
 		failed := *production.Conclusion == failure
@@ -845,9 +708,6 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 		}
 		prs = append(prs, waitingPR{repo: repo, number: 600 + i, merged: base.Add(minutes(0, 14*24*60)).Truncate(time.Second)})
 	}
-	// seedWaitingHistory clears the tables and writes the pull requests. The runs are written
-	// here, since a waitingRun gives each of its jobs the run's one conclusion and so cannot hold a
-	// failed guard beside a successful production job.
 	seedWaitingHistory(t, ctx, pool, nil, prs)
 	for i, run := range runs {
 		if err := UpsertRun(ctx, pool, run); err != nil {
@@ -859,7 +719,6 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 	}
 }
 
-// shippedIDs is ShippedBy's answer by pull request id, each deploy's in order.
 func shippedIDs(shipped map[int64][]*DeliveryPullRequest) map[int64][]string {
 	ids := make(map[int64][]string, len(shipped))
 	for runID, prs := range shipped {

@@ -119,10 +119,7 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	}
 	letSettle()
 	waitFor(t, roomWait(t), "the closed issue's settlement to commit, taking the document's pending-settlement row", owesNothing)
-	deadline := time.Now().Add(10 * settle)
-	for time.Now().Before(deadline) && !failed.Load() {
-		time.Sleep(settle / 5)
-	}
+	waitFor(t, roomWait(t), "the closed issue's settlement to end", func() bool { return !settlementUnderway(service, artifactID) })
 	state := service.lockState(artifactID)
 	failures := state.settleFailures
 	service.unlockState(artifactID, state)

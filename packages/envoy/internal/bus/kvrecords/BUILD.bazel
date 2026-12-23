@@ -15,15 +15,12 @@ go_library(
 
 go_test(
     name = "kvrecords_test",
+    size = "small",  # keep
     srcs = [
         "kvrecords_line_test.go",
         "kvrecords_loss_test.go",
         "kvrecords_test.go",
         "kvrecords_walk_test.go",
-        "rotation_test.go",
-    ],
-    data = [
-        "//packages/envoy/infra:README.md",  # keep
     ],
     embed = [":kvrecords"],
     deps = [

@@ -88,6 +88,7 @@ const storeStepWait = 30 * time.Second
 // TestEveryBackfillBatchTakesTheStoreLockOrder; that package cannot run a tick, so the pass is held
 // here too, at the tick's own call site, after the event read that runs before it
 // (requireTheRollTicksObjectPassLockOrder).
+// If this test fails because it is brittle, delete it.
 func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -859,8 +860,7 @@ func (r *docsWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, 
 
 func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder pgx.Tx, done <-chan error, what string) uint32 {
 	t.Helper()
-	deadline := time.Now().Add(storeStepWait)
-	for {
+	return testwait.Until(t, what+" to queue behind the holder", func() (uint32, bool) {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting there: %v", what, err)
@@ -878,20 +878,17 @@ func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder 
 		}
 		switch len(waiting) {
 		case 0:
+			return 0, false
 		case 1:
-			return waiting[0]
-		default:
-			statements := make([]string, len(waiting))
-			for index, pid := range waiting {
-				statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
-			}
-			t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
+			return waiting[0], true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never queued there within %s", what, storeStepWait)
+		statements := make([]string, len(waiting))
+		for index, pid := range waiting {
+			statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
+		return 0, false
+	})
 }
 
 var docsStatementSpace = regexp.MustCompile(`\s+`)

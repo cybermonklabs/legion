@@ -33,6 +33,7 @@ import type { SessionContext } from "../test/stand-in-host";
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
+  // If this test fails because it is brittle, delete it.
   test(
     "a regain hook that never settles does not block the next heartbeat tick's registration",
     inRow(async () => {
@@ -219,6 +220,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a stalled pass logs a refused independent registration without claiming it refreshed",
     inRow(async () => {
@@ -306,6 +308,7 @@ describe("envoy OMP extension", () => {
     })
   );
 
+  // If this test fails because it is brittle, delete it.
   test(
     "a stall is warned once and each accepted independent refresh is logged",
     inRow(async () => {

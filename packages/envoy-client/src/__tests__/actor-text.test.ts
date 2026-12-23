@@ -3,6 +3,7 @@ import type { Actor } from "@legion/contracts";
 import { actorText } from "../actor-text";
 
 describe("actorText", () => {
+  // If this test fails because it is brittle, delete it.
   test("a person's own write is the person, and their agent's write names the agent", () => {
     const person: Actor = { kind: "user", id: "ana@example.com" };
     expect(actorText(person)).toBe("user ana@example.com");
@@ -14,6 +15,7 @@ describe("actorText", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a session keeps its service subject, and a system actor its id", () => {
     expect(actorText({ kind: "session", id: "ses-1" })).toBe("session ses-1");
     expect(

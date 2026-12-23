@@ -73,8 +73,6 @@ func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 			t.Run(form.args[0], func(t *testing.T) {
 				before := len(calls())
 				useStdin(t, form.stdin)
-				// A store with no restore call refuses `restore` instead of running it, naming
-				// secretstore.ErrNoRestore; it still asks the broker what this test judges.
 				noRestore := form.args[0] == "restore" && !store.restores()
 				want := 0
 				if noRestore {

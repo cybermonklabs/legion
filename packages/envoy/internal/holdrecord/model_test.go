@@ -268,7 +268,8 @@ func (l *nodeList[T]) add(v T) int32 {
 
 func (l *nodeList[T]) at(i int32) *T { return &l.chunks[i/nodeChunk][i%nodeChunk] }
 
-func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []modelViolation, []string) {
+// record receives each violation in discovery order. Its trace is valid only during the call.
+func explore(r modelRules, t modelTable, sc modelScenario, bound int, record func(modelViolation)) (int, []string) {
 	type node struct {
 		s      modelState
 		parent int32
@@ -298,26 +299,27 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 	}
 	var opFrom []int
 	var opTo []int32
+	var traceBuf []string
 	trace := func(i int32) []string {
 		n := 0
 		for j := i; j >= 0; j = nodes.at(j).parent {
 			n++
 		}
-		tr := make([]string, n)
+		// Leave room for the final edge of a violation found during the forward walk.
+		traceBuf = slices.Grow(traceBuf[:0], n+1)[:n]
 		for j := i; j >= 0; j = nodes.at(j).parent {
 			n--
-			tr[n] = labels[nodes.at(j).label]
+			traceBuf[n] = labels[nodes.at(j).label]
 		}
-		return tr
+		return traceBuf
 	}
 	for _, s := range sc.Init {
 		s = canon(s)
 		reach(s, -1, startLabel(sc, s))
 	}
-	var viol []modelViolation
 	var differ []string
 	add := func(kind string, s modelState, tr []string) {
-		viol = append(viol, modelViolation{sc.Name, kind, classify(r, sc, kind, s, tr), tr})
+		record(modelViolation{sc.Name, kind, classify(r, sc, kind, s, tr), tr})
 	}
 	seenUnsafe := map[modelUnsafe]bool{}
 	t.decided = &modelDecided{byJournal: map[modelJournal]*modelAnswers{}}
@@ -399,7 +401,7 @@ func explore(r modelRules, t modelTable, sc modelScenario, bound int) (int, []mo
 			add("liveness", nodes.at(i).s, trace(i))
 		}
 	}
-	return int(n), viol, differ
+	return int(n), differ
 }
 
 type modelRun struct {
@@ -415,22 +417,23 @@ func runModel(r modelRules, bound int, fail, ownRunOnly bool) modelRun {
 	t := tableOf(r)
 	out := modelRun{byWorkflow: map[string]int{}, byClass: map[string]int{}, classIn: map[string]map[string]int{},
 		shortest: map[string]modelViolation{}}
+	record := func(x modelViolation) {
+		out.total++
+		out.byClass[x.Class]++
+		if out.classIn[x.Class] == nil {
+			out.classIn[x.Class] = map[string]int{}
+		}
+		out.classIn[x.Class][x.Workflow]++
+		if s, ok := out.shortest[x.Class]; !ok || len(x.Trace) < len(s.Trace) {
+			x.Trace = slices.Clone(x.Trace)
+			out.shortest[x.Class] = x
+		}
+	}
 	for _, sc := range scenarios(r, fail, ownRunOnly) {
-		n, v, differ := explore(r, t, sc, bound)
+		n, differ := explore(r, t, sc, bound, record)
 		out.states += n
-		out.total += len(v)
 		out.byWorkflow[sc.Name] = n
 		out.differ = append(out.differ, differ...)
-		for _, x := range v {
-			out.byClass[x.Class]++
-			if out.classIn[x.Class] == nil {
-				out.classIn[x.Class] = map[string]int{}
-			}
-			out.classIn[x.Class][x.Workflow]++
-			if s, ok := out.shortest[x.Class]; !ok || len(x.Trace) < len(s.Trace) {
-				out.shortest[x.Class] = x
-			}
-		}
 	}
 	return out
 }

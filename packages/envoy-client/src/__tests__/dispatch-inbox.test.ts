@@ -300,6 +300,7 @@ async function runInbox(): Promise<{ code: number; stdout: string; stderr: strin
 }
 
 describe("dispatch inbox", () => {
+  // If this test fails because it is brittle, delete it.
   test("prints the counts, the headings in order and each row's fields", async () => {
     const { code, stdout, stderr } = await runInbox();
 
@@ -333,6 +334,7 @@ describe("dispatch inbox", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a failed credential-request read warns on stderr, counts none and prints the rest", async () => {
     pendingAnswer = refusal("BROKER_UNAVAILABLE", "the secrets broker did not answer", 502);
 
@@ -389,6 +391,7 @@ describe("dispatch inbox", () => {
     ).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a Dispatch sign-in's line names it, the scopes it asks for and its reason; a machine login's and a secret request's are unchanged", async () => {
     const noSession = { request: null, enrollment: null };
     pendingAnswer = {
@@ -477,6 +480,7 @@ describe("dispatch inbox", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("lists a Reply row by its owner and an Agent row by its session, with replier and age", async () => {
     const now = Date.now();
     repliesAnswer = {

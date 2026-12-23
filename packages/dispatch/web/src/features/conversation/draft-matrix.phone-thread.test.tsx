@@ -41,8 +41,7 @@
  * draft never leaves its field there, since another comment's Reply opens the held comment's
  * thread instead, so only the typed draft needs the line. The reload row ends the whole page, as
  * any reload does (`endAsAReload`), and loads it again over the same tab: a new query client and
- * write store over the tab's `sessionStorage`, with the reader signed in as before. It is the
- * composer's lifetime the census finds (`lifetime.ts`).
+ * write store over the tab's `sessionStorage`, with the reader signed in as before.
  *
  * A refetch can omit a previously read comment when activity moves it above a cursor already
  * read. Its card and Reply remain available: omission is not deletion evidence. A typed reply
@@ -50,11 +49,6 @@
  * Cancel reply over the docked composer's own draft parks the thread reply (`usePhoneThread`'s
  * `parked`); an omission keeps that same return path, its words and any refused or stopped state,
  * without overwriting the docked draft.
- *
- * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
- * census found above `ConversationTab` and in it that the rows do not make - are `REASONS` in
- * `draft-matrix.phone-thread.coverage.ts`, which holds each census item this file answers for to
- * a test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";

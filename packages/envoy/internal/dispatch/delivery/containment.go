@@ -102,7 +102,6 @@ func ProductionApplies(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob,
 			}
 			continue
 		}
-		// The selected fallback can be unsuccessful but still proves this listed name is not a typo.
 		real[match.Name] = true
 		if production.ApplyStep != nil && passed(match.Conclusion) &&
 			match.ApplyStep != nil && *match.ApplyStep == *production.ApplyStep && match.ApplyStepConclusion == nil {
@@ -127,22 +126,10 @@ func ProductionApplies(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob,
 	return judged
 }
 
-// compareApplies orders applies by when each completed, then by run id. GitHub times a job's
-// completion to the second, so two production deploys can complete together; the run id tells them
-// apart, so the order does not rest on the order the runs were listed in,
-// which changes as the live hub narrows a window it read (narrowedTo) with no stored row changed.
 func compareApplies(a, b Apply) int {
 	return cmp.Or(a.CompletedAt.Compare(b.CompletedAt), cmp.Compare(a.RunID, b.RunID))
 }
 
-// skippedCaller reports whether job could be a skipped call of a reusable workflow that holds a
-// listed production job. GitHub names a reusable workflow's job `<caller> / <job>`, but when it
-// skips the calling job it runs none of the called workflow's jobs and lists the call under its
-// caller's name alone. So a production job named `production-apply / production-apply` appears in
-// a run that skipped it as `production-apply`, and one nested deeper, `deploy / production / apply`,
-// as `deploy / production` (or `deploy`, when the outer call was skipped). The name alone cannot
-// tell such a call from an unrelated skipped job that shares the first part of a typo, which is why
-// ProductionApplies also asks that some run hold the listed name.
 func skippedCaller(job DeliveryRunJob, productionJobName string) bool {
 	return job.Conclusion != nil && *job.Conclusion == DeliveryJobConclusionSkipped &&
 		strings.HasPrefix(productionJobName, job.Name+" / ")

@@ -11,8 +11,8 @@ import (
 
 // PyJSONOptions are the json.dumps options PyJSON reproduces.
 type PyJSONOptions struct {
-	SortKeys    bool // sort_keys=True
-	EnsureASCII bool // ensure_ascii=True
+	SortKeys    bool
+	EnsureASCII bool
 }
 
 // Field is one key of an Object and its value.
@@ -83,8 +83,6 @@ func writePyJSON(b *strings.Builder, v reflect.Value, opts PyJSONOptions) {
 
 var objectType = reflect.TypeFor[Object]()
 
-// writePyObject writes o as json.dumps writes a dict: its keys in o's order, or sorted under
-// SortKeys. Python sorts str keys by code point, and UTF-8 bytes sort the same way.
 func writePyObject(b *strings.Builder, o Object, opts PyJSONOptions) {
 	seen := make(map[string]bool, len(o))
 	for _, field := range o {
@@ -109,13 +107,8 @@ func writePyObject(b *strings.Builder, o Object, opts PyJSONOptions) {
 	b.WriteByte('}')
 }
 
-// pyEscapes are the short escapes json.dumps writes; every other character below U+0020 is \u00XX.
 var pyEscapes = map[rune]string{'"': `\"`, '\\': `\\`, '\b': `\b`, '\f': `\f`, '\n': `\n`, '\r': `\r`, '\t': `\t`}
 
-// writePyString writes s as a JSON string as json.dumps does. Without ensureASCII it escapes only
-// the quote, the backslash and U+0000-U+001F, and writes everything else raw, U+007F and U+2028
-// included. With ensureASCII it also escapes every character outside U+0020-U+007E, above U+FFFF
-// as a surrogate pair, in lower-case hexadecimal.
 func writePyString(b *strings.Builder, s string, ensureASCII bool) {
 	if !utf8.ValidString(s) {
 		panic(fmt.Sprintf("core.PyJSON: %q is not valid UTF-8", s))

@@ -17,10 +17,10 @@ import { harnessPorts } from "./harness-ports";
 // answers the held calls, which `e2e/reset.ts` does before every row.
 
 /** The protocol a request came in: Anthropic Messages, or OpenAI Chat Completions. */
-export type FakeModelProtocol = "anthropic" | "chat";
+type FakeModelProtocol = "anthropic" | "chat";
 
 /** What the stand-in answers one request with. */
-export interface FakeModelReply {
+interface FakeModelReply {
   /** The model's text; empty where unset. */
   readonly text?: string;
   /** Set and not 200, the protocol's error object is answered with this status, its message the

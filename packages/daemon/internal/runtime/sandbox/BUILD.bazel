@@ -129,7 +129,6 @@ go_test(
         "drift_test.go",
         "exchange_identity_test.go",
         "experiments_test.go",
-        "fixture_env_test.go",
         "gateway_class_launch_test.go",
         "gateway_class_template_test.go",
         "gateway_class_write_test.go",

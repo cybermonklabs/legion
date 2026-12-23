@@ -2,26 +2,6 @@ package measures
 
 import "time"
 
-// Every delivery and CI number is one rule split in two (dispatch://INFRA-2916, R7 and R12): a day
-// builder (the functions named <Measure>Day) turns the rows of one UTC day into that day's parts,
-// and one exported fold (the functions named Fold<Measure>) turns any set of parts into the
-// answer. The delivery routes build the parts of their window's days from the rows they read and
-// fold them (Compute, PRChecks, DeployJobs, LeadTimes). A later slice of cybermonklabs/legion#3976
-// stores the parts as day rows and folds them through the same folds, so each rule has one
-// statement and a read that both families serve has one answer.
-//
-// A fold reads the parts of its own series and passes over the rest, so it can be handed every
-// part of its eval. A count or a sum adds Sum; a share is the summed Num over the summed Den, never
-// the mean of the days' shares; a quantile reads SortedSamples.Quantile over every sample of the
-// days in ascending order (MergedSamples), which is the quantile of every value of those days,
-// never the mean of the days' quantiles. For pointer-returning folds (FoldDeployFrequency,
-// FoldDeployRunSuccess, FoldReworkShare), a set that holds no part of the fold's series reads nil,
-// never 0, while a part built for a day with no rows is a zero part and reads as zero counts (and
-// nil shares). Value-returning cell folds (FoldLeadTime, FoldTiming, FoldTimeToRestore) return a
-// zero-count struct with nil quantile and rate pointers when no sample or result is present, and
-// FoldChangeFailureRate returns zero failure counts and rates in this slice (no failure source),
-// with its totals still counted.
-
 // DayPart is one series' part of one UTC day: what a day row of cybermonklabs/legion#3976's store
 // holds beside its key (project, eval and repository) and its bookkeeping, so a fold reads a
 // stored row and a part built on request alike, and its JSON keys are the stored row's. Sum, Num,
@@ -37,8 +17,7 @@ import "time"
 // rather than an issue (dispatch://INFRA-2916, D1); the builders here read no project, and leave it
 // to the caller that attributes their rows.
 type DayPart struct {
-	Series string `json:"series"`
-	// Day is the UTC midnight the day starts at.
+	Series         string             `json:"series"`
 	Day            time.Time          `json:"day"`
 	N              int                `json:"n"`
 	Sum            *float64           `json:"sum"`
@@ -150,7 +129,6 @@ func FoldSeries(parts []DayPart, series string) Folded {
 	return f
 }
 
-// share is the summed numerator over the summed denominator, nil when the denominator is 0.
 func (f Folded) share() *float64 {
 	if f.Den == 0 {
 		return nil
@@ -158,7 +136,6 @@ func (f Folded) share() *float64 {
 	return new(f.Num / f.Den)
 }
 
-// partsByDay is parts by the UTC day each is of, YYYY-MM-DD.
 func partsByDay(parts []DayPart) map[string][]DayPart {
 	byDay := map[string][]DayPart{}
 	for _, part := range parts {

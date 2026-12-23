@@ -5,11 +5,22 @@ load(":test-inputs.bzl", "envoy_bun_test")
 # gazelle:exclude test/fixtures
 
 _TEST_SUPPORT = glob(
-    ["src/**/*.ts", "test/**/*.ts"],
-    exclude = ["**/*.test.ts", "test/nats-wss.integration.ts", "test/session-stall.ts"],
+    [
+        "src/**/*.ts",
+        "test/**/*.ts",
+    ],
+    exclude = [
+        "**/*.test.ts",
+        "test/nats-wss.integration.ts",
+        "test/session-stall.ts",
+    ],
 )
 
-_SETTINGS = ["bunfig.toml", "package.json", "tsconfig.json"]
+_SETTINGS = [
+    "bunfig.toml",
+    "package.json",
+    "tsconfig.json",
+]
 
 _WORKSPACE_DATA = [
     "//packages/cipher-client:srcs",
@@ -24,7 +35,11 @@ _RUNTIME_READS = {
         "src/__tests__/comment-mention.live.test.ts",
         "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
+        "src/__tests__/dispatch-config-cli.test.ts",
+        "src/__tests__/dispatch-config-shapes.test.ts",
+        "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
+        "src/__tests__/dispatch-next-issue.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
@@ -41,7 +56,13 @@ _RUNTIME_READS = {
 
 filegroup(
     name = "ci_report_fixtures",
-    srcs = glob(["test/fixtures/ci-report*/**"], exclude = ["**/*.sh", "**/cases/**"]),
+    srcs = glob(
+        ["test/fixtures/ci-report*/**"],
+        exclude = [
+            "**/*.sh",
+            "**/cases/**",
+        ],
+    ),
 )
 
 filegroup(
@@ -63,7 +84,10 @@ _LONG = [
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
-_NATS_LIVE = ["src/__tests__/nats-auth.test.ts", "src/__tests__/session-reply-grant.test.ts"]
+_NATS_LIVE = [
+    "src/__tests__/nats-auth.test.ts",
+    "src/__tests__/session-reply-grant.test.ts",
+]
 
 _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/dispatch-keyed-resend-live.test.ts",
@@ -72,7 +96,19 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/standalone-nkey.test.ts",
 ]
 
-_DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts", "src/__tests__/dispatch-proxy-process.test.ts"]
+_DISPATCH_CLI = [
+    "src/__tests__/dispatch-cli.test.ts",
+    "src/__tests__/dispatch-proxy-process.test.ts",
+]
+
+_DISPATCH_IO = [
+    "src/__tests__/dispatch-api.test.ts",
+    "src/__tests__/dispatch-bin.test.ts",
+    "src/__tests__/dispatch-config-cli.test.ts",
+    "src/__tests__/dispatch-config-shapes.test.ts",
+    "src/__tests__/dispatch-delivery-rank.test.ts",
+    "src/__tests__/dispatch-next-issue.test.ts",
+]
 
 _DISPATCH_PROXY = [
     "src/__tests__/dispatch-job-result.test.ts",
@@ -84,7 +120,7 @@ _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
 )
 
 _CONNECTION_TESTS = glob(
@@ -93,32 +129,44 @@ _CONNECTION_TESTS = glob(
         "src/__tests__/envoy-*.test.ts",
         "src/__tests__/nats-*.test.ts",
         "src/__tests__/transport*.test.ts",
-        "src/token-file-credential.test.ts",
     ],
     exclude = _LONG + _NATS_LIVE + _STACK_TESTS,
-)
+) + ["src/token-file-credential.test.ts"]
+
+_DELIVERY_TESTS = [
+    "src/__tests__/consumer-delivery.test.ts",
+    "src/__tests__/delivery.test.ts",
+]
 
 [
     envoy_bun_test(
         name = name,
         size = "small",
         srcs = files,
-        bun_args = ["--timeout", "45000"] + ["./" + file for file in files],
-        data = _TEST_DATA,
         api = True,
+        bun_args = [
+            "--timeout",
+            "45000",
+        ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
+        data = _TEST_DATA,
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
     )
     for name, files in [
-        ("bun_test", glob(
-            ["**/*.test.ts"],
-            exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
-        )),
+        (
+            "bun_test",
+            glob(
+                ["**/*.test.ts"],
+                exclude = _DELIVERY_TESTS + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+            ),
+        ),
         ("bun_test_connections", _CONNECTION_TESTS),
+        ("bun_test_delivery", _DELIVERY_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
+        ("bun_test_dispatch_io", _DISPATCH_IO),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
     ]
 ]
@@ -127,11 +175,14 @@ envoy_bun_test(
     name = "bun_test_nats_auth",
     size = "small",
     srcs = _NATS_LIVE,
-    bun_args = ["--timeout", "45000"] + ["./" + file for file in _NATS_LIVE],
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _NATS_LIVE],
     candidates = _TEST_SUPPORT,
-    reads = _RUNTIME_READS,
     data = _SETTINGS + _WORKSPACE_DATA + ["//packages/contracts:fixtures/session-grant.json"],
     env = {"LEGION_E2E": "1"},
+    reads = _RUNTIME_READS,
     script = None,
     tmpdir_left_empty = True,
     tools = ["nats_servers"],
@@ -141,9 +192,9 @@ envoy_bun_test(
     name = "bun_test_long",
     size = "small",
     srcs = _LONG,
-    data = _SETTINGS + _WORKSPACE_DATA,
     api = True,
     candidates = _TEST_SUPPORT,
+    data = _SETTINGS + _WORKSPACE_DATA,
     reads = _RUNTIME_READS,
     script = "test:long",
     tmpdir_left_empty = True,
@@ -154,7 +205,10 @@ bun_test(
     size = "small",
     srcs = _PACKAGE_EXPORTS,
     bun_args = _PACKAGE_EXPORTS,
-    data = [":srcs", "//packages/test-fixtures:srcs"],
+    data = [
+        ":srcs",
+        "//packages/test-fixtures:srcs",
+    ],
     overlay = API_GENERATED,
     script = None,
 )
@@ -176,6 +230,7 @@ bun_script_test(
 )
 
 _STACK_BUNDLE = "//packages/envoy:envoy_stack_binaries"
+
 _STALL_DATA = _SETTINGS + _WORKSPACE_DATA + [_STACK_BUNDLE]
 
 _STALL_ENV = {
@@ -188,29 +243,30 @@ _DISPATCH_SERVICES = ["postgres_bun"]
 
 envoy_bun_test(
     name = "bun_test_nats_stall",
-    srcs = ["src/__tests__/nats-stall.test.ts"],
-    data = _STALL_DATA,
-    candidates = _TEST_SUPPORT,
-    reads = _RUNTIME_READS,
     size = "small",
+    srcs = ["src/__tests__/nats-stall.test.ts"],
+    candidates = _TEST_SUPPORT,
+    data = _STALL_DATA,
     env = _STALL_ENV,
+    reads = _RUNTIME_READS,
     script = "test:stall:nats",
 )
 
 envoy_bun_test(
     name = "bun_test_session_stall",
-    srcs = ["test/session-stall.ts"],
-    data = _STALL_DATA,
-    candidates = _TEST_SUPPORT,
-    reads = _RUNTIME_READS,
     size = "small",
+    srcs = ["test/session-stall.ts"],
+    candidates = _TEST_SUPPORT,
+    data = _STALL_DATA,
     env = _STALL_ENV,
+    reads = _RUNTIME_READS,
     script = "test:stall:session",
 )
 
 [
     envoy_bun_test(
         name = name,
+        size = "small",
         srcs = ["src/__tests__/ci-results.live.test.ts"],
         bun_args = [
             "src/__tests__/ci-results.live.test.ts",
@@ -223,7 +279,6 @@ envoy_bun_test(
         reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,
-        size = "small",
     )
     for name, pattern in [
         ("bun_test_ci_results", "\"^(?!.*A[1-7]:)\""),
@@ -235,14 +290,18 @@ envoy_bun_test(
 [
     envoy_bun_test(
         name = name,
+        size = "small",
         srcs = ["src/__tests__/nats-credential.test.ts"],
-        bun_args = ["src/__tests__/nats-credential.test.ts", "-t", pattern],
+        bun_args = [
+            "src/__tests__/nats-credential.test.ts",
+            "-t",
+            pattern,
+        ],
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
         reads = _RUNTIME_READS,
         script = None,
-        size = "small",
     )
     for name, pattern in [
         ("bun_test_nats_credential", "\"a session's connection to a hub behind the auth service.*(a token revoked|a session switch|NATS_AUTH=broker)\""),
@@ -256,11 +315,11 @@ bun_test(
     srcs = ["test/nats-wss.integration.ts"],
     bun_args = ["./test/nats-wss.integration.ts"],
     data = _SETTINGS + _WORKSPACE_DATA + [
-        ":srcs",
         "test/envoy-stack.ts",
         "test/nats-wss-client.ts",
         "test/nats-wss-route.ts",
         "test/stall-proxy.ts",
+        ":srcs",
         "//packages/claude-envoy:channel_server",
         "//packages/pi-envoy:wss_test_support",
         "//skills:dispatch-first/SKILL.md",
@@ -274,61 +333,75 @@ bun_test(
 [
     envoy_bun_test(
         name = name,
+        size = "small",
         srcs = [test],
-        bun_args = [test] + args,
         api = True,
+        bun_args = [test] + args,
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,
         reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,
-        size = "small",
     )
     for name, test, args in [
-        ("bun_test_ci_report", "src/__tests__/ci-report.live.test.ts", ["-t", "\"^(?!.*(matrix|ends the proxy|grant ended|failed proxy))\""]),
-        ("bun_test_ci_report_airlock", "src/__tests__/ci-report.live.test.ts", ["-t", "\"(matrix|ends the proxy|grant ended|failed proxy)\""]),
+        (
+            "bun_test_ci_report",
+            "src/__tests__/ci-report.live.test.ts",
+            [
+                "-t",
+                "\"^(?!.*(matrix|ends the proxy|grant ended|failed proxy))\"",
+            ],
+        ),
+        (
+            "bun_test_ci_report_airlock",
+            "src/__tests__/ci-report.live.test.ts",
+            [
+                "-t",
+                "\"(matrix|ends the proxy|grant ended|failed proxy)\"",
+            ],
+        ),
         ("bun_test_ci_report_long_output", "src/__tests__/ci-report-long-output.live.test.ts", []),
     ]
 ]
 
 envoy_bun_test(
     name = "bun_test_newer_subject_delivery",
-    srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
-    data = _STALL_DATA,
-    candidates = _TEST_SUPPORT,
-    reads = _RUNTIME_READS,
     size = "small",
+    srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
+    candidates = _TEST_SUPPORT,
+    data = _STALL_DATA,
     env = _STALL_ENV,
+    reads = _RUNTIME_READS,
     script = "test:newer-subject",
 )
 
 envoy_bun_test(
     name = "bun_test_standalone_nkey",
+    size = "small",
     srcs = ["src/__tests__/standalone-nkey.test.ts"],
     bun_args = [
         "--timeout",
         "45000",
         "src/__tests__/standalone-nkey.test.ts",
     ],
-    data = _STALL_DATA,
     candidates = _TEST_SUPPORT,
-    reads = _RUNTIME_READS,
-    size = "small",
+    data = _STALL_DATA,
     env = _STALL_ENV,
+    reads = _RUNTIME_READS,
     script = None,
 )
 
 [
     envoy_bun_test(
         name = "bun_test_" + lane,
+        size = "small",
         srcs = [test],
         bun_args = [test],
-        data = _STALL_DATA,
         candidates = _TEST_SUPPORT,
-        reads = _RUNTIME_READS,
-        size = "small",
+        data = _STALL_DATA,
         env = _STALL_ENV,
+        reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,
     )
@@ -350,7 +423,10 @@ filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
-        exclude = ["**/*.test.ts", "src/__tests__/**"],
+        exclude = [
+            "**/*.test.ts",
+            "src/__tests__/**",
+        ],
     ) + [
         "bunfig.toml",
         "package.json",

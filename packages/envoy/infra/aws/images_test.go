@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// imageByDigest is an image reference pinned by digest, as aws:Dispatch's own image must be.
 var imageByDigest = envoyaws.DispatchImageShape
 
-// taskImages maps each container of each task definition in children to its image, keyed
-// "<task>/<container>".
 func taskImages(t *testing.T, children map[string]pulumitest.Registration) map[string]string {
 	t.Helper()
 	images := map[string]string{}
@@ -28,8 +25,6 @@ func taskImages(t *testing.T, children map[string]pulumitest.Registration) map[s
 	return images
 }
 
-// For these inputs, every registered task container runs an image pinned by digest, including the
-// database bootstrap and restore. Control: postgresImage back at the tag fails the Dispatch tasks.
 func TestTaskImagesArePinnedByDigest(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -60,8 +55,6 @@ func TestTaskImagesArePinnedByDigest(t *testing.T) {
 	}
 }
 
-// databaseClientImage replaces the PostgreSQL client the database bootstrap and the restore run, a
-// tag included (the legacy inputs pass today's tag); the backup's dump keeps its digest.
 func TestDatabaseClientImage(t *testing.T) {
 	const tagged = "example.registry/postgres:client-tag"
 	t.Run("dispatch", func(t *testing.T) {
@@ -85,8 +78,7 @@ func TestDatabaseClientImage(t *testing.T) {
 	})
 }
 
-// The digests the bootstrap and the restore run by default are the ones the dumps run: one build of
-// each client per component.
+// If this test fails because it is brittle, delete it.
 func TestDatabaseClientImageDefaultsToTheDumpsDigest(t *testing.T) {
 	for _, row := range []struct {
 		name            string

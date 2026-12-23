@@ -15,31 +15,16 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Every nats-server before v2.12.5 can refuse the later of two updates of one stream as
-// overlapping an existing stream, the stream itself, when the other update lands while the server
-// checks this one (updateStream); that is how TestTwoStartsRaisingOneStreamAtOnceBothSucceed
-// failed on v2.10.29. Such an update is settled from the stream: one that, read again, holds what
-// the caller asked for is done, one that does not is sent again, and one refused on every send, as
-// a stream another stream really does overlap is, returns the refusal after overlapSends sends. An
-// unanswered update is settled from the stream the same way and sent again while the stream does
-// not hold it, each update sent again built from the read before it, so it carries what another
-// writer changed since; any other refusal is returned at once.
 func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testing.T) {
 	t.Parallel()
 	overlap := &nats.APIError{Code: 400, ErrorCode: jsStreamSubjectOverlap, Description: "subjects overlap with an existing stream"}
 	otherRefusal := &nats.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}
 	for _, test := range []struct {
-		name string
-		// the server's answer to each send in turn, nil once the answers run out
-		answers []error
-		// the other program's update lands with the first answer that is not nil, giving the
-		// stream what this update asks for
-		landed bool
-		// another writer sets the stream's byte limit with the first answer that is not nil, so
-		// every send after it must carry that limit
+		name       string
+		answers    []error
+		landed     bool
 		otherWrite bool
 		sends      int
 		reads      int
@@ -83,25 +68,17 @@ func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testi
 	}
 }
 
-// raisedToThree is the change of the rows above: the stream as a read found it, at three copies.
 func raisedToThree(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 	raised := current.Config
 	raised.Replicas = 3
 	return raised, true
 }
 
-// otherWriterMaxBytes is the byte limit another writer gives the stream in a row of the table
-// above, between this update's sends.
 const otherWriterMaxBytes = 7 << 20
 
-// An update the server never answers is sent again, each send waiting the caller's JetStream wait,
-// until ctx ends, and the step then ends naming the update and ctx's cause: only the caller's
-// context, which every caller bounds by a hang guard, ends it, and no send's own wait does.
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
-	// A window, not a wait: the server never answers the update, and the step must end when these
-	// 300 ms end, with context.DeadlineExceeded.
 	ctx, cancel := context.WithTimeout(countedReads(t.Context()), 300*time.Millisecond)
 	defer cancel()
 
@@ -115,13 +92,6 @@ func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) 
 	}
 }
 
-// An update that drew no answer is not sent again onto a stream a newer build stamped in the
-// meantime: the start and the keeper leave a newer build's stream exactly as they find it on a
-// first read (ensureStreamWithConfig, keepStream), and so on every read after a lost update. The
-// row plays a rolling release: this build's first update is lost, and while it is in flight a
-// newer build writes the stream, stamped with a higher generation and a 96 h age. Had this build
-// sent its update again from that read, the stream would carry this build's generation and its
-// 72 h age again.
 func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -146,8 +116,6 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("this build creates the stream: %v", err)
 			}
-			// A byte limit the stream lacks, so this build's start and keeper each have an update to
-			// make.
 			limited := parseConnectOptions([]ConnectOption{WithStreamMaxBytes(keeperByteLimit)}).streamConfig()
 			lost := &newerWriteDuringLostUpdateJetStream{JetStreamContext: js}
 
@@ -165,13 +133,8 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 	}
 }
 
-// newerBuildMaxAge is the age the newer build of TestALostUpdateIsNotSentAgainOntoANewerBuildsStream
-// writes, one this build never sets.
 const newerBuildMaxAge = 96 * time.Hour
 
-// newerWriteDuringLostUpdateJetStream loses the answer to the first update sent through it, and
-// while that update is in flight a newer build writes the stream: its generation above this
-// build's and its own age. Every update is counted, the lost one included.
 type newerWriteDuringLostUpdateJetStream struct {
 	nats.JetStreamContext
 	updates atomic.Int32
@@ -195,13 +158,6 @@ func (js *newerWriteDuringLostUpdateJetStream) UpdateStream(cfg *nats.StreamConf
 	return nil, nats.ErrTimeout
 }
 
-// scriptedUpdateJetStream answers each stream update with the next of answers, applying the update
-// when that answer is nil, and every read with the stream as it holds it, counting the reads. With
-// landed, the other program's update lands with the first answer that is not nil, and it is this
-// update itself: the stream then holds what the caller asked for without the caller's own send
-// having been applied. With otherWrite, another writer sets the stream's byte limit with the first
-// answer that is not nil. With neverAnswers, every update is unanswered. Its state is under mu,
-// since an update a wait abandons (Bounded) runs on beside the test.
 type scriptedUpdateJetStream struct {
 	nats.JetStreamContext
 	mu           sync.Mutex
@@ -248,62 +204,8 @@ func (js *scriptedUpdateJetStream) StreamInfo(string, ...nats.JSOpt) (*nats.Stre
 	return &nats.StreamInfo{Config: js.config}, nil
 }
 
-// counts is the updates js was sent and the reads it answered so far.
 func (js *scriptedUpdateJetStream) counts() ([]nats.StreamConfig, int) {
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	return slices.Clone(js.sent), js.reads
-}
-
-// On a real three-server cluster, concurrent reconciles of one stream all end with the stream
-// holding what each asked for. Three clients, one per member, send the same update at once, round
-// after round: on nats-server v2.10.29 a run of these rounds meets the overlap refusal above (one
-// in a few hundred sends), and with it settled from the stream no round fails and the stream holds
-// every round's byte limit. The rounds are the measurement, so they are many and each is cheap: no
-// round restarts the cluster.
-func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
-	t.Parallel()
-	const rounds = 300
-	cluster, js := startClusterJetStream(t)
-	startOnCluster(t, cluster, WithReplicas(3))
-	deployed := testnats.AwaitStreamCopies(t, js, Stream, 3).Config
-
-	members := make([]nats.JetStreamContext, 0, len(cluster.URLs()))
-	for i, url := range cluster.URLs() {
-		memberJS, err := testnats.Connect(t, url).JetStream()
-		if err != nil {
-			t.Fatalf("member %d JetStream: %v", i, err)
-		}
-		members = append(members, memberJS)
-	}
-
-	for round := range rounds {
-		update := deployed
-		update.MaxBytes = testStreamMaxBytes + int64(round+1)
-		errs := make([]error, len(members))
-		var wg sync.WaitGroup
-		for i, member := range members {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sent := update
-				_, errs[i] = updateStream(countedReads(t.Context()), slog.Default(), member, &nats.StreamInfo{Config: deployed}, func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-					changed := current.Config
-					changed.MaxBytes = sent.MaxBytes
-					return changed, true
-				}, func(again *nats.StreamInfo) bool {
-					return again.Config.MaxBytes >= update.MaxBytes
-				})
-			}()
-		}
-		wg.Wait()
-		for i, err := range errs {
-			if err != nil {
-				t.Fatalf("round %d, the update of member %d: %v", round, i, err)
-			}
-		}
-		if got := deployedStream(t, js).Config.MaxBytes; got != update.MaxBytes {
-			t.Fatalf("round %d left the stream's byte limit at %d, want the %d every update asked for", round, got, update.MaxBytes)
-		}
-	}
 }

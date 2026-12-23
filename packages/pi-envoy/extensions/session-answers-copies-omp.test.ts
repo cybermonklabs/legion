@@ -234,6 +234,7 @@ async function legacyPaths(home: string): Promise<string[]> {
   });
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped || mainEntry === undefined)(
   "(t1) two builds: main's list holding an untaken targeted Send is rebuilt from the cache that renders it exactly, the Send left out and every other item kept, on each request until the take",
   async () => {
@@ -260,6 +261,7 @@ test.skipIf(skipped || mainEntry === undefined)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped || mainEntry === undefined)(
   "(t2) two builds: main's list from a cache whose items carry no targeted field keeps main's bytes on every request",
   async () => {
@@ -291,6 +293,7 @@ test.skipIf(skipped || mainEntry === undefined)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped || mainEntry === undefined)(
   "(t3) two builds, the cache taken away by an injected fault: this build's own read answers, the Send left out and every other item kept, on each request until the take",
   async () => {
@@ -321,6 +324,7 @@ test.skipIf(skipped || mainEntry === undefined)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped || mainEntry === undefined)(
   "(t4) two builds, a stale cache put in place by an injected fault and this build's read failing: the rule acts on the stale cache's items by id, the Send left out, on each request until the take",
   async () => {
@@ -370,6 +374,7 @@ test.skipIf(skipped || mainEntry === undefined)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped || mainEntry === undefined)(
   "(t5) two builds, the cache taken away by an injected fault and this build's read failing: the request carries the failure line, not main's list, and the session is told once",
   async () => {

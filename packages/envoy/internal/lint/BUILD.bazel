@@ -1,4 +1,8 @@
 # gazelle:map_kind go_test go_analysis_test //bazel/go:defs.bzl
+#
+# //bazel/go:nogo, the tool that runs each analyzer here in non-race builds of the module
+# (analyzers.bzl), depends on each analyzer's package.
+# gazelle:go_visibility //bazel/go:__pkg__
 
 load("//bazel/go:defs.bzl", "go_library")
 
@@ -48,7 +52,6 @@ go_library(
         "//packages/envoy/internal/lint/schemawake",
         "//packages/envoy/internal/lint/searchcallers",
         "//packages/envoy/internal/lint/searchlabel",
-        "//packages/envoy/internal/lint/senderlocks",
         "//packages/envoy/internal/lint/specgraphimports",
         "//packages/envoy/internal/lint/storereads",
         "//packages/envoy/internal/lint/storewriters",

@@ -230,6 +230,7 @@ func TestAHigherRulesPassListsAndClearsALowerRulesMark(t *testing.T) {
 // that still holds a higher rule, and, for the two statements that insert the row, where no row
 // stands. Each statement is read as its writer runs it, and run over a document it marks: one
 // whose store stands below its version.
+// If this test fails because it is brittle, delete it.
 func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

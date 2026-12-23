@@ -81,7 +81,6 @@ func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
 		t.Fatalf("MachineKey over the role's directory: %v", err)
 	}
 
-	// The role's access token, traded at the rig's token endpoint and bound to the role's key.
 	subjectFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(subjectFile, []byte(rig.MintSubjectToken(t, ciphertest.ExchangeAccount, uuid.NewString())), 0o600); err != nil {
 		t.Fatal(err)

@@ -24,6 +24,7 @@ function problemsFor(name: string, args: unknown): string[] {
 }
 
 describe("ToolInputError", () => {
+  // If this test fails because it is brittle, delete it.
   test("counts the problems and lists each on its own line", () => {
     const error = new ToolInputError("dispatch_message", ["--body is required (string)"]);
     expect(error.message).toBe(
@@ -50,6 +51,7 @@ describe("ToolInputError", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("gives every Dispatch refusal the command's flags and an example that parses", () => {
     for (const spec of dispatchToolSpecs) {
       const schema = dispatchToolSchema(spec, zodSchemaApi(z), { strict: true });
@@ -67,6 +69,7 @@ describe("ToolInputError", () => {
 });
 
 describe("formatZodIssues", () => {
+  // If this test fails because it is brittle, delete it.
   test("names each field by the flag that sets it, and an element by its position", () => {
     expect(
       problemsFor("dispatch_ask", {
@@ -88,6 +91,7 @@ describe("formatZodIssues", () => {
     ).toEqual(["--ops-json[0] find must be a string, not 3"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names a missing field, an unknown flag, and a bad enum value", () => {
     expect(
       problemsFor("dispatch_message", { issue: "DSP-42", message: "x", urgency: "no" })
@@ -136,6 +140,7 @@ describe("formatZodIssues", () => {
     ).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("carries the number to trim for an over-limit string and the item count for an array", () => {
     expect(
       problemsFor("dispatch_issue", { project: "DSP", title: "x".repeat(ISSUE_TITLE_MAX + 50) })
@@ -163,6 +168,7 @@ describe("formatZodIssues", () => {
     ).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("passes a cross-field refine message through verbatim and falls back to flag: message", () => {
     expect(
       problemsFor("dispatch_artifact", {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	t.Parallel()
 	documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "spec.md", Version: 2, RequestedVersion: 2}}

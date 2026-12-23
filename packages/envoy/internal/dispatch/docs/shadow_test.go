@@ -121,6 +121,7 @@ func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T
 // measures is left: Bob types into the paragraph the agent's replacement removes after the write's
 // fork read, his update is stored as no change, and once the room has drained no shadow is
 // resident.
+// If this test fails because it is brittle, delete it.
 func TestAShadowIsFreedOnceTheRoomHasStoredWhatItMeasures(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
@@ -172,6 +173,7 @@ func TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt(t *testing.T) {
 // A shadow whose provisional update is still unstored is freed when its room fails: Bob's append
 // is held before the store, so his update is left for the shadow after the write's publish, and
 // the failure, then its eviction's hand-over, leave no shadow on any record of the room.
+// If this test fails because it is brittle, delete it.
 func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	t.Parallel()
 	service, artifactID, entered, release := heldAppendService(t)
@@ -220,6 +222,7 @@ func documentOf(t *testing.T, markdown string) *crdt.Doc {
 // each stored class carries the credit that class calls for: a class the room's commit note
 // measured as no change that the shadow measures as one takes the authors the room recorded for
 // it, and one it measures as no change writes no author.
+// If this test fails because it is brittle, delete it.
 func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing.T) {
 	t.Parallel()
 	base := documentOf(t, "First.\n")

@@ -35,7 +35,7 @@ func TestStagingChangedLowerHeadConsumesTheEmptyHalfAndMakesProgress(t *testing.
 func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member, base string, verdict mergebot.StagingVerdict, halves [][]int) mergebot.Staging {
 	t.Helper()
 	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: base, Members: members}
-	if ok, err := r.s.StartStaging(t.Context(), s); err != nil || !ok {
+	if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if verdict == mergebot.StagingUnknown {

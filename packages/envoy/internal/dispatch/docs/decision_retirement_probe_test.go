@@ -26,6 +26,7 @@ import (
 // probe and of a read of each issue's decisions document, each scan of artifact_versions sits
 // under a Limit, carries an index condition, filters no created_at and reads at most one version
 // each time it runs, and the scans run ten times in all, once for each retirement.
+// If this test fails because it is brittle, delete it.
 func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

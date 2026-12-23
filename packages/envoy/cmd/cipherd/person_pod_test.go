@@ -98,10 +98,6 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 		t.Fatalf("the broker refused a secret at boot, %v; it must serve %s, ada's own secret at the agent tier:\n%s", refused, personPodSecret, broker.Boot)
 	}
 
-	// enrol is one pod as its operator launches it. Its projected token, of account and bound to
-	// the pod whose UID is session.runtimeID, is mounted as a file, and the real client enrols the
-	// pod into a key directory of its own with `enroll --pod`. A pod states no session name, so
-	// its pod UID is its runtime id and the name this test calls it by.
 	enrol := func(session requesterSession, account, service string) requesterSession {
 		t.Helper()
 		tokenFile := filepath.Join(t.TempDir(), session.runtimeID+"-token")
@@ -115,8 +111,6 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 		}
 		return session
 	}
-	// operatorOf is the operator that `agent-secrets self` reads for the pod's enrolment
-	// (GET /v1/enrollments/self), "" for none.
 	operatorOf := func(session requesterSession) string {
 		t.Helper()
 		code, stdout, stderr := session.run(t, cli, base, "self")
@@ -209,8 +203,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 	store.write(t)
 	cli := buildAgentSecrets(t)
 
-	// brokerAsking starts a broker whose project-access client asks a Dispatch stand-in that
-	// calls ada a full member, and answers the broker's base URL and the stand-in.
 	brokerAsking := func() (string, *projectaccesstest.Server) {
 		t.Helper()
 		dispatch := projectaccesstest.NewServer(t, rows, map[string]string{personPodPerson: projectaccess.MemberFull})
@@ -236,10 +228,6 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 	}
 	base, dispatch := brokerAsking()
 
-	// enrol runs the real client as ada's pod podUID against the broker at base: `enroll --pod`
-	// with the pod's projected token mounted as a file, into a key directory of its own, with env
-	// added to the pod's environment. It answers the pod's session and the run's exit code and
-	// stderr.
 	enrol := func(base, podUID string, env []string) (requesterSession, int, string) {
 		t.Helper()
 		tokenPath := filepath.Join(t.TempDir(), podUID+"-token")
@@ -294,15 +282,13 @@ func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) 
 		registeredService  = "example-service"
 	)
 	env := map[string]string{
-		"BROKER_DATABASE_URL":        "postgres://unused",
-		"BROKER_PUBLIC_URL":          "https://secrets.internal.example",
-		"BROKER_SECRETS_PREFIX":      testSecretsPrefix,
-		"BROKER_SECRETS_KMS_KEY_ARN": testSecretsKMSKeyARN,
-		"BROKER_K8S_OIDC_ISSUER":     "https://cluster.example",
-		"BROKER_K8S_OIDC_AUDIENCE":   personPodAudience,
-		"BROKER_SERVICES":            registeredService + "=system:serviceaccount:example:example-sa",
-		// The four that the approval page's sign-in needs. Every broker refuses to start without
-		// them, so this configuration is a whole one, as a deployment's is.
+		"BROKER_DATABASE_URL":              "postgres://unused",
+		"BROKER_PUBLIC_URL":                "https://secrets.internal.example",
+		"BROKER_SECRETS_PREFIX":            testSecretsPrefix,
+		"BROKER_SECRETS_KMS_KEY_ARN":       testSecretsKMSKeyARN,
+		"BROKER_K8S_OIDC_ISSUER":           "https://cluster.example",
+		"BROKER_K8S_OIDC_AUDIENCE":         personPodAudience,
+		"BROKER_SERVICES":                  registeredService + "=system:serviceaccount:example:example-sa",
 		"BROKER_SIGNIN_ISSUER":             testSignInIssuer,
 		"BROKER_SIGNIN_CLIENT_ID":          ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": signInClientSecretFile(t),

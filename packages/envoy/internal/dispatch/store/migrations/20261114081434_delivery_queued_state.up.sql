@@ -27,9 +27,9 @@
 -- request's key - which never saw the request. The switch rule itself is no row's: every send of a
 -- person's own Send or Aside (not one an agent wrote for them) on no issue, no broadcast's copy,
 -- whose body is one /model or /effort line asks for a running session, judged from the message and
--- the mode that attempt is sent in
--- (api/messages.go, isSessionSwitch; api/message_delivery.go, deliverMessageResuming), so a switch
--- whose rows carry no flag is still never stored for a stopped session to apply at an unknown
+-- the mode that attempt is sent in (api/messages.go, isSessionSwitch; the relay asks the switch
+-- rule in api/relay_message_intent.go, messageRelay.prepare), so a switch whose rows carry no flag
+-- is still never stored for a stopped session to apply at an unknown
 -- later time. Every other message, a BTW or an issue message among them, follows its stored flag:
 -- a stopped session's listener queues it unless its request asked for a running session. A nullable
 -- text column with no default is written into the catalogue alone and rewrites no row; null is
@@ -38,6 +38,7 @@
 -- comment_deliveries gains nothing: a comment's mention is never a switch.
 --
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:beeef3679bc6d6b1f6f6b9f1f8b22c05ce38973a96acac2af18c84cdac9bb825
+-- replaces: 20261114081434_delivery_queued_state.up.sql sha256:44698c468c8a69a7787aa54f6a7be2d6783363e2e0e664a53b865f71083c7b4b
 -- Every statement changes only the catalog: drop a constraint without CASCADE, add a NOT VALID
 -- check, or add a nullable text column without a default. Each holds its table ACCESS EXCLUSIVE
 -- for the catalog write alone, under the runner's lock timeout, and refuses and rewrites no row.

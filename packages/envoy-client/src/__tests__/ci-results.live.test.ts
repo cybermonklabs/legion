@@ -472,6 +472,7 @@ console.log(JSON.stringify(answers));
       }
     }, 120_000);
 
+    // If this test fails because it is brittle, delete it.
     test("an observed text of 1 MiB is stored as its start and its end, cut to 2000 runes", async () => {
       const at = commit("d");
       const big = join(observedFiles, "observed-1mib.txt");

@@ -115,7 +115,6 @@ go_test(
         ":spec-check",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
-    shards = 3,
     embed = [":spec-check_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "spec-check",
@@ -124,6 +123,7 @@ go_test(
             "path": "$(rlocationpath :spec-check)",
         }],
     })},  # keep
+    shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
         "go",

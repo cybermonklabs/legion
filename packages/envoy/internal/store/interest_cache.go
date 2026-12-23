@@ -10,15 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// newInterestCopy is the copy of the interest bucket r keeps, which holds every interest it can
-// decode (decodeStoredLocked) and keeps r's subject index in step with its rows (kvwatch.Rows).
 func newInterestCopy(r *Registry) kvwatch.Copy[storedRow] {
 	return kvwatch.NewCopy(kvwatch.Rows[storedRow]{Decode: r.decodeStoredLocked, Stored: r.indexInterestLocked, Removed: r.unindexInterestLocked})
 }
 
-// indexInterestLocked and unindexInterestLocked keep the subject index in step with the copy: the
-// index is what Match walks, so every interest the copy stores is set in it and every
-// one it removes is taken out. The copy calls each under r.mu, held for writing.
 func (r *Registry) indexInterestLocked(sessionID string, item storedRow) {
 	if r.index == nil {
 		r.index = newSubjectIndex()
@@ -32,12 +27,8 @@ func (r *Registry) unindexInterestLocked(sessionID string, _ storedRow) {
 	}
 }
 
-// interestKeys are Interest's JSON keys; any other key of a stored interest is kept in its
-// unknown map, and written back by every rewrite of the record, so pods of two builds taking
-// turns at one record during a roll do not drop each other's fields.
 var interestKeys = JSONKeys(reflect.TypeFor[Interest]())
 
-// decodeInterestValue reads a stored interest record, keeping the keys this build does not name.
 func decodeInterestValue(data []byte) (Interest, error) {
 	var item Interest
 	unknown, err := DecodeKeeping(data, &item, interestKeys)
@@ -48,14 +39,10 @@ func decodeInterestValue(data []byte) (Interest, error) {
 	return item, nil
 }
 
-// encodeInterest writes item for the bucket: its known fields, and the unknown keys it was decoded
-// with.
 func encodeInterest(item Interest) ([]byte, error) {
 	return EncodeKeeping(item, item.unknown)
 }
 
-// interestCache is the registry as the cache its watcher feeds (kvwatch.Cache). The hooks are its
-// own type's, not the registry's methods, so nothing but the watcher calls them.
 type interestCache struct{ r *Registry }
 
 // BeginRead starts a read of the interest bucket (kvwatch.Copy.BeginRead), in the copy of its

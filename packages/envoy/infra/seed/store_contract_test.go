@@ -7,13 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testStoreContract runs, on stores open opens, each holding an empty secret named name, what
-// generate relies on from every Store beyond Describe's metadata. Every store's tests run it.
-//
-// Above all, Put refuses a second first version with an error matching ErrRefused and writes
-// nothing. generate's checks before Put cannot see a run that overlaps them: two runs can each find
-// the secret empty, and only the store sees both writes, so a Put that wrote the second would have
-// its seed served while the first run's key, already printed, fails verify.
 func testStoreContract(t *testing.T, open func(t *testing.T) (s Store, name string)) {
 	t.Helper()
 	const first, second = "example-first-value", "example-second-value"

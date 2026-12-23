@@ -6,11 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// In each mode that runs Dispatch, the app's container carries DISPATCH_NATIVE_REMOVAL_STEP right
-// after DISPATCH_LISTEN_HOST: off with nativeRemovalStep unset, and on with it true. It is never
-// absent, so that a later Dispatch build that refuses to start without the setting can reach a
-// stack. The listener's and the front door's pods are the defaults' own. clusterOnly refuses the
-// input (TestDispatchClusterOnlyRefusesEveryDispatchInput).
 func TestTheDispatchComponentRendersTheNativeRemovalStep(t *testing.T) {
 	t.Parallel()
 	for _, mode := range dispatchSwitchModes {

@@ -73,7 +73,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		if err != nil {
 			return err
 		}
-		if err := refuseIssueCreateWithoutScope(b.server.deps.IssueCreateScope, b.writer, project); err != nil {
+		if err := refuseIssueCreateWithoutScope(b.server.deps.IssueCreateScope, b.writer, project, false, false); err != nil {
 			return goingPlanPermission(err)
 		}
 		if _, err := refuseP0WithoutScope(ctx, b.q, b.writer, project, args.Priority, nil); err != nil {

@@ -74,11 +74,6 @@
  * reader's, that own move carries nothing: the comment comes back in the field, and the reply
  * stays with its comment, typed and kept with its line, or refused or stopped with Send saying
  * where it was written for.
- *
- * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
- * census found that the rows above do not make - are `REASONS` in
- * `draft-matrix.issue-page-outline.coverage.ts`, which holds each census item this file answers
- * for to a test above or to one of them.
  */
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";

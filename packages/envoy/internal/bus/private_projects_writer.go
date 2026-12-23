@@ -11,8 +11,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// privateProjectMark is the value of each key of PrivateProjectsBucket. No reader reads it: a key
-// says its project is private by being there.
 const privateProjectMark = "private"
 
 // PrivateProjectsSyncedKey is the key of PrivateProjectsBucket that says a writer's pass completed
@@ -28,17 +26,11 @@ const PrivateProjectsSyncedKey = "synced"
 type PrivateProjects struct {
 	client *Client
 
-	// mu holds one Sync at a time, and guards the fields below it.
-	mu sync.Mutex
-	// kv is the bucket's handle, opened on the connection kv.Conn() names, and the zero KeyValue
-	// until a Sync has opened it.
-	kv KeyValue
-	// listed is what the last Sync that listed the bucket and completed read: the private
-	// projects, and the bucket's stream as the list read it. nil until such a Sync.
+	mu     sync.Mutex
+	kv     KeyValue
 	listed *privateProjectsListed
 }
 
-// privateProjectsListed is the private projects a Sync read and the stream state its list read.
 type privateProjectsListed struct {
 	private []string
 	state   StreamState
@@ -138,13 +130,11 @@ func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context
 	return synced.PrivateProjectsSync, err
 }
 
-// privateProjectsPass is what sync did, and whether the error it answers is private's.
 type privateProjectsPass struct {
 	PrivateProjectsSync
 	privateFailed bool
 }
 
-// sync is Sync's pass on the open bucket p.kv.
 func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context) ([]string, error)) (privateProjectsPass, error) {
 	var pass privateProjectsPass
 	keys, err := readPrivateProjects(ctx, private)
@@ -199,8 +189,6 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 			pass.privateFailed = true
 			return pass, err
 		}
-		// The bucket as it stands after that read decides, not the first list: another writer may
-		// have deleted a key this Sync kept, on a read of private that this one overtook.
 		_, standing, err := p.kv.HeldEntries(ctx, ">")
 		if err != nil {
 			return pass, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
@@ -218,8 +206,6 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 			}
 		}
 	}
-	// Every key this pass put and deleted has landed, so the pass is complete: a listener may take
-	// a listing holding the marker as the private projects as of this pass or later.
 	if !marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 {
 		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
@@ -229,11 +215,6 @@ func (p *PrivateProjects) sync(ctx context.Context, private func(context.Context
 	return pass, nil
 }
 
-// listStanding lists the bucket and reads private after the list, again until a read of the
-// bucket's stream after that read finds it where the list left it, and answers the stream as that
-// list read it, its entries, and the private keys read after it. A list some write overtook before
-// private was read may not hold a key that write deleted, so the keys a Sync keeps on its strength
-// would not be in the bucket.
 func (p *PrivateProjects) listStanding(ctx context.Context, private func(context.Context) ([]string, error), pass *privateProjectsPass) (StreamState, []nats.KeyValueEntry, []string, error) {
 	for {
 		listed, held, err := p.kv.HeldEntries(ctx, ">")
@@ -263,8 +244,6 @@ func (p *PrivateProjects) put(ctx context.Context, key string, pass *privateProj
 	return nil
 }
 
-// readPrivateProjects is private's answer, sorted and each key once, without
-// PrivateProjectsSyncedKey, which names no project.
 func readPrivateProjects(ctx context.Context, private func(context.Context) ([]string, error)) ([]string, error) {
 	keys, err := private(ctx)
 	if err != nil {

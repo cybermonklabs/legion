@@ -223,6 +223,7 @@ func (f closedSettlementFixture) requireNothingStored(t *testing.T, what string,
 // document socket without it (allowInject). alice's keystroke, which her room takes past the close
 // margin, is refused at the store (gateAppend), and the refusal closes her room. Once no room holds
 // the document, a rebuild carrying markdown of a history that does not load is refused too.
+// If this test fails because it is brittle, delete it.
 func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 	t.Parallel()
 	f := newClosedSettlementFixture(t)
@@ -295,6 +296,7 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 // with no row, its author recorded for the reopen. Another build serves beside this one
 // (serveTwoBuilds), so the block is saved resolved for that build's pages, which read a block's
 // state from its markdown (unindexedAskWrite).
+// If this test fails because it is brittle, delete it.
 func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

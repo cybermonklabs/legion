@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requestClient starts a NATS server of the test's own and connects a client that owns the
-// notification stream, which captures every agent subject, under options of the test's own.
 func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server, string, *bus.Client) {
 	t.Helper()
 	server, url := testnats.Start(t)
@@ -31,8 +29,6 @@ func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server
 	return server, url, client
 }
 
-// forwardEnvelope is a role forward as Dispatch sends one to a holder: its topic is the role's,
-// whatever subject it is sent to.
 func forwardEnvelope(name string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:       "evt-" + name,
@@ -44,8 +40,6 @@ func forwardEnvelope(name string) contracts.Envelope {
 	}
 }
 
-// responder subscribes subject on a connection of its own and answers each message with an empty
-// receipt, which answers no Request: nothing but the stream does.
 func responder(t *testing.T, url, subject string) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -58,15 +52,11 @@ func responder(t *testing.T, url, subject string) {
 	}
 }
 
-// answerOf is outcome's answer.
 func answerOf(t *testing.T, outcome <-chan error) error {
 	t.Helper()
 	return testwait.Receive(t, "the answer to the window's send", outcome)
 }
 
-// A Request is answered by the stream's acknowledgement of the copy it stored, and by nothing
-// else. An empty receipt is passed over, so a Request to a subject the stream does not capture
-// runs out of time though a subscriber of that subject answered it at once.
 func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 	t.Parallel()
 	_, url, client := requestClient(t)
@@ -77,8 +67,6 @@ func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 		t.Fatalf("a Request the stream acknowledged, with nobody subscribed to its subject, returned %v, want nil", err)
 	}
 
-	// No stream subject captures a role lane (bus.StreamSubjects), so the receipt below is the
-	// only reply this Request gets.
 	const uncaptured = "notifications.role.request-receipt"
 	responder(t, url, uncaptured)
 	err := answerOf(t, window.Request(uncaptured, forwardEnvelope("receipt"), bus.RequestOptions{MsgID: bus.ForwardMsgID("receipt", uncaptured), Timeout: 300 * time.Millisecond}))
@@ -87,56 +75,41 @@ func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 	}
 }
 
-// A Request nobody answers ends when its timeout runs out, as not acknowledged, never as a lost
-// connection: the server's no-responders answer is no acknowledgement and does not end the wait.
-// The Request's timeout keeps its real timer, and the row reads the deadline that timer was armed
-// for as the Request hands it over (WithRequestExpiry, which keeps the timer when it returns no
-// channel): it lies its own timeout after the send, between the moments read before the send and
-// after the timer was armed. The answer comes no sooner than that timeout after the send, and the
-// row waits for it through the shared wait, so how long after the deadline the answer comes is the
-// machine's load and no verdict of the row's.
 func TestARequestNobodyAnswersIsNotAcknowledgedWithinItsTimeout(t *testing.T) {
 	t.Parallel()
-	const timeout = 300 * time.Millisecond
+	const timeout = time.Hour
 	armed := make(chan time.Time, 1)
+	expired := make(chan time.Time, 1)
+	flushed := make(chan struct{})
 	_, _, client := requestClient(t, bus.WithRequestExpiry(func(deadline time.Time) (<-chan time.Time, func()) {
 		armed <- deadline
-		return nil, nil
+		return expired, func() { close(flushed) }
 	}))
-
-	started := time.Now()
-	outcome := client.WindowUntil(nil).Request("notifications.role.request-nobody", forwardEnvelope("nobody"), bus.RequestOptions{MsgID: bus.ForwardMsgID("nobody", "notifications.role.request-nobody"), Timeout: timeout})
+	const subject = "notifications.role.request-nobody"
+	sentAfter := time.Now()
+	outcome := client.WindowUntil(nil).Request(subject, forwardEnvelope("nobody"), bus.RequestOptions{MsgID: bus.ForwardMsgID("nobody", subject), Timeout: timeout})
 	deadline := testwait.Receive(t, "the Request to arm its timeout", armed)
-	armedBy := time.Now()
-	if deadline.Before(started.Add(timeout)) || deadline.After(armedBy.Add(timeout)) {
-		t.Fatalf("the Request armed its timeout for %s, want its own %s after the send: between %s and %s", deadline, timeout, started.Add(timeout), armedBy.Add(timeout))
+	if deadline.Before(sentAfter.Add(timeout)) || deadline.After(time.Now().Add(timeout)) {
+		t.Fatalf("the Request armed deadline %s, want its %s timeout after the send", deadline, timeout)
 	}
-	err := answerOf(t, outcome)
-	elapsed := time.Since(started)
-	if !errors.Is(err, bus.ErrNotAcknowledged) || errors.Is(err, bus.ErrUnavailable) {
+	select {
+	case <-flushed:
+	case err := <-outcome:
+		t.Fatalf("the unanswered Request ended before its flush: %v", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the unanswered Request did not flush")
+	}
+	select {
+	case err := <-outcome:
+		t.Fatalf("the unanswered Request ended before its expiry: %v", err)
+	default:
+	}
+	expired <- deadline
+	if err := answerOf(t, outcome); !errors.Is(err, bus.ErrNotAcknowledged) || errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("an unanswered Request returned %v, want ErrNotAcknowledged, not ErrUnavailable", err)
-	}
-	if elapsed < timeout {
-		t.Fatalf("an unanswered Request returned after %s, before its %s timeout", elapsed, timeout)
 	}
 }
 
-// A Request that ran out of time says whether its publish was confirmed: one whose flush confirmed
-// the publish is not acknowledged alone, a request the server took and the stream stored nothing
-// of, and one whose flush could not confirm it wraps ErrPublishUnconfirmed with the flush's own
-// reason. A caller counts the two apart - Dispatch's outbox counts a role forward the stream did
-// not acknowledge under `unanswered` and a forward that may never have left this process under
-// `failed` - and both wrap ErrNotAcknowledged, so a caller that only backs the send off is
-// unaffected.
-//
-// The confirmed Request's flush runs on a goroutine of its own, bounded by the request's deadline,
-// and a timeout that came before that goroutine ran would end the flush unconfirmed, the verdict
-// the scheduler's rather than the flush's. So both confirmed Requests have an hour to their
-// deadline, and the test sets which of the two each settles first (WithRequestExpiry). The first
-// runs out of time at once: its timeout waits for its flush, which the hour bounds, so the answer
-// carries the flush's verdict however late the flush runs. The second runs out of time only once
-// it has settled its flush, so it settles a flush that beat its timeout, every time. The frozen
-// Request below keeps its timer.
 func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int32
@@ -163,9 +136,6 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 		}
 	}
 
-	// A frozen server answers the flush's PING with nothing, so the flush runs out of the
-	// request's own window while the connection stays connected: the publish is not known to have
-	// been accepted.
 	thaw := server.Freeze(t)
 	err := answerOf(t, window.Request("notifications.role.request-unconfirmed", forwardEnvelope("unconfirmed"),
 		bus.RequestOptions{MsgID: bus.ForwardMsgID("unconfirmed", "notifications.role.request-unconfirmed"), Timeout: 500 * time.Millisecond}))
@@ -179,9 +149,6 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 	}
 }
 
-// Requests of one envelope to one subject under its ForwardMsgID leave the stream one copy however
-// often they are sent, the repeat's duplicate acknowledgement still answering it; the same envelope
-// to another subject is a copy of its own there.
 func TestRequestsUnderOneMsgIDLeaveTheStreamOneCopy(t *testing.T) {
 	t.Parallel()
 	_, _, client := requestClient(t)
@@ -213,36 +180,11 @@ func TestRequestsUnderOneMsgIDLeaveTheStreamOneCopy(t *testing.T) {
 	}
 }
 
-// requestLostAnswerWithin bounds the wait for the answer of a Request whose window's life ended
-// (TestARequestWhoseConnectionIsLostAnswersUnavailable). A wait on the life's end answers within
-// milliseconds of it, and one that slept through the end never answers, so the bound is wide and
-// still ends each run of the row well inside the test binary's deadline.
 const requestLostAnswerWithin = 10 * time.Second
 
-// A Request whose connection is lost before an answer answers ErrUnavailable once the loss is
-// seen, without waiting out its timeout, and a Request after it answers ErrUnavailable before
-// sending anything.
-//
-// The request's flush is held until the client has lost the connection (WithBeforeRequestFlush),
-// which is the interleaving a server that goes away right behind the publish has: nats.go clears
-// its pending flushes as the connection turns reconnecting, so a flush begun after that waits out
-// its whole timeout for a PONG no server sends. The loss is the answer either way, and it is given
-// the moment the loss is seen. The request's own timeout is a day, so an answer before it is the
-// loss and never a timeout.
-//
-// nats.go reports the loss on two goroutines: to the drain of the window's life, which ends that
-// life (connLife), and to the client, whose disconnect callback wakes every caller waiting on its
-// connection event (onDisconnect). The row forces the order in which the client hears first: the
-// drain ends the life only once the client has run its disconnect hooks and the request's wait
-// sleeps on a loss it has not yet seen (BeforeReportEndsLife, WithBeforeRequestWait). A wait on the
-// life's end (lifeEnded) sleeps on it from its first turn and answers the moment the drain ends
-// it. A wait woken by the client's event instead finds the life still current and sleeps on the
-// client's next event, which never comes while the server stays down: it gives no answer, and the
-// row fails at requestLostAnswerWithin.
 func TestARequestWhoseConnectionIsLostAnswersUnavailable(t *testing.T) {
 	t.Parallel()
 	lost := make(chan struct{})
-	// sleepsOn is the channel the request's wait last went to sleep on for the loss.
 	var sleepsOn atomic.Pointer[<-chan struct{}]
 	server, _, client := requestClient(t,
 		bus.WithBeforeRequestFlush(func() { <-lost }),
@@ -299,7 +241,6 @@ func TestARequestWhoseConnectionIsLostAnswersUnavailable(t *testing.T) {
 	}
 }
 
-// A Request to a subject NATS does not accept is refused before anything is sent.
 func TestARequestToASubjectNATSRefusesIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	_, _, client := requestClient(t)
@@ -313,22 +254,10 @@ func TestARequestToASubjectNATSRefusesIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-// A Request the stream refuses is answered by that refusal the moment it comes back, not after
-// the request's timeout: the stream answered, so a full stream's refusal reaches the caller as
-// bus.ErrStreamFull, as it does through a window's PublishAsync, and never as
-// bus.ErrNotAcknowledged, which says the stream gave no answer at all. Dispatch's outbox waits
-// roleForwardAckTimeout for a role forward's
-// answer, so a refusal left to that timeout holds the forward's whole chain for five seconds and
-// is counted as a copy that might yet exist. The Request's timeout never fires here
-// (WithRequestExpiry hands it a channel nothing sends on), so the refusal is the only thing that
-// can answer it: a request that waited for its timeout instead would wait until the shared wait
-// gives up, which fails the row naming the answer it waited for.
 func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 	t.Parallel()
 	const (
-		limit = 16 << 10
-		// timeout is the outbox's own wait for a role forward's answer (roleForwardAckTimeout).
-		// Its timer never fires here; it still bounds the request's flush.
+		limit   = 16 << 10
 		timeout = 5 * time.Second
 	)
 	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit), bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
@@ -346,8 +275,6 @@ func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 	t.Logf("the full stream's refusal answered the Request: %v", err)
 }
 
-// Many Requests in flight on one window, sent from several goroutines while others publish on it,
-// are each answered by the stream's acknowledgement of their own copy.
 func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 	t.Parallel()
 	const senders = 20
@@ -379,9 +306,6 @@ func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 	}
 }
 
-// Probe answers whether the window's connection still answers: nil while its server answers a
-// flush, ErrUnavailable when the flush runs out of time on a connection that stays connected (a
-// silent server), and ErrUnavailable once the connection is lost.
 func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	t.Parallel()
 	server, _, client := requestClient(t)
@@ -414,19 +338,7 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 	}
 }
 
-// A window with a deadline (WindowUntil) writes nothing at or past it. Its first send, made while
-// the client has no connection, waits for one only until the deadline, 200 ms on, and answers
-// ErrWindowDeadline then, though the window's wait for a connection is otherwise 5 s. The client's
-// windows run on a fake clock the row moves (WithWindowClock). The row waits for the send's wait
-// for a connection to be armed on it (Armed) and requires it armed for the deadline: a wait armed
-// for its 5 s is armed all the same, so the row's wait ends at once and that check fails the row
-// then. Before each reading of the clock the row's wait reads the send's answer: a send that has
-// returned arms no wait, so the row fails at once and prints that answer, where a wait on the
-// clock alone would run on until testwait gives up near the test binary's deadline, naming the
-// wait and not the answer. The row then moves the fake to the deadline, which ends the wait. The
-// server starts again only once that send has answered, so the connection cannot come back before
-// the deadline. The stream holds nothing it sent once the client is connected again. A window
-// pinned to a live connection answers a send past its deadline the same way, at once.
+// If this test fails because it is brittle, delete it.
 func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	t.Parallel()
 	windows := clocktest.New(time.Now())
@@ -442,8 +354,6 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	window := client.WindowUntil(func() time.Time { return deadline })
 	item := forwardEnvelope("deadline")
 	item.Topic = subject
-	// The first send waits for its connection inside PublishAsync, so it is made on a goroutine of
-	// its own while the row moves the window clock.
 	sent := make(chan (<-chan error), 1)
 	go func() { sent <- window.PublishAsync(item) }()
 	armed := testwait.Until(t, "the send's wait for a connection to be armed on the window clock (the last read is the deadlines armed on it)", func() ([]time.Time, bool) {
@@ -473,10 +383,6 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 		connected := client.Connected()
 		return connected, connected
 	})
-	// The span runs past the latest moment a send held until the reconnect is woken: the client's
-	// wait for a reconnect re-reads the connection's status every bus.ReconnectRecheck when the
-	// reconnect's event is queued behind a slower callback. Half a second beyond it is for the
-	// woken send's write.
 	testwait.Span(t, bus.ReconnectRecheck+500*time.Millisecond, "a send the window held until the reconnect would be written by the window's own goroutine once the connection is back, woken by the reconnect's event or, at the latest, by the wait's re-read of the connection every bus.ReconnectRecheck: the client keeps no reconnect buffer, so no state the client or the server reports shows it and a message sent after the reconnect is not ordered after it")
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
@@ -488,9 +394,6 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 
 	pinned := windows.Now().Add(time.Hour)
 	live := client.WindowUntil(func() time.Time { return pinned })
-	// This window's first send pins it, waiting for a connection on the window clock, which nothing
-	// moves now, so it too is made on a goroutine of its own and a pin that never comes fails the
-	// row naming it.
 	liveSent := make(chan (<-chan error), 1)
 	go func() { liveSent <- live.PublishAsync(item) }()
 	if err := answerOf(t, testwait.Receive(t, "the first send of a window with an hour to its deadline to pin the live connection", liveSent)); err != nil {

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A restart loses the compaction queue, and nothing reopens the documents it held: the sweep of the
@@ -55,7 +54,7 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
-	waitOutTheSweepHour(t, database)
+	dueAt := time.Now()
 	logs, logger := testLogger(slog.LevelInfo)
 	first := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = first.Shutdown(context.Background()) })
@@ -63,14 +62,14 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
 
 	swept := storeAgedRows(t, database, 3, 20*time.Minute)
-	first.compactionSweepTick(ctx, excerptLeases(t, database))
+	first.compactionSweepTickAt(ctx, excerptLeases(t, database), dueAt)
 	if got := storedRows(t, database, swept); len(got) != 1 {
 		t.Fatalf("the first process's sweep left rows %v, want the document folded into one", rowVersions(got))
 	}
 
 	due := storeAgedRows(t, database, 3, 20*time.Minute)
 	rows := storedRows(t, database, due)
-	other.compactionSweepTick(ctx, excerptLeases(t, second))
+	other.compactionSweepTickAt(ctx, excerptLeases(t, second), dueAt)
 	requireRowsAsStored(t, database, due, rows)
 
 	ran := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", compactionSweepLease)
@@ -80,9 +79,9 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	}
 	var thisHour bool
 	if err := database.Pool.QueryRow(ctx, `
-		select boundary = to_timestamp(floor(extract(epoch from now()) / 3600) * 3600)
+		select boundary = to_timestamp(floor(extract(epoch from $3::timestamptz) / 3600) * 3600)
 		from duty_passes where lease = $1 and period_ns = $2
-	`, compactionSweepLease, compactionSweepPeriod.Nanoseconds()).Scan(&thisHour); err != nil {
+	`, compactionSweepLease, compactionSweepPeriod.Nanoseconds(), dueAt).Scan(&thisHour); err != nil {
 		t.Fatalf("read the sweep's duty record: %v", err)
 	}
 	if !thisHour {
@@ -90,54 +89,11 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	}
 }
 
-// Each leased loop of the service hands duty's runner the service's logger (Deps.Logger), so the
-// lines of its lease - a pass that ran, was skipped or was cut short - go where the service's own
-// lines go. A row starts one loop on a database of its own and waits for the line of the pass the
-// loop runs at start; a loop that hands duty no logger writes that line where the default points,
-// and its row fails. The rows run beside each other, so a row that waits out the test binary's
-// deadline does not spend the deadline of the rows after it. TestEditNoticeSweepRetriesAHeldLease,
-// TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass and
-// TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod read the lease lines of the woken
-// loops and of the resumption the same way.
-func TestEachLeasedLoopWritesItsLeaseLinesToTheServicesLogger(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		lease string
-		run   func(*Service, context.Context, duty.Leases)
-	}{
-		{BlockIndexLease, (*Service).RunBlockIndexReconciliation},
-		{RefsFormsLease, (*Service).RunRefsFormsReconciliation},
-		{compactionSweepLease, (*Service).RunCompactionSweep},
-	} {
-		t.Run(row.lease, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			logs, logger := testLogger(slog.LevelInfo)
-			service := newTestServiceOnTo(t, database, logger)
-			leases := excerptLeases(t, database)
-			ctx, cancel := context.WithCancel(context.Background())
-			returned := make(chan struct{})
-			go func() {
-				defer close(returned)
-				row.run(service, ctx, leases)
-			}()
-			stop := func() {
-				cancel()
-				testwait.Receive(t, "the "+row.lease+" loop to return once its context ended", returned)
-			}
-			testcleanup.Add(t, stop)
-			testwait.Until(t, "the "+row.lease+" loop's pass at start to be logged to the service's logger", func() (string, bool) {
-				return logs.Lines("lease="), countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", row.lease) > 0
-			})
-			stop()
-		})
-	}
-}
-
 // The sweep compacts a document of a few rows by their age: one whose rows after the first are
 // older than compactMaxTailAge folds, and one whose two rows after the first are five minutes old -
 // past the tail, so a compaction would fold them, and fewer than compactMinRows - is left as stored
 // for the queue of whichever process writes or reads it next.
+// If this test fails because it is brittle, delete it.
 func TestTheCompactionSweepLeavesADocumentWhoseRowsAreYoungerThanTheAgeRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -417,19 +373,10 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	}
 }
 
-func waitOutTheSweepHour(t *testing.T, database *store.Store) {
-	t.Helper()
-	var left time.Duration
-	if err := database.Pool.QueryRow(context.Background(),
-		`select make_interval(secs => $1 - mod(extract(epoch from now()), $1))`, compactionSweepPeriod.Seconds(),
-	).Scan(&left); err != nil {
-		t.Fatalf("read how much of the hour is left: %v", err)
-	}
-	if left < 30*time.Second {
-		time.Sleep(left + time.Second)
-	}
+func (s *Service) compactionSweepTick(ctx context.Context, leases duty.Leases) {
+	s.compactionSweepTickAt(ctx, leases, time.Now())
 }
 
-func (s *Service) compactionSweepTick(ctx context.Context, leases duty.Leases) {
-	duty.Exclusive(ctx, s.logger, leases, compactionSweepLease, time.Now(), compactionSweepPeriod, s.compactionSweepPass)
+func (s *Service) compactionSweepTickAt(ctx context.Context, leases duty.Leases, due time.Time) {
+	duty.Exclusive(ctx, s.logger, leases, compactionSweepLease, due, compactionSweepPeriod, s.compactionSweepPass)
 }

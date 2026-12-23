@@ -9,11 +9,9 @@ package api
 
 import "net/http"
 
-// The paths of the routes the metadata document names, each the pattern of a row in routes()
-// (routes_table.go, which must spell the pattern itself: the broker's generated reference reads
-// those rows as source). metadata_paths_test.go checks every one of these against that table, so
-// the document can never name an endpoint this broker does not mount, and Register reads
-// deviceAuthorizationPath to leave that row off a broker with no device grant.
+// The metadata document advertises these paths. The route table spells them out
+// because the generated reference reads its patterns from source.
+// Register uses deviceAuthorizationPath to omit that route when no device grant is configured.
 const (
 	metadataPath            = "/.well-known/oauth-authorization-server"
 	deviceAuthorizationPath = "/v1/oauth/device_authorization"

@@ -1,7 +1,3 @@
-// A conditional claim's precondition is weighed twice: once on the claim this call reads, and
-// again by the conditional write itself. These cases force the second one, the race the
-// precondition exists for, by landing another claim between the read and the write.
-
 package store
 
 import (
@@ -14,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// racingUpdateKeyValue runs a hook before the first conditional update reaches the bucket, so
-// the claim that update is conditional on can be moved under it. The hook's own writes go
-// through this wrapper too and are neither hooked again nor counted: updates counts the writes
-// of the call under test, and a claim the hook makes writes with the revision it read, so an
-// update of its own (SetRoleWithPrevious). The update itself is the real one: the loss it suffers
-// is the server's, not one this wrapper invented.
 type racingUpdateKeyValue struct {
 	natsgo.KeyValue
 
@@ -41,9 +31,6 @@ func (kv *racingUpdateKeyValue) Update(key string, value []byte, revision uint64
 	return kv.KeyValue.Update(key, value, revision)
 }
 
-// raceConditionalClaim seeds role for seed, hands the claimant the revision it reads, and lands
-// winner's claim between that read and the conditional write. It returns the claim's error and
-// the revision the claimant required.
 func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*Registry, error, uint64) {
 	t.Helper()
 	reg, _, _, _ := clockedColdRegistry(t)
@@ -55,8 +42,6 @@ func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*R
 	if err != nil {
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
-	// Both claims below change the role's holder, which waits for the clock to pass the seed's
-	// epoch.
 	passHolderEpoch(t, reg, role)
 
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
@@ -81,9 +66,6 @@ func raceConditionalClaim(t *testing.T, role, seed, winner, claimant string) (*R
 	return reg, err, required
 }
 
-// A conditional claim that passes the precondition and then loses the conditional write lost it
-// to a claim that landed in between: the caller is told its revision is gone, not that the store
-// failed, and the claim it made is nowhere.
 func TestAConditionalClaimThatLosesTheConditionalWriteIsAMismatchNotAStoreFailure(t *testing.T) {
 	t.Parallel()
 	const (
@@ -111,11 +93,6 @@ func TestAConditionalClaimThatLosesTheConditionalWriteIsAMismatchNotAStoreFailur
 	}
 }
 
-// The same race whose winner names the claimant's own session. A claim with no precondition
-// reads that as its own concurrent success where the winner names its process too
-// (TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess); a conditional one is still
-// refused, whichever process won, because the revision its caller sequenced on is gone. The
-// session now holds the role, so its record keeps the role's topic.
 func TestAConditionalClaimLostToAClaimOfItsOwnSessionIsStillAMismatch(t *testing.T) {
 	t.Parallel()
 	const (

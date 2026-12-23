@@ -66,13 +66,15 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := testwait.Context(t)
-	database := storetest.OpenFrom(t, "Dispatch v40.50.0 schema before deferred indexes", func(url string) error {
+	database := storetest.OpenFrom(t, "Dispatch serving schema without deferred indexes", func(url string) error {
 		db, err := store.Open(ctx, url)
 		if err != nil {
 			return err
 		}
 		defer db.Pool.Close()
-		if err := db.MigrateThrough(ctx, 20261221082654); err != nil {
+		// Finish unrelated concurrent index builds before taking the old
+		// snapshot. Only the deferred indexes should wait behind it.
+		if err := db.MigrateForServing(ctx); err != nil {
 			return err
 		}
 		_, err = db.BuildSearchIndexes(ctx)

@@ -24,17 +24,14 @@ type Window struct{ From, To time.Time }
 
 // PR is what the day builders need of one population pull request, already facet-filtered.
 type PR struct {
-	ID            string // "owner/repo#N"
+	ID            string
 	CreatedAt     time.Time
 	MergedAt      time.Time
 	FirstCommitAt *time.Time
 	DeployRunID   *int64
-	DeployedAt    *time.Time // the deployed_at of its deploy (delivery.PullRequestDeploy)
-	// LeadTimed is whether its lead times to production count: it is deployed and merged at or
-	// after its repository's first deploy (delivery.PullRequestDeploy.LeadTimed). One merged
-	// before that deploy is deployed all the same, and counts as deployed everywhere else.
-	LeadTimed bool
-	Rework    bool
+	DeployedAt    *time.Time
+	LeadTimed     bool
+	Rework        bool
 }
 
 // PROf is pr as the day builders read it, shipped by the deploy attributed to it (pr.Deploy, the
@@ -60,19 +57,16 @@ type Run struct {
 	ID                int64
 	StartedAt         time.Time
 	Conclusion        *delivery.DeliveryRunConclusion
-	ReachedProduction bool // the production job concluded success (delivery.ProductionApplies found it)
-	// ShippedPRs is every population PR whose stored deploy (delivery's pull_request_deploys) is
-	// this run's, whenever it merged and before facets: the window's, and those merged before it,
-	// which are read from the run's deploy (delivery.Deploys.ShippedBy, Deploys.Earlier).
-	ShippedPRs int
+	ReachedProduction bool
+	ShippedPRs        int
 }
 
 // Flag is one failed-change flag against a population PR: the PR that broke production, the PR
 // that fixed or reverted it, and whether the dora role holder has confirmed it.
 type Flag struct {
-	Broken, Fix string // PR ids
-	Kind        string // "revert" | "fix"
-	State       string // "pending" | "confirmed" | "rejected"
+	Broken, Fix string
+	Kind        string
+	State       string
 }
 
 // Spread is a set of durations' median, 90th percentile and maximum, in minutes; all three are
@@ -85,7 +79,7 @@ type Spread struct {
 
 // DailyPoint is one UTC day of the window; Partial when the window covers only part of it.
 type DailyPoint struct {
-	Day               string   `json:"day"` // YYYY-MM-DD, UTC
+	Day               string   `json:"day"`
 	Partial           bool     `json:"partial"`
 	Deploys           int      `json:"deploys"`
 	Concluded         int      `json:"concluded"`
@@ -167,12 +161,12 @@ type Result struct {
 // Targets are the engineering targets (the prototype's KPI_TARGETS, CONTRACT.md "KPI targets"):
 // "under" is strictly below, "at least" is >=.
 type Targets struct {
-	DeploysPerDay              float64 `json:"deploys_per_day"`                // at least
-	ChangeFailureRate          float64 `json:"change_failure_rate"`            // under, per deploy
-	MergeToProductionMinutes   float64 `json:"merge_to_production_minutes"`    // under, for every change (the max)
-	OpenedToMergeMedianMinutes float64 `json:"opened_to_merge_median_minutes"` // under, the median
-	DeployRunSuccessRate       float64 `json:"deploy_run_success_rate"`        // at least
-	UnownedP0                  int     `json:"unowned_p0"`                     // exactly
+	DeploysPerDay              float64 `json:"deploys_per_day"`
+	ChangeFailureRate          float64 `json:"change_failure_rate"`
+	MergeToProductionMinutes   float64 `json:"merge_to_production_minutes"`
+	OpenedToMergeMedianMinutes float64 `json:"opened_to_merge_median_minutes"`
+	DeployRunSuccessRate       float64 `json:"deploy_run_success_rate"`
+	UnownedP0                  int     `json:"unowned_p0"`
 }
 
 // DefaultTargets are the targets every measures response is judged against (the prototype's
@@ -210,14 +204,10 @@ func Quantile(sorted []float64, p float64) float64 {
 	return SortedSamples{merged: sorted, n: len(sorted)}.Quantile(p)
 }
 
-// minutesBetween is b - a in minutes, one division of whole nanoseconds, so a duration the
-// prototype computes from whole milliseconds (dora.ts:25-27) comes out to the same float.
 func minutesBetween(a, b time.Time) float64 {
 	return float64(b.Sub(a)) / float64(time.Minute)
 }
 
-// concluded is a run in the pass or fail class: the run-success denominator. A cancelled
-// run is not a deploy attempt (dora.ts:61-63).
 func concluded(run Run) bool {
 	if run.Conclusion == nil {
 		return false
@@ -250,15 +240,6 @@ func windowDays(window Window) []time.Time {
 	}
 	return days
 }
-
-// The delivery measures' day builders. Each turns one UTC day's rows into its eval's parts of that
-// day: the population pull requests merged that day, the deploy runs on main started that day, and
-// the failed-change flags that count on that day (JudgedFlag.Day). Two kinds of row are not
-// settled when their day is first built, and a store of the parts builds the day again when the
-// run that settles them lands (cybermonklabs/legion#3976's stored day rows): a pull request with no
-// deploy yet adds nothing to the lead times that end in production, and a deploy run still running
-// neither reached production nor concluded, and the pull requests it will ship count on no run
-// (Run.ShippedPRs) until it does.
 
 // DeployFrequencyDay is deploy-frequency's part of one UTC day, from the deploy runs started that
 // day (dora.ts:169-174): the runs that reached production, a cancelled one included, with how many
@@ -340,10 +321,6 @@ func OpenToProductionDay(day time.Time, prs []PR) []DayPart {
 	})
 }
 
-// leadTimeEnd is the deploy time pr's lead times to production end at, nil where they count
-// nothing: for a pull request with no deploy, and for one that is not LeadTimed, merged before its
-// repository's first deploy, which is attributed to that deploy although Dispatch has no record of
-// the deploy that shipped it first.
 func (pr PR) leadTimeEnd() *time.Time {
 	if !pr.LeadTimed {
 		return nil
@@ -408,8 +385,6 @@ func (f JudgedFlag) Day() time.Time {
 	return Midnight(f.Broken.MergedAt)
 }
 
-// judgeFlags is each of flags whose broken PR is among prs, with its two PRs: a flag counts
-// against the population only when its broken PR is in it (dora.ts:186-204).
 func judgeFlags(prs []PR, flags []Flag) []JudgedFlag {
 	if len(flags) == 0 {
 		return nil
@@ -500,8 +475,6 @@ func TimeToRestoreDay(day time.Time, flags []JudgedFlag) []DayPart {
 	}
 	return []DayPart{SamplesPart(day, SeriesMinutes, minutes, nil)}
 }
-
-// The delivery measures' folds: each answers its eval's number from any set of its parts.
 
 // FoldDeployFrequency is deploy-frequency over parts: the successful deploys and those that
 // shipped a pull request, in total and per day of window (dora.ts:169-174, 253); nil when parts
@@ -631,7 +604,6 @@ func DailySeries(deploys, runs []DayPart, window Window) []DailyPoint {
 	return points
 }
 
-// deliveryRows is one UTC day's rows of the delivery measures, as the day builders read them.
 type deliveryRows struct {
 	day   time.Time
 	prs   []PR
@@ -639,10 +611,6 @@ type deliveryRows struct {
 	flags []JudgedFlag
 }
 
-// deliveryDays is the rows of every UTC day window covers, each day present whether it holds a
-// row or not, and of any other day a row is on, oldest first: each pull request on its merge day,
-// each run on its start day, the field its store query filters on, and each flag on its
-// JudgedFlag.Day.
 func deliveryDays(prs []PR, runs []Run, flags []Flag, window Window) []*deliveryRows {
 	byDay := map[time.Time]*deliveryRows{}
 	rowsOn := func(t time.Time) *deliveryRows {
@@ -696,8 +664,6 @@ func Compute(prs []PR, runs []Run, flags []Flag, window Window) Result {
 		cell := FoldLeadTime(parts)
 		return Spread{MedianMinutes: cell.MedianMinutes, P90Minutes: cell.P90Minutes, MaxMinutes: cell.MaxMinutes}
 	}
-	// deliveryDays answers at least one day, the window's, and each day has a part of every
-	// series, so no fold below reads "no data".
 	return Result{
 		DeployFrequency: *FoldDeployFrequency(frequency, window),
 		LeadTime: LeadTime{
@@ -708,10 +674,9 @@ func Compute(prs []PR, runs []Run, flags []Flag, window Window) Result {
 		},
 		ChangeFailureRate: FoldChangeFailureRate(changeFailure),
 		TimeToRestore:     FoldTimeToRestore(restore),
-		// The panel's share reads 0 for a window with no pull request (dora.ts:215).
-		ReworkShare:      ValueOrZero(FoldReworkShare(rework)),
-		DeployRunSuccess: *FoldDeployRunSuccess(success),
-		Daily:            DailySeries(frequency, success, window),
+		ReworkShare:       ValueOrZero(FoldReworkShare(rework)),
+		DeployRunSuccess:  *FoldDeployRunSuccess(success),
+		Daily:             DailySeries(frequency, success, window),
 	}
 }
 

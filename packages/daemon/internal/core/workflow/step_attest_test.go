@@ -400,10 +400,10 @@ func attestSequences() []sequence {
 	// tester's claim ran step 1 at entry 1, step 1 was entered again at entry 2, the run the loader
 	// holds at that place in place of entry 1's, and the claim's run of step 2 stands on entry 3.
 	// The claim, whose task of entry 3 has not reached it, still serves entry 1, so the route
-	// resolves its report to the run that raised entry 1, step 1's (Place), and reads it there. The
-	// core holds no run of entry 1, so rule 9a reads the claim's run of step 2 as the report's and
-	// lets it through, and rule 14c refuses the read of step 1. The route reads a retry the same way
-	// while the claim serves entry 1, so the refusal ends the turn, as rule 9a's does.
+	// resolves its report to the run that raised entry 1, step 1's (Place). The core holds no run of
+	// entry 1, but it reads the report at the step the route resolved, so rule 9a refuses it: step 1
+	// is not where c stands. The route reads a retry the same way while the claim serves entry 1, so
+	// the refusal ends the turn.
 	routedBack := with(attesting(), func(s *State) {
 		s.Tasks[2].Line = []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
 			{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}
@@ -729,12 +729,12 @@ func attestSequences() []sequence {
 			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read is of entry 1, and step 1 of task c runs at entry 2; nothing was recorded. "+retryWords)}}}},
 			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
 			"the read is not held to the run's entry"),
-		named(refusedIn(routedBack, "ATTESTATION_STALE_READ",
-			"the ancestry read is of step 1 of task c, and the task stands at step 2; nothing was recorded: "+
-				"end this turn without completing; the daemon sends you any next task itself",
+		named(refusedIn(routedBack, "HANDOFF_NOT_CURRENT_STEP",
+			"the tester's completion is not of the run of step 2 of task c of LEG-7, where the task stands; "+
+				"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself",
 			cReport(func(r *Report) { r.Place = 1 })),
-			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused unspent and ends the turn",
-			"the refusal tells the worker to retry a completion the route reads against that step again"),
+			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused by rule 9a, unspent, and ends the turn",
+			"the core reads the report at the step its task stands at, with the claim's newest run as its own, and leaves it to rule 14c"),
 
 		{
 			name: "an attester's pass keeps its evidence and the heads its read proved joined, and each input it completes is done",
@@ -931,29 +931,18 @@ func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
 	}
 }
 
-// Rule 14a's fence tells a planner held at its start to wait for the open merge (restated from
-// main's engine test TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge, whose engine
-// function the core replaces). A merge forward asked in reviewing landed, replacing h1 with h2, and
-// a second merge forward of h2 is asked and has not landed. The planner stands at its step, held by
-// that open ask (heldWorker), and completes planning at h1: it is refused, naming h1 replaced by
-// h2, and told to wait for the daemon's message that the open merge of main onto h2 landed, in
-// words of their own, not the words that tell a worker to work at h2 now. Its control: the fence
-// without its hold (wait never set), under which the planner is told to work at h2 now.
 func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
 	t.Parallel()
 	task := Task{ID: "a", Line: []LineStep{{Phase: Planning, Role: Planner, Type: TypePlanning}}, At: 1, State: TaskRunning}
 	s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
 		MergeForward: MergeForward{Head: "h2", Base: "main", Phase: Reviewing, Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}}}
 	words, fenced := mergedForwardRefusal(s, task, Report{Role: Planner, Commit: "h1"}, Planning, true)
-	held := mergedForward{issue: issueKey, role: Planner, reported: Planning, number: 42, head: "h2", base: "main",
-		replaced: "h1", landed: "h2", wait: true}
-	if !fenced || words != held.words() {
-		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, held.words())
-	}
-	work := held
-	work.wait = false
-	if work.words() == held.words() {
-		t.Errorf("the refusal tells waiting for the merge and working at once in the same words: %q", held.words())
+	const want = "the planner's completion of phase planning of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
+		"Pull request #42 stands at head h2 now, and the merge of main forward onto head h2 is asked and has not landed. " +
+		"Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, " +
+		"then complete again with this phase's plan report, its `head` set to that head; this completion changed nothing"
+	if !fenced || words != want {
+		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, want)
 	}
 }
 

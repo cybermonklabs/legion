@@ -49,12 +49,12 @@ tool_harness_test(
 tool_harness_test(
     name = "up_dispatch_test",
     size = "medium",
+    timeout = "short",
     src = "up-dispatch_test.sh",
     data = [
         ":files",
         "//packages/envoy:deploy_compose",
     ],
-    timeout = "short",
     tags = ["x86_64"],
     target_compatible_with = ["@platforms//os:linux"],
     tools = [

@@ -216,7 +216,7 @@ test("a decision written as a list keeps its link and its key, and anchors its C
 
 // The same decision from a server that answers no reading of its text, which is what a pod of
 // the build before this one serves during a rolling deploy: every `*_tree` member is taken out
-// of the answers, as `parse-count.e2e.ts`'s own control takes them out. The tab then splits the
+// of the answers. The tab then splits the
 // markdown itself, as the margin card does, so each block is drawn once, with its own text and
 // nothing else. The reading this row refuses is the one two rounds of an earlier change got
 // wrong: a body handed a text that is not its own draws that whole text in every slot.

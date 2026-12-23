@@ -49,8 +49,6 @@ func TestTwoPodsOfOneAccountEnrolThemselvesAtOnce(t *testing.T) {
 		{uid: uuid.NewString(), out: filepath.Join(t.TempDir(), "pod-a")},
 		{uid: uuid.NewString(), out: filepath.Join(t.TempDir(), "pod-b")},
 	}
-	// Every token is minted before the goroutines start: minting fails t, which only this
-	// goroutine may do.
 	tokenFiles := make([]string, len(pods))
 	for i, p := range pods {
 		tokenFiles[i] = writePodToken(t, rig.MintAccountPodToken(t, ciphertest.DaemonAccount, p.uid, time.Hour))
@@ -82,9 +80,6 @@ func TestTwoPodsOfOneAccountEnrolThemselvesAtOnce(t *testing.T) {
 		return
 	}
 
-	// Each pod holds a live credential of its own, bound to its own pod, and the enrollment each
-	// made is that pod's: a broker that had moved one credential between them would leave one
-	// pod's row gone and its enrollment under the other's credential.
 	var credentials int
 	if err := rig.Store.Pool.QueryRow(context.Background(),
 		`select count(*) from launcher_credentials where subject=$1 and revoked_at is null`, ciphertest.DaemonAccount).
@@ -145,8 +140,6 @@ func TestAPodEnrolsItselfAgainstTheRealBroker(t *testing.T) {
 		t.Fatalf("the enrollment file = %q (%v), want the id it printed, %s", written, err, id)
 	}
 
-	// The broker's own row: the enrollment is this pod's, live, and under a launcher credential
-	// the account's own token login made.
 	var kind, runtimeID, subject string
 	if err := rig.Store.Pool.QueryRow(context.Background(),
 		`select e.kind, e.runtime_id, coalesce(c.subject,'') from enrollments e
@@ -159,7 +152,6 @@ func TestAPodEnrolsItselfAgainstTheRealBroker(t *testing.T) {
 		t.Fatalf("the enrollment = kind %s, runtime %s, under %s; want a pod enrollment of %s under %s", kind, runtimeID, subject, podUID, ciphertest.DaemonAccount)
 	}
 
-	// The re-run: same key, same enrollment, and a lease the renewal pushed out.
 	var before time.Time
 	if err := rig.Store.Pool.QueryRow(context.Background(), `select lease_expires_at from enrollments where id=$1`, id).Scan(&before); err != nil {
 		t.Fatal(err)

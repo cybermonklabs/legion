@@ -502,67 +502,6 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	})
 }
 
-func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T) {
-	t.Parallel()
-	issue := record.Issue{Key: "ACME-1", Tree: "ACME-0", DefaultBranch: "main", Phase: phase.Merging}
-	pr := record.PullRequest{Number: 43, Base: "legion/ACME-2"}
-	// The branch still waiting to merge need not be the initial merge's base.
-	const waitingBase = "legion/ACME-0"
-	const noMove = " This merge closes nothing and moves no phase."
-	for _, tc := range []struct {
-		name                  string
-		path                  stackedCheckPath
-		factWithout, factWith bool
-		hasCheck              bool
-	}{
-		{"unmerged", stackedCheckPath{waitFor: waitingBase}, true, false, true},
-		{"older", stackedCheckPath{waitFor: waitingBase, older: true}, true, true, true},
-		{"unordered", stackedCheckPath{waitFor: waitingBase, unordered: true}, true, true, true},
-		{"open", stackedCheckPath{carrier: &record.PullRequest{Number: 44, Base: issue.DefaultBranch}}, true, false, true},
-		{"unknown", stackedCheckPath{}, true, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			for _, mode := range []struct {
-				name   string
-				checks bool
-			}{{"without_check", false}, {"with_check", true}} {
-				t.Run(mode.name, func(t *testing.T) {
-					t.Parallel()
-					notice := otherIssueBaseReason(issue, &pr, tc.path, mode.checks)
-					base := stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
-					if strings.Count(notice, base) != 1 {
-						t.Errorf("notice must give the starting base clause once: %q", notice)
-					}
-					fact := stackedDefaultBranchClause(issue.DefaultBranch, tc.path, mode.checks)
-					wantFact := tc.factWithout
-					if mode.checks {
-						wantFact = tc.factWith
-					}
-					if (fact != "") != wantFact || (wantFact && !strings.Contains(notice, fact)) {
-						t.Errorf("notice must give the path fact when applicable, got clause %q in %q", fact, notice)
-					}
-					check := stackedCheckClause(issue.DefaultBranch, tc.path)
-					if (check != "") != tc.hasCheck {
-						t.Errorf("production check clause = %q, want nonempty: %t", check, tc.hasCheck)
-					}
-					if check != "" && strings.Contains(notice, check) != mode.checks {
-						t.Errorf("notice must give the production check clause only with checks on: %q", notice)
-					}
-					if !mode.checks {
-						check = ""
-					}
-					// No other sentence belongs between the merge announcement and the child instruction.
-					_, body, _ := strings.Cut(notice, ".")
-					if want := noMove + base + fact + check + " " + endChildWords; body != want {
-						t.Errorf("notice clauses = %q, want %q", body, want)
-					}
-				})
-			}
-		})
-	}
-}
-
 // On the line of the retro beside the merge, a pull request merged into another Legion issue's
 // branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
 // closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the

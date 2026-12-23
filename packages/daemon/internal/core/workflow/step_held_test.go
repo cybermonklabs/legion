@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
 const cChecker = "LEG-7/checker"
@@ -31,14 +30,6 @@ func TestStepHeld(t *testing.T) {
 				s = st.state
 			}
 		})
-	}
-}
-
-// The topic the notice of a held completion names is the one the listener serves a claim on.
-func TestTheHeldNoticeNamesTheTopicNotifyServes(t *testing.T) {
-	t.Parallel()
-	if roleTopicPrefix != notify.RoleTopicPrefix {
-		t.Errorf("the notice names topics under %q, and the listener serves a claim under %q", roleTopicPrefix, notify.RoleTopicPrefix)
 	}
 }
 

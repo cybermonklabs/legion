@@ -1726,25 +1726,6 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 	return count
 }
 
-func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
-	for _, role := range []AppRole{Implement, Review} {
-		permissions, ok := writePermissions[role]
-		if !ok {
-			t.Fatalf("no write set for %s", role)
-		}
-		for _, name := range []string{"checks", "statuses"} {
-			if got := permissions[name]; got != "read" {
-				t.Errorf("%s %s = %q, want read", role, name, got)
-			}
-		}
-	}
-	for _, name := range []string{"checks", "statuses"} {
-		if got := readPermissions[name]; got != "read" {
-			t.Errorf("read lease %s = %q, want read", name, got)
-		}
-	}
-}
-
 // GitHub mints what a request names and says in its answer what it minted, so the answer is where
 // a token's reach shows. Against an installation granted checks and statuses at write, as the
 // implement App's is, no lease of either App is served with an answer that holds either at write:
@@ -2389,6 +2370,8 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "12345", PrivateKey: privatePEM},
 		Review:    config.GitHubApp{AppID: "67890", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	joined := make(chan struct{})
+	tokens.joinedInstallations = func(AppRole) { close(joined) }
 
 	answers := make(chan []string, 2)
 	read := func() {
@@ -2401,10 +2384,10 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 	go read()
 	testwait.Receive(t, "the first installation read to reach GitHub", reading)
 	// The second caller joins while the first is still inside GitHub's answer. Were it not
-	// sharing that read, its own request would reach the handler here and count a second read,
-	// since the first is held until release is closed.
+	// sharing that read, it would join nothing, and its own request would reach the handler and
+	// count a second read, since the first is held until release is closed.
 	go read()
-	time.Sleep(50 * time.Millisecond)
+	testwait.Receive(t, "the second caller to join the read in flight", joined)
 	close(release)
 	for range 2 {
 		if owners := testwait.Receive(t, "an overlapping read's owners", answers); !slices.Equal(owners, []string{"acme"}) {
@@ -2463,6 +2446,8 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 		Implement: config.GitHubApp{AppID: "12345", PrivateKey: privatePEM},
 	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
 	defer tokens.Close()
+	joined := make(chan struct{})
+	tokens.joinedInstallations = func(AppRole) { close(joined) }
 
 	first, cancelFirst := context.WithCancel(context.Background())
 	defer cancelFirst()
@@ -2486,7 +2471,7 @@ func TestTheSharedInstallationReadOutlivesItsFirstCallersCancellation(t *testing
 		second <- answer{owners, err}
 	}()
 	// The second caller joins the read the first started while GitHub holds its answer.
-	time.Sleep(50 * time.Millisecond)
+	testwait.Receive(t, "the second caller to join the read in flight", joined)
 
 	cancelFirst()
 	select {

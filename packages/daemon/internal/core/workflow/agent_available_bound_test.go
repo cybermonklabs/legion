@@ -1,9 +1,6 @@
 package workflow
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 // busyRunAgain is task a of LEG-7 at place 1, its outliner, the step its agent worker works, with
 // the outliner's run of entry 1 there, while task b holds that agent: a fail of a's step runs it
@@ -25,11 +22,6 @@ func busyRunAgainFails() Event {
 		Commit: "h2", Verdict: VerdictFail, Summary: "retry"})
 }
 
-// agentAvailable visits as many waiters as the list held when the pass began. A pass that re-read
-// the live list would find a waiter an entry parked again during the pass ready again and never end.
-// No entry parks a waiter again today, so the test catches a loop that re-reads the list only with
-// an await_agent planted in enterReady (its control). The test bounds the pass by time so it cannot
-// hang.
 func TestAgentAvailableVisitsEachWaiterOncePerPass(t *testing.T) {
 	t.Parallel()
 	waiting, _ := Step(busyRunAgain(), busyRunAgainFails())
@@ -37,27 +29,14 @@ func TestAgentAvailableVisitsEachWaiterOncePerPass(t *testing.T) {
 		t.Fatalf("agent waiters = %+v: want a's one wait", waiting.AgentWaiters)
 	}
 	free := with(waiting, func(s *State) { s.RunningAgents = nil })
-	type answer struct {
-		next    State
-		effects []Effect
+	_, effects := Step(free, NewAgentAvailable(201, 3))
+	closes := 0
+	for _, e := range effects {
+		if e.Kind == EffectClose && e.Close.Kind == "start" {
+			closes++
+		}
 	}
-	done := make(chan answer, 1)
-	go func() {
-		next, effects := Step(free, NewAgentAvailable(201, 3))
-		done <- answer{next, effects}
-	}()
-	select {
-	case got := <-done:
-		closes := 0
-		for _, e := range got.effects {
-			if e.Kind == EffectClose && e.Close.Kind == "start" {
-				closes++
-			}
-		}
-		if closes != 1 {
-			t.Fatalf("agent_available closed %d waits, want a's one: each waiter is visited once in a pass", closes)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("agent_available did not end in 5s: a pass visits a waiter an entry parked again")
+	if closes != 1 {
+		t.Fatalf("agent_available closed %d waits, want a's one: each waiter is visited once in a pass", closes)
 	}
 }

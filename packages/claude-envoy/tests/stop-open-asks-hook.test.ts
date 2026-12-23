@@ -151,6 +151,7 @@ async function runStopHook(
   return hookOutcome(run, "the stop-open-asks hook")
 }
 
+// If this test fails because it is brittle, delete it.
 test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and prompts again at T+24h", async () => {
   const scratch = makeScratch("cooldown")
   const stateRoot = join(scratch, "state")
@@ -247,6 +248,7 @@ test("stays quiet on a young ask and obeys a custom ENVOY_STALE_ASK_HOURS", asyn
   expect(parsed.reason).toContain("3h")
 })
 
+// If this test fails because it is brittle, delete it.
 test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip config, token command and HTTP", async () => {
   const scratch = makeScratch("guards")
   const stateRoot = join(scratch, "state")
@@ -304,6 +306,7 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
   expect(controlBlock.decision).toBe("block")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a hanging /api/v1/asks/open exits 0 within the read bound with empty stdout", async () => {
   const scratch = makeScratch("hang-http")
   const reads: string[] = []
@@ -344,6 +347,7 @@ test("a hanging /api/v1/asks/open exits 0 within the read bound with empty stdou
   expect(census.waits.filter((wait) => wait.ms > OPEN_ASKS_TIMEOUT_MS)).toEqual([])
 })
 
+// If this test fails because it is brittle, delete it.
 test("a hanging broker credential trade with no device-login lock is cut on exit well inside 20 s", async () => {
   const scratch = makeScratch("hang-broker")
   const silentBroker = neverAnswers()
@@ -390,6 +394,7 @@ test("a hook whose read uses the device login sends the broker nothing, and a ki
   })
 })
 
+// If this test fails because it is brittle, delete it.
 test("exits 0 with empty stdout when Dispatch is off, or when stdin or session_id is invalid", async () => {
   const scratch = makeScratch("off-and-bad")
   const baseEnv = {

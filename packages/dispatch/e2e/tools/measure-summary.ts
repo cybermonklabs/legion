@@ -8,9 +8,9 @@
  *    bun e2e/tools/measure-summary.ts /tmp/measure/base.jsonl /tmp/measure/head.jsonl
  *
  *  A10 counts a part only for the rows that run it, and divides a part paid once per worker over
- *  that worker's rows; `summarise` is both rules and no I/O, so its arithmetic is unit-tested
- *  (e2e/__tests__/measure-summary.test.ts). A file it cannot read, or one with no records, is
- *  refused rather than summarised as zero: every figure of A10 is read off this table.
+ *  that worker's rows; `summarise` is both rules and no I/O. A file it cannot read, or one with
+ *  no records, is refused rather than summarised as zero: every figure of A10 is read off this
+ *  table.
  */
 import type { MeasureRecord } from "../measure-reporter";
 

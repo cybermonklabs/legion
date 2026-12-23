@@ -96,6 +96,7 @@ func TestProxyTrustDirNameTellsTheBundleFromTheWgetrc(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestProxyTrustDirKeyIsTheKeyItsRootHolds: a run reads the key its root holds, each run in a
 // process of its own, so two runs of one trust share one directory and the key stays as it was. A
 // root with no key gets one this user alone can read, which names the same trust otherwise than
@@ -324,6 +325,7 @@ func TestProxyTrustDirKeyNamesTheReasonWhereTheRootTakesNoHardLink(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTidyAirlockDirsSweepsAKeyLeftOverByAKilledRun: a run killed between writing its temporary
 // key and linking it leaves that file in the root. The tidy removes one that has stood longer than
 // a build can take, as it does a build directory, and leaves a young one, which may be a run in

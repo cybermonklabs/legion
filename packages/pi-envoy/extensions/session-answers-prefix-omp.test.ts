@@ -118,6 +118,7 @@ test.skipIf(skipped)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(p) after a compaction, a new answer, an edit and two retractions each go after the last message, and every request begins with the one before it",
   async () => {

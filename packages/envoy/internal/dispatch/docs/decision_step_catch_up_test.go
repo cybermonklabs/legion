@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
-	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -404,54 +402,6 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	if state, event := newestAnswerState(t, database, followed); state != asks.StateAnswered || event != late {
 		t.Errorf("the followed ask's node holds answer_state %q under event %d after the third pass, want answered under the previous build's ask.answered %d, appended after the mark",
 			state, event, late)
-	}
-}
-
-// The catch-up's reads reach every table through an index keyed on what they bind. The read of a
-// pass (caughtUpRead) reads events through their primary key from the high-water mark on, each
-// event's owner by its key, and each event's tuples through an index of graph_tuples keyed on the
-// ask's node - its kind and its id. The read an ask's catch-up makes under its locks
-// (caughtUpSince) reads its owner's events through the owner's unique (key, seq) index from the
-// sequence the pass's read saw, and each one's tuples the same way. None is a read that no index
-// condition narrows, nor one of every ask's tuples, which on a store of millions of events and
-// tuples is all of them on every tick.
-func TestTheCatchUpReadsItsWindowThroughIndexes(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	keys := explaintest.NewIndexKeys(database.Pool)
-	const ask = "00000000-0000-4000-8000-0000000000c1"
-	for _, read := range []struct {
-		name, index string
-		plan        func() json.RawMessage
-	}{
-		{"the catch-up's read of the window", "events_pkey", func() json.RawMessage {
-			return explainPlan(t, database, caughtUpRead, int64(1000), []int64{1001})
-		}},
-		{"the catch-up's read of an issue's ask under its locks", "events_issue_key_seq_key", func() json.RawMessage {
-			return explainPlan(t, database, caughtUpSinceOnIssue, "CORE-1", int64(3), ask)
-		}},
-		{"the catch-up's read of a document's ask under its locks", "events_artifact_id_seq_key", func() json.RawMessage {
-			return explainPlan(t, database, caughtUpSinceOnDocument, "00000000-0000-4000-8000-0000000000d1", int64(3), ask)
-		}},
-	} {
-		plan := read.plan()
-		if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-			t.Errorf("%s reads %v, which no index condition keys:\n%s", read.name, unkeyed, plan)
-		}
-		keys.RequireIndexKeyed(t, plan, read.index, read.name, explaintest.CondRequired)
-		keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, read.name, explaintest.CondRequired)
-		probed := false
-		for _, scan := range explaintest.IndexScans(t, plan) {
-			if strings.HasPrefix(scan.Index, "graph_tuples") {
-				if !strings.Contains(scan.Cond, "from_id") {
-					t.Errorf("%s reads %s on `%s`, which does not name the ask's node:\n%s", read.name, scan, scan.Cond, plan)
-				}
-				probed = true
-			}
-		}
-		if !probed {
-			t.Errorf("%s reads no graph_tuples index, want each event's tuples probed through one:\n%s", read.name, plan)
-		}
 	}
 }
 

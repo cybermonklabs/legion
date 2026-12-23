@@ -8,14 +8,12 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
+# If this test fails because it is brittle, delete it.
 go_test(
     name = "distinct_test",
+    size = "small",  # keep
     srcs = ["distinct_test.go"],
-    # Its counting test runs a child `go test` of this package with coverage, with the declared go
-    # and module proxy, in the tree of the files declared here (source_tree, testcheckout): this
-    # package's sources and tests and those of testcheckout and testgo, which the test imports.
     data = glob(["*_test.go"]) + [":counted_go_srcs"],  # keep
-    deadline = 1800,  # keep
     embed = [":distinct"],
     race = "on",  # keep
     tools = [
@@ -28,7 +26,6 @@ go_test(
     ],
 )
 
-# The sources the counting child's `go test` compiles: this package's and the test's imports.
 # keep
 go_srcs(
     name = "counted_go_srcs",

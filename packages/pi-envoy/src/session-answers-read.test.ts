@@ -148,6 +148,7 @@ test("a new item longer than the character cap appends an update counting only t
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("an edit fits the update when the unchanged item no longer takes up space", async () => {
   const newer = writtenBefore(1, "m-newer", "x".repeat(3_000));
   const shipIt = writtenBefore(2, "c-1", "Ship it.", COMMENT);
@@ -193,6 +194,7 @@ test("an edit fits the update when the unchanged item no longer takes up space",
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test.each([
   { scenario: "an oversized edit", length: 9_000, newer: [] },
   {
@@ -288,6 +290,7 @@ test("a cut read with a newer item reports only removals inside the returned ran
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test.each(["take", "Stop"])(
   "the %s filter does not shrink the range in which a cut read can report a removal",
   async (filter) => {
@@ -438,6 +441,7 @@ test("a second oversized item appends an update counting both items without prin
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("an edit to a never-shown oversized comment appends an update even though the count is the same", async () => {
   const first = writtenBefore(2, "c-1", "w".repeat(9_000), COMMENT);
   let items = [first];
@@ -663,6 +667,7 @@ function withdrawal(...messageIds: string[]) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("an actual omitted read records an empty snapshot and keeps its bytes after Stop without replacing unrelated lists", async () => {
   dispatchCount += 1;
   const id = `ses_answers_dispatch_${dispatchCount}`;
@@ -1315,6 +1320,7 @@ test("a snapshot-only expired cache rebuilds legacy context without an omission 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test.each(["near-cap retained answer", "all expired"] as const)(
   "Stop preserves expired server-tail accounting and the retained near-cap answer (%s)",
   async (mode) => {

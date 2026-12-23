@@ -43,9 +43,6 @@ func TestAConfigPathThatIsNotARegularFileIsRefused(t *testing.T) {
 			if err := create(path); err != nil {
 				t.Fatal(err)
 			}
-			// A FIFO with no writer holds an open for reading until one comes: should the
-			// read block, the wait below fails the row by name, and this cleanup is that
-			// writer, so the read returns.
 			t.Cleanup(func() {
 				if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 					f.Close()

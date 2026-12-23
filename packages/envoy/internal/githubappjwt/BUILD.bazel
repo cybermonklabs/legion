@@ -10,6 +10,5 @@ go_library(
 go_test(
     name = "githubappjwt_test",
     srcs = ["githubappjwt_test.go"],
-    tags = ["native-envoy-go"],
     deps = [":githubappjwt"],
 )

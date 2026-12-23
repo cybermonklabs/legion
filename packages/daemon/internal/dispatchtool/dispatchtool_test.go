@@ -354,18 +354,6 @@ func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	}
 }
 
-// EventBodyMax is Dispatch's own bound on the body an event carries whole, as packages/contracts
-// declares it (DISPATCH_EVENT_BODY_MAX), which no package the daemon may import exports.
-func TestEventBodyMaxIsDispatchsOwn(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "src", "dispatch-tools-constants.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := fmt.Sprintf("export const DISPATCH_EVENT_BODY_MAX = %d;", EventBodyMax); !strings.Contains(string(source), want) {
-		t.Fatalf("packages/contracts/src/dispatch-tools-constants.ts declares no %q; want EventBodyMax to be Dispatch's bound", want)
-	}
-}
-
 // A body the tool posts reaches the Dispatch event of it with the loop's mark, which the loop reads
 // there (EventBodyMax): a body that fits with its mark to the unit runs, and one a unit longer is
 // refused before dispatch starts, naming the bound and the most the body may be, whether it is

@@ -18,28 +18,20 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// taskKey is one claim's key in the task bucket, and taskStream the bucket's stream.
 const (
 	taskKey    = "legion-example-infra-1-implementer"
 	taskStream = "KV_" + legiontasks.Bucket
 )
 
-// taskBucketConfig is the task bucket: one revision of each key, kept on file, with no TTL, on one
-// copy, this server's replica count.
 var taskBucketConfig = jetstream.KeyValueConfig{
 	Bucket: legiontasks.Bucket, History: 1, Storage: jetstream.FileStorage, Replicas: 1,
 }
 
-// Each refusal is the server's permissions violation naming the subject, not a timeout alone.
-//
-// The writer is a test-only user. DaemonPermissions names no task-bucket subject.
 func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
-	// The writer's grant: JetStream's account info, which nats.go asks before it creates or updates
-	// a bucket, then the bucket's writes, and the reply inboxes the listener's user subscribes too.
 	writerGrant := core.Permissions{
 		Publish:   core.Rules{Allow: append([]string{"$JS.API.INFO"}, natsgrant.KVWrite(legiontasks.Bucket)...)},
 		Subscribe: core.Rules{Allow: []string{natsgo.InboxPrefix + ">"}},
@@ -113,6 +105,12 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, session.Flush())
 	requireSubscribeRefused(t, sessionErrs, deliver)
+	for _, subject := range []string{"$KV." + legiontasks.Bucket + "." + taskKey, "$KV." + legiontasks.Bucket + ".>"} {
+		_, err = session.SubscribeSync(subject)
+		require.NoError(t, err)
+		require.NoError(t, session.Flush())
+		requireSubscribeRefused(t, sessionErrs, subject)
+	}
 
 	require.NoError(t, writer.Flush())
 	require.NoError(t, listener.Flush())
@@ -125,7 +123,6 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	}
 }
 
-// taskContext bounds one call the test expects to succeed.
 func taskContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -133,8 +130,6 @@ func taskContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// requireTaskValue reads the claim's value through kv's direct get and through legacy's stored
-// message get, which the stream's leader answers, and requires each to be want at revision.
 func requireTaskValue(t *testing.T, kv jetstream.KeyValue, legacy natsgo.JetStreamContext, want []byte, revision uint64) {
 	t.Helper()
 	entry, err := kv.Get(taskContext(t), taskKey)
@@ -147,7 +142,6 @@ func requireTaskValue(t *testing.T, kv jetstream.KeyValue, legacy natsgo.JetStre
 	require.Equal(t, entry.Value(), stored.Data)
 }
 
-// watchTasks watches every key of kv until the test ends.
 func watchTasks(t *testing.T, kv jetstream.KeyValue) jetstream.KeyWatcher {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -164,8 +158,6 @@ func watchTasks(t *testing.T, kv jetstream.KeyValue) jetstream.KeyWatcher {
 	return watcher
 }
 
-// nextTaskUpdate is the watcher's next update, nil for the marker that it has delivered every key
-// it found.
 func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyValueEntry {
 	t.Helper()
 	select {
@@ -178,8 +170,6 @@ func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyVal
 	}
 }
 
-// requireTaskUpdate requires the watcher's next update to be op on the claim's key, holding want
-// at revision for a put.
 func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.KeyValueOp, want []byte, revision uint64) {
 	t.Helper()
 	entry := nextTaskUpdate(t, watcher)
@@ -192,29 +182,21 @@ func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.
 	}
 }
 
-// requireTaskUpdatesCaughtUp requires the watcher's next update to be its marker that it has
-// delivered every key it found.
 func requireTaskUpdatesCaughtUp(t *testing.T, watcher jetstream.KeyWatcher) {
 	t.Helper()
 	require.Nil(t, nextTaskUpdate(t, watcher), "the watch delivered more than the bucket held")
 }
 
-// requireSubscribeRefused waits up to 10 s for the server's permissions violation of a subscribe
-// to subject among errs.
 func requireSubscribeRefused(t *testing.T, errs <-chan error, subject string) {
 	t.Helper()
 	requireRefused(t, errs, "Subscription", subject)
 }
 
-// requirePublishRefused waits up to 10 s for the server's permissions violation of a publish to
-// subject among errs.
 func requirePublishRefused(t *testing.T, errs <-chan error, subject string) {
 	t.Helper()
 	requireRefused(t, errs, "Publish", subject)
 }
 
-// requireRefused waits up to 10 s for the server's permissions violation of call to subject among
-// errs, call as the violation names it: `Publish` or `Subscription`.
 func requireRefused(t *testing.T, errs <-chan error, call, subject string) {
 	t.Helper()
 	want := call + ` to "` + subject + `"`

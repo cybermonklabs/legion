@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -143,7 +142,6 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection(t *testing.T) {
 	t.Parallel()
 	const storm = 20
-	const pileUpWindow = time.Second
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
@@ -217,15 +215,20 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		}()
 	}
 	storetest.WaitForLockWaiters(t, holder, 1)
-	waiting := 0
-	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
-		count, err := storetest.LockWaiters(context.Background(), holder)
-		if err != nil {
-			t.Fatal(err)
+	testwait.Until(t, "every admission of the storm to join the document's conditional edit gate", func() (int, bool) {
+		value, _ := service.conditionalGates.Load(artifactID)
+		gate, _ := value.(*conditionalEditGate)
+		if gate == nil {
+			return 0, false
 		}
-		waiting = count
-		return count >= storm
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return gate.users, gate.users == storm
 	})
+	waiting, err := storetest.LockWaiters(context.Background(), holder)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if waiting != 1 {
 		t.Fatalf("%d of the service's connections wait on the document's queue lock, want 1", waiting)
 	}

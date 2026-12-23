@@ -2,8 +2,9 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:vet.bzl", "go_vet")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
@@ -206,50 +207,18 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
-# resources:memory: its processes held 1,795 MB at once (run 50592398535's test-arm64 (4), its
-# leg's `ci-leg: machine` line at 06:50:32Z), with a tenth more (INFRA-6469).
 # keep
-step_test(
+go_vet(
     name = "go_vet_e2e",
-    timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
-    data = [
-        ":tree",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-    deadline = 1800,
-    directory = "packages/daemon",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:2000",
-    ],
+    variants = {"host": ["e2e"]},
 )
 
-# Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
-# go_vet_darwin). exclusive-if-local: its go vet compiles the module's packages for darwin several at once,
-# the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
 # keep
-go_vet_darwin(
+go_vet(
     name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
-    deadline = 1800,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    variants = {"darwin_arm64": [
+        "e2e,legion_prepush_fixture",
+    ]},
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
@@ -442,7 +411,6 @@ go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )

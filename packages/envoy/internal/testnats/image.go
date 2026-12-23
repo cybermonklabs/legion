@@ -1,12 +1,5 @@
 //go:build natslive
 
-// The container-backed half of the rig, built only under the natslive tag. Envoy's tests run a
-// nats-server in the test process (nats.go), which needs no container runtime; what is here runs
-// a published NATS image instead, which the natslive lane uses to check the rig's helpers against
-// the server an operator deploys. Keeping it behind the tag keeps testcontainers out of every
-// other build of this package, and the guard in nats_test.go keeps it out of the rest of the
-// module.
-
 package testnats
 
 import (
@@ -29,16 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// imageClientPort is the container port a NATS image serves its clients on.
 const imageClientPort nat.Port = "4222/tcp"
 
-// imageConfigPath is where StartImageConfig puts a server's configuration: the path the alpine
-// images' default command reads its configuration from.
 const imageConfigPath = "/etc/nats/nats-server.conf"
 
-// imageStartTries bounds the starts startImage makes while Docker refuses to publish the client
-// port as in use: something took the probed port first (testport.LoopbackPorts), or, on a Docker
-// daemon on another machine, every port Docker tried was held.
 const imageStartTries = 5
 
 // StartImageConfig runs image as a NATS test container whose whole configuration is config, at
@@ -71,7 +58,6 @@ func StartImageReady(t testing.TB, image, config string, serverArgs []string, op
 	return startImage(t, image, config, serverArgs, options...)
 }
 
-// imageStoreDir is where an image server given a store of its own (ImageStore) keeps JetStream.
 const imageStoreDir = "/data"
 
 // ImageStore is a Docker volume of t's own, removed when t ends, as the options that make an image
@@ -82,7 +68,6 @@ const imageStoreDir = "/data"
 func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 	t.Helper()
 	name := "testnats-store-" + rand.Text()
-	// Registered before any container on the volume starts, so it runs after their removal.
 	t.Cleanup(func() {
 		provider, err := testcontainers.NewDockerProvider()
 		if err != nil {
@@ -104,17 +89,6 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 	}
 }
 
-// startImage runs the container StartImageConfig runs and returns it with its client URL, before
-// any wait for the server to answer a client: each caller waits the way its configuration admits.
-// Where the Docker daemon is this machine (localDaemon), the client port is published on a
-// loopback address of its own and a port the kernel chose there (testport.LoopbackPorts), as every
-// other server of this package listens, and the URL names that address rather than localhost
-// (ImageURL). A daemon on another machine publishes on that machine, whose loopback this one does
-// not reach, so there the port takes Docker's default binding and Docker's choice of port, and the
-// URL names the daemon's host. Either way a start Docker refuses as in use, because the port was
-// taken between the probe and the publish or Docker tried ports another process holds, is tried
-// again, on a fresh address and port where they are chosen here, up to imageStartTries starts, and
-// a failure names every refusal before it.
 func startImage(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
 	local, err := localDaemon(context.Background())
@@ -123,11 +97,9 @@ func startImage(t testing.TB, image, config string, serverArgs []string, options
 	}
 	publishOn := testport.LoopbackPorts
 	if !local {
-		// No address, so startImageAt leaves Docker's default binding, and Docker picks the port.
 		publishOn = func(n int) (string, []int, error) { return "", make([]int, n), nil }
 	}
 	var refused []string
-	// before is the refusals so far, for a failure's message.
 	before := func() string {
 		if len(refused) == 0 {
 			return ""
@@ -158,13 +130,6 @@ func startImage(t testing.TB, image, config string, serverArgs []string, options
 	return nil, ""
 }
 
-// startImageAt is one start of startImage's container, its client port published at host:port,
-// or at Docker's default binding when host is "", with options after its own: a volume mount, say
-// (testcontainers.WithMounts), never a host config modifier, of which a request keeps only the last
-// and this one holds the port's binding. It waits up to ready for the server's ready line: the
-// time left of the test's wait on a server's own fact (left), in place of testcontainers' own 60 s
-// for the strategy and again for the log line, since how long Docker takes to start a container
-// on a loaded machine is not what any caller measures.
 func startImageAt(image, config string, serverArgs []string, host string, port int, ready time.Duration, options []testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, error) {
 	return tcnats.Run(context.Background(), image, append([]testcontainers.ContainerCustomizer{
 		testcontainers.WithCmd(append([]string{"-c", imageConfigPath}, serverArgs...)...),
@@ -174,8 +139,6 @@ func startImageAt(image, config string, serverArgs []string, host string, port i
 			FileMode:          0o644,
 		}),
 		testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
-			// One CPU and 512 MiB, as every container the repository's tests and proofs start is
-			// capped on a shared host: a test server holds a few small streams.
 			hostConfig.NanoCPUs = 1_000_000_000
 			hostConfig.Memory = 512 << 20
 			if host == "" {
@@ -186,15 +149,10 @@ func startImageAt(image, config string, serverArgs []string, host string, port i
 			}
 			hostConfig.PortBindings[imageClientPort] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(port)}}
 		}),
-		// The line nats-server logs once its listeners are up, in place of the NATS module's own
-		// wait, a dial of the client port at localhost, where the port is not published; each
-		// caller's own wait (awaitAuth) is the proof a client reaches the server.
 		testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),
 	}, options...)...)
 }
 
-// localDaemon reports whether the Docker daemon testcontainers reaches runs on this machine
-// (localDaemonHost of the host testcontainers places it at).
 func localDaemon(ctx context.Context) (local bool, err error) {
 	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {
@@ -208,11 +166,6 @@ func localDaemon(ctx context.Context) (local bool, err error) {
 	return localDaemonHost(host), nil
 }
 
-// localDaemonHost reports whether a Docker daemon testcontainers places at host is this machine,
-// so a port it publishes on a loopback address is one this process can dial: testcontainers names
-// such a daemon "localhost" (a unix socket, outside a container) or a loopback address. A daemon
-// that DOCKER_HOST names on another machine, or the host's daemon as a container reaches it through
-// its gateway, publishes on a machine whose loopback this one does not reach.
 func localDaemonHost(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || (ip != nil && ip.IsLoopback())

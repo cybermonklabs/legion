@@ -41,6 +41,7 @@ func TestTheClientDecodesARefusalsDetail(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEveryLineAboutARefusalNamesTheSecretAndTheRule pins the three places this CLI prints a
 // request's outcome, each with the broker's detail added to what it printed before: the request
 // form's block gains a detail line, status prints one after what it already says, and the exec

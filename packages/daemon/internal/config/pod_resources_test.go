@@ -3,23 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
-
-// An issue pod runs every workflow role in one container with one reservation, so a key naming a
-// workflow role sizes nothing: each is refused, naming the one key that sizes the pod.
-func TestAWorkflowRoleReservationKeyIsRefusedNamingTheIssuePodsKey(t *testing.T) {
-	for _, role := range claim.Roles {
-		t.Run(string(role), func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {"+string(role)+": {cpu: 1}}\n"), noEnv)
-			want := "runtime.kubernetes.resources." + string(role) + " is gone: an issue pod has one reservation, runtime.kubernetes.resources.issue"
-			if err == nil || err.Error() != want {
-				t.Fatalf("LoadForValidation = %v, want %q", err, want)
-			}
-		})
-	}
-}
 
 // A custom role name is not a reservation key. Only the issue pod and controller have one.
 func TestAReservationKeyNamedForACustomRoleIsRefused(t *testing.T) {

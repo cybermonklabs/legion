@@ -43,13 +43,7 @@
  * composer above the phone layout, and on a phone the thread view's own (`usePhoneThread`). Every
  * host move of this row is one, so none needs a line while away. The reload row ends the whole
  * page, as any reload does (`endAsAReload`), and loads it again over the same tab: a new query
- * client and write store over the tab's `sessionStorage`, with the reader signed in as before. It
- * is the composer's lifetime the census finds (`lifetime.ts`).
- *
- * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
- * census found that the rows above do not make - are `REASONS` in
- * `draft-matrix.inline-reply.coverage.ts`, which holds each census item this file answers for to
- * a test above or to one of them.
+ * client and write store over the tab's `sessionStorage`, with the reader signed in as before.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { render, screen, waitFor, within } from "@testing-library/react";

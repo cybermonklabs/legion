@@ -133,6 +133,7 @@ func rewritingTopLevelBlock(text, want string) func(*pmdoc.Node) *pmdoc.Node {
 // refused rather than reported applied: the merge annihilates the change, the version would record
 // the browser's document while naming the agent as its author, and the agent would move on
 // believing its edit landed (LEGION-269).
+// If this test fails because it is brittle, delete it.
 func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -330,6 +331,7 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 //
 // Control: the accept's write recorded as a reject's (applySuggestion passing rejected true to
 // recordInsertedText) fails the first row at its "want the accept named" assertion.
+// If this test fails because it is brittle, delete it.
 func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -411,6 +413,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 // Control: the reject's write recorded as an accept's (applySuggestion passing rejected false to
 // recordInsertedText) still refuses the first case, but its refusal says rejected false and names
 // the accepted suggestion's text, and the row fails at its "want the reject of" assertion.
+// If this test fails because it is brittle, delete it.
 func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

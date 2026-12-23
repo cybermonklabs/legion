@@ -35,8 +35,6 @@ const usageText = `usage: envoy-infra roles generation advance --object gs://<bu
     2 usage.
 `
 
-// shownBody is rolegeneration.Body under its stored keys, from and stamp null when unset. show
-// fills it by a conversion from Body, which compiles only while the two hold the same fields.
 type shownBody struct {
 	Generation int64                `json:"generation"`
 	RecoveryID string               `json:"recovery_id"`
@@ -45,9 +43,6 @@ type shownBody struct {
 	Stamp      *string              `json:"stamp"`
 }
 
-// shownGeneration is the line show prints: the body's five fields at the top level, and the Cloud
-// Storage generation as a decimal string, since a JSON reader that keeps numbers as doubles would
-// round one above 2^53.
 type shownGeneration struct {
 	shownBody
 	ObjectGeneration string `json:"object_generation"`
@@ -69,7 +64,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "generation":
 	default:
-		// The word given is not echoed, as the rest of the command line echoes none.
 		fmt.Fprintln(stderr, "envoy-infra roles: the command is generation")
 		fmt.Fprint(stderr, usageText)
 		return 2
@@ -107,7 +101,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stderr, usageText)
 			return 0
 		}
-		// flag's own error quotes the word or value it refused; this one does not.
 		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if flags.NArg() > 0 {
@@ -122,8 +115,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if recoveryID == "" {
 			return usage("--recovery-id is required; it has no default")
 		}
-		// Whether --create-at was given is read from the flags given, not from its value, so no
-		// value it may be given stands for "not given".
 		flags.Visit(func(f *flag.Flag) {
 			if f.Name == "create-at" {
 				createAtGiven = true
@@ -139,14 +130,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	target, closeClient, err := rolegeneration.Open(ctx, *object)
 	if errors.Is(err, rolegeneration.ErrInvalidURI) {
-		// Open's error quotes the value; the usage error names only the flag.
 		return usage("--object is not gs://<bucket>/<name> with a bucket and an object name")
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
-	// Close releases the client's idle connections; its error changes nothing the command did.
 	defer func() { _ = closeClient() }()
 	if sub == "show" {
 		return show(ctx, program, target, stdout, stderr)
@@ -154,8 +143,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return advance(ctx, program, target, recoveryID, createAtGiven, createAt, stdout, stderr)
 }
 
-// advance runs Advance, or CreateAt where --create-at was given, and prints the generation the
-// object holds after it.
 func advance(ctx context.Context, program string, object *rolegeneration.Object, recoveryID string, create bool, createAt int64, stdout, stderr io.Writer) int {
 	var generation int64
 	var err error
@@ -179,7 +166,6 @@ func advance(ctx context.Context, program string, object *rolegeneration.Object,
 	return 0
 }
 
-// show prints the object's body and its Cloud Storage generation as one JSON object on one line.
 func show(ctx context.Context, program string, object *rolegeneration.Object, stdout, stderr io.Writer) int {
 	read, err := object.Read(ctx)
 	if err != nil {

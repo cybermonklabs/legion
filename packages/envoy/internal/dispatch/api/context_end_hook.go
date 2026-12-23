@@ -2,11 +2,7 @@ package api
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"net/http"
-
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 // contextEndLine is the line a server under Deps.TestHooksEnabled writes when a request's context
@@ -25,10 +21,10 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 }
 
 // reportsContextEnd is handler, which writes contextEndLine, with the request's method, path and
-// remote address and the listener sends the handler has in flight, once the context handler is
-// given ends before handler returns. A process test waits for that line to know that the server
-// has had a client's cancellation: the server learns of a closed connection on a goroutine of its
-// own, and nothing else it does shows that moment while the handler still runs.
+// remote address, once the context handler is given ends before handler returns. A process test
+// waits for that line to know that the server has had a client's cancellation: the server learns
+// of a closed connection on a goroutine of its own, and nothing else it does shows that moment
+// while the handler still runs.
 //
 // The context is the one routeLayers hands the route's own handler, which is not always the
 // request's. A keyed write's layer serves its handler on context.WithoutCancel of the request's,
@@ -36,49 +32,17 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 // limit ends and never when its client goes. A read of several records serves each one through
 // routeLayers (reference_reads.go), so one cut there writes a line for each record still read.
 //
-// The handler runs on a child of that context of this function's own, which carries a
-// dispatchenvoy.SendRecorder; the listener client of a test-hooked server lists in it every send
-// made on a context made from the child (dispatchenvoy.WithSendRecorder). When this function's
-// goroutine runs, that context has ended, and that end cancels its children, the child among them,
-// in the same call as it starts the goroutine, in no fixed order. So the goroutine cancels the
-// child itself before it reads the recorder: a send made on a context the standard library derived
-// from the child is named ended, and a send whose settle runs on such a context fails at its
-// settle; a send made on context.WithoutCancel of it is named live. A send linked to that context
-// in any other way - a context.AfterFunc, or a detached context something cancels later - can
-// still read live, and a send made on a context not made from it, such as the mention sender's
-// own, is not named at all.
+// The line names no listener send. No request sends a delivery itself: its write commits a
+// delivery intent, and the outbox's relay sends it on a context of its own (relay_intent.go). The
+// one listener send a request makes on its own context is a definition's side question
+// (sendSideQuestion, which sends a system frame), and no test cuts that request.
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		method, path, remote := r.Method, r.URL.Path, r.RemoteAddr
-		recorder := new(dispatchenvoy.SendRecorder)
-		ctx, cancel := context.WithCancel(dispatchenvoy.RecordSendsIn(r.Context(), recorder))
 		stop := context.AfterFunc(r.Context(), func() {
-			cancel()
-			s.log().Info(contextEndLine, "method", method, "path", path, "remote", remote, sendsAttr(recorder.Sends()))
+			s.log().Info(contextEndLine, "method", method, "path", path, "remote", remote)
 		})
-		defer func() {
-			stop()
-			cancel()
-		}()
-		handler(w, r.WithContext(ctx))
+		defer stop()
+		handler(w, r)
 	}
-}
-
-// sendsAttr is the line's group "sends" of the sends listed, each under its idempotency key. A
-// cancelled context is what a request's end does to a send, so it reads "ended"; a context that
-// ended another way, such as a deadline of its own, reads as its error, so that a reader does not
-// take that end for the request's.
-func sendsAttr(sends []dispatchenvoy.RecordedSend) slog.Attr {
-	attrs := make([]any, len(sends))
-	for i, send := range sends {
-		state := "live"
-		switch {
-		case errors.Is(send.Err, context.Canceled):
-			state = "ended"
-		case send.Err != nil:
-			state = send.Err.Error()
-		}
-		attrs[i] = slog.String(send.Key, state)
-	}
-	return slog.Group("sends", attrs...)
 }

@@ -1,0 +1,121 @@
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "clickhouse_linux_amd64",
+    build_file_content = 'exports_files(["usr/bin/clickhouse"])',
+    sha256 = "d64b69ce0a13a1e89960b5ffcc6f07ea471b314ae21348e457dd232c8fa5506e",
+    strip_prefix = "clickhouse-common-static-26.8.34.13",
+    urls = ["https://github.com/ClickHouse/ClickHouse/releases/download/v26.8.34.13-lts/clickhouse-common-static-26.8.34.13-amd64.tgz"],
+)
+
+http_archive(
+    name = "clickhouse_linux_arm64",
+    build_file_content = 'exports_files(["usr/bin/clickhouse"])',
+    sha256 = "152b78259e897481260d65914bf40a63148235b072548e0229c11d9b7a80de37",
+    strip_prefix = "clickhouse-common-static-26.8.34.13",
+    urls = ["https://github.com/ClickHouse/ClickHouse/releases/download/v26.8.34.13-lts/clickhouse-common-static-26.8.34.13-arm64.tgz"],
+)
+
+http_archive(
+    name = "gh_session_2106_amd64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    sha256 = "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+    strip_prefix = "gh_2.106.0_linux_amd64",
+    urls = ["https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "gh_session_2106_arm64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    sha256 = "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67",
+    strip_prefix = "gh_2.106.0_linux_arm64",
+    urls = ["https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz"],
+)
+
+http_archive(
+    name = "issue_create_cli",
+    build_file_content = 'exports_files(["bin/dispatch", "dist/dispatch.js"], visibility = ["//visibility:public"])',
+    integrity = "sha512-iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz"],
+)
+
+http_archive(
+    name = "legion_served_36267ca7",
+    build_file_content = """
+filegroup(
+    name = "envoy",
+    srcs = glob(["packages/envoy/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
+    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
+    urls = ["https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz"],
+)
+
+http_archive(
+    name = "nats_hub_server_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-amd64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-amd64.tar.gz"],
+)
+
+http_archive(
+    name = "nats_hub_server_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
+)
+
+http_archive(
+    name = "redpanda_connect_linux_amd64",
+    build_file_content = 'exports_files(["redpanda-connect"])',
+    sha256 = "0b1e3b37ea6e7e733a75b92d71d4d3ed685ee29b0a83fd6647e511864dbf8869",
+    urls = ["https://github.com/redpanda-data/connect/releases/download/v4.123.0/redpanda-connect_4.123.0_linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "redpanda_connect_linux_arm64",
+    build_file_content = 'exports_files(["redpanda-connect"])',
+    sha256 = "452865842b5995ba650982c54765ee7bf7865bafdf8ae16fdbcf1a3e72f43efd",
+    urls = ["https://github.com/redpanda-data/connect/releases/download/v4.123.0/redpanda-connect_4.123.0_linux_arm64.tar.gz"],
+)
+
+http_archive(
+    name = "seaweedfs_linux_amd64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "seaweedfs_linux_arm64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
+)
+
+http_archive(
+    name = "zig_linux_amd64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+    strip_prefix = "zig-x86_64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-x86_64-linux-0.17.1.tar.xz",
+    ],
+)
+
+http_archive(
+    name = "zig_linux_arm64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
+    strip_prefix = "zig-aarch64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-aarch64-linux-0.17.1.tar.xz",
+    ],
+)

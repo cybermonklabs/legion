@@ -37,6 +37,7 @@ func TestAReadBesideAStaleRoomAnswersTheStoredDocument(t *testing.T) {
 
 // A room's cached rendering and schema verdict belong to its instance, not to the document after
 // a delete and restore. Neither reader may use the cache of an instance behind the row's count.
+// If this test fails because it is brittle, delete it.
 func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
 	t.Parallel()
 	for _, reader := range []string{"rendering", "schema verdict"} {

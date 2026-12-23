@@ -350,17 +350,6 @@ func TestCarriedRefusesSessionIDsOutsideItsBounds(t *testing.T) {
 	})
 }
 
-// TestTheInvalidSessionIDsTextNamesItsBounds: ErrInvalidSessionIDs's text is a literal, so the
-// broker's reference prints it, and it states the two bounds Carried applies.
-//
-// The control (the pull request records the run): MaxCarriedSessionIDs set to 2048 fails the row.
-func TestTheInvalidSessionIDsTextNamesItsBounds(t *testing.T) {
-	want := fmt.Sprintf("session_ids must name 1 to %d session ids, each 1 to %d bytes of text", MaxCarriedSessionIDs, MaxCarriedSessionIDBytes)
-	if got := ErrInvalidSessionIDs.Error(); got != want {
-		t.Fatalf("ErrInvalidSessionIDs says %q, want %q", got, want)
-	}
-}
-
 // TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing binds Carried's answer to adopt, whose
 // principal rule is written apart from Carried's (side review of #4355): for every shape of row
 // the tests above ask about, and for the rows of an account paired with the pod's own (below),

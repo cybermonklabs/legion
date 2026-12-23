@@ -58,6 +58,31 @@ itest_service(
     for name in ["server_jetstream"] + NATS_JETSTREAM_POOL
 ]
 
+itest_service(
+    name = "server_event_store",
+    args = [
+        "-p",
+        "$${@@//bazel/nats:server_event_store.client}",
+        "-m",
+        "$${@@//bazel/nats:server_event_store.monitor}",
+    ],
+    data = ["//bazel/tools:nats_server_2_15_4"],
+    env = {
+        "NATS_JETSTREAM": "event-store",
+        "NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+    },
+    exe = ":nats_server",
+    health_check_timeout = "60s",
+    http_health_check_address = "http://127.0.0.1:$${@@//bazel/nats:server_event_store.monitor}/healthz",
+    hygienic = False,
+    named_ports = [
+        "client",
+        "monitor",
+    ],
+    so_reuseport_aware = False,
+    visibility = ["//visibility:public"],
+)
+
 itest_service_group(
     name = "server_jetstream_pool",
     hygienic = False,

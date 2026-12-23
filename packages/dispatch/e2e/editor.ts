@@ -410,12 +410,6 @@ export function threadCard(page: Page, rootId: string): Locator {
   return page.locator(`[data-turn="comment:${rootId}"]`).locator(`[data-margin-item="${rootId}"]`);
 }
 
-/** Where a Conversation turn's thread shows once the reader expands it: in place, in the turn,
- *  above the phone breakpoint; in the full-screen Thread dialog on the phone layout. */
-export function conversationThreadScope(page: Page, project: string, turn: Locator): Locator {
-  return project === "iphone" ? page.getByRole("dialog", { name: "Thread" }) : turn;
-}
-
 /** One paragraph of a reading, from the one definition (`@legion/proof-editor/reading`): the
  *  type a spec passes `expectParagraphReadings`, and the type the fixture table stores. */
 export type { ParagraphReading };

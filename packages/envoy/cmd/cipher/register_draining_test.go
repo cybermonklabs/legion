@@ -55,6 +55,7 @@ func TestRegisterRetriesADrainingHelper(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRegisterStopsRetryingDrainingAtItsWait: a helper still draining when the --wait budget runs
 // out is reported, as before, with its DRAINING code, and not before that budget has passed. A
 // retry that never stops, or one that stops late, is caught by timing the call against its 1 s

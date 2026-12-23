@@ -1,7 +1,6 @@
 package testnats
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -24,12 +23,7 @@ const MachinePlaceholder = "__MACHINE_ID__"
 // core.HostPermissions render for MachinePlaceholder, so a test here can run a process under
 // exactly the grant a deployment gives it. This package cannot import natsgrant, which builds
 // those grants: natsgrant imports internal/bus, whose own in-package tests import this package.
-// This module cannot import envoy-infra, so the infra module's
-// TestTheTestGrantFixturesAreTheRenderedGrants (packages/envoy/infra/core) renders each grant and
-// fails unless its fixture holds the same bytes (EncodeGrant). After a change to a grant, rewrite
-// them from packages/envoy/infra with
-//
-//	go test ./core -run TestTheTestGrantFixturesAreTheRenderedGrants -update
+// Update the fixtures for MachinePlaceholder when the corresponding production grants change.
 const (
 	ListenerGrantFixture = "listener-permissions.json"
 	HostGrantFixture     = "host-permissions.json"
@@ -53,17 +47,6 @@ type Grant struct {
 type GrantRules struct {
 	Allow []string `json:"allow"`
 	Deny  []string `json:"deny,omitempty"`
-}
-
-func EncodeGrant(grant Grant) ([]byte, error) {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(grant); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
 }
 
 func ListenerGrant(t testing.TB, machineID string) Grant {

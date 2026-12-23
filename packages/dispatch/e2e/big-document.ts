@@ -1,4 +1,4 @@
-/** The one workload of `selection-in-view-cost.e2e.ts` and `block-places.e2e.ts`, written once so
+/** The one workload of `selection-in-view-boxes.e2e.ts` and `block-places.e2e.ts`, written once so
  *  that both read what another reader's typing costs over the same document and the same typing:
  *  the document, and the characters the other reader types at the end of its last paragraph. */
 

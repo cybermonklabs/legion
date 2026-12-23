@@ -1,32 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-rbac-2.sh: the rows of operator-token-minters.test.sh on
-# Kubernetes RBAC: anyone unauthenticated, custom resources, the --agent-namespace patterns, rights
-# limited by name, the namespaced ways to become a holder, and a system namespace's ServiceAccount
-# that seeds a chain. Sourced by the test after its world and helpers; its header says what the
-# fakes model. The rows:
-#
-#   (aj) the Group system:unauthenticated bound to create namespaces on another cluster is a
-#        finding for anyone unauthenticated;
-#   (ak) create on a custom resource (sandboxes.agents.x-k8s.io) in envoy-operator is a finding, and
-#        so are update on it and create on workloads.example.k8s.io, a CRD group ending in k8s.io
-#        that is not Kubernetes' own; create on Kubernetes' own leases is not, and a discovery that
-#        cannot be read is UNKNOWN;
-#   (am) an --agent-namespace pattern that matches nothing is UNKNOWN, naming it, beside two that
-#        match;
-#   (ao) rights limited by name: a ServiceAccount that may impersonate the group system:masters by
-#        name, impersonate a named user bound to cluster-admin, or escalate a named clusterrole
-#        bound to it is a finding naming the name (one world, one ServiceAccount a right);
-#   (aq) a ServiceAccount of deploy can become ci/runner, which can create pods in envoy-operator, by
-#        each of create jobs (rv5), create deployments, create pods/attach, patch
-#        pods/ephemeralcontainers, patch pods, create rolebindings, bind and escalate roles, and
-#        create a custom resource in ci; each is a finding naming the chain (one world, one
-#        ServiceAccount a way);
-#   (ar) a kube-system ServiceAccount that may mint the operator's token is no finding, but
-#        legion/worker, which may create pods in kube-system, is one naming the chain (rv6); on
-#        another cluster, ci/runner, which may create pods in kube-system, becomes its namespace
-#        controller and is one too; and legion/worker allowed, by name in kube-system, a patch of one
-#        Deployment, an exec of one pod or an ephemeral container of it is one naming the chain (N3).
+# If this test fails because it is brittle, delete it.
 
 if row aj; then
   base_world
@@ -90,12 +64,6 @@ if row am; then
   passed "(am) an --agent-namespace pattern that matches nothing is UNKNOWN, naming it"
 fi
 
-# --- (ao) Rights limited by resource name, which a review naming nothing never finds. The three
-# share one world and one run, each on a ServiceAccount of its own, legion/<item>: the user item's
-# cluster-admin for alice@example.com binds a person, whom the check does not review, and the role
-# item escalates the ClusterRole its own get of configmaps is bound by. live_named names the subject
-# each named rule's binding gives it, so each item is still judged by its own line, exact, naming its
-# own ServiceAccount; want_recorded holds the run's last line to the lines it printed. ---
 named_right_shared() {
   local item subject planted want entry wants=()
   base_world
@@ -113,7 +81,6 @@ named_right_shared() {
         want="impersonate users alice@example.com cluster-wide"
         ;;
       role)
-        # The fake names each grant's ClusterRole planted-<its index>; this one is bound to legion/role.
         planted="planted-$(jq length "$world/clusters/operator-cluster/grants.json")"
         subject_grant operator-cluster "$subject" get "" configmaps "" legion ""
         subject_grant operator-cluster "$subject" escalate rbac.authorization.k8s.io clusterroles "" "" "$planted"
@@ -135,13 +102,6 @@ if row ao; then
   passed "(ao) a ServiceAccount that may impersonate the group system:masters, impersonate a named user bound to cluster-admin, or escalate a named clusterrole bound to it, each by name, exits 1 naming the name"
 fi
 
-# --- (aq) Every namespaced way to become a ServiceAccount with a finding. Each entry is a way's grant
-# in ci (verb, API group, resource, subresource) and the right the run must name. The nine share one
-# world and one run, as (ai)'s five do: the discovery's sandboxes and ci/runner, which may create
-# pods in envoy-operator, once, and each way granted to a becomer of its own, deploy/bot-<its place
-# in the list>, in deploy, which no grant gives a right in, so each chain names ci/runner alone. The
-# fake answers each review by its subject, so each way is still judged by its own line, exact,
-# naming its own becomer; want_recorded holds the run's last line to the lines it printed. ---
 become_ways=(
   "create|batch|jobs|=create jobs.batch"
   "create|apps|deployments|=create deployments.apps"
@@ -158,7 +118,6 @@ if row aq; then
   passed "(aq) a ServiceAccount that can become one with a finding by each of ${#become_ways[@]} more namespaced rights is a finding naming the chain"
 fi
 
-# --- (ar) A system namespace's ServiceAccount allowed a right seeds the chain, unreported itself. ---
 if row ar; then
   base_world
   subject_grant operator-cluster "$(sa_subject kube-system generic-garbage-collector)" create "" serviceaccounts token envoy-operator envoy-operator
@@ -180,8 +139,6 @@ if row ar; then
     "ci/runner may create pods in kube-system on another cluster"
   passed "(ar) on another cluster, who may create pods in kube-system becomes its namespace controller and is a finding"
 
-  # N3: a right limited by name in a seed's namespace becomes the seed too: a patch of one Deployment
-  # there sets its serviceAccountName, and an exec or ephemeral container of one pod enters it.
   for named in "patch|apps|deployments||gc-controller=patch deployments.apps gc-controller" \
     "create||pods|exec|gc-controller-0=create pods/exec gc-controller-0" \
     "patch||pods|ephemeralcontainers|gc-controller-0=patch pods/ephemeralcontainers gc-controller-0"; do

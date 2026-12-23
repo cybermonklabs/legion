@@ -1,12 +1,5 @@
 package session
 
-// The server writes a session record itself when a request names that record's subject as its
-// reply subject (testnats.ServerWritesKey). The record it writes there can be another key's
-// record, the session's own interest row, a JetStream API answer or an empty status answer, and
-// none of them is a registration of the session the key names, so the registry reads each as no
-// record at all: a copy of another session's record would otherwise answer that session's scope
-// under the victim's key.
-
 import (
 	"bytes"
 	"context"
@@ -23,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openBindingRegistry opens a registry on the test's own session bucket and waits until its copy
-// follows the bucket.
 func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute)}, options...)...)
@@ -36,8 +27,6 @@ func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionReg
 	return r
 }
 
-// awaitApplied waits until the registry's copy has taken the record stored for key at revision,
-// whether it kept it or evicted it: the copy's fence holds the revision of every record it applied.
 func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64) {
 	t.Helper()
 	waitFor(t, 5*time.Second, func() bool {
@@ -48,18 +37,6 @@ func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64)
 	})
 }
 
-// untilGiveUp is the time left to t's shared give-up (testwait.GiveUpAt), read on the clock the
-// waits read (testwait.Now) when it is called: the request wait of a registry handle
-// (WithSessionRequestWait), or the request wait (bus.WithRequestWait) or leader-read guard
-// (bus.WithBucketReadTimeout) of a bus client, whose answers a row needs, in place of the
-// registry's 10 s default and the bus's defaults, which a loaded runner can pass. A call the
-// server answers late is not ended early, and one it never answers ends no sooner than the
-// give-up. Under -timeout 0, where there is no give-up, it is a span no wait reaches (1<<60 ns,
-// about 36 years). A give-up already passed fails t rather than returning zero, which each of the
-// three options replaces with its default, or a negative wait, which WithSessionRequestWait and
-// bus.WithBucketReadTimeout replace and bus.WithRequestWait hands to every request already expired.
-// This is testwait's package rule, "The bound" (internal/testwait/testwait.go), as a span: a wait
-// gives up at the give-up and at no other moment, and under -timeout 0 it has no end.
 func untilGiveUp(t testing.TB) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
@@ -73,8 +50,6 @@ func untilGiveUp(t testing.TB) time.Duration {
 	return left
 }
 
-// storedValue is the value of the newest message the session bucket's stream holds for key, read
-// from the stream's leader.
 func storedValue(t *testing.T, conn *natsgo.Conn, key string) []byte {
 	t.Helper()
 	js, err := conn.JetStream()
@@ -88,8 +63,6 @@ func storedValue(t *testing.T, conn *natsgo.Conn, key string) []byte {
 	return message.Data
 }
 
-// requireAbsent fails the test unless the registry reads no record for key: a read of the bucket
-// is not found, the copy holds none, and List names no such session.
 func requireAbsent(t *testing.T, r *SessionRegistry, key, what string) {
 	t.Helper()
 	if entry, err := r.Refresh(context.Background(), key); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -103,13 +76,6 @@ func requireAbsent(t *testing.T, r *SessionRegistry, key, what string) {
 	}
 }
 
-// G4 at the store: a record this build wrote (S_priv, bound to its key by a conditional create) is
-// copied with a direct get. Its copy carries S_priv's stored expectation of a key with no message,
-// so the server stores it only on a key no session has used (ses_absent); onto S_pub's occupied key
-// it is refused, since a direct-get copy of a bound record can never overwrite a different session's
-// live record. The copy at ses_absent is byte for byte S_priv's registration, so read plainly it
-// answers S_priv's machine and projects under that key; it names S_priv's key, so the registry
-// reads it as no record.
 func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -122,22 +88,17 @@ func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 	}
 
 	stored := testnats.ServerCopiesKey(t, client.Conn, bus.SessionBucket, "ses_absent", bus.SessionBucket, "ses_priv")
-	// The control that the write is the forge it is meant to be: the bucket now holds S_priv's own
-	// bytes under the never-used key.
 	if copied, source := storedValue(t, client.Conn, "ses_absent"), storedValue(t, client.Conn, "ses_priv"); !bytes.Equal(copied, source) {
 		t.Fatalf("the bucket holds %s under ses_absent, want ses_priv's record %s", copied, source)
 	}
 	awaitApplied(t, r, "ses_absent", stored)
 	requireAbsent(t, r, "ses_absent", "a copy of ses_priv's record onto a never-used key")
 
-	// The same copy onto S_pub's occupied key is refused: a direct-get copy of a bound record can
-	// never overwrite a different session's live record, and S_pub keeps its own.
 	testnats.ServerCopyRefused(t, client.Conn, bus.SessionBucket, "ses_pub", bus.SessionBucket, "ses_priv")
 	if entry, err := r.Refresh(context.Background(), "ses_pub"); err != nil || entry.MachineID != "shared-a" {
 		t.Fatalf("Refresh(ses_pub) after the refused copy = %+v, %v; want its own record, machine shared-a", entry, err)
 	}
 
-	// The control: S_priv's own record still reads live, with its own machine.
 	entry, err := r.Refresh(context.Background(), "ses_priv")
 	if err != nil || entry.MachineID != "edge-a" || !slices.Equal(entry.Projects, []string{"PRIV"}) {
 		t.Fatalf("Refresh(ses_priv) = %+v, %v; want its own record, machine edge-a, projects [PRIV]", entry, err)
@@ -147,10 +108,6 @@ func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 	}
 }
 
-// A delete of a session whose key holds a copy of another session's record removes the copy. The
-// direct get of the copy reports the revision the copy's own headers name, the source record's, so
-// a delete fenced on it is refused with wrong last sequence at every attempt; the delete is
-// fenced on the revision the copy is stored at instead, and the source's record is not touched.
 func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -192,12 +149,6 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 	}
 }
 
-// The server copies a session's own interest row onto its session key with a direct get of the
-// interest bucket. The row names the session's key, its machine and a time, so read plainly it is
-// a registration of that session naming no projects. Every registration of this build names its
-// projects, so a record naming its key and no projects is read as no record. The row was created
-// with no previous revision and its copy carries that expectation, so the stream stores the copy
-// only on a session key that holds no record yet.
 func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -224,23 +175,12 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 	requireAbsent(t, r, "ses_pub", "a copy of its own interest row onto its session key")
 }
 
-// A registration carries the keys this build does not know only from a record bound to the
-// session's key (stampClaim): one naming the key and a machine, as every build that writes such a
-// key does. A RePublish of another stream stores a body at the key, which the copy holds at the
-// sequence it is stored at, so the registration's first write lands over it. A body naming no key
-// reads as an earlier build's registration, whether it names a machine or none, and its keys ride
-// into no write; a body naming another key the copy evicts, and its keys ride into none either. A
-// writer's record bound to the key keeps its unknown key across the registration (the roll rule).
-//
-// Control: the stored record's unknown keys carried with no binding check (stampClaim before this
-// row) store the forged key of both bodies that name no key.
+// If this test fails because it is brittle, delete it.
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	// unknownAfter registers sessionID over what the bucket holds and answers the stored record's
-	// value of key, "" when it holds none.
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

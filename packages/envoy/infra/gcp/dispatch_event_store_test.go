@@ -14,32 +14,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The event store as gcp:EventStore's outputs give it: its ClickHouse's HTTP interface in its own
-// namespace, the schema login and that login's password.
 const (
 	eventStoreURL      = "http://event-store.event-store.svc.cluster.local:8123"
 	eventStoreUser     = "legion_schema"
 	eventStorePassword = "example-schema-password-not-a-secret"
 )
 
-// setEventStore sets eventStore to the store above.
 func setEventStore(a *gcp.DispatchArgs) {
 	a.EventStore = &gcp.DispatchEventStoreArgs{
 		Url: pulumi.String(eventStoreURL), SchemaUser: pulumi.String(eventStoreUser), SchemaPassword: pulumi.String(eventStorePassword),
 	}
 }
 
-// dispatchSecretKeys are the keys the Secret <hostname>-dispatch holds for dispatchArgs.
 var dispatchSecretKeys = []string{
 	"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 }
 
-// dispatchEventStoreGolden is the app's pod with eventStore set (setEventStore).
 const dispatchEventStoreGolden = "dispatch-pod-with-event-store.golden"
 
-// The app's pod gains exactly the three settings Dispatch reads the store by, after every variable
-// it renders without them: the URL and the user as values, and the password from the key of that
-// name of <hostname>-dispatch.
 func TestDispatchPodWithEventStoreMatchesGolden(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -49,10 +41,6 @@ func TestDispatchPodWithEventStoreMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", dispatchEventStoreGolden)
 }
 
-// With eventStore the Secret <hostname>-dispatch holds the schema password beside its other keys,
-// as a secret; the app's container reads it from there and takes the URL and the user as values;
-// no other workload reads any of the three; and the component registers no resource it does not
-// register without the input, since the store is the deployment's own.
 func TestDispatchEventStoreRendersItsThreeSettings(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -84,8 +72,6 @@ func TestDispatchEventStoreRendersItsThreeSettings(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
 }
 
-// Unset, nothing of the store renders: the Secret keeps the keys it always held, and the app's
-// container reads no ClickHouse setting (TestDispatchPodMatchesGolden pins the pod whole).
 func TestDispatchRendersNoEventStoreUnset(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
@@ -96,8 +82,6 @@ func TestDispatchRendersNoEventStoreUnset(t *testing.T) {
 	}
 }
 
-// eventStore set takes all three of its inputs: the resolver refuses it with any missing, naming
-// that one, before anything registers.
 func TestDispatchRefusesAnEventStoreMissingAnInput(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -127,9 +111,6 @@ func TestDispatchRefusesAnEventStoreMissingAnInput(t *testing.T) {
 	}
 }
 
-// Each value is judged once it resolves, as Dispatch's boot judges its setting, so a value
-// Dispatch would refuse at start fails the update instead, naming the input. A URL refusal never
-// quotes the URL, which could carry a password, and a password refusal never quotes the password.
 func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -199,8 +180,6 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	}
 }
 
-// What Dispatch's boot takes, the component takes as given: an https URL, a path under the
-// server, a trailing slash and surrounding space, which Dispatch trims.
 func TestDispatchTakesEveryEventStoreURLDispatchTakes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
@@ -221,9 +200,6 @@ func TestDispatchTakesEveryEventStoreURLDispatchTakes(t *testing.T) {
 	}
 }
 
-// Dispatch's boot reads DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD trimmed and takes an empty one as a
-// schema user with no password, so the component takes an empty or blank schemaPassword too: the
-// Secret holds it as given, and the app reads it from there.
 func TestDispatchTakesEveryEventStorePasswordDispatchTakes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
@@ -243,8 +219,6 @@ func TestDispatchTakesEveryEventStorePasswordDispatchTakes(t *testing.T) {
 	}
 }
 
-// eventStoreConstructInput is eventStore as a consumer's program sends it, each field the output of
-// the store it declares (upstream), the password a secret.
 func eventStoreConstructInput(url, user, password property.Value) property.Value {
 	deps := []resource.URN{upstream}
 	return property.New(property.NewMap(map[string]property.Value{
@@ -254,11 +228,6 @@ func eventStoreConstructInput(url, user, password property.Value) property.Value
 	}))
 }
 
-// The three fields are Inputs a consumer takes from the store's outputs (gcp:EventStore's httpUrl,
-// schemaUser and schemaPassword): Construct takes them from another resource, the app's container
-// carries the URL and the user, the Secret holds the password as a secret, and the Secret and the
-// app's Deployment wait for the resource the values came from. No child and no output holds the
-// password outside a secret.
 func TestConstructTakesTheEventStoreFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()
@@ -285,9 +254,6 @@ func TestConstructTakesTheEventStoreFromAnotherResource(t *testing.T) {
 	}
 }
 
-// An empty or blank schemaPassword, as the store's secret output for a schema user with no
-// password, passes Construct as it passes Dispatch's boot: the Secret holds it as given and waits
-// for the resource it came from.
 func TestConstructTakesAnEmptyEventStorePassword(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
@@ -308,9 +274,6 @@ func TestConstructTakesAnEmptyEventStorePassword(t *testing.T) {
 	}
 }
 
-// In a preview the store's outputs are unknown while the store is made in the same update: the
-// resolver judges eventStore by its fields being set, so the component previews, the URL and the
-// user rendered unknown, and judges their values at the update.
 func TestConstructAcceptsAnUnknownEventStoreUnderPreview(t *testing.T) {
 	t.Parallel()
 	preview := newMocks()
@@ -326,8 +289,6 @@ func TestConstructAcceptsAnUnknownEventStoreUnderPreview(t *testing.T) {
 	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"}, env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"])
 }
 
-// A seed in any field, as the store's output, is refused once it resolves, naming the field's path
-// and never the value, and no child holds it, plainly or as a secret.
 func TestConstructRefusesASeedInTheEventStore(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

@@ -161,10 +161,10 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
 		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
-			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil {
-				t.Fatalf("sweep the live document: %v", err)
+		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		for typed, ended := peerApplied(service, artifactID, peer)+200, testwait.Context(t); peerApplied(service, artifactID, peer) < typed; {
+			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil || ended.Err() != nil {
+				t.Fatalf("sweep the live document while the peer types: %v (the test's give-up: %v)", err, ended.Err())
 			}
 		}
 	})
@@ -263,9 +263,12 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 
 	t.Run("update observer", func(t *testing.T) {
 		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		time.Sleep(500 * time.Millisecond)
+		first := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		second := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		testwait.Until(t, "the room to apply 200 clocks of each peer's typing", func() (uint64, bool) {
+			typed := min(peerApplied(service, artifactID, first), peerApplied(service, artifactID, second))
+			return typed, typed >= 200
+		})
 	})
 }
 

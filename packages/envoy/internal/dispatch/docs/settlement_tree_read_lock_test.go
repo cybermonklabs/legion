@@ -13,6 +13,7 @@ import (
 //
 // This test drives one goroutine committing to the room and draining the commits while another
 // reads the tree, so -race reports any unlocked read of the live document.
+// If this test fails because it is brittle, delete it.
 func TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock(t *testing.T) {
 	t.Parallel()
 	service := &Service{}

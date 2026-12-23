@@ -51,6 +51,7 @@ func releasedNumberedImplementerRig(t *testing.T) (*rig, string) {
 	return r, path
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReleasedNumberedAgentReceiveWakesItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	r, path := releasedNumberedImplementerRig(t)
@@ -75,6 +76,7 @@ func TestReleasedNumberedAgentReceiveWakesItsOwnClaim(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReleasedNumberedAgentsHeldDecisionReplyWakesItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	r, _ := releasedNumberedImplementerRig(t)
@@ -104,6 +106,7 @@ func TestReleasedNumberedAgentsHeldDecisionReplyWakesItsOwnClaim(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReleasedNumberedAgentsUnansweredQuestionWakesItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	r, path := releasedNumberedImplementerRig(t)

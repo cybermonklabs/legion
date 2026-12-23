@@ -52,8 +52,8 @@ import { armsStopListener } from "./signal-ignores";
 // The listeners are armed before the start, never after it: the pool takes its own SIGINT
 // listener off as the start returns, and Bun, as Node does, puts a signal back to its default
 // action when its last listener goes, so an interrupt between that and a listener armed here
-// afterwards would end this process by that default and leave the stack running
-// (`e2e/__tests__/harness-up.test.ts`). They stay armed until this process ends, so a repeat of
+// afterwards would end this process by that default and leave the stack running. They stay armed
+// until this process ends, so a repeat of
 // any of the three - a second Ctrl-C while the stack stops, the SIGHUP a terminal and then its
 // shell send - finds a listener that does nothing more, rather than the default action half-way
 // through the stop, and no second stop starts. A signal during the start is the pool's as well:

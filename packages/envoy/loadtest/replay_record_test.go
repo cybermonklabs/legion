@@ -14,11 +14,9 @@ import (
 func replayNearlyEqual(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 func TestReplayCoresArithmetic(t *testing.T) {
-	// 468 CPU-s over a 2,340 s window at F=0.1: 0.2 cores here, 2 at the full rate.
 	if got := replayCoresFullRate(468, 2340, 0.1); !replayNearlyEqual(got, 2) {
 		t.Fatalf("cores at full rate %v, want 2", got)
 	}
-	// Idle 0.05 cores takes 117 CPU-s off first: (468-117)/2340/0.1 = 1.5.
 	if got := replayIdleCorrected(468, 0.05, 2340, 0.1); !replayNearlyEqual(got, 1.5) {
 		t.Fatalf("idle-corrected %v, want 1.5", got)
 	}
@@ -33,9 +31,9 @@ func TestReplayRecordFromReads(t *testing.T) {
 		meta:    replayMetaRecord{Inputs: replayInputs{RateFactor: 0.5, GOMAXPROCS: 2}},
 		cpu: replayCPU{
 			idle:  cpuReading{at: start.Add(-30 * time.Second), ticks: 1000, ok: true},
-			start: cpuReading{at: start, ticks: 1300, ok: true},                        // 3 CPU-s over 30 s: 0.1 idle cores
-			end:   cpuReading{at: start.Add(100 * time.Second), ticks: 6300, ok: true}, // 50 CPU-s over 100 s
-			drain: cpuReading{at: start.Add(110 * time.Second), ticks: 6500, ok: true}, // 2 CPU-s
+			start: cpuReading{at: start, ticks: 1300, ok: true},
+			end:   cpuReading{at: start.Add(100 * time.Second), ticks: 6300, ok: true},
+			drain: cpuReading{at: start.Add(110 * time.Second), ticks: 6500, ok: true},
 		},
 	}
 	rec := rr.record(nil, 99)
@@ -57,7 +55,6 @@ func TestReplayRecordFromReads(t *testing.T) {
 		t.Fatalf("writes %v skipped %v saturated %v", rec.Writes, rec.SkippedMissingDep, rec.Saturated)
 	}
 
-	// No pid: no CPU fields, the configured window.
 	rr.cpu = replayCPU{}
 	rec = rr.record(nil, 99)
 	if rec.CPUSource != "none" || rec.DispatchCPUS != nil || rec.CoresFullRate != nil || rec.WindowS != 99 {
@@ -99,7 +96,7 @@ func TestReplaySaturationRules(t *testing.T) {
 	cores := func(high, low int) []float64 {
 		var out []float64
 		for range high {
-			out = append(out, 1.8) // 0.9 x GOMAXPROCS 2
+			out = append(out, 1.8)
 		}
 		for range low {
 			out = append(out, 0.5)
@@ -125,8 +122,6 @@ func TestReplaySaturationRules(t *testing.T) {
 			t.Fatalf("%s: saturated %v %v, want %v", c.name, sat, reasons, c.want)
 		}
 	}
-	// The threshold's base is the least of GOMAXPROCS, nproc and the cgroup quota in cores,
-	// whichever hierarchy the quota was read from.
 	v2 := func(cpuMax string) *replayCgroupQuota {
 		q, ok := parseCgroupCPUMax(cpuMax)
 		if !ok {
@@ -150,8 +145,6 @@ func TestReplaySaturationRules(t *testing.T) {
 		{"a 1.5-core quota below both", 3, 2, v2("150000 100000"), 1.5, "cgroup_cpu_max"},
 		{"a quota above both", 2, 2, v2("400000 100000"), 2, "gomaxprocs"},
 		{"GOMAXPROCS 1 on a 2-core box", 1, 2, v2("200000 100000"), 1, "gomaxprocs"},
-		// cgroup v1: the issue pods' own figures, 3 cores of quota on a 2-core box, and a
-		// quota below nproc, which the record names by the v1 files it was read from.
 		{"a v1 quota above nproc", 2, 2, v1(300000, 100000), 2, "gomaxprocs"},
 		{"a v1 quota below nproc", 3, 2, v1(150000, 100000), 1.5, "cgroup_cpu_quota"},
 		{"no v1 quota", 3, 2, v1(-1, 100000), 2, "nproc"},
@@ -161,8 +154,6 @@ func TestReplaySaturationRules(t *testing.T) {
 			t.Fatalf("%s: %v cores from %s, want %v from %s", c.name, cores, from, c.wantCores, c.wantFrom)
 		}
 	}
-	// GOMAXPROCS 3 with nproc 2: a window at 1.9 cores in 10% of the samples is saturated, which
-	// 0.9 x 3 = 2.7 cores never is on a 2-core box.
 	satCores, _ := saturationCores(3, 2, v2("max 100000"))
 	at19 := func(high, low int) []float64 {
 		var out []float64
@@ -183,7 +174,6 @@ func TestReplaySaturationRules(t *testing.T) {
 	if sat, _ := replaySaturation(at19(10, 90), 3, 0, 0); sat {
 		t.Fatalf("1.9 cores against GOMAXPROCS 3: saturated")
 	}
-	// The 5 s samples: Dispatch's cores between consecutive in-window samples.
 	t0 := time.Unix(1_700_000_000, 0)
 	ss := []sample{
 		{At: t0, CPUTicks: map[string]float64{"dispatch": 0}},
@@ -228,9 +218,6 @@ func writeReplayAccountingFixture(t *testing.T, root, name, contents string) {
 	}
 }
 
-// TestReadCgroupCPUQuota: the quota is read from whichever hierarchy the box mounts, cgroup v2's
-// cpu.max or cgroup v1's cpu.cfs_quota_us and cpu.cfs_period_us, and cgroup_cpu_max holds the v2
-// text alone.
 func TestReadCgroupCPUQuota(t *testing.T) {
 	v2Root := func(t *testing.T, cpuMax string) string {
 		root := t.TempDir()
@@ -249,13 +236,12 @@ func TestReadCgroupCPUQuota(t *testing.T) {
 		wantOK     bool
 		wantCPUMax string
 		want       replayCgroupQuota
-		wantCores  float64 // 0 for no quota
+		wantCores  float64
 	}{
 		{"cgroup v2, a 1.5-core quota", v2Root(t, "150000 100000"), true, "150000 100000",
 			replayCgroupQuota{Version: 2, QuotaUS: 150000, PeriodUS: 100000}, 1.5},
 		{"cgroup v2, no quota", v2Root(t, "max 100000"), true, "max 100000",
 			replayCgroupQuota{Version: 2, QuotaUS: -1, PeriodUS: 100000}, 0},
-		// The issue pods: 3 cores of quota, and no cpu.max at all.
 		{"cgroup v1, a 3-core quota", v1Root(t, "300000", "100000"), true, "",
 			replayCgroupQuota{Version: 1, QuotaUS: 300000, PeriodUS: 100000}, 3},
 		{"cgroup v1, no quota", v1Root(t, "-1", "100000"), true, "",
@@ -271,7 +257,6 @@ func TestReadCgroupCPUQuota(t *testing.T) {
 			t.Fatalf("%s: %v cores (quota %v), want %v", c.name, cores, haveQuota, c.wantCores)
 		}
 	}
-	// A cpu.max that is not "<quota> <period>" is no quota.
 	if _, ok := parseCgroupCPUMax("nonsense"); ok {
 		t.Fatal("a malformed cpu.max was read as a quota")
 	}

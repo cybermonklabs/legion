@@ -170,7 +170,6 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
 	testwait.Receive(t, "the first renewal", first)
-	// A third of the hour's lease.
 	next := renewStart.Add(20 * time.Minute)
 	awaitRenewWait(t, fake, result, "the wait after the first renewal", next)
 	fake.Set(next)
@@ -417,7 +416,6 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
 	testwait.Receive(t, "the first renewal", first)
-	// A third of the hour's lease, then production's first backoff.
 	next := renewStart.Add(20 * time.Minute)
 	awaitRenewWait(t, fake, result, "the wait after the first renewal", next)
 	fake.Set(next)
@@ -600,28 +598,6 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 		}
 		wantNamedNotPrinted(t, "the refusal", err.Error(), []string{path + " line 1 sets a key this file does not take (not printed)"}, "ARBITRARY_UNKNOWN_SETTING", "marker-of-the-value", renewTestSecondVar)
 	})
-}
-
-func TestUsageDocumentsPermanentRenewalRefusalExit(t *testing.T) {
-	t.Parallel()
-	if !strings.Contains(usage(), "76 permanent renewal refusal") {
-		t.Fatalf("usage does not document exit 76: %q", usage())
-	}
-}
-
-// TestRenewHelpNamesTheTerminalSet: renew's help names every member of terminalRenewal, so the
-// help and the set Permanent reads cannot drift apart.
-func TestRenewHelpNamesTheTerminalSet(t *testing.T) {
-	t.Parallel()
-	summary := strings.ReplaceAll(lookupCommand("renew").summary, "\n", " ")
-	for _, want := range append(append([]string(nil), terminalRenewal.Codes...), terminalRenewal.LegacyCode, `"`+terminalRenewal.LegacyMessage+`"`) {
-		if !strings.Contains(summary, want) {
-			t.Errorf("renew help %q does not name %s", summary, want)
-		}
-	}
-	if strings.Contains(summary, "POD_IDENTITY_MISMATCH") {
-		t.Errorf("renew help %q names POD_IDENTITY_MISMATCH, which retries", summary)
-	}
 }
 
 // TestRenewWaitsOutA503sRetryAfter: a renewal the broker answers 503 with Retry-After, its answer

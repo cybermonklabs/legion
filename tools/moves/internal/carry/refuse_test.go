@@ -234,6 +234,7 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 		{"the target's change larger", largerTargetChange, `"settled by the branch"`, `", twice over"`, true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			h, path := shape.history(t)
 			testrepo.Git(t, h.dir, "tag", "main", h.head)
 			for _, mode := range []string{"--colocate", "--no-colocate"} {
@@ -387,6 +388,7 @@ func TestCarryJJConflictsWhereGitDoes(t *testing.T) {
 		}, []string{"internal/elsewhere/.gitkeep"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := tc.history(t)
 			for _, mode := range []string{"--colocate", "--no-colocate"} {
 				ws, j := jjCarry(t, h, mode)

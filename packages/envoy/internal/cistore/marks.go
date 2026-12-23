@@ -11,16 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// recordKeys is the watch filter of every head's record: a record key has Key's four tokens, and
-// a request key five (isRequestKey), so it takes no request. A retired head record has four too,
-// and ReadMarks passes it over (markedRecord).
 const recordKeys = "*.*.*.*"
 
-// markedRecord is the part of a record a read of its mark decodes (Writer.ReadMarks): its
-// identity, which must build the key it is stored under, as DecodeState requires of a record the
-// cache keeps; the kind that names a retired head record, which holds no mark; and the mark, its
-// time (State.WebhookAt) and the record's last event. A read decodes this alone, since a record
-// holds kilobytes of check runs, suites and statuses the mark's time does not need.
 type markedRecord struct {
 	Kind        string `json:"kind"`
 	Owner       string `json:"owner"`
@@ -32,10 +24,6 @@ type markedRecord struct {
 	LastEventAt int64  `json:"last_event_at"`
 }
 
-// markTime is when a listener's webhook last wrote the record's mark (State.WebhookAt), in Unix
-// milliseconds, and zero where the record holds no mark. A marked record with no time is one a
-// listener that predates the time wrote last, at each of whose writes the record's last event
-// moves, so its last event (LastEventAt) is its mark's time.
 func (r markedRecord) markTime() int64 {
 	if !r.Webhook {
 		return 0
@@ -63,18 +51,9 @@ type MarksCursor struct {
 // Marks is what a read of the bucket's records says of the webhook marks they hold
 // (Writer.ReadMarks).
 type Marks struct {
-	// Newest is the newest time a listener's webhook wrote the mark of a record the read found
-	// (markedRecord.markTime), and the zero time where none of them holds a mark.
-	Newest time.Time
-	// Cursor is where the read ended, past which the next read goes on.
-	Cursor MarksCursor
-	// Whole says the read was of every record written since since, not of the writes past the
-	// cursor it was given: the cursor was the zero one, older than since, or past the bucket's
-	// newest revision (a bucket deleted and made again numbers its revisions from 1).
-	Whole bool
-	// Spellings is the spellings of the repositories every record key names (KeySpellings), which
-	// a whole read takes from the keys its scan of the records' metadata visits, and nothing for a
-	// read past a cursor, which visits only the keys written since it.
+	Newest    time.Time
+	Cursor    MarksCursor
+	Whole     bool
 	Spellings KeySpellings
 }
 
@@ -89,9 +68,6 @@ type KeySpellings struct {
 	segments map[string]struct{}
 }
 
-// add takes the owner and repository segments of key, a record key (Key's four tokens), once for
-// each spelling. A segment already held costs no copy; a new one is copied out of the key, so the
-// set holds the segments alone and not every key it was taken from.
 func (s *KeySpellings) add(key string) {
 	owner, rest, found := strings.Cut(key, ".")
 	repo, _, more := strings.Cut(rest, ".")

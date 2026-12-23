@@ -62,9 +62,6 @@ func cmdMachineLogin(clk clock.Clock, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintf(stderr, "agent-secrets machine login: %s: %s\n", resp.Code, resp.Error)
 		return 1
 	}
-	// The code is the broker's, as the helper relayed it, so it prints on one line
-	// (redact.OneLine): as it came, or Go-quoted where a control character in it would start a
-	// line of its own or rewrite this one.
 	fmt.Fprintf(stdout, "machine login code: %s\n", redact.OneLine(resp.Code))
 	if page := approvePage(resp.VerificationURI); page != "" {
 		fmt.Fprintf(stdout, "enter it at %s — approve only if the code matches this terminal\n", page)
@@ -148,8 +145,6 @@ func cmdMachineLoginStatus(args []string, stdout, stderr io.Writer) int {
 	if resp.CredentialHeld || state == "issued" {
 		fmt.Fprintln(stdout, "issued")
 		const held = "the helper still holds the launcher credential an earlier login issued"
-		// The most recent login's code is the broker's, so it prints on one line as machine
-		// login prints it.
 		code := redact.OneLine(resp.Code)
 		switch state {
 		case "pending":
@@ -243,8 +238,6 @@ func cmdMachineList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 		return 1
 	}
-	// The source line and the legend go to stderr, so the table on stdout stays one row per
-	// login for a script.
 	fmt.Fprintf(stderr, "Every row is a login to %s.\n", brokerSource(base))
 	if slices.ContainsFunc(machines.Credentials, func(m OperatorMachine) bool { return m.Expired }) {
 		fmt.Fprintln(stderr, "STATE expired: the login enrolls no more sessions, but sessions it enrolled still run until they end; revoking it ends them.")

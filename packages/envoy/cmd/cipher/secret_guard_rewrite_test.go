@@ -379,7 +379,6 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 			case "PutSecretValue":
 				var in secretsmanager.PutSecretValueInput
 				if err = json.Unmarshal(body, &in); err == nil {
-					// The SDK fills a ClientRequestToken, which the Local refuses.
 					in.ClientRequestToken = nil
 					_, err = local.PutSecretValue(r.Context(), &in)
 				}
@@ -433,7 +432,6 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 		case "ise":
 			fail(500, "InternalServiceError", "an error occurred on the server side")
 		case "limit":
-			// A quota refusal, which the SDK's standard retryer retries as a throttle.
 			fail(400, "LimitExceededException", "the request would exceed a quota")
 		}
 	}))
@@ -643,7 +641,6 @@ func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T)
 		if updates != 2 {
 			return
 		}
-		// Another writer changes the requesters tag between the rewrite's read and its write.
 		fake.Mu.Lock()
 		entry := fake.Secrets[id]
 		entry.Secret.Annotations[policy.TagRequesters] = "bob@example.com"

@@ -736,11 +736,10 @@ mentioned session, or, for a mention Dispatch publishes for a role no live sessi
 role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
 session, or the role itself, and, where the listener keeps the copy, the first session that holds
 the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
-it shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
-`envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
-When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` and
-`envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox
-holds for a mention whose send did not settle. These gauges carry no label: an issue key is private,
+it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
+the outbox holds for a mention whose send did not settle, and
+`envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
+These gauges carry no label: an issue key is private,
 and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each

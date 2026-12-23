@@ -56,7 +56,6 @@ func (c *Client) tracksBucket(bucket string) bool {
 	return slices.Contains(CopiedBuckets(), bucket) || slices.Contains(c.keptBuckets, bucket)
 }
 
-// bucketSubjectKey leaves keys and consumer names out of the refusal record.
 func (c *Client) bucketSubjectKey(subject string) (bucketRequestKey, bool) {
 	if rest, ok := strings.CutPrefix(subject, "$KV."); ok {
 		bucket, key, _ := strings.Cut(rest, ".")
@@ -84,9 +83,6 @@ func (c *Client) bucketSubjectKey(subject string) (bucketRequestKey, bool) {
 	return bucketRequestKey{}, false
 }
 
-// logBucketRefusal reports whether this is the first async warning for the bucket and kind.
-// It sets hasBucketRefusalLog for every kind but a scheduled one, whose mark only the answer of
-// its own STREAM.INFO or STREAM.UPDATE request clears (refusedByRecord), which reads no flag.
 func (c *Client) logBucketRefusal(key bucketRequestKey) bool {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -103,9 +99,6 @@ func (c *Client) logBucketRefusal(key bucketRequestKey) bool {
 	return true
 }
 
-// recordKeeperBucketRefusal reports whether the keeper started the episode. The request wrapper
-// records the backoff before returning a refusal, so before is the deadline from before the send.
-// The keeper also handles JetStream contexts without that wrapper.
 func (c *Client) recordKeeperBucketRefusal(key bucketRequestKey, before time.Time) bool {
 	now := c.now()
 	c.bucketGrantMu.Lock()
@@ -123,9 +116,6 @@ func (c *Client) recordKeeperBucketRefusal(key bucketRequestKey, before time.Tim
 	return true
 }
 
-// clearKeeperRefusals reports whether an answered request ends an episode the keeper logged.
-// The request wrapper may already have cleared its backoff. Preserve any newer, active backoff
-// recorded by another probe after the server answered the keeper.
 func (c *Client) clearKeeperRefusals(answered [2]bucketRequestKey, denied bucketRequestKey) (ended bool) {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -163,7 +153,6 @@ func (c *Client) backOffBucketRefusal(denial error) {
 	c.setBucketBackoff(key, until)
 }
 
-// setBucketBackoff is called under bucketGrantMu.
 func (c *Client) setBucketBackoff(key bucketRequestKey, until time.Time) {
 	if c.bucketRefusedUntil == nil {
 		c.bucketRefusedUntil = make(map[bucketRequestKey]time.Time)
@@ -171,9 +160,6 @@ func (c *Client) setBucketBackoff(key bucketRequestKey, until time.Time) {
 	c.bucketRefusedUntil[key] = until
 }
 
-// clearBucketRefusals drops the logged refusal and the backoff of the bucket and kind of each of
-// subjects, requests the server answered. hasBucketRefusalLog stays set while a mark of a kind
-// that is not scheduled remains, so marks of scheduled kinds alone leave it unset.
 func (c *Client) clearBucketRefusals(subjects []string) {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -191,7 +177,6 @@ func (c *Client) clearBucketRefusals(subjects []string) {
 	c.hasBucketRefusalLog.Store(false)
 }
 
-// bucketRefusalDeadline returns the episode's deadline even after the wait has ended.
 func (c *Client) bucketRefusalDeadline(key bucketRequestKey) time.Time {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()

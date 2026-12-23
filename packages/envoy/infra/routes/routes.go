@@ -107,10 +107,6 @@ type Cluster struct {
 	CA      []string `json:"caCertificates"`
 }
 
-// sameCluster returns nil when the record's cluster and the one read now are one cluster, and
-// otherwise why they are not: when both hold a CA certificate, whether they share one, since a
-// bundle in rotation holds the old and the new and two clusters share none; and when either holds
-// none, whether they name one context and one server.
 func sameCluster(recorded, read Cluster) error {
 	if len(recorded.CA) > 0 && len(read.CA) > 0 {
 		if slices.ContainsFunc(recorded.CA, func(c string) bool { return slices.Contains(read.CA, c) }) {
@@ -278,8 +274,6 @@ func ParseRoutez(body []byte) (Routez, error) {
 	return routez, nil
 }
 
-// serverID is the server id the pod's /varz answers, which nats-server makes at each start and a
-// peer cannot choose, unlike its name.
 func serverID(ctx context.Context, src Source, pod string) (string, error) {
 	body, err := src.Monitor(ctx, pod, "/varz")
 	if err != nil {
@@ -297,20 +291,14 @@ func serverID(ctx context.Context, src Source, pod string) (string, error) {
 	return varz.ID, nil
 }
 
-// authState is what a pod's route port says of authorization (checkRoutePort).
 type authState int
 
 const (
-	// authUnread: its INFO could not be read.
 	authUnread authState = iota
-	// authOff: its INFO has no auth_required.
 	authOff
-	// authOn: its INFO has auth_required.
 	authOn
 )
 
-// server is a pod Check could read, with the server id its /varz answered, empty when it could
-// not be read.
 type server struct {
 	pod Pod
 	id  string
@@ -446,10 +434,6 @@ func Check(ctx context.Context, src Source, rec Record) Report {
 	return r
 }
 
-// checkUnchanged reads src's pods again, after the pass, and finds each pod whose uid, IP, restart
-// count or start is not the one before, or that left: a container that started during the pass can
-// have answered some reads and not others, its log among them, and the next check, against the
-// record, would find its restart. It returns the pods it found changed or gone.
 func checkUnchanged(ctx context.Context, r *Report, src Source, before []Pod) map[string]bool {
 	changed := map[string]bool{}
 	after, err := src.Pods(ctx)
@@ -483,31 +467,13 @@ func checkUnchanged(ctx context.Context, r *Report, src Source, before []Pod) ma
 	return changed
 }
 
-// closedRouteReads bounds the reads of a pod's /routez while a read lists a closing route
-// (closedRoute) whose remote_id the check cannot judge without an address: the first read and up
-// to five more, with waits of 20 to 320 ms between them, doubling from closedRouteWait (620 ms of
-// waits in all, besides each read's own time).
 const (
 	closedRouteReads = 6
 	closedRouteWait  = 20 * time.Millisecond
 )
 
-// closedRoute is whether route is one nats-server is closing and has not yet removed from
-// /routez. /routez gives a route's ip and port from its socket as it is read (monitor.go:916-921),
-// and a route has its socket from its creation (route.go:1968), so a route the server holds always
-// has an address. Closing a route clears its socket (client.go:6153-6165), on the write loop when
-// one runs (client.go:2147-2155, :1435), while closeConnection goes on to remove the route
-// (client.go:6296, :6335; server.go:3795-3796): /routez can list the route between the two, with
-// its remote_id and remote_name and no address.
-//
-// Such a route was listed, so it had passed addRoute (route.go:894): its peer logged in with the
-// route credential, or, on a route the server dialed, was sent it in the CONNECT the server sends
-// first (route.go:2087-2094). So a closing route's remote_id is judged as a held route's is, and
-// only its address is not: a remote_id that is none of the hub's other servers' is PasswordRead
-// with or without one.
 func closedRoute(route Route) bool { return route.IP == "" }
 
-// pause waits d, and reports false when ctx ends first.
 func pause(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -519,22 +485,11 @@ func pause(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// stranger is whether the remote_id id is none of the hub's servers other than s, which ids holds
-// when every pod's server id is known.
 func stranger(ids map[string]server, s server, id string) bool {
 	owner, hub := ids[id]
 	return !hub || owner.pod.Name == s.pod.Name
 }
 
-// checkRoutes judges s's /routez: every route's ip a pod IP and, when ids holds every pod's server
-// id, its remote_id another pod's, from that pod's own IP, and a route to each of s's peers. A
-// closing route (closedRoute) has no ip. When ids holds every server id, one whose remote_id is
-// none of the hub's other servers' is PasswordRead. One whose remote_id is another hub server's,
-// or any when ids does not hold every id, needs its address, so the check reads /routez again, up
-// to closedRouteReads reads. Every read is judged for PasswordRead, each finding once, so a route
-// one read lists is judged though a later read no longer lists it; the last read gives the routes
-// to s's peers, and a closing route in it that needs its address is Unknown. It returns whether
-// s's routes are known not to reach all its peers.
 func checkRoutes(ctx context.Context, r *Report, src Source, s server, ips map[string]bool, ids map[string]server, peerCount int) bool {
 	var routez Routez
 	reads := 0
@@ -572,11 +527,6 @@ func checkRoutes(ctx context.Context, r *Report, src Source, s server, ips map[s
 					"reached that server", route.RemoteID, route.RemoteName)
 				continue
 			}
-			// A route's remote_id and remote_name are what its peer sent (route.go:820), so each
-			// is quoted: a peer can put a newline or a terminal escape in either. A route's ip is
-			// the TCP peer's address, which the peer does not choose, so a remote_id counts only
-			// from the IP of the pod whose server answers it: every route port's INFO shows its
-			// server's id, which a process at another pod's address could send as its own.
 			if !ips[route.IP] {
 				passwordRead("has a route from an address that is no pod of the hub: ip %s, remote_id %q, remote_name %q",
 					route.IP, route.RemoteID, route.RemoteName)
@@ -618,19 +568,10 @@ func checkRoutes(ctx context.Context, r *Report, src Source, s server, ips map[s
 	return false
 }
 
-// routeUser is the user every route of the hub presents, gcp:ClusteredNatsHub's
-// clusteredHubRouteUser.
 const routeUser = "route"
 
-// probeGateway names the route logins the check tries as a gateway's, so a login the credential
-// takes is refused next, before it can join, for a gateway on the route port
-// (route.go:3065-3073), and changes nothing on the server: processConnect checks the credential
-// first (client.go:2433) and only then hands the CONNECT to the route.
 const probeGateway = "envoy-infra-routes-probe"
 
-// routeLogins are the logins checkRoutePort tries on a route port that requires authorization:
-// none must be taken. The route user with no password is taken by a server whose password is
-// empty, which nats-server allows, and which every peer then has.
 var routeLogins = []struct {
 	what    string
 	connect []byte
@@ -640,12 +581,8 @@ var routeLogins = []struct {
 		`","pass":"","gateway":"` + probeGateway + `"}` + "\r\nPING\r\n")},
 }
 
-// refusedLogin is what a route port answers a login the credential refuses (client.go:2595).
 const refusedLogin = "-ERR 'Authorization Violation'"
 
-// checkRoutePort reads what the pod's route port says of authorization (routePortAuthRequired).
-// When it requires authorization, the route port must refuse each of routeLogins, or
-// authorization fences nothing.
 func checkRoutePort(ctx context.Context, r *Report, src Source, pod string) authState {
 	required, err := routePortAuthRequired(ctx, src, pod)
 	if err != nil {
@@ -670,9 +607,6 @@ func checkRoutePort(ctx context.Context, r *Report, src Source, pod string) auth
 	return authOn
 }
 
-// routePortAuthRequired reads the first line the pod's route port sends as its INFO, and returns
-// its auth_required, which a server sets exactly when its cluster authorization has a user
-// (reload.go:423). Its error says what it could not read.
 func routePortAuthRequired(ctx context.Context, src Source, pod string) (bool, error) {
 	line, _, err := src.RouteExchange(ctx, pod, nil)
 	if err != nil {

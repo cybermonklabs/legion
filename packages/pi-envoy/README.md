@@ -646,7 +646,7 @@ the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
-`--timeout 266000` and the row-deadline preload:
+`--timeout 50000` and the row-deadline preload:
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp

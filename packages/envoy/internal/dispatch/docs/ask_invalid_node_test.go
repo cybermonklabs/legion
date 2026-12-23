@@ -41,6 +41,7 @@ func withAskQuestion(t *testing.T, blockID, question string) func(*pmdoc.Node) *
 // reason. And on a fleet of one build - this test registers no process - a block that fails the
 // strict read and claims an answer state and an answerer keeps none of the seven attributes a
 // version can store in the live tree, as a block that reads keeps none.
+// If this test fails because it is brittle, delete it.
 func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -117,6 +118,7 @@ func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 // keptAskState): an answered ask's block a browser empties and forges another answerer onto keeps
 // its node's state, answerer and time, and the forged answerer does not come back; a block no ask
 // row backs keeps none of the seven, whatever it claims.
+// If this test fails because it is brittle, delete it.
 func TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

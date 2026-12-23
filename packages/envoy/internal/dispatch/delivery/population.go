@@ -28,15 +28,12 @@ type RawPullRequest struct {
 	Number   int
 	Title    string
 	Author   string
-	Labels   []string // from the GitHub pulls API response; only meaningful for the configured deploy repo
+	Labels   []string
 	MergedAt time.Time
 }
 
-// fixTitle matches a rework title: starts with fix, revert or hotfix, case-insensitive, word
-// boundary.
 var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
-// revertTitle matches a revert title: starts with revert, case-insensitive, word boundary.
 var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
 
 // IsPopulationPR reports whether pr belongs to LEGION-294's population: pr.Repo is not one of
