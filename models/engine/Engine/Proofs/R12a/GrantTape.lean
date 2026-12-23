@@ -124,7 +124,8 @@ theorem architectTapeStep (merge : OpaqueMerge.State) (profile : LaunchProfile) 
   refine ⟨launchLift profile same.1 label buffer, rfl, ?_⟩
   rcases buffer with handling | empty
   · have index : n = 7 := by
-      rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> first | rfl | cases handling | omega
+      rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;>
+        first | rfl | omega | cases handling
     subst n
     exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)
   · exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))

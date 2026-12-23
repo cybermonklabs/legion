@@ -21,6 +21,7 @@ private theorem relaxedNative {s : RuleRunner.State} {t : TimedFleet.State} {e :
       exact ⟨allowed.1, fun a found => ⟨(allowed.2 a found).1, Or.inr rfl⟩⟩
     case base action =>
       cases action <;> try exact allowed
+      case admission action => cases action <;> exact allowed
       case engine action =>
         cases action <;> try exact allowed
         case engine action => cases action <;> exact allowed
