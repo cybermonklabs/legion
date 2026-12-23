@@ -45,9 +45,9 @@ func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 //
 // The blobs are listed with the read's own walk of the push (Guard.walkPush): each blob an
 // update's tag chain ends at, the files of each tree one ends at, and the files of each commit the
-// read reads (Guard.fileBlobs). The ones the clone lacks are found with one cat-file
-// --batch-check that fetches nothing (Guard.lackedObjects), and fetched as git fetches an object a
-// read lacks, all of them on one fetch's standard input (Guard.fetchObjects).
+// read reads (Guard.fileBlobs). The ones the clone lacks are found with cat-file --batch-check
+// that fetches nothing (Guard.lackedObjects), and fetched as git fetches an object a read lacks,
+// all of them on one fetch's standard input (Guard.fetchObjects).
 //
 // It decides nothing but where the promisor stalls. The read that follows reads every object: it
 // fetches a blob the prefetch did not, as it reads it, and a blob fetched that it does not read
@@ -322,11 +322,10 @@ func (g *Guard) diffBlobs(ctx context.Context, c child, wanted map[string]bool, 
 	return err
 }
 
-// lackedObjects are those of ids the clone does not hold, read with one cat-file --batch-check
-// that fetches nothing (fetchesNothing), which answers "<id> missing" for each.
+// lackedObjects are those of ids the clone does not hold, read with cat-file --batch-check that
+// fetches nothing (fetchesNothing, Guard.batchCheck), whose answer is "<id> missing" for each.
 func (g *Guard) lackedObjects(ctx context.Context, dir string, ids []string) ([]string, error) {
-	out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing, stdin: strings.NewReader(strings.Join(ids, "\n") + "\n")}, nil,
-		"cat-file", "--batch-check=%(objectname)")
+	out, err := g.batchCheck(ctx, dir, fetchesNothing, "%(objectname)", ids)
 	if err != nil {
 		return nil, err
 	}

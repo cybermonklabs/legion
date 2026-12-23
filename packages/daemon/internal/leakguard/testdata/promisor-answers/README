@@ -1,0 +1,43 @@
+The answers two gits give the leak guard's reads of a blobless clone, under GIT_NO_LAZY_FETCH=1,
+for objects that the clone lacks. promisor_answers_test.go serves them from a stand-in git.
+
+Each directory holds one answer:
+  argv    the command, one argument a line;
+  stdin   its standard input;
+  stdout  its standard output;
+  stderr  its standard error;
+  exit    its exit status.
+
+  git-2.43.0  Ubuntu's git 1:2.43.0-1ubuntu7.4, in the CI browser image
+              ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
+              (.github/ci-images.yaml's browser-048540b6 row), captured on 2026-12-22.
+  git-2.47.3  Debian's git 1:2.47.3-0+deb13u1, captured on 2026-12-22 on a Debian trixie host.
+
+How each was made:
+  - The repository is prefetchPush's push, apart from the line the rules refuse. A bare repository
+    serves it with uploadpack.allowFilter and uploadpack.allowAnySHA1InWant. The clone is
+    `git clone --quiet --no-checkout --origin origin --filter=blob:none file://<bare> <clone>`, so
+    it lacks every blob.
+  - Each command ran in a fresh copy of that clone. It ran under fixtureenv.Isolated's environment
+    with GIT_NO_LAZY_FETCH=1 added; 20-tagRecords-lacked-blob ran with what the guard adds for
+    that read as well: LC_ALL=C, GIT_TERMINAL_PROMPT=0, GIT_ASKPASS and SSH_ASKPASS naming
+    `false`, SSH_ASKPASS_REQUIRE=force and an empty LEGION_GH_RUN_BY_REAL_GH. Its argv is the file
+    argv, and its standard input is the file stdin.
+  - Blob ids are the same in both gits' answers, since both repositories hold the same files.
+    Commit ids differ, as each repository was committed at its own time; only
+    12-fileLines-renamed names one.
+
+The answers:
+  04-lackedObjects            Guard.lackedObjects' listing of the 17 blobs the push is read from.
+  05-lackedObjects-unknown    the same listing of an id that no repository holds.
+  07-commitTips-lacked-blob   Guard.commitTips' read of a blob the clone lacks.
+  12-fileLines-renamed        Guard.fileLines' listing of the commit that renames and changes a
+                              file, whose rename detection reads two blobs the clone lacks.
+  13-batch-lacked-blob        the file batch's cat-file --batch asked for a blob the clone lacks,
+                              its standard input closed after the question.
+  20-tagRecords-lacked-blob   Guard.tagRecords' read of the type of a blob the clone lacks.
+
+git 2.43.0 exits 128 with `fatal: could not fetch <id> from promisor remote` at the first object
+that a pack from the promisor names, having answered each line before it. For an id that no pack
+names, it answers `<id> missing`. git 2.47.3 answers `<id> missing` for each object in every
+cat-file read. Both gits exit 128 in 12-fileLines-renamed.
