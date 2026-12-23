@@ -54,6 +54,8 @@ private theorem stepPreservesFailure {rules : Rules} {s t : RuleRunner.State} {p
   | exact fleetPreservesFailure _ _ _ _ _ existing
   | exact gapPreservesFailure _ _ _ _ _ existing
   | exact capturePreservesFailure _ _ _ _ _ _ existing
+  | (cases ‹RuleRunner.Ingress› <;> exact existing)
+  | (unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact existing)
   | exact (congrFun (dutyKeepsFailures (by assumption)) id).trans existing
   | exact (congrFun (deliveryKeepsFailures (by assumption)) id).trans existing
 
@@ -113,7 +115,7 @@ private theorem dutyConsumption {s t f g z z' p event}
     by_cases same : id = attempt
     · subst id
       exact Or.inr ⟨_, _, rfl⟩
-    · exact Or.inl (by simp [NativeDuties.State.markSource, put, same])
+    · exact Or.inl (by simp [put, same])
 
 private theorem intakeKeepsConsumption {fault s t f g z z' p duty attempt}
     (move : NativeDuties.DutyIntake fault s f z p duty attempt t g z') :
@@ -131,6 +133,8 @@ private theorem stepConsumption {rules : Rules} {s t : RuleRunner.State} {p even
   | exact Or.inl (congrFun (fleetKeepsConsumption _ _ _ _) id)
   | exact Or.inl (congrFun (gapKeepsConsumption _ _ _ _) id)
   | exact Or.inl (congrFun (captureKeepsConsumption _ _ _ _ _) id)
+  | (cases ‹RuleRunner.Ingress› <;> exact Or.inl rfl)
+  | (unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact Or.inl rfl)
   | exact Or.inl (congrFun (intakeKeepsConsumption (by assumption)) id)
   all_goals
     rcases dutyConsumption (‹NativeDuties.Step _ _ _ _ _ _ _ _›) id with same | ⟨seq, owed, selected⟩
@@ -259,6 +263,8 @@ private theorem missingResultKeepsFailure {rules : Rules} {s t : RuleRunner.Stat
   | exact fleetKeepsMissingFailure _ _ _ _ _ missing
   | exact gapKeepsMissingFailure _ _ _ _ _ missing
   | exact captureKeepsMissingFailure _ _ _ _ _ _ missing
+  | (cases ‹RuleRunner.Ingress› <;> rfl)
+  | (unfold RuleRunner.NativeState.recordReleaseEnd; split <;> rfl)
   | exact congrFun (dutyKeepsFailures (by assumption)) id
   | exact congrFun (deliveryKeepsFailures (by assumption)) id
 
