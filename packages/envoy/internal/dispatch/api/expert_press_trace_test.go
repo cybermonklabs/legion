@@ -94,17 +94,21 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
 	// reply names yet, and marks nothing.
+	// These request budgets include the timeout save/set/restore statements used by their backlink
+	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
+	// these totals without adding client calls.
+	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13,
-		"bearer-get-ask":             11,
+		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36,
-		"cookie-post-comment":        35,
-		expertPressSendName:          37,
-		expertPressBlockAnswer:       50,
-		expertPressBlockAnswerChange: 56,
-		expertPressAskReply:          37,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
+		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
+		expertPressSendName:          37 + 2*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
+		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
 		// The scope gate authenticates the cookie once and carries its caller to the handler.
 		// The sight gate reads the viewer once. The two data statements also resolve project
 		// visibility inside their own reads. The list's import shape (importFirst) adds the

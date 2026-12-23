@@ -13,9 +13,11 @@ import (
 
 // Lock takes project's board rank lock until tx ends. Its key is hashtext of the project's name,
 // so two project names can share one key. An ordinary move and a create take it, as every earlier
-// release does, before the owner locks.
+// release does, before the owner locks. The wait lifts the session's default statement_timeout
+// while keeping any bound the transaction set of its own (store.ExecLockWait), since another move
+// or create of the project holds the lock through its own transaction.
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock the board rank of project %s: %w", project, err)
 	}
 	return nil
@@ -75,11 +77,18 @@ func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error 
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1::bigint)`, contended.Key); err != nil {
+	if err := lockKey(ctx, tx, contended.Key); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("wait for the board rank key %d of project %s: %w", contended.Key, contended.Project, err)
 	}
 	return nil
+}
+
+// lockKey takes the board rank key key until tx ends, waiting past the role's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait):
+// the move that holds it keeps it through its whole transaction.
+func lockKey(ctx context.Context, tx pgx.Tx, key int64) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1::bigint)`, key)
 }

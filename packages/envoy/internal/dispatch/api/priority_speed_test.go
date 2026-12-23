@@ -740,7 +740,14 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 
 // speedTrace is roundTrips (issue_read_batch_test.go), which counts the round trips a counted
 // request sends, keeping as well every statement of that request, a batch's one by one, with the
-// arguments it was sent with, so countSpeedRequest can count the work of each.
+// arguments it was sent with, so countSpeedRequest can count the work of each. It keeps no select
+// of set_config (settingSelect): the two the full priorities read sends ahead of its statement
+// (priorityReadBatch, store.QueueBoundedRead), and the statements the store sends around a
+// statement with a bound of its own or a lock wait (store.QueueStatementTimeout,
+// store.QueueLiftDefaultStatementTimeout), which save, set or lift and restore its
+// statement_timeout. Each is a setting that costs no round trip of its own, so none is work of the
+// read's to count or plan, and a restore run on its own would read a saved setting its
+// transaction never held; the read's shape is the statements that read.
 type speedTrace struct {
 	roundTrips
 	sent []speedStatement
@@ -763,7 +770,7 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 }
 
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
-	if ctx.Value(countedRead{}) == nil {
+	if ctx.Value(countedRead{}) == nil || settingSelect.MatchString(sql) {
 		return
 	}
 	s.mu.Lock()

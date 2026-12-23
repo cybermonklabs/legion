@@ -30,6 +30,7 @@ go_test(
         "delivery_repo_test.go",
         "helpers_test.go",
         "lock_test.go",
+        "lock_waits_test.go",
         "main_test.go",
         "record_test.go",
         "runs_order_test.go",

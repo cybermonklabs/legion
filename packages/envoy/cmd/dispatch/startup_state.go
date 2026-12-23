@@ -105,6 +105,9 @@ type startupState struct {
 	answersLatency  *sessionanswers.Latency
 	built           routes.AppContextOptions
 	met             *metrics.Registry
+	// shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// configureRuntime makes and prepareServer's share loop runs.
+	shares *accesslog.Shares
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -131,6 +134,7 @@ type startupState struct {
 	waitIntakes func()
 	waitFill    func()
 	waitCounts  func()
+	waitShares  func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
 	waitCancel       func()

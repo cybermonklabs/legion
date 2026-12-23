@@ -21,6 +21,11 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
+	// collectConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
+	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
+	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	ConnectionBudget connectionBudget
 	// MigrateStep makes the server wait for release work instead of running it at boot.
 	MigrateStep bool
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent

@@ -38,6 +38,13 @@ var (
 	ErrNotEnded  = errors.New("the run has not ended")
 )
 
+// lockPersonRuns takes, for the rest of tx, the lock of login's runs: another create or renewal for
+// that person holds it to its commit. The wait lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
+	return store.ExecLockWait(ctx, tx, personLock, login)
+}
+
 // Context is the page and optional item named on the command bar when the person asked.
 type Context struct {
 	Path    string `json:"path"`
@@ -100,7 +107,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if grant.Login != run.Login {
 		return Run{}, errors.New("run and grant name different people")
 	}
-	if _, err := tx.Exec(ctx, personLock, run.Login); err != nil {
+	if err := lockPersonRuns(ctx, tx, run.Login); err != nil {
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
 	var queued int

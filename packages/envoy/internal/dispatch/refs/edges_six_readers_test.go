@@ -178,7 +178,7 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 
 // edgesAnswer is the inbound edges of target as who reads them through q, as JSON, one edge a
 // line.
-func edgesAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, target edgeTarget) []string {
+func edgesAnswer(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, target edgeTarget) []string {
 	t.Helper()
 	edges, err := Edges(ctx, q, who, target.query)
 	if err != nil {

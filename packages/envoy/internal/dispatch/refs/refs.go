@@ -27,6 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// BatchQueryer is a store.Queryer that also sends a pipeline, as a pool and a transaction both do:
+// the surface of a statement, a read or a write, that runs under a statement_timeout of its own,
+// set and given back by statements around it in the statement's own round trip
+// (store.QueueStatementTimeout).
+type BatchQueryer interface {
+	store.Queryer
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
 // Target is one end of a reference edge: the kind and durable id `refs` stores.
 type Target struct {
 	Kind string
@@ -432,12 +441,22 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	case !held:
 		return
 	case fromKind == "artifact":
+		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
 		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		restore()
 	default:
 		tables, _ := ItemKind(fromKind).tables()
 		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
 	}
 }
+
+// blockRefsStampStatementTimeout is the statement_timeout of a document's block_refs stamp
+// (queueStamp), set before it and given back after it (store.WriteBatch.QueueStatementTimeout),
+// past the role's default: the stamp names every block_refs row the document's index just wrote,
+// so it grows with the version's mentions, as the index's own statements grow with its blocks. No
+// reading of it at a large version's size exists, so it takes the index's bound (docs'
+// wholeVersionStatementTimeout).
+const blockRefsStampStatementTimeout = 150 * time.Second
 
 // Unstamped reports whether Stamp, run now in q's transaction, would give at least one edge of one
 // source a source_seq: whether a row its statements update exists, read by their own predicates
@@ -918,7 +937,7 @@ func mergePending[Key comparable, Target any](
 // nobody but its author. origins are the server's origins the caller reads with, whose dashboard
 // URLs each source's excerpt is cut around as references, as the graph read cuts them
 // (Query.Origins).
-func ReferencedBy(ctx context.Context, q store.Queryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
+func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
 	edges, err := resolveEdges(ctx, q, who, Query{
 		Origins: origins, Direction: "in", Kind: "artifact", ID: refKey, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})

@@ -240,6 +240,9 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 // (keptAskCountStatement) and reads its rows into counts, which an ask with no inbound edge stays
 // absent from. It is the one read of an ask's count: the read of one ask, every list of asks and
 // the Decisions page's all send it, so no two of them can answer differently. No id queues nothing.
+// The statement holds the live count wherever no stored count is exact, so it runs under the live
+// count's bound (backlinkCountStatementTimeout), set by a statement queued before it and given
+// back by one queued after it (store.QueueStatementTimeout), so b's other statements keep theirs.
 func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
@@ -248,8 +251,10 @@ func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	if err != nil {
 		return err
 	}
+	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
 	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
 		return scanBacklinkCounts(rows, "ask", counts)
 	})
+	restore()
 	return nil
 }
