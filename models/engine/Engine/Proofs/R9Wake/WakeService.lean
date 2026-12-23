@@ -23,7 +23,9 @@ theorem recurringJointWakeSelects (r : Runner Original) (n : Nat) (key : Escalat
     ∃ m ≥ n, ExactNativeWake r n m key ask := by
   classical
   have selected : ∃ m ≥ n, Seen r m (wakeEvent key.issue) := by
-    by_contra absent
+    by_cases absent : ∃ m ≥ n, Seen r m (wakeEvent key.issue)
+    · exact absent
+    exfalso
     have never : ∀ m ≥ n, ¬ Seen r m (wakeEvent key.issue) := by
       intro m lower seen
       exact absent ⟨m, lower, seen⟩

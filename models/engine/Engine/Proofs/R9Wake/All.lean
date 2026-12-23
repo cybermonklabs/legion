@@ -1,3 +1,5 @@
+import Engine.Proofs.R9Wake.WakeBody
+import Engine.Proofs.R9Wake.WakeCycle
 import Engine.Proofs.R9Wake.WakeDrainSettlement
 import Engine.Proofs.R9Wake.WakeFirstDrain
 import Engine.Proofs.R9Wake.WakeReplayCarry

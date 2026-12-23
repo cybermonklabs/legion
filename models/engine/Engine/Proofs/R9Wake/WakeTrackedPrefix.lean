@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b.EarlyAnswerHistory
+import Engine.Proofs.R9Wake.WakeReplayRound
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -63,27 +64,25 @@ private theorem departStep (merge : OpaqueMerge.State) :
     (Or.inl rfl) ⟨trivial, trivial⟩ gate
 
 private def disconnected (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := departed merge
-  { s with gap := some { cursorAtWait merge 5 with connected := false },
-    native := s.native.captureGap s.fleet .disconnect s.fleet }
+  offlineAgain (departed merge) (cursorAtWait merge 5)
 
 private theorem disconnectStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (departed merge) .daemon (.gap .disconnect) (disconnected merge) :=
-  .gap _ rfl (.disconnect _ rfl) (by intro i h; cases h) trivial trivial trivial
+  disconnectsInsideDrain _ _ rfl rfl rfl {} rfl
 
-private def baseline (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 14 :=
+private noncomputable def baseline (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 14 :=
   ReplayTrace.stopResumePrefix merge false
 
-private def state (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+private noncomputable def state (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   if n < 9 then (baseline merge).state n else
     if n < 14 then waited merge (n - 9) else if n = 14 then waited merge 5 else
       if n = 15 then departed merge else disconnected merge
 
-private def owner (merge : OpaqueMerge.State) (n : Nat) : Part :=
+private noncomputable def owner (merge : OpaqueMerge.State) (n : Nat) : Part :=
   if n < 9 then (baseline merge).owner n else
     if n < 14 then EarlyAnswerTrace.owner (n - 9) else .daemon
 
-private def event (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.Event :=
+private noncomputable def event (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.Event :=
   if n < 9 then (baseline merge).event n else
     if n < 14 then trackedWaitEvent (n - 9) else
       if n = 14 then .gap (.fleet endEvent) else .gap .disconnect
@@ -91,7 +90,7 @@ private def event (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.Event :=
 /-- A prefix from configured tracked boot to an answered registration whose
 reader has actually departed. Its last step disconnects the bus before
 any attempt to fence the still-active A2 run. -/
-def trackedAnsweredBoot (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 16 where
+noncomputable def trackedAnsweredBoot (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 16 where
   state := state merge
   owner := owner merge
   event := event merge
@@ -101,6 +100,8 @@ def trackedAnsweredBoot (merge : OpaqueMerge.State) : FairContinuation.Prefix Or
     change ComposedStep Original (state merge n) {} (owner merge n) (event merge n) none (state merge (n + 1)) {}
     by_cases early : n < 9
     · have step := (baseline merge).valid n (by omega)
+      change ComposedStep Original ((baseline merge).state n) {} ((baseline merge).owner n)
+        ((baseline merge).event n) none ((baseline merge).state (n + 1)) {} at step
       have next : state merge (n + 1) = (baseline merge).state (n + 1) := by
         by_cases strictly : n + 1 < 9
         · simp [state, strictly]
@@ -138,7 +139,7 @@ theorem trackedAnsweredBootCut (merge : OpaqueMerge.State) :
       (fleet s).hasAdmittedSlot ReplayTrace.key ∧
       (world s).daemon.attempts 3 = some ⟨ReplayTrace.key, .architect, .ended⟩ ∧
       ∃ c, s.gap = some c ∧ c.connected = false := by
-  exact ⟨⟨_, rfl, rfl, rfl, rfl, _, rfl, rfl, Or.inl rfl⟩, rfl,
+  exact ⟨⟨_, rfl, rfl, rfl, rfl, rfl, _, rfl, rfl, Or.inl rfl⟩, rfl,
     ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, rfl, _, rfl, rfl⟩
 
 #print axioms trackedAnsweredBoot

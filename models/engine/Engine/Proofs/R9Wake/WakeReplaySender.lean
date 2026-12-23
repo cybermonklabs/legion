@@ -28,7 +28,10 @@ theorem receiveCommittedGrant (s : RuleRunner.State) (id : Nat) (reply : Admissi
     expired := put arrived.expired req none }
   have priority (action : SenderAction) : RuleRunner.NativeUrgency.permits Original s (.sender action) :=
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
-  have noWork : ∀ work, req ≠ .work work := by intro _ different; cases different
+  have noWork : ∀ work, req ≠ .work work := by
+    intro _ different
+    change RequestRef.grant id = RequestRef.work _ at different
+    cases different
   have nonempty : DurableReply s req ≠ none := by rw [durable]; intro absent; cases absent
   have offeredMove : SenderStep s {} .dispatch (.offer req) offered :=
     .offer _ _ noWork recorded nonempty rfl rfl
@@ -66,9 +69,15 @@ theorem settledGrantDisablesSenderService (s : RuleRunner.State) (sender : Sende
   | offer req =>
     obtain ⟨recorded, fresh⟩ := offeredNeedsFresh edge
     exact settled (onlyGrant req recorded ▸ fresh)
-  | arrive req => exact Option.noConfusion ((wireEmpty req).1.symm.trans (arrivedNeedsOffer edge))
-  | receive req => exact Option.noConfusion ((wireEmpty req).2.1.symm.trans edge.receivesDurable.2.1)
-  | retry req => exact Option.noConfusion ((wireEmpty req).2.2.symm.trans edge.retryRequiresExpiration.2.2.1)
+  | arrive req =>
+    have impossible := (wireEmpty req).1.symm.trans (arrivedNeedsOffer edge)
+    cases impossible
+  | receive req =>
+    have impossible := (wireEmpty req).2.1.symm.trans edge.receivesDurable.2.1
+    cases impossible
+  | retry req =>
+    have impossible := (wireEmpty req).2.2.symm.trans edge.retryRequiresExpiration.2.2.2.1
+    cases impossible
 
 #print axioms receiveCommittedGrant
 #print axioms settledGrantDisablesSenderService

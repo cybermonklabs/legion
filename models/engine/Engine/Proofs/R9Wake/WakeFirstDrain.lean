@@ -63,7 +63,7 @@ private noncomputable def mail (merge : OpaqueMerge.State) : Mail (before merge)
   obtain ⟨offered, arrived, received, offer, arrive, receive, receipt, empty⟩ :=
     receiveCommittedGrant (before merge) 3 reply recorded durable rfl
   exact ⟨⟨offered, arrived, received, offer, arrive, receive,
-    fun absent => Option.noConfusion (absent.symm.trans receipt), empty⟩⟩)
+    (by intro absent; have impossible := absent.symm.trans receipt; cases impossible), empty⟩⟩)
 
 noncomputable def initialMail (merge : OpaqueMerge.State) : SenderState := (mail merge).received
 
@@ -75,11 +75,11 @@ private noncomputable def firstSender (merge : OpaqueMerge.State) (n : Nat) : Se
   if n < 17 then {} else if n = 17 then (mail merge).offered else
     if n = 18 then (mail merge).arrived else initialMail merge
 
-private def firstOwner (merge : OpaqueMerge.State) (n : Nat) : Part :=
+private noncomputable def firstOwner (merge : OpaqueMerge.State) (n : Nat) : Part :=
   if n < 16 then (trackedAnsweredBoot merge).owner n else
     if n = 17 ∨ n = 18 then .daemon else .dispatch
 
-private def firstEvent (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.Event :=
+private noncomputable def firstEvent (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.Event :=
   if n < 16 then (trackedAnsweredBoot merge).event n else
     if n = 16 then .sender (.offer (.grant 3)) else if n = 17 then .sender (.arrive (.grant 3)) else
     if n = 18 then .sender (.receive (.grant 3)) else if n = 19 then .drain (.fence 0 .a1) else
@@ -147,6 +147,46 @@ theorem firstDrainReceipts (merge : OpaqueMerge.State) :
   · obtain ⟨wait, answer, slot, _, _⟩ := trackedAnsweredBootCut merge
     obtain ⟨ask, committed, belongs, author, registered, intent, _⟩ := wait
     exact ⟨⟨ask, committed, belongs, author, registered, intent, _, rfl, rfl, Or.inl rfl⟩, answer, slot⟩
+
+private theorem onlyFourAddresses (merge : OpaqueMerge.State) (a : NativeDrain.Addr)
+    (outside : ∀ n < 4, a ≠ address n) :
+    ((before merge).native.drain.rows 0).effects a = none := by
+  obtain ⟨kind, id⟩ := a
+  cases kind <;> try rfl
+  case admissionGrant stamp =>
+    have excluded := outside 0 (by decide)
+    by_cases byId : id = 3
+    · subst id
+      have other : stamp ≠ 0 := fun same => excluded (by rw [same]; rfl)
+      change ((if decide (0 = stamp) then _ else none).orElse fun _ => none) = none
+      simp [Ne.symm other]
+    · change ((if decide (3 = id ∧ _) && _ && _ then _ else none).orElse fun _ => none) = none
+      simp [Ne.symm byId]
+  case start =>
+    have other : id ≠ 3 := fun same => outside 1 (by decide) (by rw [same]; rfl)
+    change ((if decide (3 = id ∧ _ ∧ _) && _ then _ else none).orElse fun _ => none) = none
+    simp [Ne.symm other]
+  case executionGrant =>
+    have other : id ≠ 3 := fun same => outside 2 (by decide) (by rw [same]; rfl)
+    change ((if id = 3 then _ else none).orElse fun _ => none) = none
+    simp [other]
+  case personAsk =>
+    have other : id ≠ 2 := fun same => outside 3 (by decide) (by rw [same]; rfl)
+    change ((if decide (2 = id ∧ _) && _ then _ else none).orElse fun _ => none) = none
+    simp [Ne.symm other]
+
+theorem firstDrainOrdinaryCovered (merge : OpaqueMerge.State) :
+    let s := (tape merge).state 24
+    (s.native.drain.ledger s.fleet 0).covered := by
+  intro a effect present
+  by_cases listed : ∃ n < 4, a = address n
+  · obtain ⟨n, bound, rfl⟩ := listed
+    exact ⟨.completed, (firstDrainReceipts merge).1 n bound⟩
+  · change ((before merge).native.drain.rows 0).effects a = some effect at present
+    rw [onlyFourAddresses merge a (fun n h same => listed ⟨n, h, same⟩)] at present
+    cases present
+
+#print axioms firstDrainOrdinaryCovered
 
 #print axioms row
 #print axioms fenced

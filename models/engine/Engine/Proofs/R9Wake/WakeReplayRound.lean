@@ -10,7 +10,7 @@ private theorem noModeAttachment {s : RuleRunner.State} (unattached : s.modeIssu
   rw [unattached] at bound
   cases bound
 
-private noncomputable def drainResult (s : RuleRunner.State) (i : IssueId) (event : NativeDrain.Event)
+noncomputable def drainResult (s : RuleRunner.State) (i : IssueId) (event : NativeDrain.Event)
     (d : NativeDrain.State) (f : TimedFleet.State) : RuleRunner.State :=
   { s with
     fleet := f
@@ -36,7 +36,7 @@ theorem fencesWhileOffline (s : RuleRunner.State) (i : IssueId) (x : Issue)
   have edge := NativeDrain.Step.fence s.native.drain s.fleet i x .a2 .a1 found live active mode epoch (by decide)
   exact .drain s rfl edge (noModeAttachment unattached _) (Or.inr (Or.inr (by simp [unattached]))) trivial
 
-private def changesCursor (s : RuleRunner.State) (event : GapControls.Event) (g : GapControls.State) : RuleRunner.State :=
+def changesCursor (s : RuleRunner.State) (event : GapControls.Event) (g : GapControls.State) : RuleRunner.State :=
   { s with fleet := g.fleet, gap := some g.cursor, native := s.native.captureGap s.fleet event g.fleet }
 
 def connectedAt (s : RuleRunner.State) (cursor : GapControls.Cursor) : RuleRunner.State :=
@@ -208,7 +208,7 @@ theorem wakeReplayCycleEdges (s : RuleRunner.State) (cursor : GapControls.Cursor
       simp [up, connectedAt, changesCursor, RuleRunner.NativeState.captureGap,
         show fence.native.limits = some limits from config, RuleRunner.NativeState.afterFleet]
     simp only [NativeDrain.State.ledger, afterDisconnect, afterTick, afterReconnect]
-    simp [put]
+    simp [fence, fenceFrom, drainResult, NativeDrain.State.setControl, put]
   have exactRow : (world down).dispatch.issues i = some row := by
     change put (world s).dispatch.issues i (some row) i = some row
     simp [put]
@@ -323,5 +323,7 @@ theorem disconnectedOrDrainingRejectsStart (s : RuleRunner.State) (limits : Limi
 #print axioms recordCarry
 #print axioms tickReplay
 #print axioms tickReplayStep
+#print axioms drainResult
+#print axioms changesCursor
 
 end Engine.V7.Contracts.Proofs.R9
