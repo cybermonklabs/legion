@@ -7,13 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
-// The wire bytes in these tests are written with pgproto3's encoders, in the message order pgx
-// v5 sends: a pipeline (pgconn.Pipeline: Parse/Bind/Describe/Execute per statement, one Sync), a
-// batch in the statement-cache mode (one round trip that prepares every new statement with
-// Parse/Describe and a Sync, then one that runs them with Bind/Describe/Execute and a Sync), and a
-// simple Query. Each stream is fed to the parser in chunks of 1 to 7 bytes, so every frame and
-// the startup cross chunk boundaries.
-
 type encoder interface {
 	Encode(dst []byte) ([]byte, error)
 }
@@ -30,7 +23,6 @@ func wire(t *testing.T, messages ...encoder) []byte {
 	return b
 }
 
-// feed hands data to parse in chunks of 1 to 7 bytes, all at at.
 func feed(parse func([]byte, time.Time), data []byte, at time.Time) {
 	for i, size := 0, 1; i < len(data); size = size%7 + 1 {
 		end := min(i+size, len(data))
@@ -39,8 +31,6 @@ func feed(parse func([]byte, time.Time), data []byte, at time.Time) {
 	}
 }
 
-// startedConn is a connection whose client asked for TLS, was refused, and started up; the
-// server's answer to the startup has arrived.
 func startedConn(t *testing.T) (*wireCounters, *wireConn) {
 	t.Helper()
 	counters := &wireCounters{}
@@ -55,8 +45,6 @@ func startedConn(t *testing.T) (*wireCounters, *wireConn) {
 	return counters, c
 }
 
-// statement is one statement of a pipeline as pgconn sends it: the unnamed statement parsed,
-// bound and run.
 func statement(sql string) []encoder {
 	return []encoder{
 		&pgproto3.Parse{Query: sql}, &pgproto3.Bind{Parameters: [][]byte{[]byte("p")}},
@@ -91,7 +79,6 @@ func TestProxyCountsAPipelineAsOneRoomRoundTrip(t *testing.T) {
 
 func TestProxyCountsABatchAsItsTwoRoundTrips(t *testing.T) {
 	_, c := startedConn(t)
-	// pgx prepares the batch's new statements in one round trip, then runs them in another.
 	feed(c.frontend, wire(t,
 		&pgproto3.Parse{Name: "stmtcache_1", Query: `select count(*) from issues where project = $1`}, &pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_1"},
 		&pgproto3.Parse{Name: "stmtcache_2", Query: `update issues set rank = $2 where key = $1`}, &pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_2"},
@@ -120,7 +107,6 @@ func TestProxyClassifiesANamedStatementReusedByName(t *testing.T) {
 		&pgproto3.Describe{ObjectType: 'S', Name: "stmtcache_issue"}, &pgproto3.Sync{},
 	), time.Unix(0, 0))
 	checkCounts(t, c, 2, 1)
-	// Later round trips name the statements only: the room one counts as room work by its name.
 	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_doc"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Unix(0, 0))
 	checkCounts(t, c, 3, 2)
 	feed(c.frontend, wire(t, &pgproto3.Bind{PreparedStatement: "stmtcache_issue"}, &pgproto3.Describe{ObjectType: 'P'}, &pgproto3.Execute{}, &pgproto3.Sync{}), time.Unix(0, 0))
@@ -136,7 +122,7 @@ func TestProxyCountsTheDocumentAdvisoryLockAsRoomWork(t *testing.T) {
 		{`select pg_advisory_lock(hashtext($1))`, true},
 		{`select pg_try_advisory_lock(hashtext($1))`, true},
 		{`SELECT pg_advisory_unlock(hashtext($1))`, true},
-		{`select pg_advisory_xact_lock($1)`, false}, // the events commit-order lock
+		{`select pg_advisory_xact_lock($1)`, false},
 		{`select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, false},
 		{`select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))`, false},
 	} {
@@ -161,11 +147,8 @@ func TestProxyTimesAVersionInsertFromSyncToReadyForQuery(t *testing.T) {
 		&pgproto3.Sync{})
 	answer := wire(t, &pgproto3.ParseComplete{}, &pgproto3.BindComplete{}, &pgproto3.NoData{},
 		&pgproto3.CommandComplete{CommandTag: []byte("INSERT 0 1")}, &pgproto3.ReadyForQuery{TxStatus: 'I'})
-	// The server's goroutine may parse the answer before the client's parses the Sync: the two
-	// are paired by position either way.
 	feed(c.backend, answer, answered)
 	feed(c.frontend, wire(t, msgs...), sent)
-	// A round trip that inserts nothing is not timed: a query, or the insert's own prepare.
 	feed(c.frontend, wire(t, &pgproto3.Query{String: "select 1"}), sent)
 	feed(c.backend, wire(t, &pgproto3.RowDescription{}, &pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")}, &pgproto3.ReadyForQuery{TxStatus: 'I'}), answered)
 	feed(c.frontend, wire(t, &pgproto3.Parse{Name: "stmtcache_v", Query: `INSERT INTO artifact_versions (artifact_id) values ($1)`},
@@ -183,8 +166,6 @@ func TestProxyTimesAVersionInsertFromSyncToReadyForQuery(t *testing.T) {
 
 func TestProxyCountsAFlushThatAwaitsAnswers(t *testing.T) {
 	counters, c := startedConn(t)
-	// A Flush after messages that are answered is a round trip; a Flush with none is not; the
-	// Sync after is one more.
 	feed(c.frontend, wire(t,
 		&pgproto3.Parse{Query: `select version from doc_updates where artifact_id = $1`}, &pgproto3.Describe{ObjectType: 'S'}, &pgproto3.Flush{},
 		&pgproto3.Flush{}, &pgproto3.Sync{},
