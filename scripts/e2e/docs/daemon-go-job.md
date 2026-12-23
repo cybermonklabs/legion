@@ -86,7 +86,8 @@ The client refuses a shallow checkout, whose history it could not send whole.
 `origin/main` is the client's, so the history, the merge base, a short commit id, `HEAD~<n>`, `git merge-base --is-ancestor` and a history walk limited to a path, such as `git rev-list --first-parent origin/main -- <path>`, answer as in such a clone and read nothing from GitHub.
 No other branch and no tag is there.
 When a test reads a file of another commit, git fetches it from GitHub, as a filtered clone does.
-The Go module cache comes from the bucket too: a tar of a module download cache that the client makes from the tested tree's `go.work` and `go.mod` files, with its own module cache and `GOPROXY`, and keeps under `out/builds/<project>/gomodcache/`, one per set of those files and step directories.
+The bucket keeps a Go module archive under `out/builds/<project>/gomodcache/`, one per set of Go workspace and module files and step directories.
+If the archive does not exist, the client runs `go mod download` in the caller's module cache (`go env GOMODCACHE`) and packs the download files for that module set.
 It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
 The Job keeps the default `GOPROXY`, so tests can fetch modules the cache lacks, including when a test builds another revision.
 After the steps, `run.json` lists the module paths and versions with download files added to the cache in `go_module_cache_misses`, and counts them in `go_module_cache_miss_count`.

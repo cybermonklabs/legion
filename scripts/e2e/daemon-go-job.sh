@@ -260,12 +260,16 @@ daemon_go_fetch_jj() {
 daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
-  local tree=$work/modules proxy dir want work_file
-  mkdir -p "$tree" "$work/gomod/cache/download" || return 1
+  local tree=$work/modules cache proxy dir want work_file
+  mkdir -p "$tree" || return 1
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
-  proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
+  cache=$(go env GOMODCACHE) || return 1
+  proxy=$(go env GOPROXY) || return 1
+  proxy="file://$cache/cache/download,$proxy"
+  : > "$work/module-downloads.json" || return 1
   for dir in "${module_dirs[@]}"; do
-    GOWORK=auto GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
+    GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+      go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || return 1
   done
   for dir in "${module_dirs[@]}"; do
     work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
@@ -275,9 +279,17 @@ daemon_go_modules() {
       want=$(go mod edit -json "$tree/$dir/go.mod") || return 1
     fi
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
-    GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" || return 1
+    GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
+      go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || return 1
   done
-  tar -C "$work/gomod/cache" -cf "$1" download
+  # Go uses the zip hash to reuse a cached zip without rehashing it.
+  jq -r --arg prefix "$cache/cache/" '
+    (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
+    | select(. != null)
+    | if startswith($prefix + "download/") then ltrimstr($prefix)
+      else error("Go returned a path outside its module download cache") end
+  ' "$work/module-downloads.json" | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
+  tar -C "$cache/cache" -cf "$1" --verbatim-files-from -T "$work/module-downloads.list"
 }
 # daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
 # of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
