@@ -85,7 +85,7 @@ private theorem preservesDutyOwed {s t f next z z' p e} (step : NativeDuties.Ste
     expose_names
     have frame := trainOwedFrame recorded
     intro id owed existing
-    exact keepsFreshInsert _ _ _ (frame.trans fresh.2) id owed (frame.trans existing)
+    exact keepsFreshInsert _ _ _ ((congrFun frame _).trans fresh.2) id owed ((congrFun frame id).trans existing)
 
 private theorem preservesRunnerOwed {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) : PreservesOwed (world s) (world t) := by
