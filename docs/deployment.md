@@ -1047,6 +1047,7 @@ Set `dispatch.runtime_token_file` to a file holding the runtime's Dispatch acces
 The file is JSON with `access_token` and `dpop_key`; the proof key uses PKCS #8 PEM.
 Keep it readable by the runtime only, outside any directory shared with panes.
 Run `legion runtime resolve --config legion.yaml --handle HANDLE` as the runtime's operating-system user to inspect the role, model, checkout and prompt without printing the credential.
+For a checkout with a base, the diagnostic reads the role overlay from the configured Git origin with a read lease from the configured Review App.
 For an architect, run `legion runtime resolve --config legion.yaml --issue KEY --architect` instead of passing a handle.
 The architect's prompt includes the work record's open obligations, delivery set and any parent tasks the architect owns.
 
