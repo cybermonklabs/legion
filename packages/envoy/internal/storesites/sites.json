@@ -5620,6 +5620,17 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/store",
+      "function": "OpenRoleClaims",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_roles",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": []
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/store",
       "function": "WatcherCache.Rewatch",
       "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
       "store": "KV_envoy_roles",
