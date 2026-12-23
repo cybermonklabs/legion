@@ -237,6 +237,57 @@ check "it names the unstamped script build" \
   "$(contains "$out" "^::error::github.com/sjawhar/envoy/cmd/three (packages/envoy/cmd/three) reaches $native, and its script build at packages/envoy/scripts/build-three.sh:3 is unstamped: go version -m shows no -X $stamp in its build information$")"
 check "it names one fault" "$(is "$(errors)" 1)"
 
+new_case "implicit package"
+main_package tstampimplicit "$native"
+binary tstampimplicit "x_defs=$stamp={STABLE_LEGION_COMMIT}"
+cat > "$envoy/cmd/tstampimplicit/build.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+go -C packages/envoy/cmd/tstampimplicit build -o "$OUT/tstampimplicit"
+SH
+run
+check "an implicit package build exits 1" "$(is "$status" 1)"
+check "it reads the implicit package's go_binary as stamped" \
+  "$(contains "$out" '^stamped_binaries:.*go_binary //packages/envoy/cmd/tstampimplicit:tstampimplicit:.*carries '"$stamp")"
+check "it names the unstamped implicit package script build" \
+  "$(contains "$out" '^::error::github[.]com/sjawhar/envoy/cmd/tstampimplicit .*packages/envoy/cmd/tstampimplicit/build[.]sh:3.*unstamped')"
+check "it reads both builds of the implicit package" \
+  "$(contains "$out" '^stamped_binaries: 1 Go main package(s).* 2 build(s)')"
+check "the implicit package has one fault" "$(is "$(errors)" 1)"
+
+cat > "$envoy/cmd/tstampimplicit/build.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+go -C packages/envoy/cmd/tstampimplicit build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$(git rev-parse HEAD^)" -o "$OUT/tstampimplicit"
+SH
+run
+check "a stamped implicit package build exits 0" "$(is "$status" 0)"
+check "it substitutes HEAD for the implicit build's computed stamp" \
+  "$(contains "$out" '^stamped_binaries:.*packages/envoy/cmd/tstampimplicit/build[.]sh:3:.*carries '"$stamp")"
+check "the stamped implicit package has no fault" "$(is "$(errors)" 0)"
+
+new_case "implicit working directory"
+printf 'package main\n\nimport "%s"\n\nfunc main() { println(nativeclient.Build()) }\n' "$native" \
+  > "$envoy/main.go"
+rule //packages/envoy:envoy_lib go_library importpath=github.com/sjawhar/envoy \
+  input=//packages/envoy/nativeclient:nativeclient >> "$rules"
+rule //packages/envoy:envoy go_binary input=//packages/envoy:envoy_lib \
+  "x_defs=$stamp={STABLE_LEGION_COMMIT}" >> "$rules"
+mkdir -p "$envoy/scripts"
+cat > "$envoy/scripts/build.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+go build -o "$OUT/envoy"
+go run
+SH
+run
+check "an implicit working-directory build exits 1" "$(is "$status" 1)"
+check "it names the unstamped working-directory build" \
+  "$(contains "$out" '^::error::github[.]com/sjawhar/envoy (packages/envoy).*packages/envoy/scripts/build[.]sh:3.*unstamped')"
+check "it reads both working-directory builds and no package-less go run" \
+  "$(contains "$out" '^stamped_binaries: 1 Go main package(s).* 2 build(s)')"
+check "the working-directory build has one fault" "$(is "$(errors)" 1)"
+
 new_case "no x_defs"
 main_package four "$native"
 binary four

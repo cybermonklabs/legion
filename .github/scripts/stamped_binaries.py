@@ -27,9 +27,10 @@ Run from anywhere; it reads the checkout it is in:
    leaves them out (tools/bazelci/repositoryinputs/executed.go). A command names a package by its
    import path, or by a relative path read from the command's -C directory where it gives one by a
    literal path, else from the Go module directory that holds the file (every module's, for a file
-   in none) and from the repository's root. It builds the package with the command's own flags,
-   giving the stamp HEAD's commit where the command takes its value from a variable, a command
-   substitution or a workflow expression, and reads go version -m on the result: the build
+   in none) and from the repository's root. A build or install with no package argument names `.`
+   in those same directories. It builds the package with the command's own flags, giving the
+   stamp HEAD's commit where the command takes its value from a variable, a command substitution
+   or a workflow expression, and reads go version -m on the result: the build
    information must hold -X buildversion.commit=<HEAD's commit>. It reads the stamp from the
    command's own -ldflags: a command that passes them through a variable of its file reads as
    unstamped. A go build that keeps no binary, one written to /dev/null or one of several packages
@@ -357,6 +358,8 @@ def parse_go(path, number, kind, words):
             arguments.append(word)
         index += 1
     if verb == "run":
+        if not arguments:
+            return None
         arguments = arguments[:1]
     if verb == "build":
         written = [flag.split("=", 1)[1] for flag in flags if flag.split("=", 1)[0] == "-o"]
@@ -398,7 +401,7 @@ def pattern_matches(pattern, value):
 def named_packages(command, packages, module_dirs):
     """The packages that the command's arguments name."""
     named = set()
-    for argument in command.arguments:
+    for argument in command.arguments or (".",):
         if "$" in argument or "`" in argument or "@" in argument:
             continue
         if argument.endswith(".go"):
