@@ -268,6 +268,7 @@ theorem deadlineResetCounterexample : deadlineReset { fleet := .restartsDeadline
     fleetTraceEmbeds (rules := { fleet := .restartsDeadlineOnActivity }) bad merge mode, same, due, changed⟩
 
 def overdueParent (r : Rules) : Prop :=
+  ¬ TimedFleet.ParentCapacityControls.OwesUnderFairness r.parent ∧
   ∃ start due owing : State, ∃ duty : ParentDutyKey, ∃ limit,
     Path {} start due ∧ Path {} due owing ∧
     (∃ notice, owing.fleet.fleet.engine.owed duty = some notice) ∧
@@ -280,13 +281,14 @@ theorem liftOverdueParent {init due : TimedFleet.State} {duty : ParentDutyKey} {
     (control : TimedFleet.ParentCapacityControls.Control init due duty limit) :
     overdueParent { parent := .dropsOverdueChildDuty } := by
   obtain ⟨owing, delivered, recorded, _⟩ := control.durable
-  obtain ⟨bad, same, _, stuck⟩ := control.stuck
-  exact ⟨_, _, _, duty, limit,
+  obtain ⟨bad, same, _, _, stuck⟩ := control.stuck
+  exact ⟨control.breaksFairOwing, _, _, _, duty, limit,
     parentCapacityTraceEmbeds (rules := {}) control.original merge mode,
     parentCapacityTraceEmbeds (rules := {}) delivered merge mode, recorded,
     parentCapacityTraceEmbeds (rules := { parent := .dropsOverdueChildDuty }) control.mutant merge mode,
     embedParentCapacityRun bad merge mode,
-    congrArg (fun s : TimedFleet.State => (⟨s, merge, mode, none, none, none⟩ : State)) same, stuck⟩
+    congrArg (fun s : TimedFleet.State => (⟨s, merge, mode, none, none, none⟩ : State)) same,
+    fun n => ⟨(stuck n).1, (stuck n).2.1, (stuck n).2.2.2⟩⟩
 
 theorem overdueParentCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=
   liftOverdueParent TimedFleet.ParentCapacityControls.OneSlot.control

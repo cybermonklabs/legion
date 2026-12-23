@@ -415,11 +415,10 @@ theorem recordedParkCanFreeSlot (s : Fleet) (episode i : Nat) (x : Issue)
       Move s.world .dispatch (.stop i) parked ∧ Move parked .daemon (.release i) freed ∧
       i ∉ freed.daemon.slots := by
   let key := x.key i
-  let next := { x with row := x.row.edit .backlog true, stopped := some ⟨key, .controller, key.epoch + 1⟩ }
-  let parked := { s.world with dispatch := { s.world.dispatch with
-    issues := put s.world.dispatch.issues i (some next) } }
+  let next := x.withStop key .controller
+  let parked := s.world.stopFamily key x .controller
   exact ⟨parked, _, .stop s.world i x .controller key found rfl trivial active,
-    .release parked i next (by simp [parked, put]) (Or.inr rfl), by simp⟩
+    .release parked i next (by simp [parked, World.stopFamily, put, key, Issue.key, next]) (Or.inr rfl), by simp⟩
 
 private def delayedChild : Candidate := ⟨1, 0, 0, .fresh⟩
 private def productiveAttempt : Attempt := ⟨⟨2, 0⟩, .worker, .running⟩

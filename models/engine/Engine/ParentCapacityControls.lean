@@ -194,17 +194,220 @@ theorem runNeverOwes (run : Run .dropsOverdueChildDuty) {key : ParentDutyKey} (c
   | zero => exact absent
   | succ n ih => exact mutantKeepsAbsent (run.valid n) cause ih
 
+/-! ## With the rule, decision 5's liveness holds -/
+
+private theorem putFresh {K V : Type} [DecidableEq K] {tab : Table K V} {i j : K} {v w : V}
+    (present : tab i = some v) (fresh : tab j = none) : put tab j (some w) i = some v := by
+  by_cases same : i = j
+  · subst same
+    rw [fresh] at present
+    cases present
+  · simpa [put, same] using present
+
+private theorem movePendingPersists {v : Variant} {s t : State} {p : Part} {e : Event}
+    (move : MoveWith v s p e t) {key : ParentDutyKey} {duty : ParentDuty}
+    (pending : s.fleet.engine.pending key = some duty) : t.fleet.engine.pending key = some duty := by
+  have core {a b : V7.State} {owner : Part} {act : V7.Action} (step : V7.Step a owner act b)
+      (pending : a.pending key = some duty) : b.pending key = some duty := by
+    cases step <;> first | exact pending | exact putFresh pending (by assumption)
+  have fleet {a b : Fleet.State} {owner : Part} {act : Fleet.Action} (step : Fleet.Step a owner act b)
+      (pending : a.engine.pending key = some duty) : b.engine.pending key = some duty := by
+    cases step with
+    | engine _ _ _ step _ _ => exact core step pending
+    | admission => exact pending
+    | work _ _ _ step _ => cases step <;> first | exact pending | contradiction
+    | terminal _ _ _ step _ => cases step <;> first | exact pending | contradiction
+    | releaseBegan | releaseFinished | clock => exact pending
+  cases move with
+  | native step _ => exact fleet (projectsFleet step) pending
+  | observed observation => cases observation <;> exact pending
+  | dropsOverdueChildDuty => exact pending
+
+/-- Dispatch refuses a decision 5 request only for a stale key. -/
+private theorem moveRefusedStays {v : Variant} {s t : State} {p : Part} {e : Event}
+    (move : MoveWith v s p e t) {key : ParentDutyKey} (current : key.current s.fleet.engine.world)
+    (unrefused : s.fleet.engine.refused key = none) : t.fleet.engine.refused key = none := by
+  have core {a b : V7.State} {owner : Part} {act : V7.Action} (step : V7.Step a owner act b)
+      (current : key.current a.world) (unrefused : a.refused key = none) : b.refused key = none := by
+    cases step <;> try exact unrefused
+    case refuseStaleDuty k _ _ stale _ _ =>
+      have different : key ≠ k := by
+        intro same
+        subst same
+        exact stale current
+      simp [put, different, unrefused]
+  have fleet {a b : Fleet.State} {owner : Part} {act : Fleet.Action} (step : Fleet.Step a owner act b)
+      (current : key.current a.engine.world) (unrefused : a.engine.refused key = none) :
+      b.engine.refused key = none := by
+    cases step with
+    | engine _ _ _ step _ _ => exact core step current unrefused
+    | admission => exact unrefused
+    | work _ _ _ step _ => cases step <;> first | exact unrefused | contradiction
+    | terminal _ _ _ step _ => cases step <;> first | exact unrefused | contradiction
+    | releaseBegan | releaseFinished | clock => exact unrefused
+  cases move with
+  | native step _ => exact fleet (projectsFleet step) current unrefused
+  | observed observation => cases observation <;> exact unrefused
+  | dropsOverdueChildDuty => exact unrefused
+
+private theorem enqueueRecords {s t : State} {p : Part} {key : ParentDutyKey} (cause : key.cause = .childOverdue)
+    (move : MoveWith .original s p (enqueueEvent key) t) : ∃ duty, t.fleet.engine.pending key = some duty := by
+  have core {a b : V7.State} {owner : Part} (step : V7.Step a owner (.enqueue key) b) :
+      (b.pending key).isSome := by
+    cases step
+    case overdueChild => simp [put]
+    case reportRepeatedFailure =>
+      exact absurd (cause.symm.trans ‹key.cause = .childArchitectFailed›) (by decide)
+  cases move with
+  | native step _ =>
+    have projected : Fleet.Step s.fleet _ (.engine (.enqueue key)) t.fleet := projectsFleet step
+    generalize t.fleet = after at projected ⊢
+    cases projected with
+    | engine _ _ _ step _ _ => exact Option.isSome_iff_exists.mp (core step)
+  | observed observation => cases observation
+  | dropsOverdueChildDuty _ _ mutant => cases mutant
+
+private theorem commitRecords {s t : State} {p : Part} {key : ParentDutyKey}
+    (move : MoveWith .original s p (commitEvent key) t) : ∃ duty, t.fleet.engine.owed key = some duty := by
+  have core {a b : V7.State} {owner : Part} (step : V7.Step a owner (.commit key) b) : (b.owed key).isSome := by
+    cases step
+    simp [put]
+  cases move with
+  | native step _ =>
+    have projected : Fleet.Step s.fleet _ (.engine (.commit key)) t.fleet := projectsFleet step
+    generalize t.fleet = after at projected ⊢
+    cases projected with
+    | engine _ _ _ step _ _ => exact Option.isSome_iff_exists.mp (core step)
+  | observed observation => cases observation
+
+/-- In either variant Dispatch commits a decision 5 duty only from a recorded request. -/
+private theorem commitNeedsRequest {v : Variant} {s t : State} {p : Part} {key : ParentDutyKey}
+    (move : MoveWith v s p (commitEvent key) t) : (s.fleet.engine.pending key).isSome := by
+  have core {a b : V7.State} {owner : Part} (step : V7.Step a owner (.commit key) b) : (a.pending key).isSome := by
+    cases step
+    exact Option.isSome_iff_exists.mpr ⟨_, ‹_›⟩
+  cases move with
+  | native step _ =>
+    have projected : Fleet.Step s.fleet _ (.engine (.commit key)) t.fleet := projectsFleet step
+    generalize t.fleet = after at projected
+    cases projected with
+    | engine _ _ _ step _ _ => exact core step
+  | observed observation => cases observation
+
+private theorem enqueueNeedsNoRequest {s t : State} {p : Part} {key : ParentDutyKey}
+    (move : MoveWith .original s p (enqueueEvent key) t) : s.fleet.engine.pending key = none := by
+  have core {a b : V7.State} {owner : Part} (step : V7.Step a owner (.enqueue key) b) : a.pending key = none := by
+    cases step <;> assumption
+  cases move with
+  | native step _ =>
+    have projected : Fleet.Step s.fleet _ (.engine (.enqueue key)) t.fleet := projectsFleet step
+    generalize t.fleet = after at projected
+    cases projected with
+    | engine _ _ _ step _ _ => exact core step
+  | observed observation => cases observation
+  | dropsOverdueChildDuty _ _ mutant => cases mutant
+
+private theorem commitNeedsUnowed {s t : State} {p : Part} {key : ParentDutyKey}
+    (move : MoveWith .original s p (commitEvent key) t) : s.fleet.engine.owed key = none := by
+  have core {a b : V7.State} {owner : Part} (step : V7.Step a owner (.commit key) b) : a.owed key = none := by
+    cases step
+    assumption
+  cases move with
+  | native step _ =>
+    have projected : Fleet.Step s.fleet _ (.engine (.commit key)) t.fleet := projectsFleet step
+    generalize t.fleet = after at projected
+    cases projected with
+    | engine _ _ _ step _ _ => exact core step
+  | observed observation => cases observation
+
+private theorem enqueueEnabled {s : State} {key : ParentDutyKey} {limit : Nat} (overdue : overdueAt s key limit)
+    (new : s.fleet.engine.pending key = none) (episode : key.episode = 0) :
+    ∃ p t, MoveWith .original s p (enqueueEvent key) t := by
+  obtain ⟨cause, current, since, queued, late⟩ := overdue
+  obtain ⟨_, _, _, _, _, _, _, _, guard⟩ := id current
+  exact ⟨_, _, .native (.base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ key since s.now limit (s.now + limit) cause
+    current queued (guard cause) late (Or.inl episode) new) trivial trivial) trivial trivial) (Or.inl rfl)⟩
+
+private theorem commitEnabled {s : State} {key : ParentDutyKey} {duty : ParentDuty}
+    (requested : s.fleet.engine.pending key = some duty) (current : key.current s.fleet.engine.world)
+    (fresh : s.fleet.engine.owed key = none) (unrefused : s.fleet.engine.refused key = none) :
+    ∃ p t, MoveWith .original s p (commitEvent key) t :=
+  ⟨_, _, .native (.base _ _ _ _ (.engine _ _ _ _ (.commitDuty _ key duty requested current fresh unrefused)
+    trivial trivial) trivial trivial) (Or.inl rfl)⟩
+
+private theorem fromOffset {P : Nat → Prop} {n : Nat} (all : ∀ k, P (n + k)) : ∀ m ≥ n, P m := by
+  intro m later
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  exact all k
+
+/-- The theorem decision 5's rule serves: with the rule, every fair run that
+    keeps a child overdue gives its parent's architect a durable duty. -/
+theorem originalOwesUnderFairness : OwesUnderFairness .original := by
+  intro run key limit n fair unrefused overdue episode
+  apply Classical.byContradiction
+  intro never
+  have notOwed : ∀ m ≥ n, (run.state m).fleet.engine.owed key = none := by
+    intro m later
+    cases owed : (run.state m).fleet.engine.owed key with
+    | none => rfl
+    | some duty => exact absurd ⟨m, later, duty, owed⟩ never
+  have refusedNone : ∀ m ≥ n, (run.state m).fleet.engine.refused key = none := by
+    apply fromOffset
+    intro k
+    induction k with
+    | zero => exact unrefused
+    | succ k ih => exact moveRefusedStays (run.valid (n + k)) (overdue (n + k) (by omega)).2.1 ih
+  by_cases requested : ∃ j ≥ n, ∃ duty, (run.state j).fleet.engine.pending key = some duty
+  · obtain ⟨j, later, duty, pending⟩ := requested
+    have stays : ∀ m ≥ j, (run.state m).fleet.engine.pending key = some duty := by
+      apply fromOffset
+      intro k
+      induction k with
+      | zero => exact pending
+      | succ k ih => exact movePendingPersists (run.valid (j + k)) ih
+    obtain ⟨m, after, fired⟩ := fair.2 j (fun m after =>
+      commitEnabled (stays m after) (overdue m (by omega)).2.1 (notOwed m (by omega)) (refusedNone m (by omega)))
+    have step := run.valid m
+    rw [fired] at step
+    obtain ⟨_, owed⟩ := commitRecords step
+    rw [notOwed (m + 1) (by omega)] at owed
+    cases owed
+  · have unrequested : ∀ m ≥ n, (run.state m).fleet.engine.pending key = none := by
+      intro m later
+      cases pending : (run.state m).fleet.engine.pending key with
+      | none => rfl
+      | some duty => exact absurd ⟨m, later, duty, pending⟩ requested
+    obtain ⟨m, after, fired⟩ := fair.1 n (fun m after =>
+      enqueueEnabled (overdue m after) (unrequested m after) episode)
+    have step := run.valid m
+    rw [fired] at step
+    obtain ⟨_, pending⟩ := enqueueRecords (overdue m after).1 step
+    rw [unrequested (m + 1) (by omega)] at pending
+    cases pending
+
+/-- A mutant run that takes the enqueue infinitely often is fair to both
+    handlers: the commit is never enabled, since no request is ever recorded. -/
+private theorem fairOf (run : Run .dropsOverdueChildDuty) {key : ParentDutyKey} (cause : key.cause = .childOverdue)
+    (absent : dutyAbsent (run.state 0) key) (fires : ∀ n, ∃ m ≥ n, run.event m = enqueueEvent key) :
+    run.dutyFair key := by
+  refine ⟨fun n _ => fires n, fun n enabled => ?_⟩
+  obtain ⟨_, _, move⟩ := enabled n (Nat.le_refl n)
+  have requested := commitNeedsRequest move
+  rw [(runNeverOwes run cause absent n).1] at requested
+  cases requested
+
 /-! ## One control, stated once for every fixture -/
 
 /-- Both variants reach `due` from `init`. At `due` the child of `key` is
     overdue and no slot is free. The original then records the duty, which the
     parent's current architect can decide. The mutant takes the same enqueue
     under the same guard, records nothing on any path from `init`, and has an
-    infinite run that takes that enqueue forever with the premise still holding
-    and the occupied slots unchanged. -/
+    infinite run, fair to both decision 5 handlers, that takes that enqueue
+    forever with the premise still holding and the occupied slots unchanged. -/
 structure Control (init due : State) (key : ParentDutyKey) (limit : Nat) : Prop where
   original : Fleet.Path (MoveWith .original) init due
   mutant : Fleet.Path (MoveWith .dropsOverdueChildDuty) init due
+  first : key.episode = 0
   overdue : overdueAt due key limit
   full : due.fleet.engine.capacity ≤ due.fleet.occupied.length
   durable : ∃ owing, Fleet.Path (MoveWith .original) due owing ∧
@@ -213,10 +416,20 @@ structure Control (init due : State) (key : ParentDutyKey) (limit : Nat) : Prop 
   exercised : (∃ t, Step due .daemon (enqueueEvent key) t) ∧
     MoveWith .dropsOverdueChildDuty due .daemon (enqueueEvent key) due
   neverOwed : ∀ t, Fleet.Path (MoveWith .dropsOverdueChildDuty) init t → t.fleet.engine.owed key = none
-  stuck : ∃ run : Run .dropsOverdueChildDuty, run.state 0 = due ∧
+  stuck : ∃ run : Run .dropsOverdueChildDuty, run.state 0 = due ∧ run.dutyFair key ∧
     (∀ n, ∃ m ≥ n, run.event m = enqueueEvent key) ∧
     ∀ n, overdueAt (run.state n) key limit ∧ (run.state n).fleet.occupied = due.fleet.occupied ∧
-      (run.state n).fleet.engine.owed key = none
+      (run.state n).fleet.engine.refused key = none ∧ (run.state n).fleet.engine.owed key = none
+
+/-- Each control's run satisfies every premise of `OwesUnderFairness` and
+    never records the duty: the mutant breaks the theorem the rule serves. -/
+theorem Control.breaksFairOwing {init due : State} {key : ParentDutyKey} {limit : Nat}
+    (control : Control init due key limit) : ¬ OwesUnderFairness .dropsOverdueChildDuty := by
+  intro holds
+  obtain ⟨run, _, fair, _, invariant⟩ := control.stuck
+  obtain ⟨m, _, _, owed⟩ := holds run key limit 0 fair (invariant 0).2.2.1 (fun m _ => (invariant m).1) control.first
+  rw [(invariant m).2.2.2] at owed
+  cases owed
 
 /-! ## Native steps used by the fixtures -/
 
@@ -620,6 +833,7 @@ private def owing : State := commitOwed queued duty ⟨due.now, due.now + 2⟩
 theorem control : Control init due duty 2 where
   original := liftPath prefixPath
   mutant := liftPath prefixPath
+  first := rfl
   overdue := ⟨rfl, current 0, 0, rfl, by decide⟩
   full := by decide
   durable := by
@@ -633,8 +847,48 @@ theorem control : Control init due duty 2 where
     obtain ⟨t, actual⟩ := enabled 0
     exact ⟨⟨t, actual⟩, .dropsOverdueChildDuty _ t duty rfl rfl actual⟩
   neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
-  stuck := ⟨waitingRun due duty rfl enabled, rfl, waitingRunFiresForever due duty rfl enabled,
-    fun n => ⟨⟨rfl, current (n / 2), 0, rfl, by show 0 + 2 ≤ 2 + n / 2; omega⟩, rfl, rfl⟩⟩
+  stuck := ⟨waitingRun due duty rfl enabled, rfl,
+    fairOf _ rfl ⟨rfl, rfl⟩ (waitingRunFiresForever due duty rfl enabled), waitingRunFiresForever due duty rfl enabled,
+    fun n => ⟨⟨rfl, current (n / 2), 0, rfl, by show 0 + 2 ≤ 2 + n / 2; omega⟩, rfl, rfl, rfl⟩⟩
+
+/-- The original from `due`: enqueue, commit, then the clock forever. -/
+private def settledRun : Run .original where
+  state | 0 => due | 1 => queued | k + 2 => at_ owing k
+  owner | 0 => .daemon | 1 => .dispatch | _ + 2 => .daemon
+  event | 0 => enqueueEvent duty | 1 => commitEvent duty | _ + 2 => .tick
+  valid n := by
+    match n with
+    | 0 => exact .native (enqueueStep due duty 0 2 rfl (current 0) rfl (unadmitted 0) (by decide) rfl rfl) (Or.inl rfl)
+    | 1 => exact .native (commitStep queued duty ⟨due.now, due.now + 2⟩ rfl (current 0) rfl rfl) (Or.inl rfl)
+    | k + 2 => exact .native (tickStep (at_ owing k)).1 (Or.inl rfl)
+
+/-- Coverage witness for `originalOwesUnderFairness`: an original run from
+    this control's `due` meets every premise and records the duty. -/
+theorem originalWitness : ∃ run : Run .original, run.state 0 = due ∧ run.dutyFair duty ∧
+    (run.state 0).fleet.engine.refused duty = none ∧ (∀ m, overdueAt (run.state m) duty 2) ∧
+    ∃ m duty', (run.state m).fleet.engine.owed duty = some duty' := by
+  refine ⟨settledRun, rfl, ⟨?_, ?_⟩, rfl, fun m => ?_, 2, _, rfl⟩
+  · intro n enabled
+    rcases n with _ | n
+    · exact ⟨0, Nat.le_refl _, rfl⟩
+    · obtain ⟨_, _, move⟩ := enabled (n + 1) (Nat.le_refl _)
+      have unrequested := enqueueNeedsNoRequest move
+      rcases n with _ | k
+      · exact absurd unrequested (by decide)
+      · change owing.fleet.engine.pending duty = none at unrequested
+        exact absurd unrequested (by decide)
+  · intro n enabled
+    rcases n with _ | _ | k
+    · exact ⟨1, by omega, rfl⟩
+    · exact ⟨1, Nat.le_refl _, rfl⟩
+    · obtain ⟨_, _, move⟩ := enabled (k + 2) (Nat.le_refl _)
+      have unowed := commitNeedsUnowed move
+      change owing.fleet.engine.owed duty = none at unowed
+      exact absurd unowed (by decide)
+  · rcases m with _ | _ | k
+    · exact ⟨rfl, current 0, 0, rfl, by decide⟩
+    · exact ⟨rfl, current 0, 0, rfl, by decide⟩
+    · exact ⟨rfl, current 0, 0, rfl, by show 0 + 2 ≤ 2 + k; omega⟩
 
 /-- The fixture as a native timed-fleet execution: the same shared relation
     that `r9B_noStranding` quantifies over reaches `due`, where the parent holds
@@ -743,14 +997,16 @@ private theorem enabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enqueueEven
 theorem control : Control init due duty 2 where
   original := prefixPath _
   mutant := prefixPath _
+  first := rfl
   overdue := ⟨rfl, current 0, 0, rfl, by decide⟩
   full := by decide
   durable := durableDuty due duty 0 2 working 8 rfl (current 0) rfl (unadmitted 0) (by decide) rfl rfl rfl rfl rfl
     ⟨rfl, rfl⟩ rfl
   exercised := exercisedAt rfl (enabled 0)
   neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
-  stuck := ⟨waitingRun due duty rfl enabled, rfl, waitingRunFiresForever due duty rfl enabled,
-    fun n => ⟨⟨rfl, current (n / 2), 0, rfl, by show 0 + 2 ≤ 2 + n / 2; omega⟩, rfl, rfl⟩⟩
+  stuck := ⟨waitingRun due duty rfl enabled, rfl,
+    fairOf _ rfl ⟨rfl, rfl⟩ (waitingRunFiresForever due duty rfl enabled), waitingRunFiresForever due duty rfl enabled,
+    fun n => ⟨⟨rfl, current (n / 2), 0, rfl, by show 0 + 2 ≤ 2 + n / 2; omega⟩, rfl, rfl, rfl⟩⟩
 
 private theorem secondUnadmitted : ¬ due.fleet.hasAdmittedSlot ⟨2, 0⟩ := by
   rintro ⟨r, member, same, _⟩
@@ -961,14 +1217,15 @@ private theorem firesForever : ∀ n, ∃ m ≥ n, productiveRun.event m = enque
 theorem control : Control init due duty 2 where
   original := liftPath prefixPath
   mutant := liftPath prefixPath
+  first := rfl
   overdue := ⟨rfl, startsAtDue ▸ current _, 0, rfl, by decide⟩
   full := by decide
   durable := durableDuty due duty 0 2 working 8 rfl (startsAtDue ▸ current _) rfl (by rw [dueSlots]; decide)
     (by decide) rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ rfl
   exercised := exercisedAt rfl (startsAtDue ▸ enabled _)
   neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
-  stuck := ⟨productiveRun, startsAtDue, firesForever,
-    fun n => ⟨⟨rfl, current _, 0, rfl, by show 0 + 2 ≤ 2; decide⟩, rfl, rfl⟩⟩
+  stuck := ⟨productiveRun, startsAtDue, fairOf _ rfl ⟨rfl, rfl⟩ firesForever, firesForever,
+    fun n => ⟨⟨rfl, current _, 0, rfl, by show 0 + 2 ≤ 2; decide⟩, rfl, rfl, rfl⟩⟩
 
 /-- The same mutant run is productive forever: `Q`'s live architect authors a
     new report at every odd index, `Q` keeps its admitted slot, both slots stay
@@ -1077,18 +1334,22 @@ private theorem secondEnabled (k : Nat) : ∃ t, Step (at_ due k) .daemon (enque
 theorem firstControl : Control init due firstDuty 2 where
   original := liftPath prefixPath
   mutant := liftPath prefixPath
+  first := rfl
   overdue := ⟨rfl, firstCurrent 0, 0, rfl, by decide⟩
   full := by decide
   durable := durableDuty due firstDuty 0 2 working 8 rfl (firstCurrent 0) rfl (firstUnadmitted 0)
     (by decide) rfl rfl rfl rfl rfl ⟨rfl, rfl⟩ rfl
   exercised := exercisedAt rfl (firstEnabled 0)
   neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
-  stuck := ⟨waitingRun due firstDuty rfl firstEnabled, rfl, waitingRunFiresForever due firstDuty rfl firstEnabled,
-    fun n => ⟨⟨rfl, firstCurrent (n / 2), 0, rfl, by show 0 + 2 ≤ 4 + n / 2; omega⟩, rfl, rfl⟩⟩
+  stuck := ⟨waitingRun due firstDuty rfl firstEnabled, rfl,
+    fairOf _ rfl ⟨rfl, rfl⟩ (waitingRunFiresForever due firstDuty rfl firstEnabled),
+    waitingRunFiresForever due firstDuty rfl firstEnabled,
+    fun n => ⟨⟨rfl, firstCurrent (n / 2), 0, rfl, by show 0 + 2 ≤ 4 + n / 2; omega⟩, rfl, rfl, rfl⟩⟩
 
 theorem secondControl : Control init due secondDuty 2 where
   original := liftPath prefixPath
   mutant := liftPath prefixPath
+  first := rfl
   overdue := ⟨rfl, secondCurrent 0, 2, rfl, by decide⟩
   full := by decide
   durable := durableDuty due secondDuty 2 2 working 9 rfl (secondCurrent 0) rfl (secondUnadmitted 0)
@@ -1096,8 +1357,9 @@ theorem secondControl : Control init due secondDuty 2 where
   exercised := exercisedAt rfl (secondEnabled 0)
   neverOwed := fun _ trace => (mutantNeverOwes trace rfl ⟨rfl, rfl⟩).2
   stuck := ⟨waitingRun due secondDuty rfl secondEnabled, rfl,
+    fairOf _ rfl ⟨rfl, rfl⟩ (waitingRunFiresForever due secondDuty rfl secondEnabled),
     waitingRunFiresForever due secondDuty rfl secondEnabled,
-    fun n => ⟨⟨rfl, secondCurrent (n / 2), 2, rfl, by show 2 + 2 ≤ 4 + n / 2; omega⟩, rfl, rfl⟩⟩
+    fun n => ⟨⟨rfl, secondCurrent (n / 2), 2, rfl, by show 2 + 2 ≤ 4 + n / 2; omega⟩, rfl, rfl, rfl⟩⟩
 
 /-- In the original both parents' architects owe a decision at once. -/
 theorem bothOwed : ∃ owing, Fleet.Path (MoveWith .original) due owing ∧
