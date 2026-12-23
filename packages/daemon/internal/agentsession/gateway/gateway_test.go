@@ -840,6 +840,11 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, legionacp.KeyAgent) || !strings.Contains(data.Detail, legionacp.KeyAgentDefinition) {
 		t.Fatalf("a session/new naming an agent and carrying one answered %v; want %s naming both keys", err, legionacp.ErrInvalidParams)
 	}
+	escaping := legionacp.AgentDefinition{Name: "escaping", Body: "---\nmodel: test\nskills: [\"../../etc\"]\n---\nRead the skills."}
+	_, err = create(map[string]any{legionacp.KeyAgentDefinition: escaping})
+	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, `skill "../../etc"`) {
+		t.Fatalf("a carried definition naming the skill ../../etc answered %v; want %s naming the skill", err, legionacp.ErrInvalidParams)
+	}
 
 	byBody, err := create(map[string]any{legionacp.KeyAgentDefinition: definition, legionacp.KeyWorkspace: legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}})
 	if err != nil {

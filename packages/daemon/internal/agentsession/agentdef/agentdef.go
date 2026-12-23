@@ -168,6 +168,11 @@ func Parse(data []byte) (Definition, error) {
 			return Definition{}, fmt.Errorf("model %q: %w", sel, err)
 		}
 	}
+	for _, name := range def.Skills {
+		if !skillName(name) {
+			return Definition{}, fmt.Errorf("skill %q is not a skill directory's name: a name is one path element, not empty, . or .., with no / or \\", name)
+		}
+	}
 	def.Compaction = slices.Clone(DefaultCompaction)
 	if fm.Compaction != nil {
 		def.Compaction = def.Compaction[:0]
@@ -192,6 +197,12 @@ func dedupe(in []string) []string {
 		}
 	}
 	return out
+}
+
+// skillName reports whether name can only name a directory inside a skill directory: LoadSkills
+// joins it to each directory, and a client's definition supplies it.
+func skillName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
 
 // efforts are the effort words a selector's suffix may carry, Oh My Pi's thinking levels. A colon
