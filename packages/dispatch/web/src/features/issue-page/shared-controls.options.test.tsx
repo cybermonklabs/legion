@@ -45,7 +45,6 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { withoutEllipsis } from "../../components/tooltips";

@@ -28,7 +28,6 @@ import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
-import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { useTableLayout } from "../../components/table-layout";
 import { newSendKey } from "../../lib/send-key";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";

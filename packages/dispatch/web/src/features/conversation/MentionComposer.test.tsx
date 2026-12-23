@@ -60,8 +60,6 @@ import type {
   Message,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { relativeTimeLabel } from "../../components/list/relative-time";
-import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -71,7 +69,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedRoleOptions } from "../refs/party-options";
 import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { recordedRoles, roleHolders } from "../refs/role-holders";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   KEYED_SEND_ATTEMPT_MS,

@@ -25,7 +25,6 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
-import { relativeTimeLabel } from "../../components/list/relative-time";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
