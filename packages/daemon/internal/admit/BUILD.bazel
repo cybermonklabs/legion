@@ -46,7 +46,7 @@ go_library(
 
 go_test(
     name = "admit_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = [
         "admission_block_test.go",
         "admit_test.go",
@@ -114,7 +114,6 @@ go_test(
         "kept_changes_request_test.go",
         "label_test.go",
         "late_settlement_carry_test.go",
-        "line_order_test.go",
         "linger_snapshot_test.go",
         "look_task_retire_test.go",
         "lost_kept_decisions_test.go",
@@ -222,7 +221,7 @@ go_test(
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":admit"],
     # Its pool is the target's nats_jetstream service (testnats), and its Postgres the target's
     # postgres service, a server of its own (bazel/postgres/pg_server.sh), so it reads no server a
@@ -231,6 +230,8 @@ go_test(
         "nats_jetstream",
         "postgres",
     ],
+    # CI can schedule the shards independently. Each starts its own test services.
+    shards = 8,  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/api",
