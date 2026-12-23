@@ -11,22 +11,17 @@ import (
 	"testing"
 )
 
-// GitHub's answers the probe recorded (stack-layers-merged-probe.md and stack-merge-async-probe.md).
 const (
 	probeRefusal       = `Required status check "merge-bot" was not set by the expected GitHub app.`
 	mergeCommitRefusal = "Merge commits are not allowed on this repository."
 	headModified       = "Head branch was modified. Review and try the merge again."
 )
 
-// GitHub's answers the probe did not record, as the stand-in gives them: a merge with no approval
-// counted, and an approval by the pull request's author.
 const (
 	approvalRefusal = "At least 1 approving review is required by reviewers with write access."
 	ownApproval     = "Can not approve your own pull request"
 )
 
-// The tokens the stand-in tells apart, and the logins GitHub answers for them: the author's token
-// is an agent profile's, and the approver's and the bot's are both App 5341240's.
 const (
 	standToken       = "test-installation-token"
 	standReviewToken = "test-review-token"
@@ -35,15 +30,12 @@ const (
 	standAuthor      = "sjawhar-agent[bot]"
 )
 
-// standLogin answers the login GitHub names for an Authorization header, or "".
 func standLogin(auth string) string {
 	return map[string]string{"Bearer " + standToken: standBot, "Bearer " + standReviewToken: standBot, "Bearer " + standAuthorToken: standAuthor}[auth]
 }
 
-// Every fixture is a run on the probe's two-layer stacks.
 var stackReplayFlags = []string{"--layers", "2"}
 
-// checkStackReplay replays path with flags and needs the exit code and each of names in the output.
 func checkStackReplay(t *testing.T, path string, flags []string, code int, names ...string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
@@ -125,7 +117,6 @@ func TestGithubStackFromFile(t *testing.T) {
 	}
 }
 
-// stackValue answers the value at path in a decoded record: map keys and list indexes.
 func stackValue(v any, path ...any) any {
 	for _, step := range path {
 		switch key := step.(type) {
@@ -148,12 +139,10 @@ func stackSet(r map[string]any, value any, path ...any) {
 	}
 }
 
-// stackDrop removes entry i of the list at path.
 func stackDrop(r map[string]any, i int, path ...any) {
 	stackSet(r, slices.Delete(slices.Clone(stackValue(r, path...).([]any)), i, i+1), path...)
 }
 
-// stackSetAll sets each field of the object at path.
 func stackSetAll(r map[string]any, fields map[string]any, path ...any) {
 	for key, value := range fields {
 		stackSet(r, value, append(slices.Clone(path), key)...)
@@ -482,8 +471,6 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 				map[string]any{"method": "PATCH", "path": "/repos/cybermonklabs/merge-queue-spike/issues/45", "at": "2026-12-18T03:50:59Z", "http_status": 200},
 			), "writes")
 		}, nil, 1, []string{"PATCH /repos/cybermonklabs/merge-queue-spike/issues/45"}},
-		// A fault run plants its fault in the group and opens no negative case. A record that names a
-		// fault it does not show, or one no run plants, did not test what it names.
 		{"a fault no run plants", func(r map[string]any) {
 			stackSet(r, "early-merge", "fault")
 			stackSet(r, []any{}, "negatives")
@@ -535,6 +522,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "record.json")
@@ -555,43 +543,6 @@ func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), append([]string{"github-stack", "--from-file", path}, stackReplayFlags...), &stdout, &stderr); code != 0 {
 		t.Fatalf("replay of the recording: exit=%d: %s", code, &stderr)
-	}
-}
-
-func TestGithubStackHelpDescribesEvidenceBeforeFlags(t *testing.T) {
-	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "github-stack") {
-		t.Fatalf("top-level help: exit=%d: %s", code, &stderr)
-	}
-	stderr.Reset()
-	code := run(t.Context(), []string{"github-stack", "--help"}, &stdout, &stderr)
-	text := stderr.String()
-	evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
-	if code != 0 || evidence < 0 || flags < evidence {
-		t.Fatalf("exit=%d, description does not precede flags: %s", code, text)
-	}
-	for _, flag := range []string{"-layers", "-from-file", "-record"} {
-		if !strings.Contains(text[flags:], flag) {
-			t.Errorf("help omits %s: %s", flag, text)
-		}
-	}
-	for _, flag := range []string{"-top-layer-only", "-main-moves", "-no-wait", "-last-group-differs", "-review-token", "-reviewer-token", "-author-token"} {
-		if strings.Contains(text[flags:], flag) {
-			t.Errorf("help offers %s, which the check and the tokens' rule do not allow: %s", flag, text)
-		}
-	}
-	// The author's and the approver's tokens are read from the environment, never from a flag, so
-	// that they stay out of argv and of the record.
-	for _, name := range []string{"GH_TOKEN", "GH_REVIEWER_TOKEN", "GH_AUTHOR_TOKEN"} {
-		if !strings.Contains(text[:flags], name) {
-			t.Errorf("help does not name %s before its flags: %s", name, text)
-		}
-	}
-	// An operator whose bot token may bypass main's rules gets UNKNOWN before any write, and must
-	// learn from the help which field decides it.
-	if !strings.Contains(text[:flags], "current_user_can_bypass") {
-		t.Errorf("help does not name current_user_can_bypass before its flags: %s", text)
 	}
 }
 

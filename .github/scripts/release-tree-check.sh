@@ -2,86 +2,30 @@
 # release-tree-check: decides whether a main commit's tree was tested by a passing CI run,
 # so that a release is cut only from a tree some CI run passed.
 #
-# release-tree-tested.yaml runs it for each release workflow (release.yaml,
-# release-envoy-listener.yaml, release-envoy-infra.yaml). The jobs that publish packages, push
-# images or cut releases skip unless its output is tested=true; legion_build, the worker image's
-# build and the listener's image builds still run on an untested tree, and publish nothing. The
-# merge bot lands a tested group as one squash commit per pull request on main: the group's last
-# commit names the tested tree, the earlier ones do not, and each push to main starts the release
-# workflows, so without this check a release could come from an untested prefix tree. A group
-# whose staging run failed authorizes no release; its changes ship with the next tested tree,
-# since each package's version step takes every change since that package's last tag.
+# Staging and dispatch runs are matched by tree, not commit, because a tested group lands on main
+# as new squash commits, not as the commit its run tested.
 #
-# The workflow runs this script on main alone, decided by the bash test
-# `[ "$GITHUB_REF" = refs/heads/main ]` in its ref step: an `if:` cannot make it, since GitHub's
-# expressions compare text ignoring case and `github.ref == 'refs/heads/main'` also holds on a
-# branch named `Main`, which a dispatch can run on (.github/ci-notes/release.md, "Why the ref job,
-# and not github.ref, decides main"). Off main the step is skipped and `tested` is empty, so the
-# jobs that need tested=true skip and off-main candidate builds proceed.
+# A dispatch's inputs are read from its event-fields artifact because no field the runs API serves
+# records its route, and a dispatch that named a job or two-builds-previous ran part of CI while
+# its ci-ok could still pass.
 #
-# A tree counts as tested when any of:
-#   A. the commit is the head of a merge-group CI run that concluded success, AND the commit
-#      carries a ci-ok check run that concluded success: the merge queue landed the commit;
-#   B. a CI run whose head's tree equals this commit's tree concluded success and has a
-#      passing ci-ok (or ci-ok (dispatch)) check run in its own check suite: a merge-bot
-#      staging push (automation/merge-bot/**), a train dispatch (force-march/**) or a
-#      bypass dispatch on main tested a tree this commit names. A dispatch counts only on
-#      main or on a branch under force-march/, each compared exactly, and only when the
-#      inputs its event-fields artifact holds name no job and no two-builds-previous; a
-#      dispatch whose inputs cannot be read does not count. Under force-march/ it counts only
-#      when ci-route.sh routes it as the train for the account that started each attempt.
+# Under force-march/ the account of every attempt is read because each test job's `if:` and
+# ci-ok's read the account that started their attempt, so another account's re-run can skip a
+# failed leg that a later train attempt's ci-ok passes over; no job's `if:` reads it on main.
 #
-# Why rule B reads a dispatch's inputs: no field of the run that the runs API serves records its
-# route, and a dispatch that names a job or two-builds-previous tests one class of tests or the
-# release comparison alone. A passing ci-ok does not show that it named neither: ci-route.sh
-# reads the actor of the attempt that runs targets, ci-ok's `if:` the actor of the attempt that
-# runs ci-ok, and a re-run of some jobs runs ci-ok again without targets. A train actor's dispatch
-# of force-march/x that names a job is refused; another actor's re-run of it takes the named route
-# and skips ci-ok; the train actor's re-run of the named job then runs ci-ok over the named route's
-# jobs, and it passes. The inputs are the same in every attempt. ci.yaml's targets job keeps them
-# in the run's event-fields artifact for 90 days, written after its route step and its history
-# fetch passed, so a run refused there has none; main-bypass-check.sh's rule B reads them there
-# too.
+# The branch is compared exactly because ci.yaml's conditions ignore case and would read
+# Force-March/x as the train.
 #
-# Why it reads the account of every attempt under force-march/: there each test job's `if:` and
-# ci-ok's read the account that started their attempt, and ci-ok-judge.sh passes a skipped test
-# job. A train account's attempt 1 fails a test-arm64 leg; another account's re-run of the failed
-# jobs skips test-arm64 and ci-ok; the train account's re-run of one test-x86_64 leg runs ci-ok
-# again, which passes over the skipped test-arm64. When ci-route.sh routes the dispatch, with both
-# inputs empty, as the train for every attempt's account (actions/runs/<id>/attempts/<n>), each
-# test job's `if:` holds in every attempt wherever targets passed, and ci-ok fails a failed
-# targets, so a passing ci-ok judged every test job of the train. An attempt whose account cannot
-# be read counts the run out. A dispatch of main is not read so: there no job's `if:` reads the
-# account, and main-bypass-check.yaml dispatches main as github-actions[bot], which is no train
-# account. The branch is compared exactly, as ci-route.sh compares it: ci.yaml's conditions
-# ignore case and read a train actor's dispatch of Force-March/x as the train too.
-#
-# A bypass push to main has no passing run of its tree yet, so its release skips. The bypass
-# check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that run passes,
-# `gh workflow run release.yaml --ref main` releases it. A dispatch of a release workflow on an
-# untested tree fails tree_tested, unless its lost_races input marks release-push.sh's restart.
-# The next merge-bot group's last commit carries the bypass commit's changes and releases them
-# too.
-#
-# The ci-ok name follows ci.yaml's: plain "ci-ok" for merge-group events, push events (the
-# merge bot's staging) and main dispatches; "ci-ok (dispatch)" for the train's dispatches.
-# The script reads each matched run's ci-ok from its own check suite.
-#
-# Inputs (env):
-#   COMMIT_SHA              the commit to check (defaults to GITHUB_SHA).
-#   GITHUB_REPOSITORY       the repository.
-#   COMMIT_TREE             optional: the tree the commit names; computed from git when absent.
-#   RELEASE_TREE_CHECK_GH   optional: path to a gh to use instead of gh_wait_reset gh, for
-#                           tests that put a stub gh first on PATH.
-#
-# Output on stdout: tested=true or tested=false (for $GITHUB_OUTPUT).
-# Reasoning on stderr.
-# Exit 0 on a decision; non-zero only on a bad input or a failed read of runs or check runs.
+# A run with more than one attempt counts only when every test job of its latest attempt
+# concluded success, because a later attempt runs ci-ok again over the jobs it did not re-run,
+# which keep their earlier results, and a cancel can leave one of them skipped: each test job's
+# `if:` holds only while its run is not cancelled. The latest attempt's list
+# (actions/runs/<id>/jobs?filter=latest) holds those jobs too. It is read after any re-run, of
+# every event, so it rests neither on an earlier attempt's conclusion nor on ci-ok's judge.
 #
 # Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
-# Run from anywhere:
-#   COMMIT_SHA=... COMMIT_TREE=... GITHUB_REPOSITORY=... \
-#     .github/scripts/release-tree-check.sh
+# With no explicit commit, run from a trusted repository checkout whose origin is GitHub:
+# an attestation cannot sign a different source commit than GITHUB_SHA.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -97,7 +41,51 @@ else
   _gh() { gh_wait_reset gh "$@"; }
 fi
 
-COMMIT_SHA=${COMMIT_SHA:-$GITHUB_SHA}
+# latest_attempt_miss <run id> <run attempt>: prints why a run does not count by its attempts, or
+# nothing when it has one attempt or its latest attempt passed every test job.
+latest_attempt_miss() {
+  local id=$1 attempts=$2 test_jobs
+  if ! [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
+    echo "has no attempt count to read"
+  elif [ "$attempts" != 1 ]; then
+    if ! test_jobs=$(_gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+      --jq '.jobs[] | select(.name | test("^test-(arm64|x86_64|browser)( |$)")) | {name, conclusion}'); then
+      echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    else
+      jq -rs --arg attempts "$attempts" '
+        if length == 0 then "has \($attempts) attempts, and its latest attempt lists no test job"
+        else map(select(.conclusion != "success"))
+          | if length == 0 then empty
+            else "has \($attempts) attempts, and in its latest attempt \(map("\(.name) concluded \(.conclusion // "nothing yet")") | join(", "))"
+            end
+        end' <<<"$test_jobs" 2>/dev/null || echo "has $attempts attempts, and the jobs of its latest attempt could not be read"
+    fi
+  fi
+}
+
+resolve_main=false
+if [[ -z ${COMMIT_SHA:-} ]]; then
+  [[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
+  [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid receiving source SHA." >&2; exit 2; }
+  git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+  if [[ "$GITHUB_SHA" != "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" ]]; then
+    # A source behind main's tip is still checked when main's history holds it: main can move
+    # after a run starts and before this check reads it, and an operator's rerun of a tested
+    # arrival that a newer arrival replaced keeps that arrival's commit.
+    depth=()
+    if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+      depth+=(--unshallow)
+    fi
+    git fetch --no-tags --filter=tree:0 "${depth[@]}" origin +refs/heads/main:refs/remotes/origin/main
+    if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+      echo "::notice::The release run's source is not in main's history." >&2
+      exit 0
+    fi
+  fi
+  COMMIT_SHA=$GITHUB_SHA
+  COMMIT_TREE=$(git rev-parse --verify "$COMMIT_SHA^{tree}")
+  resolve_main=true
+fi
 COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 
 [[ $COMMIT_SHA =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::COMMIT_SHA is no commit sha: $COMMIT_SHA" >&2; exit 2; }
@@ -105,50 +93,41 @@ COMMIT_TREE=${COMMIT_TREE:-$(git rev-parse --verify "$COMMIT_SHA^{tree}")}
 
 echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
 
-# --- Data fetching ---
-
-# Rule A: merge-group CI runs at this commit.
-MG_RUNS=$(_gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml \
-  --event merge_group --commit "$COMMIT_SHA" --limit 20 \
-  --json conclusion,headSha,workflowName)
-
-# ci-ok check runs at this commit.
-COMMIT_CI_OK=$(_gh api \
-  "repos/$GITHUB_REPOSITORY/commits/$COMMIT_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
-  --jq '[.check_runs[] | {name, conclusion}]')
-
-# Rule B: CI runs whose head's tree matches this commit's tree.
-# Search push (merge-bot staging) and dispatch (bypass, train) events from the last 3 days.
+# The workflow-scoped endpoint identifies CI.
 since=$(date -u -d '3 days ago' +%F)
-tree_runs_rows=$(mktemp)
-TREE_RUNS_FILE=$(mktemp)
+tested=false
 fields_dir=$(mktemp -d)
-trap 'rm -rf "$tree_runs_rows" "$TREE_RUNS_FILE" "$fields_dir"' EXIT
-: > "$tree_runs_rows"
-
-for event in push workflow_dispatch; do
+trap 'rm -rf "$fields_dir"' EXIT
+for event in merge_group push workflow_dispatch; do
+  if [[ "$event" == merge_group ]]; then
+    query="head_sha=$COMMIT_SHA"
+    match=".head_sha == \"$COMMIT_SHA\""
+  else
+    query="created=>=$since"
+    match=".head_commit.tree_id == \"$COMMIT_TREE\""
+  fi
   listed=$(_gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&created=>=$since&per_page=100" \
-    --jq ".workflow_runs[] | select(.head_commit.tree_id == \"$COMMIT_TREE\") | {id, event,
-      headBranch: .head_branch, headSha: .head_sha, conclusion,
-      checkSuiteId: .check_suite_id, runAttempt: .run_attempt}")
+    "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
+    --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) |
+      {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id,
+       runAttempt: .run_attempt}")
   listed=$(jq -c . <<<"$listed")
   while IFS= read -r run; do
     [ -n "$run" ] || continue
     id=$(jq -r .id <<<"$run")
     head=$(jq -r .headSha <<<"$run")
     suite=$(jq -r .checkSuiteId <<<"$run")
-    run_event=$(jq -r .event <<<"$run")
     branch=$(jq -r .headBranch <<<"$run")
-    if [ "$run_event" != workflow_dispatch ] || [ "$branch" = main ]; then
+    [[ "$suite" =~ ^[1-9][0-9]*$ ]] || continue
+    if [[ "$event" != workflow_dispatch || "$branch" == main ]]; then
       ci_ok_name="ci-ok"
     elif [[ $branch == force-march/* ]]; then
-      ci_ok_name="ci-ok%20(dispatch)"
+      ci_ok_name="ci-ok (dispatch)"
     else
       echo "run $id, a dispatch of $branch, is on neither main nor a branch under force-march/: not counted" >&2
       continue
     fi
-    if [ "$run_event" = workflow_dispatch ]; then
+    if [[ "$event" == workflow_dispatch ]]; then
       inputs=''
       if _gh run download "$id" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$fields_dir/$id" </dev/null >/dev/null; then
         inputs=$(jq -c '.inputs | objects' "$fields_dir/$id/event-fields.json" 2>/dev/null) || inputs=''
@@ -163,10 +142,10 @@ for event in push workflow_dispatch; do
         continue
       fi
     fi
-    if [ "$run_event" = workflow_dispatch ] && [ "$branch" != main ]; then
+    if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
       why=''
       attempts=$(jq -r '.runAttempt // ""' <<<"$run")
-      if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+      if [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
         for ((n = 1; n <= attempts; n++)); do
           account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
             --jq '.triggering_actor.login // ""') || account=''
@@ -191,49 +170,24 @@ for event in push workflow_dispatch; do
         continue
       fi
     fi
-    ci_ok=$(_gh api \
-      "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=$ci_ok_name&filter=all&per_page=100" \
-      --jq "[.check_runs[] | select(.check_suite.id == $suite) | {name, conclusion}]")
-    jq -nc --argjson run "$run" --argjson ci_ok "$ci_ok" \
-      '$run + {ciOk: $ci_ok} | del(.checkSuiteId)' >> "$tree_runs_rows"
+    why=$(latest_attempt_miss "$id" "$(jq -r '.runAttempt // ""' <<<"$run")")
+    if [ -n "$why" ]; then
+      echo "run $id on $branch $why: not counted" >&2
+      continue
+    fi
+    ci_ok=$(_gh api --paginate \
+      "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=${ci_ok_name// /%20}&filter=all&per_page=100" \
+      --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"$ci_ok_name\" and .conclusion == \"success\") | true")
+    if [[ -n "$ci_ok" ]]; then
+      tested=true
+      printf 'tested by %s CI run %s on %s\n' "$event" "$(jq -r .id <<<"$run")" "$branch" >&2
+      break 2
+    fi
   done <<<"$listed"
 done
 
-jq -s '.' "$tree_runs_rows" > "$TREE_RUNS_FILE"
-
-# --- Decision ---
-
-read -r -d '' program <<'JQ' || true
-def ci_ok_passed: any(.[]; .conclusion == "success");
-
-# Rule A: merge-group run at this commit with passing ci-ok.
-($mg_runs | [.[] | select(.headSha == $sha and .conclusion == "success")]) as $mg_pass |
-
-# Rule B: tree-matching run with passing ci-ok.
-($tree_runs[0] | [.[] | select(.conclusion == "success" and (.ciOk | ci_ok_passed))]) as $tree_pass |
-
-($mg_pass | length) as $mg_pass_count |
-($tree_pass | length) as $tree_pass_count |
-
-if ($mg_pass_count > 0) and ($ci_ok | ci_ok_passed) then
-  "tested by merge queue" | . as $reason | {reason: $reason, verdict: "tested=true"}
-elif $tree_pass_count > 0 then
-  ($tree_pass[0]) as $run |
-  "tested by \($run.event) CI run \($run.id) on \($run.headBranch)" |
-  . as $reason | {reason: $reason, verdict: "tested=true"}
-else
-  "not tested" | . as $reason | {reason: $reason, verdict: "tested=false"}
-end
-JQ
-
-result=$(jq -rn \
-  --arg sha "$COMMIT_SHA" --arg tree "$COMMIT_TREE" \
-  --argjson mg_runs "$MG_RUNS" --argjson ci_ok "$COMMIT_CI_OK" \
-  --slurpfile tree_runs "$TREE_RUNS_FILE" \
-  "$program")
-
-reason=$(jq -r '.reason' <<<"$result")
-verdict=$(jq -r '.verdict' <<<"$result")
-
-echo "$reason" >&2
-echo "$verdict"
+[[ "$tested" == true ]] || echo "not tested" >&2
+printf 'tested=%s\n' "$tested"
+if [[ $resolve_main == true && $tested == true ]]; then
+  printf 'release_sha=%s\n' "$COMMIT_SHA"
+fi

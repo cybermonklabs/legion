@@ -46,12 +46,13 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration, noRoundCountMigration and ownerPlanSelectionMigration: main holds none of
-// them, the step-run fill reads pull_requests.merged_as_own, which the rekey adds, the generation
-// bounds check a column the step runs add, the sign-off moment is a column of a table they make,
-// main's writers still name the round counts, and the owner-plan selections read the runs'
-// generation and plan version, which the step runs add. The daemon's boot applies all nine in
-// version order, whose versions schema_version does not record.
+// signOffTimeMigration, noRoundCountMigration, ownerPlanSelectionMigration and
+// attestationBlockIdentityStamp. Main holds none of them: the step runs depend on the rekey; the
+// generation bounds, sign-off time, round-count cleanup, owner-plan backfill and the block
+// identities' step backfill depend on the step runs. Skip the tree fence too: it protects tables
+// those migrations create; and sharedReturnReportsFenceMigration, blockerMergeReadsMigration and
+// workerEventsFenceMigration, whose triggers call the fence's function. The daemon's boot applies
+// the missing migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -68,7 +69,8 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration:
+			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
+			blockerMergeReadsMigration, workerEventsFenceMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

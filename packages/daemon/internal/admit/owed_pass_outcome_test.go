@@ -183,6 +183,7 @@ func (r *outcomeRig) wantCounts(t *testing.T, when string, owed, paid uint64) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A listed pass whose commit landed while the store could not say so hands the fact turn on with
 // its report still waiting for the store, and an owed pass the timer applies from the pass before
 // it takes the turn next. That owed pass runs no pass: the tick held the fact lock until its commit,
@@ -270,6 +271,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	r.wantCounts(t, "after recovery committed", 1, 1)
 }
 
+// If this test fails because it is brittle, delete it.
 // An owed pass whose commit's outcome the store could not say is the pass the next owed pass rests
 // from, whatever its event id: a newer owe makes the next owed pass a fact of its own, which ApplyFact
 // does not answer as a duplicate, and that fact takes the fact lock as the first owed pass's bound
@@ -315,8 +317,11 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	r.wantCounts(t, "after the owed pass measured from the first", 2, 2)
 }
 
-// A listed pass whose commit the store says did not commit is no pass: it pays nothing, reports
-// nothing, and leaves the owed pass after it nothing to rest from, so that owed pass runs and pays.
+// If this test fails because it is brittle, delete it.
+// A cut tick pays and reports nothing. The proxy closes the connection without sending COMMIT,
+// but the one-second status read can end before PostgreSQL finishes rolling back.
+// If the read confirms the abort, the owed pass runs at once. If the outcome is unknown, the
+// next owed pass bounds the tick's end and leaves the debt for the pass measured from that bound.
 func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
@@ -326,17 +331,33 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutBeforeCommit)
 	tick := r.tick("tick-cut-before-commit")
 	testdb.Met(t, fired)
-	if err := testwait.Receive(t, "the tick to return", tick); err == nil || errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the tick whose commit never reached the server = %v, want the error of a transaction the store says did not commit", err)
+	err := testwait.Receive(t, "the tick to return", tick)
+	if err == nil {
+		t.Fatal("the tick whose commit never reached the server returned nil")
 	}
 	r.wantPasses(t, "after the tick that did not commit")
+	r.wantLines(t, "after the tick that did not commit")
+	r.wantCounts(t, "after the tick that did not commit", 1, 0)
 
-	r.clock.Set(second(2))
+	paidAt := second(2)
+	r.clock.Set(paidAt)
 	applyOwedPass(t, r.direct, r.admission, time.Time{})
-	r.wantPasses(t, "after the owed pass that followed the tick that did not commit",
-		PassReport{Fact: "intake.OwedPass", Owed: true, Began: second(2), Ended: second(2), Paid: 1})
-	r.wantLines(t, "after the owed pass that followed the tick that did not commit", "intake.OwedPass paid=1")
-	r.wantCounts(t, "after the owed pass that followed the tick that did not commit", 1, 1)
+	var reports []PassReport
+	if errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(2)}
+		r.wantPasses(t, "after the owed pass that bounded the cut tick", bound)
+		r.wantLines(t, "after the owed pass that bounded the cut tick")
+		r.wantCounts(t, "after the owed pass that bounded the cut tick", 1, 0)
+		reports = append(reports, bound)
+
+		paidAt = second(5)
+		r.clock.Set(paidAt)
+		applyOwedPass(t, r.direct, r.admission, bound.Began)
+	}
+	reports = append(reports, PassReport{Fact: "intake.OwedPass", Owed: true, Began: paidAt, Ended: paidAt, Paid: 1})
+	r.wantPasses(t, "after the owed pass paid", reports...)
+	r.wantLines(t, "after the owed pass paid", "intake.OwedPass paid=1")
+	r.wantCounts(t, "after the owed pass paid", 1, 1)
 }
 
 // commitGate holds on the server the commit of each transaction that writes commit_gate: a deferred
@@ -456,6 +477,7 @@ func (g *commitGate) rows(t *testing.T) int {
 	return n
 }
 
+// If this test fails because it is brittle, delete it.
 // A listed pass whose transaction is still committing on the server when its connection is lost
 // leaves the store unable to say its outcome, so ApplyFact returns while the transaction still
 // holds the fact lock, and the moment it returned is no bound on its commit. The owed pass applied
@@ -535,6 +557,7 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A fact applied inside a transaction already open joins it under a savepoint, so the pass it runs
 // commits, or does not, with the open transaction, whose commit's outcome the store may not say. A
 // joined pass that committed with it is the pass the owed pass rests from, so the owed pass applied

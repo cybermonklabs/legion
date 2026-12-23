@@ -46,11 +46,13 @@ var leakguardCurl string
 // Then a read that no stand-in git answers reaches no network.
 var leakguardLsRemoteOrigin string
 
+var leakguardClock leakguard.Clock
+
 // leakguardOptions is options with the guard's curl and the origin of its reads with no
 // credential, as tests set them (leakguardCurl, leakguardLsRemoteOrigin). Every guard of `legion
 // gh`, `legion leak-check` and `legion git-credential` is built from it, so none misses either.
 func leakguardOptions(options leakguard.Options) leakguard.Options {
-	options.Curl, options.LsRemoteOrigin = leakguardCurl, leakguardLsRemoteOrigin
+	options.Curl, options.LsRemoteOrigin, options.Clock = leakguardCurl, leakguardLsRemoteOrigin, leakguardClock
 	return options
 }
 

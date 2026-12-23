@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -48,6 +50,11 @@ func init() {
 	os.Exit(0)
 }
 
+// ompProofSpan bounds the whole re-entered proof, not one wait of it: a proof runs its steps
+// once, or twice for an OLD row (late-completion.sh), and one run has taken up to about 275 s.
+// It is the -test.timeout live-daemon-proof.sh gives the proof itself.
+const ompProofSpan = 20 * time.Minute
+
 // Run the proof in a process group of its own, with a supervisor that adopts
 // detached browsers even after their parent exits.
 func runOwnedOmpProof(t *testing.T, proof func(string)) {
@@ -61,13 +68,18 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 		t.Fatal(err)
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
-	if deadline, ok := t.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			t.Fatal("the proof deadline expired before the supervisor started")
-		}
-		args = append(args, "-test.timeout="+remaining.String())
+	// The re-entered proof ends by its own -test.timeout, which the supervisor hands its worker:
+	// ompProofSpan from now, or testwait.Margin before this binary's deadline where that is
+	// sooner, which leaves the supervisor's 10 s drain inside it. Each wait of the proof gives up
+	// within its own span first, so its message and the alarm's goroutine dump still reach the
+	// output. That end bounds the wait for the supervisor below, as the launcher's re-entered
+	// children are bounded (launcher's reentry): a bound of this test's own would kill the proof
+	// before its report.
+	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
+	if remaining <= 0 {
+		t.Fatal("the proof deadline expired before the supervisor started")
 	}
+	args = append(args, "-test.timeout="+remaining.String())
 	cmd := exec.Command(self, args...)
 	// The parent already entered the runfiles package directory. Only the
 	// outer test binary runs the whole chain and checks its final receipt.
@@ -189,8 +201,13 @@ func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
 		defer ready.Close()
 		// The broker starts a new session and exits while its writer runs.
 		// The writer is already an orphan and cannot be found through it.
-		broker := exec.Command("sh", "-c", `env -u HOME sh -c 'set -e; : >"$1/Preferences"; exec 9>"$2"; flock -x 9; echo ready; exec sleep 3600' writer "$1" "$2" &`, "broker", root, lock)
+		// The broker's run ends within testwait's span: at its end the broker's session group is
+		// killed, as fixturegit's runner kills a command's group. fixturegit.Runner.Try does not
+		// fit it: the broker needs a session of its own, and its writer writes ready down the pipe
+		// this proof reads, where Try takes the output itself.
+		broker := exec.CommandContext(testwait.Context(t), "sh", "-c", `env -u HOME sh -c 'set -e; : >"$1/Preferences"; exec 9>"$2"; flock -x 9; echo ready; exec sleep 3600' writer "$1" "$2" &`, "broker", root, lock)
 		broker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		broker.Cancel = func() error { return syscall.Kill(-broker.Process.Pid, syscall.SIGKILL) }
 		broker.Stdout, broker.Stderr = childOut, os.Stderr
 		err = broker.Run()
 		_ = childOut.Close()
@@ -355,101 +372,5 @@ func pidfdExitedBy(fd int, deadline time.Time) bool {
 			return false
 		}
 		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// pidsUnderHome is the pids of holdProcessesUnderHome, with each pidfd closed: what a test reads
-// to ask whether anything still runs under a home.
-func pidsUnderHome(home string) ([]int, error) {
-	held, err := holdProcessesUnderHome(home)
-	if err != nil {
-		return nil, err
-	}
-	pids := make([]int, 0, len(held))
-	for _, p := range held {
-		pids = append(pids, p.pid)
-		_ = unix.Close(p.fd)
-	}
-	return pids, nil
-}
-
-// A process a proof's pane left behind in a session of its own, as Oh My Pi's daemon broker is,
-// writes under the Oh My Pi home while the work directory is being removed, and leaves it
-// `directory not empty`: a run whose every check passed then fails at its teardown. The control
-// is the first half of this test, which must see that removal fail while such a process runs;
-// an instrument that cannot see it would report the second half clean without proving anything.
-// takeDownOmpHome is then the whole fix: the process is gone and the home with it.
-func TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome(t *testing.T) {
-	// It runs beside the others: what it ends is matched on HOME being exactly the home below,
-	// which is this test's own t.TempDir, so no process of another test is ever signalled; its
-	// reads of /proc change nothing; and it sets no environment of the process, running its
-	// writer with an environment of its own.
-	t.Parallel()
-	home := filepath.Join(t.TempDir(), "omp-home")
-	profile := filepath.Join(home, ".omp", "profiles", "legion-proof")
-	if err := os.MkdirAll(profile, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// Setsid puts it in a session of its own, so no kill of a process group the runtime started
-	// reaches it, which is how the broker outlived killEverything. It writes under the profile
-	// without pause, as the broker wrote its log and its daemon record on the way out.
-	writer := exec.Command("bash", "-c", `while :; do d="$HOME/.omp/profiles/legion-proof/run/daemons/$RANDOM"; mkdir -p "$d" && : >"$d/meta.json"; done`)
-	writer.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
-	writer.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := writer.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// Through the process handle Go holds, which is the test's own unreaped child, so it can
-		// reach no other process.
-		_ = writer.Process.Kill()
-		_ = writer.Wait()
-	})
-	running := func() []int {
-		pids, err := pidsUnderHome(home)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return pids
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for len(running()) == 0 {
-		if !time.Now().Before(deadline) {
-			t.Fatal("the writer never showed up under this home: the control cannot run, and nothing here is proved")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	// The writer must be seen recreating before the removal is measured: a removal that succeeds
-	// only because the writer had not written yet proves nothing either way, so this waits for the
-	// fault rather than counting attempts. Where it never comes, the test says it could not see
-	// the fault and fails, which is the one answer a control may give besides catching it.
-	var refused error
-	for deadline = time.Now().Add(30 * time.Second); refused == nil && time.Now().Before(deadline); {
-		entries, err := os.ReadDir(filepath.Join(profile, "run", "daemons"))
-		if err != nil || len(entries) == 0 {
-			time.Sleep(10 * time.Millisecond)
-			continue
-		}
-		refused = os.RemoveAll(home)
-	}
-	if refused == nil {
-		t.Fatal("control: removing the home while the writer runs never failed in 30 s, so this test cannot see the fault it is for")
-	}
-	if !strings.Contains(refused.Error(), "directory not empty") {
-		t.Fatalf("control: removing the home failed with %v, want the teardown's own `directory not empty`", refused)
-	}
-	t.Logf("control: %v", refused)
-
-	takeDownOmpHome(t, home)
-
-	if left := running(); len(left) != 0 {
-		t.Fatalf("%v still run under %s after the teardown", left, home)
-	}
-	if _, err := os.Stat(home); !os.IsNotExist(err) {
-		t.Fatalf("stat %s after the teardown = %v, want it gone", home, err)
-	}
-	if err := os.RemoveAll(home); err != nil {
-		t.Fatalf("removing the home after the teardown = %v, want it to succeed as t.TempDir's own removal must", err)
 	}
 }

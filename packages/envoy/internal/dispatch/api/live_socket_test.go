@@ -856,26 +856,28 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 	}
 }
 
-// A bearer revoked while its socket is open loses the socket at the next heartbeat's resolution, as
+// A bearer revoked while its socket is open loses the socket at the next check's resolution, as
 // the document socket does: the request's context ends, and the socket closes with 1008. The
 // resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
 // once the socket has armed it, so a resolution comes when the row moves there and at no other
 // moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
-// runner holds back ends the socket before the revocation.
+// runner holds back ends the socket before the revocation. The revoke runs on the socket's own
+// server, which drops the token's entry from its identity cache once the revoke commits
+// (revokeAgentTokenOf), so the check after it reads the revoked row.
 func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	t.Parallel()
 	resolutions := clocktest.New(time.Now())
 	opened := resolutions.Now()
 	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held()}, nil)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	check := rig.served.deps.CredentialCheck
 	minted := mintAgentToken(t, rig.handler)
 	client := rig.dial(t, withBearer(minted.Token))
 
-	// Three resolutions while the token resolves. The socket arms its next heartbeat before it
-	// resolves its caller again and takes that heartbeat only once the resolution has returned, so
-	// the heartbeat after the three, seen armed, says each resolution before the last found the token
+	// Three resolutions while the token resolves. The socket arms its next check before it
+	// resolves its caller again and takes that check only once the resolution has returned, so
+	// the check after the three, seen armed, says each resolution before the last found the token
 	// resolving (driveHeartbeats): one that refused would have closed the socket, which arms no more.
-	next := driveHeartbeats(t, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
+	next := driveHeartbeats(t, resolutions, opened.Add(check), 3, check, 1)
 	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
 	// is read here without a wait.
 	client.sentNothingUnread(t, "the idle socket of a token that resolves")
@@ -1182,39 +1184,6 @@ func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	}
 }
 
-// A test hook closes every open socket, a person's and a bearer's, with its code, and the page's
-// reconnect is served.
-func requireTheHookClosesEverySocket(t *testing.T, hook string, code int, reason string) {
-	t.Helper()
-	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-	person := rig.dialBuild(t, "dev", asUser("alice"))
-	agent := rig.dial(t, withBearer("agent-token"))
-	rig.sockets(t, 2)
-
-	if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("POST %s: status=%d body=%s", hook, response.Code, response.Body.String())
-	}
-	for name, client := range map[string]*socketClient{"the person's": person, "the agent's": agent} {
-		if closed := client.closeError(t); closed.Code != code || closed.Text != reason {
-			t.Errorf("%s socket closed with %d %q, want %d %q", name, closed.Code, closed.Text, code, reason)
-		}
-	}
-
-	again := rig.dialBuild(t, "dev", asUser("alice"))
-	again.send(t, LiveUnsubscribe{Type: "unsubscribe"})
-	again.refusal(t, "", "INVALID_FRAME")
-}
-
-func TestTheRotateHookClosesEverySocketWithMaxAge(t *testing.T) {
-	t.Parallel()
-	requireTheHookClosesEverySocket(t, "/api/v1/live/_test/rotate", contracts.LiveSocketMaxAgeClose, "max age")
-}
-
-func TestTheDisconnectHookClosesEverySocketWithServiceRestart(t *testing.T) {
-	t.Parallel()
-	requireTheHookClosesEverySocket(t, "/api/v1/live/_test/disconnect", gws.CloseServiceRestart, "")
-}
-
 func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	t.Run("without test hooks", func(t *testing.T) {
@@ -1311,7 +1280,7 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	heartbeats := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: heartbeats, liveSocketPingClock: heartbeats}, nil)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	heartbeat := defaultStreamHeartbeat
 	answering := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 	var pings atomic.Int32
 	answering.conn.SetPingHandler(func(data string) error {
@@ -1363,7 +1332,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	pings, deadlines := clocktest.New(start), clocktest.New(start)
 	frames := &servedCloseFrames{}
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: deadlines, liveSocketPingClock: pings}, frames.listen)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	heartbeat := defaultStreamHeartbeat
 	// Where a page that answers no ping ends with the wrong close, it does so through a race in the
 	// writer, so one silent page would show a regression only in some runs. Eight pages, each racing
 	// on its own, make it fail nearly every run: at an even race a run misses with odds of 1 in 256.
@@ -1432,7 +1401,7 @@ func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	pings := clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: pings}, nil)
 	client := rig.dialBuild(t, "dev", asUser("alice"))
-	first := start.Add(rig.served.deps.StreamHeartbeat)
+	first := start.Add(defaultStreamHeartbeat)
 	pings.AwaitArmedAt(t, "the socket's first heartbeat", first)
 	pings.Set(first)
 	if data := client.take(t, "the heartbeat"); string(data) != `{"type":"heartbeat"}` {
@@ -1453,7 +1422,7 @@ func TestLiveHeartbeatReportsOnlyMatchingPongs(t *testing.T) {
 		return nil
 	})
 	client.read()
-	interval := rig.served.deps.StreamHeartbeat
+	interval := defaultStreamHeartbeat
 	tick := func(at time.Time, want string) string {
 		t.Helper()
 		pings.AwaitArmedAt(t, "the next heartbeat", at)

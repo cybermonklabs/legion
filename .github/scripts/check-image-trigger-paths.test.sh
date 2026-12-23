@@ -79,9 +79,11 @@ YAML
 # A stand-in bazel: `bazel query --output=<output> --query_file=<file>`, answered from $STANDIN.
 set -euo pipefail
 expression=""
+explicit_only=false
 for arg in "$@"; do
   case "$arg" in
     --query_file=*) expression=$(cat "${arg#--query_file=}") ;;
+    --noimplicit_deps) explicit_only=true ;;
   esac
 done
 printf '%s\n' "$expression" >> "$STANDIN/queries"
@@ -95,7 +97,11 @@ case $expression in
   *'deps(labels(data, '*)
     label=${expression#*labels(data, }
     label=${label%%[ )]*}
-    cat "$STANDIN/data/${label//[\/:]/_}" ;;
+    data="$STANDIN/data/${label//[\/:]/_}"
+    cat "$data"
+    if [[ $explicit_only == false && -f "$data.implicit" ]]; then
+      cat "$data.implicit"
+    fi ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
 esac
 SH
@@ -510,6 +516,39 @@ sed -i 's|^  image:$|&\n    if: needs.setup.outputs.image == '"'"'true'"'"'|' "$
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "quotes the term" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by \`needs.setup.outputs.image == 'true'\`")"
+
+echo "case: the tested-source gate keeps the production push's coverage"
+root=$(fixture called-release-pin)
+callers "$root"
+mv "$root/.github/workflows/caller.yaml" "$root/.github/workflows/release.yaml"
+cat > "$root/.github/workflows/release-tree-tested.yaml" <<'YAML'
+name: Release tree check
+on: workflow_call
+jobs: {}
+YAML
+sed -i "s|^  image:$|  tree_tested:\n    uses: ./.github/workflows/release-tree-tested.yaml\n    permissions: {actions: read, checks: read, contents: read}\n  worker_image_attest:\n    needs: [tree_tested, worker_image]\n    if: always() \\&\\& needs.tree_tested.result == 'success' \\&\\& needs.tree_tested.outputs.release_sha != '' \\&\\& needs.worker_image.outputs.digest != ''|" \
+  "$root/.github/workflows/release.yaml"
+cat >> "$root/.github/workflows/release.yaml" <<'YAML'
+  worker_image:
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.digest.outputs.value }}
+    steps:
+      - id: digest
+        run: echo 'value=fixture' >> "$GITHUB_OUTPUT"
+YAML
+run_check "$root"
+check "pin and full push coverage pass together" "$(is "$status" 0)"
+check "the main push still owes the build's inputs" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest)')"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "the pin does not excuse missing inputs" "$(is "$status" 1)"
+check "names the production push's missing input" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest) does not cover')"
+sed -i 's|^      - "docker/\*\*"$|      - "**"|; s|checks: read|checks: write|' \
+  "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "a similarly named write-capable gate is not a trusted release intake" "$(is "$status" 1)"
+check "names the rejected pin condition" "$(contains "$out" "jobs.worker_image_attest builds or calls an image, and its if: is narrowed by \`needs.tree_tested.outputs.release_sha != ''\`")"
 
 echo "case: a workflow_call input tested == '' is a call mode, not a path filter"
 # call_modes <root> <docker job if line> <calling job if line> [extra caller.yaml on: line]:
@@ -2657,6 +2696,16 @@ image_data "$root" //docker:image docker/Dockerfile .dockerignore package.json p
   packages/app/src/index.ts packages/app/src/deep/nested.ts packages/app/BUILD.bazel
 run_check "$root"
 check "data that hold it pass" "$(is "$status" 0)"
+
+echo "case: image data do not include implicit analysis tools"
+root=$(fixture image-target-implicit-tool)
+printf '%s\n' //image:nogo.go > "$root/.standin/data/__image_image.implicit"
+run_check "$root"
+check "a source reachable only through an implicit tool edge does not count as image data" "$(is "$status" 0)"
+printf '%s\n' //image:nogo.go >> "$root/.standin/data/__image_image"
+run_check "$root"
+check "the same source still fails when explicitly declared as image data" "$(is "$status" 1)"
+check "the diagnostic names the extra input" "$(contains "$out" 'holds image/nogo.go in its data')"
 
 echo "case: args this check cannot read are refused, not passed over"
 root=$(fixture image-target-unreadable)

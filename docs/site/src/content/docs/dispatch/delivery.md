@@ -1,17 +1,17 @@
 ---
 title: Delivery
-description: The Delivery page's timeline and measures, the Pipeline page's step timings, what each figure counts, the targets, and the routes an agent reads.
+description: The Delivery page's timeline, each project's Delivery and Pipeline tabs, what each figure counts, and the routes an agent reads.
 sidebar:
   order: 7
 ---
 
-The **Delivery** page shows how work reaches production. A timeline of every merge, deploy and
-failed run sits under a panel of delivery measures. Both read the facts Dispatch stores from
-GitHub, and both follow the same window and filters. The **Pipeline** page beside it shows how
-long each step of CI and the deploy takes, day by day. Until the deploy repository and its
-workflows are set in **Settings → Delivery timeline**, the Delivery page shows that form instead.
-
-![The Delivery page's measures panel: six target cards over a strip of headline numbers](/legion/media/dispatch/delivery-measures.png)
+The **Delivery** page shows how work reaches production: a timeline of every merge, deploy and
+failed run, read from the facts Dispatch stores from GitHub, under one window and set of filters.
+Each project's page has **Delivery** and **Pipeline** tabs with the project's lead times and CI
+numbers, which the telemetry store computes (see
+[A project's Delivery and Pipeline tabs](#a-projects-delivery-and-pipeline-tabs)). Until the
+deploy repository and its workflows are set in **Settings → Delivery timeline**, the Delivery page
+shows that form instead.
 
 ## The window and filters
 
@@ -24,8 +24,8 @@ stretch.
 The window, the search box, every filter (Repository, Parent agent, Session, Issue, Priority,
 Component, Author, rework, and whether a pull request has deployed) and the list's sort are
 written into the address, so a link shows the same figures to whoever opens it. Dragging across
-the timeline narrows the timeline, the list, the count of pull requests and the measures to the
-stretch you dragged over; the filters keep counting the whole window. **clear brush window** puts
+the timeline narrows the timeline, the list and the count of pull requests to the stretch you
+dragged over; the filters keep counting the whole window. **clear brush window** puts
 the whole window back.
 
 The **Priority** filter reads the priority that a pull request's Dispatch issue works at: its own,
@@ -35,15 +35,15 @@ inherited priority with the issue it comes from, such as `ACME-2 · P0 · from A
 
 ## Live updates
 
-An open Delivery or Pipeline page keeps itself current over one connection to Dispatch. A merge
+An open Delivery page keeps itself current over one connection to Dispatch. A merge
 or a deploy appears within seconds, without a reload. Nothing reads again on a timer: Dispatch
 sends the page an update only when something it shows has changed, and each update carries only
-what changed, such as the pull requests and runs that moved, the counts beside the filters and
-the measures' new numbers. A preset window keeps its end at the present, so a pull request or run
+what changed, such as the pull requests and runs that moved and the counts beside the filters. A
+preset window keeps its end at the present, so a pull request or run
 leaves the page at the moment it ages out of the window. A deploy shows once its production job
 finishes, without waiting for the rest of its run.
 
-Each page's freshness row says **Live** while the connection is open, with how long ago the last
+The page's freshness row says **Live** while the connection is open, with how long ago the last
 change arrived. A source Dispatch reports as stale, or a failed reconcile, still shows
 in red with its age and error. While the connection is lost the row reads **Reconnecting** in red,
 with how long it has been lost; the page reconnects by itself and is sent only what changed while
@@ -57,7 +57,7 @@ away shows at once rather than at its next full read.
 A pull request's **Parent agent** is the first agent session that wrote it, shown by the session's
 title. One agent often runs as several sessions (it restarted, or it was resumed), and a session
 group puts them back together: every pull request a member wrote first counts under the group's
-name, in the Parent agent filter, the colours, the lanes, the list, the details and the measures.
+name, in the Parent agent filter, the colours, the lanes, the list and the details.
 The Session filter still lists each session on its own.
 
 **Edit groups**, at the foot of the **Filter** panel, lists the window's sessions with their
@@ -73,12 +73,13 @@ Colouring the merges by Parent agent adds **Own colour and lane**: the values yo
 get a colour of their own, and a lane of their own when swimlanes are on, and every other value
 shares one **Other** colour and lane. With none chosen, the colours and lanes are as usual.
 
-## The measures
+## The measures route
 
-Six cards across the top each judge one figure against its target: **met**, **missed**, or **no
-data** when the window holds nothing to measure. Below them, one line carries the headline numbers.
-**Definitions & alternatives** opens the other definitions of each figure and a per-day table,
-newest day first; a day the window only partly covers is marked partial.
+The Delivery page no longer shows the delivery measures. `GET /api/v2/delivery/measures` (see
+[For agents](#for-agents)) still computes them from the facts Dispatch stores, by these
+definitions, and judges each against its target: **met**, **missed**, or no data when the window
+holds nothing to measure. Its `measures.daily` gives the per-day figures; a day the window only
+partly covers is marked partial.
 
 - **Deploy**: a run of the deploy workflow on `main` whose production job succeeded: a job named
   in **Production jobs** in **Settings → Delivery timeline** (a renamed job lists its old and new
@@ -93,23 +94,23 @@ newest day first; a day the window only partly covers is marked partial.
   again. A pull request merged before its repository's first recorded deploy reads deployed but
   counts no lead time, since Dispatch has no record of the deploy that shipped it first: the list
   leaves its **Lead time** empty and sorts it last, and its details say `not measured: merged
-  before the first recorded deploy`. The cards show the median and the longest; the fold adds the
-  90th percentile and the time from the first commit and from opening the pull request.
+  before the first recorded deploy`. The route answers the median, the 90th percentile and the
+  longest, and the time from the first commit and from opening the pull request.
 - **Pull request open → merge**: the median and 90th percentile, over every pull request merged in
   the window.
-- **Change failure rate**: confirmed failed changes over deploys (and, in the fold, over pull
-  requests). Only a flag the dora role holder has confirmed counts; pending flags are shown
-  separately, as the rate if every one were confirmed. Until flags are recorded the card says so,
-  and the rate is zero.
+- **Change failure rate**: confirmed failed changes over deploys and over pull requests. Only a
+  flag the dora role holder has confirmed counts; pending flags are counted separately, as the rate
+  if every one were confirmed. Until flags are recorded the rate is zero, and `flags_source` is
+  `none`.
 - **Time to restore**: the median time from a broken pull request's deploy to its fix's deploy,
   over confirmed flags.
 - **Rework share**: pull requests whose title starts with `fix`, `revert` or `hotfix`, over all
   pull requests merged in the window.
 - **Deploy runs reaching production**: runs that reached the production job, over runs that
-  concluded success or failure. A cancelled run is not an attempt, and the card counts it apart.
+  concluded success or failure. A cancelled run is not an attempt, and the route counts it apart.
 - **P0 issues with no owner**: open issues that work at P0, by a priority of their own or one they
   inherit from an issue above them, with neither a claim nor a route, in every project. It follows
-  neither the window nor the filters, and each issue on the card links to it.
+  neither the window nor the filters.
 
 The filters narrow every figure drawn from pull requests: lead time, rework share and the per-pull
 request failure rate. Deploys and runs follow the window alone, and a deploy counts as one that
@@ -131,14 +132,16 @@ contains it, whenever that pull request merged and whatever the filters.
 
 ## For agents
 
-`GET /api/v2/delivery/measures?from=<RFC 3339>&to=<RFC 3339>` answers the same figures, the
+`GET /api/v2/delivery/measures?from=<RFC 3339>&to=<RFC 3339>` answers these figures, the
 targets, whether each is met, and the unowned P0 issues. It takes the timeline's parameters:
 `from` and `to` (the last seven days when both are left out, at most 84 days apart), `q` for the
 search, and any filter repeated for several values, such as `&repo=acme/widgets&priority=P0`. Any
 signed-in person or agent token reads it. `GET /api/v2/delivery/timeline` carries the same
 answer as its `measures` for its own window and filters, so an agent reading both needs only the
 timeline. The routes and the page's live updates compute from the same stored facts with the same
-code, so they agree. `flags_source` says whether recorded flags fed the change failure rate;
+code, so they agree. A project's Delivery and Pipeline tabs read other routes, whose numbers the
+telemetry store computes, so they need not agree with these. `flags_source` says whether recorded
+flags fed the change failure rate;
 `none` means no flags are recorded yet. The delivery routes answer alike at the same paths under
 the deprecated `/api/v1` until a deployment ends it
 ([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)).
@@ -274,53 +277,49 @@ title of a session outside the group `409 SESSION_GROUP_NAME_IS_SESSION_TITLE`, 
 refers to. The [HTTP API reference](/legion/dispatch/reference/api/) lists them with every other
 route.
 
-## Pipeline
+## A project's Delivery and Pipeline tabs
 
-The **Pipeline** page (`/pipeline`, **Pipeline** in the sidebar under **Delivery**) shows how
-long each step between a pull request and production takes, and how often it succeeds, over the
-last seven UTC days. Today is the last day, drawn faded because it is not over. The page follows
-neither the Delivery page's window nor its filters. It updates itself live, as the Delivery page
-does, and a deploy card moves as soon as the deploy job it times finishes. A pull request's CI run
-reaches the **PR CI** card and its two tables only when the five-minute reconcile records it,
-since Envoy relays no event for a workflow run of a pull request.
+Each project's page has a **Delivery** tab (`/projects/<KEY>/delivery`) and a **Pipeline** tab
+(`/projects/<KEY>/pipeline`). Their numbers come from the telemetry store's views, which compute
+every count, rate and percentile; Dispatch and the page show each number as the store answers
+it and compute none. A shown tab reads its numbers again every minute. Where Dispatch has no
+telemetry reader (`DISPATCH_CLICKHOUSE_URL` or `DISPATCH_CLICKHOUSE_READ_USER` unset), each tab
+says `telemetry not configured` where its numbers would be; a read the store failed shows the
+failure in their place.
 
-![The Pipeline page: six timing cards over the slowest-jobs and failing-jobs tables](/legion/media/dispatch/pipeline.png)
+The **Delivery** tab covers a window, the last 7 days at first, chosen as on the Delivery page
+(at most 84 days). Its tables are:
 
-Each run counts on the day it started, and each job on its run's day. Only a result that ended in
-success or failure is timed; a timed-out result is a failure. A cancelled run or job is counted
-beside the timed ones and kept out of the success rate, and anything else (skipped, still
-running) is not counted at all. Success is success over success plus failure. Times are wall
-clock; a step's median and 90th percentile are rounded to a tenth of a minute.
+- **Lead times**: the pull requests credited to the project's issues that merged in the window,
+  from opening to merge: how many merged, and the median, 90th percentile and longest minutes, for
+  the whole window and for each merge day (`events.project_lead_times`).
+- **CI runs**: the workflow runs of the project's repositories that started in the window, for
+  each repository, workflow and event: the completed runs, how many succeeded, failed and were
+  cancelled, the success rate (success over success plus failure) and the median and 90th
+  percentile minutes from a run's start to its end, over the runs that succeeded or failed
+  (`events.project_ci_runs`).
 
-- **PR CI**: runs of the pull-request checks workflow on a pull request (GitHub's
-  `pull_request` event; merge-queue runs are not counted), from the run's start to its
-  completion.
-- **Staging end-to-end gate**, **Deploy to staging** and **Deploy to production**: the deploy
-  workflow's jobs named in **Settings → Delivery timeline**, in its push runs on `main`. The
-  production card follows every listed production job name. A run started by hand, or on another
-  branch, is not counted. The first two are optional settings; a pipeline that names neither has no
-  such card.
-- **Merge to production**: the delivery lead time, by the day each pull request merged. A pull
-  request still waiting has none yet, and one merged before its repository's first recorded deploy
-  has none. It is judged on the seven days' longest change: the target is under 45 minutes for
-  every change.
-- **PR open to merge**: every merged pull request, deployed or not, by the day it merged. It is
-  judged on the seven days' median: the target is a median under 60 minutes.
+The **Pipeline** tab covers the seven UTC days ending today:
 
-**PR CI: slowest jobs** ranks the checks workflow's jobs by their seven-day median, slowest first,
-and shows five. A job needs 50 timed results in the seven days to be ranked, so a rarely run job
-cannot top the table on a handful of results. Only jobs of runs that ended in success or failure
-are counted.
+- **CI runs**, as on the Delivery tab, for the seven days and for each day a run started on.
+- **Slowest jobs**: the five jobs with the highest median minutes over the seven days
+  (`events.project_ci_jobs`).
+- **Failing jobs**: the jobs that failed in runs that completed in the last 24 hours, most
+  failures first, each with a link to the run of its latest failure.
+- **Lead times**, as on the Delivery tab, for the seven days and for each merge day.
 
-**PR CI: jobs that failed in the last 24 hours** lists every job that failed in a run completed in
-the last day, most failures first, with how many of its results there failed and a link to the run
-of its latest failure. A cancelled run's jobs are not counted, and neither is the roll-up job
-named in **Settings → Delivery timeline**, which only reports the other jobs' result and fails
-whenever any of them does, nor a notification or guard step.
+A failure counts a `failure`, `timed_out` or `startup_failure` conclusion, and a cancelled run or
+job counts apart from both.
 
-For agents, `GET /api/v2/delivery/pipeline` answers the same numbers. Its optional `at`
-(RFC 3339) names the day the seven days end on and the moment the failing jobs look back from;
-left out, it is now. Any signed-in person or agent token reads it.
+For agents, `GET /api/v2/projects/{key}/delivery?from=<RFC 3339>&to=<RFC 3339>` and
+`GET /api/v2/projects/{key}/pipeline?at=<RFC 3339>` answer the tabs' numbers as the views' rows,
+beside a `telemetry` member whose `state` is `configured`, `not_configured` or `failed` and whose
+`note` is the words the tab shows in their place. `at` names the day the seven days end on and the
+moment the failing jobs look back from; left out, it is now. A person or token that does not see
+the project is answered `404 PROJECT_NOT_FOUND`, as for a project that does not exist.
+
+The global Pipeline page is gone. `GET /api/v2/delivery/pipeline` still answers the numbers it
+showed, which Dispatch computes from the facts it stores; its optional `at` works as above.
 
 ## Merge window
 
@@ -387,5 +386,7 @@ GitHub shows the run to every reader of the repository, so it names nothing of a
 private project, neither its key nor its board rank, the pull request's own issue included, which a
 rank writes as `an issue of a private project`; where the issue a rank is inherited from is of a
 private project, the line reads `, inheriting a higher rank from an unfinished issue that waits on
-it through blocked_by`. The pass's log line, which only operators read, names each issue and its
-board rank either way.
+it through blocked_by`. On a public repository, as the reconcile's last read of the repository
+found it (or where no read recorded it), a pull request whose own issue is of a private project and
+one with no Dispatch issue both read `no public Dispatch issue`, the same text for both. The
+pass's log line, which only operators read, names each issue and its board rank either way.

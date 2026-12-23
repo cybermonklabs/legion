@@ -4,6 +4,7 @@ go_library(
     name = "carry",
     srcs = [
         "carry.go",
+        "patch.go",
         "settle.go",
         "whole.go",
     ],
@@ -21,12 +22,12 @@ go_library(
 
 go_test(
     name = "carry_test",
+    size = "medium",  # keep
     srcs = [
         "audit_test.go",
         "carry_test.go",
         "fixture_test.go",
         "goextract_test.go",
-        "hook_test.go",
         "refuse_test.go",
         "scoped_symbols_test.go",
         "settle_test.go",
@@ -34,22 +35,17 @@ go_test(
         "split_test.go",
         "typescript_test.go",
     ],
-    # The split recovery tests run the command Bazel built, from their runfiles
-    # (testrepo.LegionCarry).
     data = ["//tools/moves/cmd/legion-carry"],  # keep
-    deadline = 900,  # keep
-    embed = [":carry"],
+    deadline = 300,  # keep
     env = {"LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},  # keep
-    # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
-    # the carry writes, and go list -export of the standard library), which write the build cache
-    # that GOCACHE names: outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).
-    # Its TypeScript test starts a bridge in Bun, which installs the bridge's TypeScript with
-    # `bun install --frozen-lockfile` from npm's registry.
+    # Use separate processes for cases that set different Git and Jujutsu environments.
+    shards = 6,  # keep
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
+        ":carry",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",

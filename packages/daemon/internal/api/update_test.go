@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // testUpdateRound is a pod round's identity, as the daemon's sweep writes it and as the round's
@@ -26,6 +27,7 @@ func (h *harness) readyForUpdate(body claim.ReadyForUpdateRequest) *httptest.Res
 // any claim is touched. The refusal is the one the machine makes (supervise.ErrForeignUpdateRound),
 // rendered by claimFailure as every claim refusal is.
 func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -93,6 +95,7 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 // for it — the answer is a request the claim's state did not allow, as every other refused
 // request of it is, and the next task the daemon sends is what the worker works.
 func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -114,7 +117,7 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 	if err := machine.Handle(h.ctx, supervise.PodUpdateEnded{Claim: token, Round: round}); err != nil {
 		t.Fatalf("end the plugin round: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if c := machine.Claim(); c.UpdateRound != "" {
 		t.Fatalf("the claim after the boot's end is in %q, want no round: the end takes it out of the round whole", c.UpdateRound)
 	}
@@ -130,7 +133,7 @@ func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t 
 			"It answers \""+round+"\", and this claim is in no update round. "+
 			"The daemon asks this claim for no answer now")
 
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	c := machine.Claim()
 	if c.UpdateRound != "" || c.UpdateSignalledAt != nil || c.UpdateHead != "" {
 		t.Errorf("the claim after the refused answer = %+v, want nothing of the round or the answer recorded", c)

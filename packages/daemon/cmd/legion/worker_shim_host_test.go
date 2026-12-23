@@ -38,9 +38,9 @@ import (
 
 // hostEnviron is the environment a helper these tests start runs under: a PATH, a home of the
 // test's own, the marker that makes a copy of this test binary run as `legion` (TestMain), what a
-// copy takes from this binary (legionCopyEnviron: the deadline that binds what that copy starts,
-// and GORACE), and whatever the row adds. It is written out rather than taken from this process, so
-// a row that reads the names the helper received reads exactly what it was given.
+// copy takes from this binary (legionCopyEnviron: the deadline and span that bind what that copy
+// starts, and GORACE), and whatever the row adds. It is written out rather than taken from this
+// process, so a row that reads the names the helper received reads exactly what it was given.
 func hostEnviron(t *testing.T, add ...string) []string {
 	t.Helper()
 	environ := []string{
@@ -805,6 +805,7 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 	return dir
 }
 
+// If this test fails because it is brittle, delete it.
 // The daemon's real switch and the real helper, over the real protocol: one op per row, each
 // request written by the switch and each answer read by it.
 //

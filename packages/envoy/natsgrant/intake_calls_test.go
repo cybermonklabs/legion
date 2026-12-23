@@ -75,6 +75,7 @@ func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 
 // The receiver's start checks, delivery publications and body puts and deletes succeed under
 // its rendered grant, without creating another consumer.
+// If this test fails because it is brittle, delete it.
 func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{

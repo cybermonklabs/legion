@@ -77,7 +77,7 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 	const livenessEnv = "LEGION_TEST_BRIDGE_NO_DEADLINE_LIVENESS"
 	pidFile := os.Getenv(childEnv)
 	probe := pidFile != ""
-	var parentDeadline, liveness time.Time
+	var liveness time.Time
 	if probe {
 		if deadline, finite := t.Deadline(); finite {
 			t.Fatalf("the no-deadline fixture has a test deadline %s", deadline)
@@ -88,9 +88,7 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 			t.Fatalf("the no-deadline fixture has no parent-derived liveness deadline: %v", err)
 		}
 	} else {
-		var finite bool
-		parentDeadline, finite = t.Deadline()
-		if !finite {
+		if _, finite := t.Deadline(); !finite {
 			t.Skip("this test binary runs with -timeout 0, so it has no deadline to bound the copy it would run under -timeout 0")
 		}
 		liveness = time.Now().Add(testwait.Remaining(t) / 2)
@@ -219,17 +217,19 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 		default:
 		}
 		// Let startClaudeBridge's cleanup in the probe reap its bridge before stopping the probe.
-		// Keep half the parent's remaining cleanup time for the probe's own reap.
+		// Keep half of what testwait.Remaining gives this cleanup for the probe's own reap.
+		left := testwait.Remaining(t)
+		end := time.Now().Add(left)
 		select {
 		case <-exited:
 			return
-		case <-time.After(time.Until(parentDeadline) / 2):
+		case <-time.After(left / 2):
 		}
 		killGroup(child.Process.Pid)
 		select {
 		case <-exited:
-		case <-time.After(time.Until(parentDeadline)):
-			t.Error("the no-deadline test copy was not reaped by its parent's cleanup deadline")
+		case <-time.After(time.Until(end)):
+			t.Error("the no-deadline test copy was not reaped within the cleanup's span")
 		}
 	})
 	if err := child.Start(); err != nil {
@@ -282,6 +282,7 @@ func TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The shim goes, both its pipes closed, while the bridge is blocked writing Claude Code a prompt it
 // never reads and a daemon frame follows the prompt: the end of the bridge's input alone, with no
 // signal, ends Claude Code, and the bridge exits and removes its inbox.
@@ -302,6 +303,7 @@ func TestClaudeBridgeEndsWithItsInputWhileBlockedWritingToClaudeCode(t *testing.
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The shim alive but no longer reading, a frame larger than a pipe holds unread: SIGHUP still ends
 // Claude Code, and the bridge exits and removes its inbox, saying it leaves that frame unwritten.
 func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {

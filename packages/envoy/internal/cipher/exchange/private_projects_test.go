@@ -46,8 +46,6 @@ func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
 		}
 	})
 	t.Run("a key named twice", func(t *testing.T) {
-		// ACME, and not PRIV: the config test wraps this error in BROKER_PRIVATE_PROJECTS, which
-		// holds PRIV, so only a key no setting name holds proves the refusal names the key.
 		private, err := exchange.ParsePrivateProjects("ACME PRIV CORE ACME")
 		if err == nil {
 			t.Fatalf("ParsePrivateProjects naming ACME twice = %q, want a refusal: each private project is named once", private.Keys())

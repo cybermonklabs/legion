@@ -7,22 +7,6 @@ type Permissions struct {
 	Publish, Subscribe Rules
 }
 
-// The sets below are natsgrant's, as the rules a User takes. natsgrant
-// (packages/envoy/natsgrant) is the one table of grants, which the auth service also answers
-// connections with, so a hub's static user and an admitted connection of the same kind hold the
-// same lists; each set's reach is documented there.
-
-// rules wraps a natsgrant grant as the rules of a User: its allow lists, then its deny lists. A hub
-// renders each deny list as the user's "deny" list, which nats-server applies after the allow
-// list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane, on
-// GitHub's lane and on the CI lane, but the lanes its own user publishes, and Dispatch's set keeps
-// the CI lane open too (the comment on natsgrant's dispatchLane says which). Dispatch's set also
-// denies the listener's resume lane. Every set built on the listener grant whose subscribe can
-// reach the CI lane denies a subscription to it, which no program reads but through JetStream;
-// EdgePermissions and DispatchPermissions subscribe no lane subject and carry no such deny.
-// HostPermissions and EdgePermissions hold
-// no stream's create or update, which the other sets built on the listener grant keep for the
-// listener that owns the notification stream.
 func rules(grant natsgrant.Permissions) Permissions {
 	return Permissions{
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -67,14 +51,21 @@ func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 
 // DispatchDurables are the fixed stream consumers whose Dispatch grant includes deletion
 // (natsgrant.DispatchDurables). The merge bot's runner durable is not one of them: mergebot's
-// TestRunnerConsumerUsesDispatchGrantWithoutDelete fails when it is.
+// TestRunnerConsumerUsesDispatchGrantWithoutDelete fails when it is. Nor is the CI intake's
+// dispatch-ci, which Dispatch never deletes.
 func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
 }
 
+// DispatchReservedDurables are every fixed durable Dispatch binds, which a hub reserves for one
+// Dispatch user: DispatchDurables and the two it never deletes (natsgrant.DispatchReservedDurables).
+func DispatchReservedDurables() []string {
+	return natsgrant.DispatchReservedDurables()
+}
+
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
-// envoy-listener beside it share (natsgrant.Dispatch). It denies GitHub's lane and keeps Dispatch's
-// lane and the CI lane open.
+// envoy-listener beside it share (natsgrant.Dispatch). It keeps Dispatch's lane, GitHub's lane and
+// the CI lane open, and denies the listener's resume lane alone.
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }

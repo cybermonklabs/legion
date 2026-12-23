@@ -4,16 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// listing is what list prints, in the shape the hub's storage sizing reads: the table's version,
-// the digest of the inputs its rows are declared for, the file store each hub member needs for
-// them (reconcile.FileStore), in bytes, and every row.
 type listing struct {
 	Version      string        `json:"version"`
 	InputsDigest string        `json:"inputsDigest"`
@@ -21,10 +17,6 @@ type listing struct {
 	Stores       []listedStore `json:"stores"`
 }
 
-// listedStore is one row as list prints it: its stream's name (topology.Store.Name); its kind,
-// stream, key-value bucket or object store; its owner; its rendered byte limit, message limit, age and copies
-// (topology.Store.Config), a limit of -1 or 0 being none and an age of 0s none; and its declared
-// durables.
 type listedStore struct {
 	Name      string   `json:"name"`
 	Kind      string   `json:"kind"`
@@ -42,13 +34,13 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s: %s\n", program, problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stderr, usageText)
+			stderrf(stderr, "%s", usageText)
 			return 0
 		}
 		return usage("a flag it does not take")
@@ -87,11 +79,11 @@ func list(args []string, stdout, stderr io.Writer) int {
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
 	if _, err := stdout.Write(append(data, '\n')); err != nil {
-		fmt.Fprintf(stderr, "%s: write: %v\n", program, err)
+		stderrf(stderr, "%s: write: %v\n", program, err)
 		return 1
 	}
 	return 0

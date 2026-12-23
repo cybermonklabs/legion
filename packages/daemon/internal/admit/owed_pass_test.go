@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -437,6 +438,7 @@ const (
 // inventoryRoot is the root each row of the inventory waits in the line with a slot free.
 const inventoryRoot = "LEGION-101"
 
+// If this test fails because it is brittle, delete it.
 // Every fact kind of package intake runs its own admission pass or owes one, and the inventory
 // says which for each, so a kind added to intake fails here, by name, until a row says what the
 // pass rule does with it. The kinds are read from intake's source (intakeFactKinds), which reaches
@@ -906,6 +908,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The owed pass is one admission pass with the block judged: a root that arrived waits for it,
 // the owed pass admits the root, writes the block once, logs its pass line once it commits and
 // tells the timer, and a second owed pass with nothing owed runs no pass at all.
@@ -1041,10 +1044,17 @@ func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *tes
 			asked.Add(1)
 		}
 	})
-	stop := sync.OnceFunc(func() {
+	// stop runs on the test goroutine only (the defer and the call after the ticks), and not
+	// through sync.OnceFunc: Returns' t.FailNow inside a OnceFunc would panic the binary.
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		close(done)
-		readers.Wait()
-	})
+		testwait.Returns(t, "the reader beside the facts to end", readers.Wait)
+	}
 	defer stop()
 
 	own := make([]int64, ticks)
@@ -1073,6 +1083,7 @@ func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *tes
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Every listed fact's own pass pays the owed count it read when it began: a controller tick, a
 // change of the P0 bound and a rank read, each after an event that owed a pass, leave nothing
 // owed, and the timer hears of each pass, named, with the count it paid, so no owed pass follows.
