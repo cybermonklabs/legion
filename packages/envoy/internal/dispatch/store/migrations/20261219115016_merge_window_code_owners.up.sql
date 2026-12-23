@@ -1,5 +1,6 @@
 -- 20261219115016_merge_window_code_owners.up.sql
 -- replaces: 20261219115016_merge_window_code_owners.up.sql sha256:d0ce0397595f156ff154f9ffc8510bc129f40ef494df7dfe1612f87bba839f84
+-- replaces: 20261219115016_merge_window_code_owners.up.sql sha256:7a8fd89307f2ca1f1d1d1fd68ab43a7a31d4be43b193f6aceae7b9a74e1b9e6b
 --
 -- What the merge window reads of the reviews a pull request's base requires.
 --
@@ -39,7 +40,7 @@
 --   base_ref   takes them only while the pull request's head row holds both.
 --   files      each changed file's path, a renamed file's earlier path too, sorted.
 --   unread     why the read is no read of them, '' where it is one.
---   read_at    when the read was recorded.
+--   read_at    when the file listing started, so a move during the read makes it stale.
 --
 -- pull_request_window_facts gains GitHub's review decision of the pull request, as the reconcile's
 -- last read of the open pull request answered it (reviewDecision): review_decision is APPROVED,
