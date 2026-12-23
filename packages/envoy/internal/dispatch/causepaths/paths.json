@@ -1125,6 +1125,7 @@
       "api.writeUserAgentState",
       "api.writeUserIssueState",
       "cievents.Replayer.Batch",
+      "cievents.Replayer.settleReplay",
       "dashboard.Prune",
       "delivery.CIIntake.commit",
       "delivery.Reconcile.moveParentRow",
