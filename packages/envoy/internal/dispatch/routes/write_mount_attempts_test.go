@@ -182,9 +182,9 @@ func TestABrowserMountsOwnConflictRunsTheMountAgain(t *testing.T) {
 // still ends the flow in its browser, as every answer of the completion does: it deletes the flow
 // cookie once, at the cookie's own path, and sends Cache-Control: no-store and Referrer-Policy:
 // no-referrer, which the completion sets on the outer writer before its attempts
-// (clearingGitHubLinkFlow), as the answer the client receives. The relay page does not send the
-// code again after a 503, so a cookie left in place would keep the flow's PKCE verifier in the
-// browser for nothing.
+// (clearingGitHubLinkFlow). The test reads them from the answer the client receives (Result()).
+// The relay page does not send the code again after a 503, so a cookie left in place would keep
+// the flow's PKCE verifier in the browser for nothing.
 func TestACompletionWhoseEveryAttemptConflictsStillEndsItsFlow(t *testing.T) {
 	t.Parallel()
 	attempts := &mountAttempts{path: githubLinkCompletePath, conflict: func(int) bool { return true }}
