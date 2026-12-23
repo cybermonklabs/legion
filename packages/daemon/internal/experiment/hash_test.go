@@ -40,7 +40,6 @@ func TestHashRecordsTheSameWeightedArmsAsOhMyPi(t *testing.T) {
 			t.Fatalf("%s: unknown arm %q", key, row.Variant)
 		}
 	}
-	// Both implementations check the ordered arms against the same independent GrowthBook fixture.
 	const want = "ab32d35c94e9850f0511b8e2de19e38eb0fcc7253dc19395e97610594f78ecb8"
 	if got := fmt.Sprintf("%x", sha256.Sum256(arms[:])); got != want {
 		t.Fatalf("1,000 ordered arms hash to %s, want %s", got, want)
@@ -53,7 +52,6 @@ func TestHashUsesTheUpperArmAtAnExactWeightBoundary(t *testing.T) {
 		Name: "live-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue,
 		Variants: []config.Variant{{Name: "a", Weight: 1}, {Name: "b", Weight: 2}, {Name: "c", Weight: 7}},
 	}
-	// GrowthBook v2 supplies bucket 3000; a cumulative weight of 3/10 excludes it.
 	if arm, err := Draw(experiment, "DEMO-659", nil); err != nil || arm != "c" {
 		t.Fatalf("bucket at 3/10 drew %q, %v; want c", arm, err)
 	}

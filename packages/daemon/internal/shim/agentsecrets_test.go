@@ -15,15 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// fakeAgentSecrets is `agent-secrets` as the shim runs it: keygen writes key.pem and prints a
-// fixed thumbprint; renew records its invocation, and, where fakeRenewRecordsEnv is set, in
-// renew.env the BUN_OPTIONS and LEGION_NOT_DUMPABLE_PARENT it was started with ("unset" for either
-// it was not), and either sleeps or exits the test-controlled code; anything else fails.
 const fakeThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 
 const fakeRenewRestartDelay = 5 * time.Second
 
-// fakeRenewRecordsEnv, set in the shim's environment, has the fake renewer write renew.env.
 const fakeRenewRecordsEnv = "AGENT_SECRETS_TEST_RECORD_ENV"
 
 func writeFakeAgentSecrets(t *testing.T, dir string) string {
@@ -114,9 +109,6 @@ func TestAHelloWithoutAgentSecretsIsAPlainHello2(t *testing.T) {
 	r.stop(t)
 }
 
-// TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer: the renewer is started with the
-// projected token file the runtime mounts, `agent-secrets renew --pod-token-file <file>`, so each
-// renewal carries the pod's current token for the broker to check against the enrollment.
 func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T) {
 	path := socketPath(t)
 	stub := listen(t, path)
@@ -213,8 +205,6 @@ func TestAnEnrollmentFrameOnAPaneWithoutAgentSecretsIsRefused(t *testing.T) {
 	r.stop(t)
 }
 
-// The kubelet rewrites the projected token in place before it expires, so the daemon's request
-// is answered with the token as the mount holds it now, not as it held it at the hello.
 func TestATokenRequestIsAnsweredWithTheTokenTheMountHoldsNow(t *testing.T) {
 	path := socketPath(t)
 	stub := listen(t, path)
@@ -260,15 +250,10 @@ func TestKeygenFailureEndsTheShimBeforeAnyDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := run(t, cfg, newClock())
-	// The shim ends on its own once keygen fails, from inside connect(), before any dial: wait
-	// for that rather than cancelling, which would race the keygen subprocess and could end the
-	// shim for the wrong reason (its own signalled stop) instead of the keygen failure.
 	r.awaitExit(t)
 	if r.code != 1 || !strings.Contains(r.err(), "agent-secrets keygen") || !strings.Contains(r.err(), "disk full") {
 		t.Fatalf("exit %d, err %q; want 1 naming keygen and its stderr", r.code, r.err())
 	}
-	// The shim never dialled: draining the listener's accept queue with a short deadline finds
-	// nothing waiting.
 	_ = stub.ln.(*net.UnixListener).SetDeadline(time.Now().Add(100 * time.Millisecond))
 	if _, err := stub.ln.Accept(); err == nil {
 		t.Fatal("the shim dialled before keygen succeeded")

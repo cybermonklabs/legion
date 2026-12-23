@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Today's phases are the steps of one task, default: the five phases that run work are its steps
-// 1 to 5, and the retro and the merge are the two kinds no plan names, at place 0. A phase that
-// runs no step (admitted, held, done, awaiting a person) has none. A run with no plan rows reads
-// its step as every run does (placeOnWalk), on the walk of today's steps (todaysWalk).
 func TestStepOfIsTodaysSequence(t *testing.T) {
 	t.Parallel()
 	type step struct {
@@ -59,9 +55,6 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	}
 }
 
-// The id of a record is a version 5 uuid of everything that tells one run of one step from every
-// other: the issue, its run, the task, the kind, the place and the count of starts of that place.
-// The start and the end of one run compute it apart, so it depends on nothing else.
 func TestAStepIDIsStableAndDistinct(t *testing.T) {
 	t.Parallel()
 	first := StepID("LEG-1", 1, record.StepPlace{Task: "default", Kind: "step", Place: 2}, 1)

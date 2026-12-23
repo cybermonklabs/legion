@@ -50,8 +50,6 @@ with_tools_test(
     name = "formal_model_role-epoch",
     args = [
         "--",
-        "env",
-        "QUINT=$${TEST_SRCDIR}/_main/$(rootpath //bazel/tools:quint)",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
@@ -59,7 +57,6 @@ with_tools_test(
         "role-epoch",
     ],
     data = [
-        "//bazel/tools:quint",
         "//tests/models:role_epoch_model_reads",
         "//tools/models/cmd/models",
     ],

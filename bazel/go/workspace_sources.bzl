@@ -20,7 +20,7 @@ def workspace_sources(name, kind = "all"):
         srcs = [
             "//%s:%s" % (child, group)
             for child, child_module in PACKAGES
-            if (child == package or child.startswith(prefix)) and (kind != "go" or child_module == module)
+            if (child == package or child[:len(prefix)] == prefix) and (kind != "go" or child_module == module)
             for group in local_groups
         ],
         visibility = ["//visibility:public"],

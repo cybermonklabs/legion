@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The sessions a database written before the store existed names and no write of the store
-// recorded: the session that opened an ask, a second session that follows it, a session an
-// ask.follower_added event named and that no longer follows, and two sessions a published
-// fallback copy recorded on Dispatch's form reached, with no project and under a project.
 const (
 	preStoreAsker            = "ses_backfill_asker"
 	preStoreFollower         = "ses_backfill_follower"
@@ -44,9 +40,6 @@ func seedCopiesOnDispatchsForm(t *testing.T, database *store.Store, cause model.
 	}
 }
 
-// seedPreStoreFollowers writes, as a build of the release before the store writes them, an ask a
-// session opened on CENS-1, its two follower rows and the event of a follower since removed, and
-// answers that event.
 func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -72,13 +65,6 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 	})
 }
 
-// TestTheBackfillGivesEverySessionTheCensusNamesItsNode is R14's backfill of the sessions an
-// existing ask names. The store census holds every session a row of the store names, or an
-// ask.follower_added event ever named, to a node (recordedSessions), and a session that only
-// asked or followed before the store existed was recorded by no write of the store, so the census
-// reports each of them before the backfill. The backfill's session pass reads the same definition
-// and writes each one's node, so the census reads zero after it, the node of a session an event
-// named carries that event as its cause, and a second run writes nothing.
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
 	left := seedPreStoreFollowers(t, writes)
@@ -129,16 +115,6 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	}
 }
 
-// requireTheSessionBatchLockOrder holds writeSessionBatch to its steps. The batch writes the node
-// of each session the census names that the store holds none of, as one statement on a pooled
-// connection: a session has no projection row, and the batch takes no owner lock and appends no
-// event. The two sessions' nodes are held as rows other transactions inserted and have not
-// committed, and the batch must queue behind them in ascending id, whatever order it read them in.
-// The issue's owner lock is held throughout, and the batch never queues behind it. The test
-// follows the session pass alone (backfillSessions): the asks and follower passes Backfill runs
-// after it take that lock, as the owner of the ask and the follower rows they state
-// (TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows), and following them would read their lock as
-// the session batch's.
 func requireTheSessionBatchLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database

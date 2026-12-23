@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// sameClaimLeft is whether two entries of issues.claim_left say the same: the same holder and
-// reason, at the same moment, read back from jsonb in whatever location it hands back.
 func sameClaimLeft(a, b *ClaimLeft) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -17,14 +15,6 @@ func sameClaimLeft(a, b *ClaimLeft) bool {
 	return a.Holder == b.Holder && a.Reason == b.Reason && a.At.Equal(b.At)
 }
 
-// issues.claim_left is the outcome of the newest claim release that judged the issue's holder and
-// left its claim (ClaimLeft), and RecordClaimLeft, the release's own statement, is its one writer:
-// PutStanding names the column in neither its insert nor its update, as it does members_owed. Every
-// site that records the issue writes a copy it read before its own fact, and the release runs on a
-// lane of its own, so a copy read before the release wrote its entry would write that entry away,
-// and a copy carrying an older entry would write the older one back. A nil entry clears it, and a
-// key with no record writes nothing and is no error: the release runs for an issue the daemon may
-// not record, which has no record to write into.
 func TestPutStandingKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

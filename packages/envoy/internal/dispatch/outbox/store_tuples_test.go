@@ -17,31 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// claimTuple is one tuple of a role's claim as this test compares them, in the order the log
-// holds them.
 type claimTuple struct {
 	Kind, ToKind, ToID string
 	Asserted           bool
 }
 
-// TestTheStoreHoldsNodesAndAppendedTuples is this half of the check c-store-tuples:
-// the facts a resolved role holder states, which a shell driver cannot reach - the holder lives
-// in Envoy's role claim bucket, and this pod's harness has none - so the check words them as
-// driven on the write path in process. The claim store is injected (roleClaimStub), so the run
-// needs no NATS at all: a resolution that reads a holder, and one that reads the role unclaimed.
-//
-// The other half of the check, which drives a comment through the real write path and reads the
-// node, its supertag, its attribute values and the event that caused each tuple, is the test of
-// the same name in internal/dispatch/api. One name, two write paths: the store writer is reached
-// from a request there and from the publisher's record here, and neither package can run the
-// other's path.
-//
-// What this half reads: the role's `held_by` tuple to the session the forward resolved, the
-// session `part_of` the role it claimed, the role's page under the role, and then - after a
-// resolution that reads the role unclaimed - the retraction that ends the claim, with the
-// earlier claim still readable in the history, in the order the two were written. Nothing here
-// updates a row: both facts are rows of their own. Last, it reads the visibility and the state
-// of every node the store holds, the role and the page the publisher wrote among them.
 func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	t.Parallel()
 	const (
@@ -54,8 +34,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	route := "role:" + role
 	seedIssue(t, database, key, &route)
 
-	// A resolution that reads a live holder: the claim store names it, and its record was
-	// written now, so the holder is live by every window the resolution judges it with.
 	held := liveClaim(holder)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: held, Sessions: held}
@@ -75,8 +53,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	requireTuple(t, database, graphstore.KindPage, graphstore.RolePageID(role), graphstore.TuplePartOf,
 		graphstore.KindRole, role, true)
 
-	// A resolution that reads the role unclaimed ends the claim. The holder is gone from the
-	// claim store, which is what a session that stopped leaves behind it.
 	deps = Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	appendEvent(t, database, broker, model.Event{
@@ -124,12 +100,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 			graphstore.KindSession, session, true)
 	}
 
-	// Every node the run writes carries both base attributes. The api half reads the nodes its
-	// comment path wrote, and the role and the role's page are written here, by the arms the
-	// publisher's record splices in, so this half reads its own. The session that held the role
-	// is no node of this write: a holder resolved over the bus is in no table this child
-	// projects, so the record states its tuples alone and leaves its node to the writer that
-	// sees a row naming it (outbox's deliveredGraph), and the loop reads it if any write made it.
 	requireBaseAttributes(t, database, []graphstore.Node{
 		{Kind: graphstore.KindRole, ID: role},
 		{Kind: graphstore.KindPage, ID: graphstore.RolePageID(role)},
@@ -138,14 +108,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	})
 }
 
-// requireBaseAttributes fails unless the store holds each node of written, and unless every node
-// it holds carries visibility and state, both as the node row's columns and as current tuples,
-// naming the node that lacks either. A node whose row names a project or parties carries that
-// attribute as a current tuple too, and a node whose row names neither carries no tuple of it: a
-// role, a page, a person or an attribute belongs to no project. Every node the store holds is
-// read rather than the named ones alone, so a node the record wrote that this test does not name
-// is held to the same rule; written is what the run must have written for the loop to read
-// anything of the publisher's.
 func requireBaseAttributes(t *testing.T, database *store.Store, written []graphstore.Node) {
 	t.Helper()
 	ctx := context.Background()
@@ -204,7 +166,6 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 	t.Logf("%d node(s) read for visibility and state, the publisher's %d among them", len(held), len(written))
 }
 
-// claimTuples is every held_by tuple of one role, in the order the log holds them.
 func claimTuples(t *testing.T, database *store.Store, role string) []claimTuple {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -230,8 +191,6 @@ func claimTuples(t *testing.T, database *store.Store, role string) []claimTuple 
 	return claims
 }
 
-// currentHolder is the session a role holds now, read the way every current read reads a
-// relation: the newest tuple per far end, kept while that newest one asserts.
 func currentHolder(t *testing.T, database *store.Store, role string) string {
 	t.Helper()
 	tuples, err := graphstore.CurrentOut(context.Background(), database.Pool,
@@ -245,7 +204,6 @@ func currentHolder(t *testing.T, database *store.Store, role string) string {
 	return tuples[0].ToID
 }
 
-// requireTuple fails unless the store holds that one tuple, asserted as stated.
 func requireTuple(t *testing.T, database *store.Store, fromKind, fromID, kind, toKind, toID string, asserted bool) {
 	t.Helper()
 	var rows int
