@@ -111,6 +111,9 @@ type routing struct {
 // planner, which expects many more kept rows than a batch keeps, merges them with a walk of every
 // event's id.
 //
+// Test-held types ($5) must be absent from the due candidates and the owner window. Otherwise
+// they could use up the batch limit or be settled as blockers even without a send.
+//
 // A Legion record row (a type of $3, model.RecordEventTypes) has no owner column, so it is read
 // as every ownerless row is; its last two columns are the key and project of the issue its
 // payload names (recordIssue), null for every other row and for a record whose issue is gone.
@@ -120,6 +123,7 @@ const readBatchSQL = `
 		from events
 		where published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
+		  and ($5::text[] is null or type <> all($5))
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		order by id
@@ -129,6 +133,7 @@ const readBatchSQL = `
 		from events
 		where published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
+		  and ($5::text[] is null or type <> all($5))
 		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
@@ -154,6 +159,7 @@ const readBatchSQL = `
 			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
+			  and ($5::text[] is null or e.type <> all($5))
 			order by e.id
 			limit $1
 		) w
@@ -207,7 +213,7 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, deps.HoldPublishTypes)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}

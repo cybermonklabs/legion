@@ -81,6 +81,8 @@ type Deps struct {
 	// renewal back.
 	Store     *store.Store
 	Publisher Publisher
+	// HoldPublishTypes removes test-held types from the scan's eligible work until restart.
+	HoldPublishTypes []string
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes

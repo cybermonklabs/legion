@@ -896,6 +896,7 @@ func (l *lanes) statement(fn func() error) error {
 // database's clock, and false when neither waits on one. Both are read, because the one timer
 // arms the one wake the holder's scan and its fallback pass run on. A scan that failed, or a read
 // of it that does, is retried retry.BaseDelay later.
+// A due test-held retry would keep this timer firing without giving the scan any work.
 func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
 	if failed {
 		return retry.BaseDelay, true
@@ -906,11 +907,12 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 			(select min(next_attempt_at) from events
 			 where published_at is null
 			   and next_attempt_at is not null
+			   and ($1::text[] is null or type <> all($1))
 			   and (payload ->> 'pending') is distinct from 'true'),
 			(select min(next_attempt_at) from comment_fallback_copies
 			 where settled_at is null and next_attempt_at is not null)
 		) - now()) * 1000000)::bigint
-	`).Scan(&micros); err != nil {
+	`, o.deps.HoldPublishTypes).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)
 		}
