@@ -337,7 +337,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 			return model.Ask{}, err
 		}
 		if err := queuePersonMentions(ctx, tx, ledger, inbox.MentionWrite{
-			ThreadID: written.ID, Kind: "ask", IssueKey: written.IssueKey, ArtifactID: written.ArtifactID,
+			ThreadID: written.ID, Kind: "ask", ItemKind: "ask", IssueKey: written.IssueKey, ArtifactID: written.ArtifactID,
 			ID: written.ID, At: written.Answer.At, Author: actor,
 		}, named.people, nil, people); err != nil {
 			return model.Ask{}, err

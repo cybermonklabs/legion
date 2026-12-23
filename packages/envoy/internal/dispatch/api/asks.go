@@ -397,8 +397,8 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
-		ThreadID: rowID, Kind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		At: ask.CreatedAt, Author: actor, Question: true,
+		ThreadID: rowID, Kind: "ask", ItemKind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		ID: rowID, At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false

@@ -954,7 +954,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		kind = "ask"
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
-		ThreadID: commentThread(comment), Kind: kind, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		ThreadID: commentThread(comment), Kind: kind, ItemKind: "comment", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
 		ID: comment.ID, At: comment.CreatedAt, Author: actor,
 	}, parties.people, parties.explicit, &people); err != nil {
 		s.writeHandlerError(w, r, err)

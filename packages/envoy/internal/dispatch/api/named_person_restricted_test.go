@@ -13,12 +13,14 @@ import (
 )
 
 const (
-	namedPersonProject  = "NAMED"
-	namedPersonAuthor   = "alice.harper@example.com"
-	namedPersonSilent   = "nolan.pierce@example.com"
-	namedPersonUnlisted = "fiona.bennett@example.com"
-	namedPersonInvited  = "grace.morgan@example.com" // Listed, but there is no people row.
-	namedPersonUnknown  = "oliver.wright@example.com"
+	namedPersonProject       = "NAMED"
+	namedPersonAuthor        = "alice.harper@example.com"
+	namedPersonSilent        = "nolan.pierce@example.com"
+	namedPersonUnlisted      = "fiona.bennett@example.com"
+	namedPersonInvited       = "grace.morgan@example.com" // Listed, but there is no people row.
+	namedPersonUnknown       = "oliver.wright@example.com"
+	namedPersonOwnerListed   = "listed-control@example.com"
+	namedPersonOwnerUnlisted = "unlisted-control@example.com"
 )
 
 type namedPersonFixture struct {
@@ -30,10 +32,10 @@ func newNamedPersonFixture(t *testing.T) namedPersonFixture {
 	t.Helper()
 	f := namedPersonFixture{accessFixture: newAccessFixture(t, testServerOptions{})}
 	f.issue = f.project(t, namedPersonProject)
-	for _, login := range []string{namedPersonAuthor, namedPersonSilent, namedPersonUnlisted} {
+	for _, login := range []string{namedPersonAuthor, namedPersonSilent, namedPersonUnlisted, namedPersonOwnerListed, namedPersonOwnerUnlisted} {
 		seedMember(t, f.database, f.deps, login, "full", "")
 	}
-	for _, login := range []string{accessRestricted, namedPersonAuthor, namedPersonSilent, namedPersonInvited} {
+	for _, login := range []string{accessRestricted, namedPersonAuthor, namedPersonSilent, namedPersonInvited, namedPersonOwnerListed} {
 		namedPersonStatus(t, "list "+login, f.send(t, http.MethodPut,
 			"/api/v2/projects/"+namedPersonProject+"/access/persons/"+login, nil, accessOwner), http.StatusOK)
 	}
@@ -314,6 +316,19 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 				t.Errorf("the accepted Markdown write lost its submitted link to %s: %s", named, response.Body.String())
 			}
 			f.checkMention(t, response, last, route.mentionEvent, named, reached)
+			item := decodeBody[struct {
+				ID string `json:"id"`
+			}](t, response)
+			var recorded bool
+			wantRecord := reached || by == accessOwner && named == namedPersonOwnerUnlisted
+			if err := f.database.Pool.QueryRow(t.Context(), `
+				select exists (
+					select from item_person_mentions
+					where ($1::uuid in (comment_id, ask_id, message_id))
+						and login = $2 and writer->>'id' = $3
+				)`, item.ID, named, by).Scan(&recorded); err != nil || recorded != wantRecord {
+				t.Errorf("mention provenance on %s by %s for %s: %t (%v), want %t", item.ID, by, named, recorded, err, wantRecord)
+			}
 			return
 		}
 		// In addition to the status, verify that the accepted request really selected the person.
@@ -339,10 +354,12 @@ func (f namedPersonFixture) checkNamedPersonRoute(t *testing.T, version string, 
 	t.Run("open target", func(t *testing.T) {
 		accept(accessRestricted, namedPersonAuthor, true)
 		accept(accessRestricted, accessOwner, true)
-		accept(accessOwner, namedPersonSilent, true)
+		// Naming either control as the owner can make them visible for later probes.
+		// Keep those writes off the people whose only ties this test checks.
+		accept(accessOwner, namedPersonOwnerListed, true)
 		// The owner can still submit a known unlisted login. On a private project it has
 		// never received a mention, since it cannot see the project.
-		accept(accessOwner, namedPersonUnlisted, false)
+		accept(accessOwner, namedPersonOwnerUnlisted, false)
 
 		if route.mentionEvent != "" && !route.explicitMention {
 			comparison := newNamedPersonFixture(t)

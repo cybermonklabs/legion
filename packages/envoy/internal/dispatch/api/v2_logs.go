@@ -396,13 +396,17 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
-		return
-	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
+	_, limited := restrictedPersonViewer(r.Context())
+	var kept listAnswerKey
+	if !limited {
+		etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+		if answerNotModified(w, r, etag) {
+			return
+		}
+		kept = listAnswerKeyFor(r, eventFeedV2Route, key, etag)
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
@@ -412,6 +416,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	if limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+		WriteJSON(w, http.StatusOK, events)
+		return
+	}
 	encoded, err := encodeListAnswer(events)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -456,6 +465,9 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
+	if _, limited := restrictedPersonViewer(r.Context()); limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	WriteJSON(w, http.StatusOK, events)
 }
 

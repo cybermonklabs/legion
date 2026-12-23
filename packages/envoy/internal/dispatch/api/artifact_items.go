@@ -107,5 +107,8 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
+	if _, limited := restrictedPersonViewer(r.Context()); limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	WriteJSON(w, http.StatusOK, events)
 }

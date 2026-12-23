@@ -496,7 +496,11 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
-A kept comment list or event feed is keyed by the projects its caller sees.
+A kept comment list or event feed is keyed by the projects its caller sees. A limited member's
+event feed includes a person in `thread_logins` only if that person is visible on a readable item
+in the event's project now. This also applies to older pages: adding or removing the naming
+evidence can change the people listed on a stored event. Limited feeds are not cached. Mentions
+count only when the write recorded their source; a routing subscription alone does not count.
 
 ## Session scope
 

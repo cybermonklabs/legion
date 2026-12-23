@@ -1,0 +1,5 @@
+kind: Changed
+body: A limited member can name people who were assigned, handed an ask, or mentioned on a readable item in the same project. Event and write responses omit people whose only connection is a routing subscription. New person mentions record their source; older mentions without a record do not grant name visibility.
+time: 2026-12-23T08:10:41Z
+custom:
+    Issue: INFRA-7414

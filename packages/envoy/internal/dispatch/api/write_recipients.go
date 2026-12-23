@@ -28,7 +28,8 @@ const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
+	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -247,7 +248,8 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return answer
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	answer.Known = err == nil
+	viewer, limited := restrictedPersonViewer(ctx)
+	answer.Known = err == nil && !limited
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -263,9 +265,21 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		seen[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
+	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
+	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
+		addRecipient := add
+		if limited {
+			addRecipient = func(item model.WriteRecipient) {
+				if item.Kind == "person" {
+					pendingPeople = append(pendingPeople, item)
+					return
+				}
+				add(item)
+			}
+		}
 		for _, item := range event.Items {
-			add(item)
+			addRecipient(item)
 		}
 		for _, subject := range event.Subjects {
 			if s.deps.Envoy == nil {
@@ -288,8 +302,24 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				}
 			}
 		}
-		if err := s.addRecordedWriteRecipients(ctx, event.Event, add); err != nil {
+		if err := s.addRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
 			answer.Known = false
+		}
+		// The recorded-audience reader can call addRecipient while it still owns a pooled
+		// connection. Resolve the visible names after it has finished reading its rows.
+		if len(pendingPeople) != 0 {
+			names, err := filter.names(event.Event.Project)
+			if err != nil {
+				answer.Known = false
+			} else {
+				for _, item := range pendingPeople {
+					if _, seen := slices.BinarySearch(names, item.ID); seen {
+						add(item)
+					}
+				}
+			}
+			clear(pendingPeople)
+			pendingPeople = pendingPeople[:0]
 		}
 	}
 	// A session reached both through a role and its own subscription is named once. The

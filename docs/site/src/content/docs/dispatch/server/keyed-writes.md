@@ -22,6 +22,10 @@ For an array or bodiless success, `Prefer: return=representation; include="dispa
 A negotiated `204` becomes `200` with `value: null`.
 Without that preference, the status and body are unchanged, including an array's final newline.
 Object answers keep their existing optional `write_recipients` member without requiring the preference.
+For a limited member, a person's name appears in `write_recipients` only if the member can already
+see that person on a readable item in the write's project. An inbox subscription alone does not count.
+When the write records events, the limited member's snapshot reports that its audience is
+not complete (`known: false`), even if no recipient was removed.
 Changing `Prefer` on a retry neither changes the fingerprint nor runs the handler again.
 This build merges `Prefer` into `Vary` once without replacing existing members, and never answers `Dispatch-Canonical-Write-Value`.
 

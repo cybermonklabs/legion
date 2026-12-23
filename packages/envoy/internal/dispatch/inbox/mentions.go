@@ -15,6 +15,7 @@ import (
 type MentionWrite struct {
 	ThreadID   string
 	Kind       string
+	ItemKind   string
 	IssueKey   *string
 	ArtifactID *string
 	ID         string
@@ -39,7 +40,7 @@ func RecordMentions(b *store.WriteBatch, write MentionWrite, people, explicit []
 		id = &write.ID
 	}
 	b.Queue("record person mentions", recordMentionsSQL, people, explicit, writer, write.ThreadID,
-		write.Kind, write.IssueKey, write.ArtifactID, write.At, id).QueryRow(func(row pgx.Row) error {
+		write.Kind, write.IssueKey, write.ArtifactID, write.At, id, write.ItemKind, write.ID, write.Author).QueryRow(func(row pgx.Row) error {
 		var reached []string
 		var unknown *string
 		if err := row.Scan(&reached, &unknown); err != nil {
@@ -58,12 +59,14 @@ var recordMentionsSQL = `
 		select login from candidates
 		where email is null and login = any($2::text[])
 		order by position limit 1
-	), reached as (
-		select c.login, c.position, p.key as project_key
-		from candidates c
-		join public.projects p on p.key = case when $6::text is not null
+	), project as (
+		select p.key, p.owner, p.visibility
+		from public.projects p where p.key = case when $6::text is not null
 			then (select project_key from issues where key = $6::text)
 			else (select project_key from artifacts where id = $7::uuid) end
+	), reached as (
+		select c.login, c.position, p.key as project_key
+		from candidates c cross join project p
 		where c.email is not null and c.login <> $3::text
 		  and ` + accessrule.PersonSeesProjectSQL("c.email", "c.member_kind", "p") + `
 	), enrolled as (
@@ -74,5 +77,15 @@ var recordMentionsSQL = `
 		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
 		from reached where not exists (select from unknown)
 		on conflict (login, thread_id) do nothing
+	), named_people as (
+		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
+		select case when $10::text = 'comment' then $11::uuid end,
+		       case when $10::text = 'ask' then $11::uuid end,
+		       case when $10::text = 'message' then $11::uuid end,
+		       login, $12::jsonb
+		from candidates
+		where email is not null and login <> $3::text
+		  and exists (select from project) and not exists (select from unknown)
+		on conflict do nothing
 	)
 	select array(select login from reached order by position), (select login from unknown)`
