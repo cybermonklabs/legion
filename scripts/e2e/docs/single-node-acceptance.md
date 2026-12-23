@@ -52,7 +52,7 @@ No process the run starts inherits an App credential: the two broker secrets and
 - `engine-events`: set a scratch issue to `todo`, read the typed event with the daemon broker identity, and prove the daemon and monitor NATS users see the same event while the daemon user without the engine subscription is refused.
 
 - [`architect-a2`](lib/architect-a2.md): one planned implementation step and one pull request to `main`.
-  The architect binds the pull request, then requests a retro and a merger after the implementation report.
+  After the implementation report, the architect requests a retro and a merger, binds the pull request, and only then sends the merger permission.
   The merger records the agreed `after_merge` check only after Dispatch confirms the protected merge.
   Verified close must be refused before the merge and again after the merge while the check is pending.
   The proof removes the task terminal event from a second copy of the captured facts and requires the judge to fail on that copy.

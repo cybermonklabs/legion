@@ -61,8 +61,16 @@ $record[0] as $work
 | $architect_events[0] as $issue_page
 | (issue_events($issue_page; "pull_request.finalized") | last) as $issue_merge
 | (issue_events($issue_page; "work.report_recorded") | for_request(.; $merger[0]) | first) as $issue_merge_report
+| (issue_events($issue_page; "work.session_requested")) as $issue_starts
+| (issue_events($issue_page; "request.answered") | map(select(
+    .payload.request_kind == "delivery_set" and .payload.answer == "committed" and
+    .payload.result.record_revision == $work.delivery_set.record_revision)) | last) as $binding
+| (for_request($issue_starts; $retro[0]) + for_request($issue_starts; $merger[0])) as $delivery_requests
+| require($binding != null and $issue_merge != null and $binding.seq < $issue_merge.seq and
+    ($delivery_requests | length) == 2 and all($delivery_requests[]; .seq < $binding.seq);
+    "delivery was not bound after both role requests and before the merge")
 | require($issue_merge != null and $issue_merge_report != null and
-    any(close_refusals($issue_page)[]; .seq < $issue_merge.seq and
+    any(close_refusals($issue_page)[]; $binding.seq < .seq and .seq < $issue_merge.seq and
       any(.payload.result.unmet[]; .condition == "delivery")) and
     any(post_merge_close_refusals($issue_page; $issue_merge)[]; .seq < $issue_merge_report.seq);
     "verified close was not refused before and after merge while its check was pending")
