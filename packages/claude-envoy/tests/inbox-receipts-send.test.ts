@@ -2121,6 +2121,42 @@ test("beside a bridge that takes receipts, a Send a Stop left unknown whose cann
   }
 })
 
+// The same after a restart: the Send's line's connection ended before the bridge answered, and its
+// process then ended. The hand-over saved the Send's wait start before the line went out, so the
+// restarted session still has it: a Stop then leaves the restored Send unknown, and its cannot-tell
+// reply comes at that start plus `UNKNOWN_SEND_BOUND_MS`, and none before. Control: a hand-over
+// beside such a bridge that saves no wait start (`receipts-hand-over-unsaved`).
+test("in a pane whose bridge takes receipts, a Send whose line's connection ended unanswered before a restart, which a Stop then left unknown, gets its cannot-tell reply at the bound from the wait start its hand-over saved", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "hangup")
+  const first = await pane(directory)
+  try {
+    await first.deliver(1)
+    expect(inbox.sends()).toHaveLength(1)
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  let clock = Date.now()
+  const second = await pane(directory, new Set(), { stops: true, clock: () => clock })
+  try {
+    expect(await second.turnStop().stopTurn("bridge-turn")).toEqual({
+      outcome: "stopped",
+      withdrawn: [],
+      withdrawn_attempts: [],
+    })
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS - 1_000
+    await second.router().recover()
+    expect(second.posts).toEqual([])
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
+    await second.router().recover()
+    expect(second.posts).toEqual([["reply", CANNOT_TELL.result]])
+    expect(inbox.sends()).toHaveLength(1)
+  } finally {
+    await second.close()
+  }
+})
+
 // The same Send's own row comes with no event of it: Claude Code wrote it while no process of this
 // plugin watched the transcript, so the plugin restarted after the cannot-tell reply, or it came
 // in a form no event names the Send's row in, as a fold that names it only by source_uuid. A
@@ -2228,7 +2264,8 @@ test("a Send whose cannot-tell reply an earlier process posted while the bridge 
 // A Send the bridge answered transcript_unread is watched for the bridge's settled line, which
 // alone proves its write, since the bridge said no sync covered its row. A restart before its
 // cannot-tell reply posted restores the watch, and a Stop then leaves the restored Send unknown;
-// its reply posts at once, as one with no wait start. Its own row then comes and a bridge that
+// its reply posts at its bound, from the wait start its hand-over saved, with the watch unsettled,
+// and none before. Its own row then comes and a bridge that
 // answers a line marked row_seen taken stands by, but the row is no write here: the settled line
 // posts the one write receipt, after the reply, as it does for every watched Send. Control: the
 // reply of a watched Send left supersedable by its own row (`watched-reply-supersedable`).
@@ -2247,7 +2284,8 @@ test("a watched Send a Stop left unknown after a restart gets one write receipt,
   const sent = inbox.send()
   if (sent === undefined) throw new Error("the bridge has no line of the Send")
   const opened = inbox.receipts.length
-  const second = await pane(directory, new Set(), { stops: true })
+  let clock = Date.now()
+  const second = await pane(directory, new Set(), { stops: true, clock: () => clock })
   try {
     await until("the reopened receipts connection", () => inbox.receipts.length > opened)
     expect(await second.turnStop().stopTurn("bridge-turn")).toEqual({
@@ -2255,6 +2293,10 @@ test("a watched Send a Stop left unknown after a restart gets one write receipt,
       withdrawn: [],
       withdrawn_attempts: [],
     })
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS - 1_000
+    await second.router().recover()
+    expect(second.posts).toEqual([])
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
     await second.router().recover()
     expect(second.posts).toEqual([["reply", CANNOT_TELL.result]])
     inbox.answerWith("ok")
@@ -4032,6 +4074,40 @@ test("a restarted server posts one write receipt at the settled line that ends t
     await second.router().recover()
     expect(second.posts).toEqual([["written", MESSAGE, 1]])
     expect(second.replies).toEqual([])
+  } finally {
+    await second.close()
+  }
+})
+
+// A Stop after a restart leaves unknown a restored Send whose line the bridge still holds. The
+// bridge answers a line it holds at its own bound, so that answer bounds the Send's reply, not the
+// clock: past the Send's wait start plus `UNKNOWN_SEND_BOUND_MS`, while the hold stands, a pass
+// posts nothing, and the bridge's settled line then gives one write receipt and no cannot-tell
+// reply. Control: a mark's reply that the clock alone bounds (`mark-clock-alone`).
+test("after a restart, a Send a Stop left unknown whose line the bridge still holds gets no cannot-tell reply while the hold stands, past its bound too, and one write receipt at the bridge's settled line", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  await heldThenClosed(directory, inbox.send)
+  const opened = inbox.receipts.length
+  let clock = Date.now()
+  const second = await pane(directory, new Set(), { stops: true, clock: () => clock })
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    expect(await second.turnStop().stopTurn("bridge-turn")).toEqual({
+      outcome: "stopped",
+      withdrawn: [],
+      withdrawn_attempts: [],
+    })
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
+    await second.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    expect(second.posts).toEqual([])
+    await inbox.settle()
+    await until("the write receipt", () => second.posts.some(([kind]) => kind === "written"))
+    await until("the hold's end saved", async () => (await second.savedHolds()) === undefined)
+    await actOnAttempt(KEY, () => undefined)
+    await second.router().recover()
+    expect(second.posts).toEqual([["written", MESSAGE, 1]])
   } finally {
     await second.close()
   }

@@ -211,9 +211,9 @@ export interface DecideInput {
    *  keeps no journal, so nothing keeps a Send handed over again from being written twice (the
    *  router's `inbox`). A bridge that writes under the attempt's own id is guarded by that id. */
   readonly unguardedPane?: boolean
-  /** The record is a Stop's unknown mark whose Send's bound has not passed (`AttemptRecord.since`):
-   *  its cannot-tell reply waits for it. */
-  readonly boundPending: boolean
+  /** Whether a cannot-tell reply of the cause given must still wait for the Send's bound, since a
+   *  host may still hold the Send (the router's `replyDue`). */
+  readonly replyWaits: (cause: CannotTellCause) => boolean
 }
 
 /** What a session whose Legion bridge takes receipts keeps of an attempt beside its receipt, which
@@ -472,6 +472,12 @@ function untold(cause: CannotTellCause): Decision {
   }
 }
 
+/** The cannot-tell answer for `cause` once its reply may post, and until then a wait: the frame goes
+ *  back to the listener undecided, and a pass posts nothing yet (`DecideInput.replyWaits`). */
+function untoldAtBound(input: DecideInput, cause: CannotTellCause): Decision {
+  return input.replyWaits(cause) ? answer("wait", "nothing") : untold(cause)
+}
+
 /** Settle the write on the record's row. */
 const take = (): Decision => answer("take", "take")
 
@@ -500,18 +506,18 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
     case "row-by-identity":
       return take()
     case "cannot-tell":
-      return cannotTell(attempt, input.boundPending)
+      return cannotTell(attempt, input.replyWaits)
     case "row-by-words":
-      return live.syncing || live.holds ? take() : untold("words")
+      return live.syncing || live.holds ? take() : untoldAtBound(input, "words")
     case "prompt-taken":
-      return live.holds ? answer("taken", "nothing") : untold("prompt")
+      return live.holds ? answer("taken", "nothing") : untoldAtBound(input, "prompt")
     case "handed":
       if (live.holds) return answer("taken", "nothing")
-      if ((attempt.links?.length ?? 0) > 0) return untold("link")
-      if (attempt.wrote === "failed") return untold("unguarded")
+      if ((attempt.links?.length ?? 0) > 0) return untoldAtBound(input, "link")
+      if (attempt.wrote === "failed") return untoldAtBound(input, "unguarded")
       // A Send handed over that no process holds was handed over before a restart; where nothing
       // guards its second write, whether Claude Code has it cannot be told.
-      if (input.unguardedPane === true) return untold("unguarded")
+      if (input.unguardedPane === true) return untoldAtBound(input, "unguarded")
       return answer("hand-over", "nothing", {
         canWithdraw: stopMayWithdraw(attempt, live),
         answerGivenUp: inForce(attempt, live),
@@ -525,16 +531,16 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
   }
 }
 
-/** A cannot-tell answer's cell: posted, it is answered; owed, the frame posts it itself, except on
- *  the causes a recovery pass answers (`WAIT_CAUSES`), and a Stop's unknown mark waits for its
- *  Send's bound before that pass posts it (`boundPending`). */
+/** A cannot-tell answer's cell: posted, it is answered; owed, it waits while its reply must
+ *  (`DecideInput.replyWaits`), and then the frame posts it itself, except on the causes a recovery
+ *  pass answers (`WAIT_CAUSES`). */
 function cannotTell(
   attempt: Extract<AttemptRecord, { state: "cannot-tell" }>,
-  boundPending: boolean,
+  replyWaits: DecideInput["replyWaits"],
 ): Decision {
   if (attempt.posted === true) return answer("taken", "nothing")
+  if (replyWaits(attempt.cause)) return answer("wait", "nothing")
   if (WAIT_CAUSES[attempt.cause] !== true) return untold(attempt.cause)
-  if (owedUnknownMark(attempt) && boundPending) return answer("wait", "nothing")
   return {
     frame: "wait",
     pass: "cannot-tell",

@@ -2113,7 +2113,13 @@ test("a turn file written beside a bridge that takes no receipts and restored be
     receipts.push(key)
   }
   const decided = (state: RecordTurnState, key: string) =>
-    decide({ ...state.attemptFacts(key), live: NOT_LIVE, command: NO_COMMAND, card: "none" })
+    decide({
+      ...state.attemptFacts(key),
+      live: NOT_LIVE,
+      command: NO_COMMAND,
+      card: "none",
+      replyWaits: () => false,
+    })
   const terminal = userTurnState(file, await readUserTurnState(file))
   for (const key of [written, reserved, handed, withdrawn]) await terminal.handle(key)
   await terminal.delivered("row-written", "written-message", "identity", written)
@@ -2198,6 +2204,7 @@ const recordAnswer = (state: RecordTurnState, key: string): string => {
     command: NO_COMMAND,
     card: "none",
     unguardedPane: true,
+    replyWaits: () => false,
   })
   if (decision.frame === "wait") return decision.pass
   if (decision.frame !== "refuse") return decision.frame === "taken" ? "answered" : decision.frame
