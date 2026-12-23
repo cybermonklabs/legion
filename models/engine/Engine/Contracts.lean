@@ -2342,16 +2342,35 @@ def r12_16_wrongWinner : Prop :=
         ∃ high, Candidate (r.state m) b m w.1.key.issue high w.1.route ∧
           ¬ Wins (r.state m) b w.2.1.key.issue w.2.1.route w.1.key.issue w.1.route)
 
+private def falseVerdictStands {rules : Rules} (r : Runner rules) (b : Boundary)
+    (n m : Nat) (verdict : RuleRunner.EligibilityVerdict) : Prop :=
+  (∀ k, n ≤ k → k ≤ m →
+    b.blockers k verdict.issue = some (verdict.eligibility.basis.revision, false) ∧
+    ∃ row, (world (r.state k)).dispatch.issues verdict.issue = some row ∧
+      row.row.basis = verdict.eligibility.basis) ∧
+  (r.state m).native.lastVerdict verdict.issue = some verdict.ordinal ∧
+  ∀ k, n < k → k ≤ m → ∀ other : RuleRunner.EligibilityVerdict,
+    r.event k = .eligibility other → other.issue ≠ verdict.issue
+
 def r12_16_blockerOnlyChange (mutant : Rules) : Prop :=
   ExactControl mutant admission false
-    (fun r b n (res : Admission.Reservation) => ∃ x earlier blocker,
-      earlier < n ∧ (world (r.state n)).dispatch.issues res.key.issue = some x ∧
-      b.verdictSource n res.key.issue = some (.blockerEdit blocker) ∧
-      PublishedVerdict (r.state n) res.key.issue x ∧ ¬ CurrentVerdict (r.state n) b n res.key.issue x ∧
-      (world (r.state earlier)).dispatch.issues res.key.issue = some x ∧
-      CurrentVerdict (r.state earlier) b earlier res.key.issue x)
-    (fun r _ n res => ¬ NewReservation r n res)
-    (fun r _ n res => NewReservation r n res)
+    (fun r b n (w : Admission.Reservation × RuleRunner.EligibilityVerdict) =>
+      let (res, verdict) := w
+      r.event n = .eligibility verdict ∧ verdict.issue = res.key.issue ∧
+      verdict.eligibility = ⟨res.basis, false⟩ ∧
+      ∃ x earlier blocker, earlier < n ∧
+        verdict.source = .blockerEdit blocker ∧ verdict.edit = some .add ∧
+        (world (r.state n)).dispatch.issues res.key.issue = some x ∧
+        b.verdictSource n res.key.issue = some (.blockerEdit blocker) ∧
+        PublishedVerdict (r.state n) res.key.issue x ∧ ¬ CurrentVerdict (r.state n) b n res.key.issue x ∧
+        (world (r.state earlier)).dispatch.issues res.key.issue = some x ∧
+        CurrentVerdict (r.state earlier) b earlier res.key.issue x)
+    (fun r b n w => ∀ m > n, falseVerdictStands r b n m w.2 →
+      ∀ res, res.key.issue = w.2.issue → ¬ NewReservation r m res)
+    (fun r b n w => ∃ m > n, falseVerdictStands r b n m w.2 ∧
+      (fleet (r.state m)).occupied.length < (fleet (r.state m)).engine.capacity ∧
+      (fleet (r.state m)).eligibility w.1.key.issue = some ⟨w.1.basis, true⟩ ∧
+      NewReservation r m w.1)
 def r12_16_noReservation : Prop := UnreservedTurn admission
 def r12_16_uncommittedGrant (mutant : Rules) : Prop :=
   ExactControl mutant admission false
