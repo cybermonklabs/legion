@@ -31,6 +31,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -96,7 +97,15 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 
 type manifestElement struct {
 	elementVersions
-	Name string `json:"name"`
+	Name            string                    `json:"name"`
+	ContentVersions map[string]contentVersion `json:"content_versions"`
+}
+
+// contentVersion is one entry of a node's or a type's content_versions: a content shape wider than
+// its base rule, read from since and created from creatable_since, null where no build creates it.
+type contentVersion struct {
+	Since          int  `json:"since"`
+	CreatableSince *int `json:"creatable_since"`
 }
 
 type manifestAttribute struct {
@@ -110,10 +119,11 @@ type manifestAttribute struct {
 
 type manifestType struct {
 	elementVersions
-	Name       string                       `json:"name"`
-	Content    string                       `json:"content"`
-	Attributes map[string]manifestAttribute `json:"attributes"`
-	Parents    []string                     `json:"parents"`
+	Name            string                       `json:"name"`
+	Content         string                       `json:"content"`
+	ContentVersions map[string]contentVersion    `json:"content_versions"`
+	Attributes      map[string]manifestAttribute `json:"attributes"`
+	Parents         []string                     `json:"parents"`
 }
 
 type blockManifest struct {
@@ -134,6 +144,17 @@ func readManifest(t *testing.T, path string) blockManifest {
 		t.Fatalf("decode the block manifest %s: %v", path, err)
 	}
 	return manifest
+}
+
+// skipBesideThisRelease skips a row of this release's change where build reads this build's
+// block schema version, as a build of this release does: what the row proves needs a previous build
+// that reads below it, and why says what.
+func skipBesideThisRelease(t *testing.T, build previousBuild, why string) {
+	t.Helper()
+	if version := readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version; version >= pmdoc.SchemaVersion() {
+		t.Skipf("the previous build (%s) reads block schema version %d, this build's %d: %s needs a previous build that reads below it",
+			shortCommit(build.commit), version, pmdoc.SchemaVersion(), why)
+	}
 }
 
 func (m blockManifest) declared() map[string]elementVersions {
@@ -162,6 +183,19 @@ func (m blockManifest) creatable() int {
 		if since, _ := element.numbers(); m.creates(element) {
 			creatable = max(creatable, since)
 		}
+	}
+	shapes := func(versions map[string]contentVersion) {
+		for _, shape := range versions {
+			if shape.CreatableSince != nil && *shape.CreatableSince <= m.Version {
+				creatable = max(creatable, shape.Since)
+			}
+		}
+	}
+	for _, node := range m.Nodes {
+		shapes(node.ContentVersions)
+	}
+	for _, typed := range m.Types {
+		shapes(typed.ContentVersions)
 	}
 	return creatable
 }

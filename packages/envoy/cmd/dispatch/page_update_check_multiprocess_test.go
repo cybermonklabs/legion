@@ -253,12 +253,14 @@ const checkedPageDepthClock = pmdoc.MaxTreeDepth
 
 func checkedPageRefusalRows() []checkedPageRefusalRow {
 	return []checkedPageRefusalRow{
-		{name: "1-list-in-a-requirement", cause: "bullet_list",
+		{name: "1-list-item-in-a-requirement", cause: "list_item",
 			change: func(t *testing.T, doc *crdt.Doc) []byte {
-				return checkedPageChild(t, doc, "requirement", "bullet_list")
+				return checkedPageChild(t, doc, "requirement", "list_item")
 			}},
-		{name: "2-heading-in-a-check", cause: "heading",
-			change: func(t *testing.T, doc *crdt.Doc) []byte { return checkedPageChild(t, doc, "check", "heading") }},
+		{name: "2-unknown-element-in-a-check", cause: "unknown_element_for_page_check",
+			change: func(t *testing.T, doc *crdt.Doc) []byte {
+				return checkedPageChild(t, doc, "check", "unknown_element_for_page_check")
+			}},
 		{name: "4-strong-mark-payload-true", cause: "strong",
 			change: func(t *testing.T, doc *crdt.Doc) []byte { return checkedPageMark(t, doc, "strong", true) }},
 		{name: "undeclared-attribute-on-a-requirement", cause: "stray",
@@ -477,7 +479,7 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	if !strings.Contains(text, checkedPagePredecessorText) || (mode.mixed() && !strings.Contains(text, checkedPageValidPart)) {
 		t.Fatalf("the API reads %q once the predecessor arrived, want the predecessor's text and the valid part", text)
 	}
-	fields := checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", s.pair.a, s.pair.b)
+	fields := checkedPageOneLog(t, id, checkedPageParkedLog, checkedPageParkedChild, s.pair.a, s.pair.b)
 	if fields["clock"] != "0" {
 		t.Fatalf("the refusal line names clock %q, want the parked part's first clock, 0: %v", fields["clock"], fields)
 	}

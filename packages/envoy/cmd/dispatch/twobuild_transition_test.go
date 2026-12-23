@@ -25,10 +25,6 @@ func fleetDepartureBound() time.Duration {
 
 const readOnlyEditSettle = 4 * time.Second
 
-func admissionRecheck() time.Duration {
-	return processes.LiveWindow + fleetDepartureSlack
-}
-
 const (
 	transitionSeed   = "before"
 	transitionRender = transitionSeed + "\n"
@@ -96,34 +92,26 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 	}
 }
 
-func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
+func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters) {
 	t.Helper()
 	current := builds.current()
 	project := uniqueProjectKey(t, "XBT")
 	current.createProject(t, project, "Two builds, one leaving")
 	_, artifactID := createDocument(t, current, project, "The fleet changes under an open page", transitionRender)
 
+	for _, side := range []*dispatchProcess{builds.previous(), current} {
+		if socket := openDocumentSocket(t, side, artifactID, page); socket.scope != readOnlyScope {
+			t.Fatalf("with the %s live, the %s admits a socket of this build's page (%s) as %q, want %q",
+				builds.previousName(), builds.buildName(side), page, socket.scope, readOnlyScope)
+		}
+	}
 	socket := openDocumentSocket(t, current, artifactID, page)
-	if socket.scope != whileLive {
-		t.Fatalf("with the %s live, the current build admits a socket of its own page (%s) as %q, want %q",
-			builds.previousName(), page, socket.scope, whileLive)
-	}
-
 	editor := openPageEditor(t, current, artifactID, page, transitionRender)
-	text := transitionSeed
-	if whileLive == readOnlyScope {
-		const refused = "typed while the previous build was live"
-		replaceText(t, editor, transitionSeed, refused)
-		time.Sleep(readOnlyEditSettle)
-		requireDocumentUnchanged(t, builds, artifactID, transitionRender, "an edit sent through the read-only socket")
-	} else {
-		text = "typed while the previous build was live"
-		replaceText(t, editor, transitionSeed, text)
-		requireEditLands(t, current, artifactID, text+"\n", "while the previous build was live")
-		time.Sleep(admissionRecheck())
-	}
+	replaceText(t, editor, transitionSeed, "typed while the previous build was live")
+	time.Sleep(readOnlyEditSettle)
+	requireDocumentUnchanged(t, builds, artifactID, transitionRender, "an edit sent through the read-only socket")
 	if socket.closed() {
-		t.Errorf("the current build closed the socket it admitted %s while the %s was live: %v", whileLive, builds.previousName(), socket.endErr)
+		t.Errorf("the current build closed the socket it admitted read-only while the %s was live: %v", builds.previousName(), socket.endErr)
 	}
 	editor.Close()
 
@@ -138,39 +126,30 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 			builds.previousName(), page, reloaded.scope, writableScope)
 	}
 
-	writing := openPageEditor(t, current, artifactID, page, text+"\n")
+	writing := openPageEditor(t, current, artifactID, page, transitionRender)
 	const landed = "typed once the previous build had gone"
-	replaceText(t, writing, text, landed)
+	replaceText(t, writing, transitionSeed, landed)
 	requireEditLands(t, current, artifactID, landed+"\n", "once the previous build had gone")
 	if reloaded.closed() {
 		t.Errorf("the current build closed the socket it admitted writable: %v", reloaded.endErr)
 	}
-	if whileLive == writableScope && socket.closed() {
-		t.Errorf("the current build closed the socket it admitted writable while the %s was live, once that build had left: %v",
-			builds.previousName(), socket.endErr)
-	}
 }
 
-func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
+func TestThisBuildsPageIsAdmittedReadOnlyWhileThePreviousReleaseLives(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	skipBesideThisRelease(t, builds.build, "a read-only window while the previous release lives")
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
-	this := builds.documentSides(t)[1]
-
+	page := thisBuildsPage()
 	fleet := builds.fleet(t)
-	ownNumbers := fleet.minVersion == this.manifest.Version && fleet.maxCreatable == this.page.creatable
-	whileLive := admittedScope(this, this, fleet)
-	if ownNumbers {
-		whileLive = writableScope
-	}
-	t.Logf("with the %s live, the fleet reads version %d and creates up to %d, and this build reads %d and creates up to %d (the fleet reads as this build alone: %t), so its page is admitted %s",
-		builds.previousName(), fleet.minVersion, fleet.maxCreatable, this.manifest.Version, this.page.creatable, ownNumbers, whileLive)
-	requirePageAcrossTheDeparture(t, builds, this.page, whileLive)
+	t.Logf("with the %s live, the fleet reads version %d and creates up to %d, and this build's page presents %d and %d",
+		builds.previousName(), fleet.minVersion, fleet.maxCreatable, page.version, page.creatable)
+	requirePageAcrossTheDeparture(t, builds, page)
 
-	if alone := builds.fleet(t); alone.minVersion != this.manifest.Version || alone.maxCreatable != this.page.creatable {
-		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but its manifest reads %d and creates up to %d: the row compared the fleet with numbers this build does not register",
-			alone.minVersion, alone.maxCreatable, this.manifest.Version, this.page.creatable)
+	if alone := builds.fleet(t); alone.minVersion != page.version || alone.maxCreatable != page.creatable {
+		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but this build's page presents %d and %d: the row presented numbers this build does not register",
+			alone.minVersion, alone.maxCreatable, page.version, page.creatable)
 	}
 }

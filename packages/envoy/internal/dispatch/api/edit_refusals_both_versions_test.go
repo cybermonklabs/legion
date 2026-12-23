@@ -35,9 +35,9 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 			}, http.StatusBadRequest, "FIND_CROSSES_SPAN")
 
 			typed := createInteractionIssue(t, handler, "TYPED", "Typed insert", typedInsertSpec)
-			refused("a heading inserted in a requirement", typed.PrimaryArtifactID, map[string]any{
+			refused("a heading inserted in an ask", typed.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{
-					"op": "insert", "after": "block:" + paragraphIDOf(t, handler, typed.PrimaryArtifactID, "The read succeeds."), "markdown": "## Latency",
+					"op": "insert", "after": "block:" + paragraphIDOf(t, handler, typed.PrimaryArtifactID, "Which transport?"), "markdown": "## Latency",
 				}},
 			}, http.StatusBadRequest, "INSERT_DOES_NOT_FIT")
 
