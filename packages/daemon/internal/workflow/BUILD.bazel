@@ -64,6 +64,10 @@ go_test(
     ],
     shards = 10,  # keep
     tags = ["cpu:4"],  # keep
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

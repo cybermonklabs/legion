@@ -10,6 +10,9 @@ import (
 )
 
 func realGHCandidates() (candidates []string, named bool) {
+	if path := os.Getenv("LEGION_TEST_GH"); path != "" {
+		return []string{path}, true
+	}
 	if path := os.Getenv("LEGION_GH_PATH"); path != "" {
 		return []string{path}, true
 	}
