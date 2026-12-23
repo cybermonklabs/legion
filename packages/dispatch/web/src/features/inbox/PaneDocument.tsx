@@ -87,6 +87,7 @@ import {
   turnInView,
 } from "./early-thread";
 import { InboxOpenContext, useInboxOpenResult } from "./inbox-open-timing";
+import { diagTrace } from "../../lib/diag-trace";
 import {
   blockElement,
   boxOf,
@@ -1119,6 +1120,26 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // leaves it no result, as an unreadable one has none, so its open is left to its bound; an
   // early form that drew was that open's result.
   const noResult = blockGone && !(visit.item === item && visit.drawn);
+  const diagState = [
+    decision === undefined ? "none" : "decision",
+    `ef=${earlyForm?.kind}`,
+    `late=${lateItem === item}`,
+    `early=${earlyItem === item}`,
+    `fb=${fallsBack}`,
+    `held=${readinessAnswer === undefined && readiness.data !== undefined}`,
+    `rdata=${readiness.data !== undefined}`,
+    `rfetch=${readiness.fetchStatus}`,
+    `ask=${decisionAsk !== undefined}`,
+    `blockFound=${blockFound}`,
+    `editorDrawn=${document.editorDrawn}`,
+    `visitDrawn=${visit.item === item && visit.drawn}`,
+    `kept=${keptFooter !== undefined}`,
+    `same=${decision?.open !== undefined && earlyForm?.kind === "ready" && decision.open.result === readinessAnswer}`,
+    `result=${decision?.open?.result !== undefined}`,
+  ].join(" ");
+  useLayoutEffect(() => {
+    diagTrace("pdState", { item: item.slice(0, 8), s: diagState });
+  }, [diagState, item]);
   useInboxOpenResult(
     decision?.open,
     decision !== undefined &&
