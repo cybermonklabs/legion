@@ -52,6 +52,8 @@ build action's all the same; it sits in a repository of its own so that its runf
 the main repository's, which bazel/sh/harness.sh copies whole into each harness's own tree.
 """
 
+load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+
 _SCRIPT = """\
 set -euo pipefail
 go=$PWD/$1
@@ -187,4 +189,87 @@ go_module_proxy_repository = repository_rule(
         "worker_drops": attr.string(doc = "go_module_proxy's worker_drops, written canonical: @@//bazel/go:worker_workspace_drops."),
     },
     doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
+)
+
+def _extract_go_module_proxy_impl(ctx):
+    out = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        arguments = ["-xf", ctx.file.archive.path, "-C", out.dirname, "--one-top-level=" + out.basename],
+        executable = ctx.attr._tar[DefaultInfo].files_to_run,
+        execution_requirements = {"block-network": "1"},
+        inputs = [ctx.file.archive],
+        mnemonic = "ExtractGoModuleProxy",
+        outputs = [out],
+    )
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
+
+extract_go_module_proxy = rule(
+    implementation = _extract_go_module_proxy_impl,
+    attrs = {
+        "archive": attr.label(mandatory = True, allow_single_file = [".tar"]),
+        "_tar": attr.label(default = "@tar//:tar", executable = True, cfg = "exec"),
+    },
+)
+
+def _pinned_go_module_proxy_impl(rctx):
+    if rctx.attr.base_state:
+        if rctx.attr.srcs or not rctx.attr.base_module:
+            fail("pinned_go_module_proxy: base_state takes base_module, not srcs")
+        state = rctx.path(rctx.attr.base_state)
+        kind = rctx.read(state).strip()
+        if kind not in ("base", "none", "unset"):
+            fail("pinned_go_module_proxy: unexpected comparison state %r" % kind)
+        srcs = [state.dirname.get_child("files").get_child(rctx.attr.base_module).get_child(name) for name in ("go.mod", "go.sum")] if kind == "base" else []
+    else:
+        if rctx.attr.base_module or sorted([src.name.split("/")[-1] for src in rctx.attr.srcs]) != ["go.mod", "go.sum"]:
+            fail("pinned_go_module_proxy: srcs must be one go.mod and its go.sum")
+        srcs = [rctx.path(src) for src in rctx.attr.srcs]
+
+    # Resolve and watch inputs before acquiring modules so a repository restart doesn't download twice.
+    archiver = rctx.path(rctx.attr._archiver)
+    environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+    if srcs:
+        sdk = rctx.path(rctx.attr._sdk_root).dirname
+        downloader = rctx.path(rctx.attr._downloader)
+        pinned = rctx.path(rctx.attr._pinned)
+        for src in srcs:
+            rctx.file("input/" + src.basename, rctx.read(src), executable = False)
+        result = rctx.execute([
+            "bash",
+            downloader,
+            sdk.get_child("bin", "go"),
+            pinned,
+            rctx.path("input"),
+            rctx.path("files"),
+            rctx.name,
+        ], environment = environment)
+        if result.return_code:
+            fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
+        rctx.delete("input")
+    result = rctx.execute(["bash", archiver, rctx.path(".")], environment = environment)
+    if result.return_code:
+        fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
+    rctx.file("BUILD.bazel", """\
+load("@@//bazel/go:module_proxy.bzl", "extract_go_module_proxy")
+
+extract_go_module_proxy(
+    name = "proxy",
+    archive = "files.tar",
+    visibility = ["//visibility:public"],
+)
+""", executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+pinned_go_module_proxy = repository_rule(
+    implementation = _pinned_go_module_proxy_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, doc = "The source labels of one go.mod and its go.sum."),
+        "base_state": attr.label(allow_single_file = True, doc = "State file of a change_base repository, instead of srcs."),
+        "base_module": attr.string(doc = "Module directory below the change_base repository's files/; omitted where using srcs."),
+        "_archiver": attr.label(default = "//bazel:change-base-archive.sh", allow_single_file = True),
+        "_downloader": attr.label(default = "//bazel/go:module-proxy.sh", allow_single_file = True),
+        "_pinned": attr.label(default = "//bazel/tools:go-module-pinned.sh", allow_single_file = True),
+        "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
+    },
+    doc = "Acquire one module's verified Go proxy during repository loading; :proxy extracts it offline.",
 )
