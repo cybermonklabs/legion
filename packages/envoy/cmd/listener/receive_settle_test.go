@@ -97,20 +97,19 @@ func (rig *receiverRig) settleHoldEnd(t *testing.T, within time.Duration) map[st
 func (rig *receiverRig) awaitRecord(t *testing.T, what string, cond func(leaseRecord) bool) {
 	t.Helper()
 	var last leaseRecord
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if entry, err := rig.lease.bucket().Get(rig.lease.key); err == nil {
-			if record, err := decodeLeaseRecord(entry.Value()); err == nil {
-				last = record
-				if cond(record) {
-					return
-				}
-			}
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+		entry, err := rig.lease.bucket().Get(rig.lease.key)
+		if err != nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the lease record is not %s within 5s: %+v", what, last.leaseFields)
+		record, err := decodeLeaseRecord(entry.Value())
+		if err != nil {
+			return false
 		}
-		time.Sleep(20 * time.Millisecond)
+		last = record
+		return cond(record)
+	}) {
+		t.Fatalf("the lease record is not %s within 5s: %+v", what, last.leaseFields)
 	}
 }
 
@@ -162,9 +161,15 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 		t.Fatalf("pod-b did not log receiving beside the dead holder's binding:\n%s", rig.logs.String())
 	}
 	if wait := time.Until(pushed.Add(2 * time.Second)); wait > 0 {
-		time.Sleep(wait)
+		testwait.Quiet(t, "the new holder's deliveries before publishing the newer message", received, wait,
+			"JetStream measures the dead holder's ack wait on its own clock")
 	}
 	publishDurable(t, client, "newer")
+	// The reorder check needs the newer message to reach the hold before the older one comes back.
+	testwait.WithinPolling(t, time.Until(pushed.Add(consumerAckWait)), testwait.Poll, "the newer message to be delivered while the older one is still outstanding", func() bool {
+		info, err := client.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(machineID))
+		return err == nil && info.NumAckPending == 2 && info.Delivered.Consumer == 2 && rig.unsettledCount() == 1
+	})
 
 	first := awaitReceived(t, received, consumerAckWait+5*time.Second, "pod-b's first message")
 	redelivered := deliveredLast(t, client, bus.ListenerDurable(machineID))
@@ -543,9 +548,14 @@ func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
 	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		inHand <- struct{}{}
 		<-ctx.Done()
-		_ = msg.Nak()
-		for until := time.Now().Add(inflightCancelWait); held.Load().unsettledCount() < 2 && time.Now().Before(until); {
-			time.Sleep(5 * time.Millisecond)
+		if err := msg.Nak(); err != nil {
+			t.Errorf("NAK the stopping pod's message: %v", err)
+			return
+		}
+		if !testwait.Holds(inflightCancelWait, 5*time.Millisecond, func() bool {
+			return held.Load().unsettledCount() >= 2
+		}) {
+			t.Error("the repeat never reached the stopping pod's queue before the handler returned")
 		}
 	}, testReceiveTiming(), testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)

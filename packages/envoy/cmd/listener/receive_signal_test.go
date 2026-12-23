@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const signalAnswerWithin = 100 * time.Millisecond
@@ -61,19 +62,14 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	down := awaitSignalDown(t, rig.receiver)
 	t.Logf("the signal read down %s after the cut, with both locks held", down.Round(time.Millisecond))
 
-	released := false
-	for deadline := time.Now().Add(5 * time.Second); !released && time.Now().Before(deadline); {
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
 		round := time.Now()
-		wait := rig.lease.step()
+		rig.lease.step()
 		if took := time.Since(round); took > leaseRoundWithin {
 			t.Fatalf("a round of the lease took %s while the receive connection's locks were held, want it within %s", took, leaseRoundWithin)
 		}
-		released = !rig.lease.Holding()
-		if !released {
-			time.Sleep(min(wait, 20*time.Millisecond))
-		}
-	}
-	if !released {
+		return !rig.lease.Holding()
+	}) {
 		t.Fatalf("the holder never released the lease with its receive connection down; its lines:\n%s", rig.logs.String())
 	}
 	const line = "listener lease released: the receive connection is down"
@@ -85,19 +81,17 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 func awaitSignalDown(t *testing.T, receiver *durableReceiver) time.Duration {
 	t.Helper()
 	start := time.Now()
-	for deadline := start.Add(10 * time.Second); time.Now().Before(deadline); {
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
 		read := time.Now()
 		up := receiver.receiveUp()
 		if took := time.Since(read); took > signalAnswerWithin {
 			t.Fatalf("the receive signal took %s to answer while the receive connection's locks were held, want it within %s", took, signalAnswerWithin)
 		}
-		if !up {
-			return time.Since(start)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return !up
+	}) {
+		t.Fatal("the receive signal never read down while the pod's receive connection was cut")
 	}
-	t.Fatal("the receive signal never read down while the pod's receive connection was cut")
-	return 0
+	return time.Since(start)
 }
 
 func holdReceiverLockAcrossASubscribe(t *testing.T, rig *receiverRig) {
@@ -130,20 +124,23 @@ func awaitHeldConnectionLock(t *testing.T, conn *natsgo.Conn) {
 
 func awaitHeldLock(t *testing.T, complaint string, read func()) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			read()
 		}()
+		timer := time.NewTimer(signalAnswerWithin)
+		defer timer.Stop()
 		select {
 		case <-done:
-			time.Sleep(10 * time.Millisecond)
-		case <-time.After(signalAnswerWithin):
-			return
+			return false
+		case <-timer.C:
+			return true
 		}
+	}) {
+		t.Fatal(complaint)
 	}
-	t.Fatal(complaint)
 }
 
 // The signal reads the bus client's installed, connected connection itself, and requires the
@@ -197,12 +194,12 @@ func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *te
 		t.Fatal("pod-a still holds the lease it released")
 	}
 
-	deadline := time.Now().Add(10 * leaseTiming.standbyPoll)
-	for time.Now().Before(deadline) {
-		if rig.lease.Holding() || rig.receiver.receiveUp() {
-			t.Fatalf("pod-a reads its receive signal up (%v) or holds the lease again (%v) while its receive loop names the connection the client replaced:\n%s",
-				rig.receiver.receiveUp(), rig.lease.Holding(), rig.logs.String())
-		}
-		time.Sleep(leaseTiming.standbyPoll / 2)
+	var held, up bool
+	if testwait.Holds(10*leaseTiming.standbyPoll, leaseTiming.standbyPoll/2, func() bool {
+		held, up = rig.lease.Holding(), rig.receiver.receiveUp()
+		return held || up
+	}) {
+		t.Fatalf("pod-a reads its receive signal up (%v) or holds the lease again (%v) while its receive loop names the connection the client replaced:\n%s",
+			up, held, rig.logs.String())
 	}
 }

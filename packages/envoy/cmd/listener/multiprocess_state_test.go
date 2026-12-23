@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (p *mpPod) swallowNextAck(t *testing.T) (swallowed func()) {
@@ -176,7 +177,11 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
 	serving.requireWithin(t, []mpMessage{m}, mpHardBound, killed)
-	time.Sleep(mpQuiet)
+	if testwait.Holds(mpQuiet, 100*time.Millisecond, func() bool {
+		return serving.framesTo(sessionID) > 2
+	}) {
+		t.Fatalf("%s took more than two frames across the kill", sessionID)
+	}
 	took := serving.requireAtMostTwice(t, m, "the frame whose acknowledgement died with "+a.instance)
 	serving.requireKnown(t, []mpMessage{m})
 	t.Logf("%s took %s %d times across the kill", sessionID, m.event, took)
@@ -289,7 +294,23 @@ func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 	publisher := mpConnectPublisher(t, uri)
 	a := mpStartPod(t, binary, uri, "pod-a")
 	mpWaitActive(t, a, 30*time.Second)
-	time.Sleep(2 * time.Second)
+	kv, err := publisher.client.JS().KeyValue(bus.ListenerStateBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.ListenerStateBucket, err)
+	}
+	key := bus.ListenerLeaseKey(mpMachine)
+	mpEventually(t, 5*time.Second, a.instance+" to renew a lease at least 2 s into the machine's service", func() bool {
+		entry, err := kv.Get(key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		record, err := decodeLeaseRecord(entry.Value())
+		if err != nil {
+			t.Fatalf("decode %s: %v", key, err)
+		}
+		return record.Holder == a.instance && !record.Released && !record.ServiceSince.IsZero() &&
+			entry.Created().Sub(record.ServiceSince) >= 2*time.Second
+	})
 	const holder = "ses_mp_grace_holder"
 	const holdingProcess = "inst-mp-grace-holder"
 	a.subscribe(t, mpOnConsumer(t, fmt.Sprintf(`{"session_id":%q,"topics":[],"self_subscribed":true,"client_instance_id":%q}`, holder, holdingProcess)))

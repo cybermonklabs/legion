@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -221,11 +222,7 @@ func mpWaitStandby(t *testing.T, p *mpPod, within time.Duration) {
 
 func mpEventually(t *testing.T, within time.Duration, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(within); !cond(); time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited %s for %s", within, what)
-		}
-	}
+	testwait.WithinPolling(t, within, 100*time.Millisecond, what, cond)
 }
 
 func (p *mpPod) kill(t *testing.T) time.Time {
@@ -485,19 +482,18 @@ func (s *mpNATSSession) tookAll(messages []mpMessage) bool {
 
 func (s *mpNATSSession) awaitAll(t *testing.T, messages []mpMessage, within time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !s.tookAll(messages) {
-		if time.Now().After(deadline) {
-			counts := s.counts()
-			var missing []string
-			for _, m := range messages {
-				if counts[m.event] == 0 {
-					missing = append(missing, m.event+" to "+m.session)
-				}
+	var missing []string
+	if !testwait.Holds(within, 100*time.Millisecond, func() bool {
+		counts := s.counts()
+		missing = missing[:0]
+		for _, m := range messages {
+			if counts[m.event] == 0 {
+				missing = append(missing, m.event+" to "+m.session)
 			}
-			t.Fatalf("%d of %d messages never reached their session within %s: %v", len(missing), len(messages), within, missing)
 		}
-		time.Sleep(100 * time.Millisecond)
+		return len(missing) == 0
+	}) {
+		t.Fatalf("%d of %d messages never reached their session within %s: %v", len(missing), len(messages), within, missing)
 	}
 }
 
@@ -505,6 +501,17 @@ func (s *mpNATSSession) requireOnce(t *testing.T, messages []mpMessage) {
 	t.Helper()
 	if wrong := s.notOnce(messages); len(wrong) > 0 {
 		t.Fatalf("%d of %d messages were not delivered exactly once: %v", len(wrong), len(messages), wrong)
+	}
+}
+
+func (s *mpNATSSession) requireOnceFor(t *testing.T, messages []mpMessage, window time.Duration) {
+	t.Helper()
+	var wrong []string
+	if testwait.Holds(window, 100*time.Millisecond, func() bool {
+		wrong = s.notOnce(messages)
+		return len(wrong) != 0
+	}) {
+		t.Fatalf("%d of %d messages were not delivered exactly once during the %s observation: %v", len(wrong), len(messages), window, wrong)
 	}
 }
 
@@ -710,6 +717,15 @@ func (p *mpPublisher) since(from time.Time) []mpMessage {
 
 func (p *mpPublisher) all() []mpMessage {
 	return p.since(time.Time{})
+}
+
+func (p *mpPublisher) awaitPublishedThrough(t *testing.T, end time.Time) {
+	t.Helper()
+	mpEventually(t, max(0, time.Until(end))+5*time.Second, "the publisher to keep sending through the fault window", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return len(p.sent) != 0 && !p.sent[len(p.sent)-1].published.Before(end)
+	})
 }
 
 func (p *mpPublisher) quiesce(t *testing.T, serving *mpNATSSession, fault func()) time.Time {

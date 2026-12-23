@@ -643,12 +643,16 @@ func TestAListenerWhoseSpentProofBucketDoesNotAnswerWaitsForItThenServes(t *test
 		return record["level"] == "WARN" && record["bucket"] == bus.DPoPProofBucket && record["retry_in"] == startRetry.String() &&
 			strings.Contains(fmt.Sprint(record["error"]), stream+" STREAM.INFO")
 	}
-	for deadline := time.Now().Add(openGuard + 30*time.Second); countRecords(listener, "spent-proof bucket open failed; retrying", failedOpen) == 0; time.Sleep(500 * time.Millisecond) {
-		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener logged no failed open of %s naming its unanswered lookup within %s:\n%s",
-				bus.DPoPProofBucket, openGuard+30*time.Second, listener.Output.String())
+	const openWindow = openGuard + 30*time.Second
+	if !testwait.Holds(openWindow, 500*time.Millisecond, func() bool {
+		if countRecords(listener, "spent-proof bucket open failed; retrying", failedOpen) > 0 {
+			return true
 		}
+		requireLiveAndStarting(t, listener, while)
+		return false
+	}) {
+		t.Fatalf("the listener logged no failed open of %s naming its unanswered lookup within %s:\n%s",
+			bus.DPoPProofBucket, openWindow, listener.Output.String())
 	}
 	requireLiveAndStarting(t, listener, while)
 	if dropped := relay.Sent(); dropped == 0 {
@@ -716,12 +720,15 @@ func TestAListenerWhoseGrantRefusesItsSpentProofBucketStaysUnready(t *testing.T)
 	t.Parallel()
 	rig := startSpentProofRefusedListener(t, "box-dpop-refused", "ses_dpop_refused", "access-token-the-refused-listener-never-sees")
 	const while = "the NATS grant refused its spent-proof bucket"
-	for deadline := time.Now().Add(30 * time.Second); len(rig.refusals()) < 2; time.Sleep(200 * time.Millisecond) {
-		requireLiveAndStarting(t, rig.listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named the refused open of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
-				bus.DPoPProofBucket, len(rig.refusals()), rig.listener.Output.String())
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		if len(rig.refusals()) >= 2 {
+			return true
 		}
+		requireLiveAndStarting(t, rig.listener, while)
+		return false
+	}) {
+		t.Fatalf("the listener named the refused open of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
+			bus.DPoPProofBucket, len(rig.refusals()), rig.listener.Output.String())
 	}
 	for index, wait := range []string{"1s", "2s"} {
 		if record := rig.refusals()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), `Permissions Violation for Publish to "`+rig.lookup+`"`) {
@@ -748,12 +755,15 @@ func TestABrokerTokenPresentedBeforeTheSpentProofBucketOpensIsAnsweredStartingAn
 	)
 	rig := startSpentProofRefusedListener(t, "box-dpop-replay", sessionID, token)
 	const while = "its spent-proof bucket was not open"
-	for deadline := time.Now().Add(30 * time.Second); len(rig.refusals()) == 0; time.Sleep(200 * time.Millisecond) {
-		requireLiveAndStarting(t, rig.listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named no refused open of %s within 30 s, so its bucket's state is not known:\n%s",
-				bus.DPoPProofBucket, rig.listener.Output.String())
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		if len(rig.refusals()) > 0 {
+			return true
 		}
+		requireLiveAndStarting(t, rig.listener, while)
+		return false
+	}) {
+		t.Fatalf("the listener named no refused open of %s within 30 s, so its bucket's state is not known:\n%s",
+			bus.DPoPProofBucket, rig.listener.Output.String())
 	}
 
 	status, _, body := signedListenerCall(t, rig.listener.port, rig.caller, token, path, `{"session_id":"`+sessionID+`","topics":[]}`)

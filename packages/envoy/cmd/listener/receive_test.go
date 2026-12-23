@@ -262,17 +262,17 @@ func TestADurableMessageReceivedWithoutTheLeaseIsDroppedAndRedeliveredToTheHolde
 		info, err := stray.client.JS().ConsumerInfo(bus.Stream, stray.consumer)
 		return err == nil && info.NumAckPending == 1 && info.NumPending == 0
 	})
-	time.Sleep(time.Second)
-	info, err = stray.client.JS().ConsumerInfo(bus.Stream, stray.consumer)
-	if err != nil {
-		t.Fatalf("consumer info: %v", err)
-	}
-	if info.NumAckPending != 1 || info.NumRedelivered != 0 || info.Delivered.Consumer != 1 {
-		t.Fatalf("after the stray pod received the message: ack pending %d, redelivered %d, delivered %d; want it held unacked, delivered once",
-			info.NumAckPending, info.NumRedelivered, info.Delivered.Consumer)
-	}
-	if got := strayHandled.Load(); got != 0 {
-		t.Fatalf("the pod without the lease handled %d messages, want none", got)
+	var observed *natsgo.ConsumerInfo
+	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool {
+		var err error
+		observed, err = stray.client.JS().ConsumerInfo(bus.Stream, stray.consumer)
+		if err != nil {
+			t.Fatalf("consumer info: %v", err)
+		}
+		return observed.NumAckPending != 1 || observed.NumRedelivered != 0 || observed.Delivered.Consumer != 1 || strayHandled.Load() != 0
+	}) {
+		t.Fatalf("after the stray pod received the message: ack pending %d, redelivered %d, delivered %d, handler calls %d; want it held unacked, delivered once and not handled",
+			observed.NumAckPending, observed.NumRedelivered, observed.Delivered.Consumer, strayHandled.Load())
 	}
 	strayDelivered := deliveredLast(t, stray.client, stray.consumer)
 	stray.receiver.end(context.Background())
@@ -301,14 +301,15 @@ func TestADurableMessageReceivedWithoutTheLeaseIsDroppedAndRedeliveredToTheHolde
 func TestInProgressKeepsTheHoldersMessagesPastTheAckWait(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
-	release := make(chan struct{})
+	handling, release := context.WithCancel(context.Background())
+	defer release()
 	inHand := make(chan struct{})
 	received := make(chan receivedMessage, 64)
 	var calls atomic.Int32
 	rig := startReceiverRig(t, uri, "box-slow", "pod-a", func(_ context.Context, msg *natsgo.Msg) {
 		if calls.Add(1) == 1 {
 			close(inHand)
-			<-release
+			<-handling.Done()
 		}
 		received <- describeReceived(msg)
 		_ = msg.Ack()
@@ -322,8 +323,23 @@ func TestInProgressKeepsTheHoldersMessagesPastTheAckWait(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first message never reached the handler")
 	}
-	time.Sleep(consumerAckWait + 3*time.Second)
-	close(release)
+	awaitDurable(t, rig.client, rig.consumer, "both messages to be outstanding behind the blocked handler", func(info *natsgo.ConsumerInfo) bool {
+		return info.NumAckPending == 2 && info.NumPending == 0
+	})
+	var observed *natsgo.ConsumerInfo
+	// Only JetStream's clock can expire these acknowledgements.
+	if testwait.Holds(consumerAckWait+3*time.Second, 50*time.Millisecond, func() bool {
+		var err error
+		observed, err = rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)
+		if err != nil {
+			t.Fatalf("consumer info while the handler is blocked: %v", err)
+		}
+		return observed.NumAckPending != 2 || observed.NumRedelivered != 0 || observed.Delivered.Consumer != 2 || calls.Load() != 1
+	}) {
+		t.Fatalf("while the handler was blocked: ack pending %d, redelivered %d, delivered %d, handler calls %d; want two messages held unacked, each delivered once, with one handler call",
+			observed.NumAckPending, observed.NumRedelivered, observed.Delivered.Consumer, calls.Load())
+	}
+	release()
 
 	for _, want := range []string{"in hand", "queued"} {
 		message := awaitReceived(t, received, 5*time.Second, want)

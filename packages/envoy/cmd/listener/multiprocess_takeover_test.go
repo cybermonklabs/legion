@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -63,7 +64,7 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 		return mainClientReconnects(a.Output.String()) > reconnects
 	})
 	reconnected := time.Since(cut)
-	time.Sleep(5 * time.Second)
+	publisher.awaitPublishedThrough(t, cut.Add(reconnected+5*time.Second))
 	stop()
 
 	messages := publisher.all()
@@ -72,7 +73,7 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 	t.Logf("%s reconnected %s after the cut; the last of %d messages arrived %s after the last publish",
 		a.instance, reconnected.Round(time.Millisecond), len(messages), time.Since(stopped).Round(time.Millisecond))
 	serving.requireWithin(t, messages, mpGracefulBound, time.Time{})
-	time.Sleep(mpQuiet)
+	serving.requireOnceFor(t, messages, mpQuiet)
 	halt()
 	serving.requireOnce(t, messages)
 	if len(notStandby) > 0 {
@@ -108,17 +109,24 @@ func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 				ready := func(pod *mpPod) bool { return pod.active() || pod.standby() }
 				return ready(pods[0]) && ready(pods[1]) && (pods[0].active() || pods[1].active())
 			})
-			for range 4 {
-				var actives []string
+			var elected string
+			var actives []string
+			if testwait.Holds(4*mpPoll, mpPoll, func() bool {
+				actives = actives[:0]
 				for _, pod := range pods {
 					if pod.active() {
 						actives = append(actives, pod.instance)
 					}
 				}
 				if len(actives) != 1 {
-					t.Fatalf("%d pods report themselves active (%v), want exactly 1", len(actives), actives)
+					return true
 				}
-				time.Sleep(mpPoll)
+				if elected == "" {
+					elected = actives[0]
+				}
+				return actives[0] != elected
+			}) {
+				t.Fatalf("active pods = %v, want exactly one and the same pod throughout (first: %q)", actives, elected)
 			}
 			serving := mpStartNATSSessions(t, uri)
 			const sessionID = "ses_mp_together"
@@ -129,8 +137,7 @@ func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 			}
 			messages := publisher.all()
 			serving.awaitAll(t, messages, 10*time.Second)
-			time.Sleep(time.Second)
-			serving.requireOnce(t, messages)
+			serving.requireOnceFor(t, messages, time.Second)
 		})
 		if !passed {
 			break
@@ -233,14 +240,26 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 		t.Fatalf("%s never answered its first frame from %s", blocked, b.instance)
 	}
 	release()
-	time.Sleep(3 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(3*time.Second))
 	stop()
 
 	messages := append([]mpMessage{first, behind}, publisher.since(killed)...)
 	serving.awaitAll(t, messages, mpHardBound+5*time.Second+stall)
 	serving.requireWithin(t, messages, mpHardBound+stall, killed)
 	serving.requireOrder(t, messages)
-	time.Sleep(time.Second)
+	var overDelivered mpMessage
+	if testwait.Holds(time.Second, 100*time.Millisecond, func() bool {
+		counts := serving.counts()
+		for _, m := range messages {
+			if counts[m.event] > 2 {
+				overDelivered = m
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("%s to %s was delivered more than twice", overDelivered.event, overDelivered.session)
+	}
 	serving.requireOnceUnlessResent(t, messages, b)
 	serving.requireKnown(t, messages)
 	mpWaitActive(t, b, time.Second)
@@ -281,8 +300,7 @@ func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *test
 
 	serving.awaitAll(t, []mpMessage{m}, mpHardBound+15*time.Second)
 	serving.requireWithin(t, []mpMessage{m}, mpGracefulBound, time.Time{})
-	time.Sleep(mpQuiet)
-	serving.requireOnce(t, []mpMessage{warm, m})
+	serving.requireOnceFor(t, []mpMessage{warm, m}, mpQuiet)
 	serving.requireKnown(t, []mpMessage{warm, m})
 }
 
@@ -328,8 +346,7 @@ func TestTwoPodsARefusedFrameReachesItsSessionAcrossAStopAndAKill(t *testing.T) 
 	serving.awaitAll(t, []mpMessage{overTheKill}, mpHardBound+5*time.Second)
 	serving.requireWithin(t, []mpMessage{overTheKill}, mpHardBound, killed)
 
-	time.Sleep(mpQuiet)
-	serving.requireOnce(t, []mpMessage{overTheStop, overTheKill})
+	serving.requireOnceFor(t, []mpMessage{overTheStop, overTheKill}, mpQuiet)
 }
 
 // The active pod's receive connection comes back inside the bound: the relay freezes it only
@@ -368,7 +385,7 @@ func TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease(t *testing.T) {
 		return mainClientReconnects(a.Output.String()) > reconnects
 	})
 	back := time.Since(noticed)
-	time.Sleep(5 * time.Second)
+	publisher.awaitPublishedThrough(t, noticed.Add(back+5*time.Second))
 	stop()
 
 	messages := publisher.all()
@@ -425,7 +442,7 @@ func TestTwoPodsGracefulStopDeliversWithin10s(t *testing.T) {
 	}
 	awaitSessionConsumerStored(t, publisher.client.Conn, slow)
 	signalled := a.Terminate(t)
-	time.Sleep(6 * time.Second)
+	publisher.awaitPublishedThrough(t, signalled.Add(6*time.Second))
 	stop()
 
 	messages := publisher.all()
@@ -486,15 +503,18 @@ func TestTwoPodsReadinessWaitsForNATS(t *testing.T) {
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPod(t, binary, uri, "pod-a")
 	mpEventually(t, 10*time.Second, a.instance+" to answer /healthz", func() bool { status, _ := a.health(); return status != 0 })
-	for started := time.Now(); time.Since(started) < 15*time.Second; time.Sleep(mpPoll) {
+	var startupStatus int
+	var startupHealth listenerwire.Health
+	if testwait.Holds(15*time.Second, mpPoll, func() bool {
 		select {
 		case <-a.Exited:
 			t.Fatalf("%s exited while NATS was down", a.instance)
 		default:
 		}
-		if status, body := a.health(); status != http.StatusServiceUnavailable || body.Status != listenerwire.HealthStarting {
-			t.Fatalf("%s's /healthz while NATS is down: %d %+v, want 503 starting", a.instance, status, body)
-		}
+		startupStatus, startupHealth = a.health()
+		return startupStatus != http.StatusServiceUnavailable || startupHealth.Status != listenerwire.HealthStarting
+	}) {
+		t.Fatalf("%s's /healthz while NATS is down: %d %+v, want 503 starting", a.instance, startupStatus, startupHealth)
 	}
 
 	server.Start(t)
@@ -535,6 +555,7 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 
 			type send struct {
 				session string
+				started time.Time
 				answer  mpAnswer
 			}
 			var (
@@ -544,13 +565,19 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 				senders    sync.WaitGroup
 			)
 			stopSending := make(chan struct{})
+			haltSends := sync.OnceFunc(func() {
+				close(stopSending)
+				senders.Wait()
+			})
+			t.Cleanup(haltSends)
 			sendTo := func(sessionID string) {
 				defer senders.Done()
 				body := fmt.Sprintf(`{"target_session":%q,"message":"send during the take-over","source":"agent","source_session":"ses_mp_sender"}`, sessionID)
 				for {
+					started := time.Now()
 					answer := b.call(http.MethodPost, "/v1/messages/send", body)
 					mu.Lock()
-					sends = append(sends, send{session: sessionID, answer: answer})
+					sends = append(sends, send{session: sessionID, started: started, answer: answer})
 					mu.Unlock()
 					select {
 					case <-stopSending:
@@ -575,12 +602,14 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 				return true
 			}
 
+			registrations := time.NewTicker(mpPoll)
+			defer registrations.Stop()
 			index := 0
 			for ; index < 6; index++ {
 				if !register(index) {
 					t.Fatalf("%s refused a registration before it was stopped: %s", a.instance, refusal)
 				}
-				time.Sleep(mpPoll)
+				testwait.Receive(t, "the next registration slot before the stop", registrations.C)
 			}
 			mu.Lock()
 			watch := mpWatchSessions(t, b, slices.Clone(registered)...)
@@ -589,12 +618,22 @@ func TestTwoPodsSendThroughTheStandbyDuringATakeover(t *testing.T) {
 			after := 0
 			for ; register(index); index++ {
 				after++
-				time.Sleep(mpPoll)
+				testwait.Receive(t, "the next registration slot after the stop", registrations.C)
 			}
 			mpEventually(t, mpHardBound, b.instance+" to take over", b.active)
-			time.Sleep(time.Second)
-			close(stopSending)
-			senders.Wait()
+			postTakeover := time.Now().Add(time.Second)
+			mpEventually(t, 15*time.Second, "each session to get a send through the successor after take-over", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				checked := make(map[string]bool, len(registered))
+				for _, s := range sends {
+					if !s.started.Before(postTakeover) {
+						checked[s.session] = true
+					}
+				}
+				return len(checked) == len(registered)
+			})
+			haltSends()
 			watch.requireServed(t, stoppedAt)
 
 			mu.Lock()
@@ -639,10 +678,12 @@ func TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure(t *testing.T) 
 		return (a.active() && b.standby()) || (b.active() && a.standby())
 	})
 	const failure = "envoy nats recovery resubscribe failed"
-	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(mpPoll) {
-		if line := lineWith(b.Output.String(), failure); line != "" {
-			t.Fatalf("%s, the standby, logged across the NATS restart: %s", b.instance, line)
-		}
+	var line string
+	if testwait.Holds(5*time.Second, mpPoll, func() bool {
+		line = lineWith(b.Output.String(), failure)
+		return line != ""
+	}) {
+		t.Fatalf("%s, the standby, logged across the NATS restart: %s", b.instance, line)
 	}
 }
 

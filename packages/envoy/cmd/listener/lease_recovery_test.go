@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The same hand-over on running leases, at production timing: the standby holds within a poll of
@@ -166,7 +167,12 @@ func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *te
 	clock := newFakeLeaseClock()
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-old","boot":"0011223344556677","service_since":%q,"released":false}`, old.Format(time.RFC3339Nano)))
-	time.Sleep(2*cfg.ttl + 100*time.Millisecond)
+	_, previous := readLease(t, kv)
+	// The continuity check compares two JetStream write timestamps, not the lease's clock.
+	testwait.Until(t, "the stored lease revision to be older than two TTLs", func() (time.Duration, bool) {
+		age := time.Since(previous.Created())
+		return age, age > 2*cfg.ttl
+	})
 
 	b := testLease(kv, "pod-b", cfg, clock.now)
 	b.step()
@@ -177,6 +183,9 @@ func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *te
 		t.Fatalf("status = %+v, want held over an expired record", status)
 	}
 	record, _ := readLease(t, kv)
+	if gap := record.AcquiredAt.Sub(previous.Created()); gap <= 2*cfg.ttl {
+		t.Fatalf("the lease was acquired %s after the old revision's write, want more than %s", gap, 2*cfg.ttl)
+	}
 	if status.ServiceSince.Equal(old) || !record.ServiceSince.Equal(record.AcquiredAt) {
 		t.Fatalf("service_since %v (acquired %v) after a gap, want the acquiring write's time, not the old %v",
 			record.ServiceSince, record.AcquiredAt, old)

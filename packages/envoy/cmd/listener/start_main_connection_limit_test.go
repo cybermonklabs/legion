@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,8 +47,26 @@ accounts {
 	}
 
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-refused")
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		requireLiveAndStarting(t, listener, "its account refused the main client's connection")
+	const refusalWindow = 30 * time.Second
+	var failure string
+	if testwait.Holds(refusalWindow, 200*time.Millisecond, func() bool {
+		select {
+		case <-listener.Exited:
+			failure = "the listener exited"
+			return true
+		default:
+		}
+		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`) {
+			failure = fmt.Sprintf("/healthz answered %d %s, want 503 starting", status, body)
+			return true
+		}
+		if status, _ := callListener(t, listener.port, http.MethodGet, "/livez", ""); status != http.StatusNoContent {
+			failure = fmt.Sprintf("/livez answered %d, want 204", status)
+			return true
+		}
+		return false
+	}) {
+		t.Fatalf("while the account refused the main client's connection: %s:\n%s", failure, listener.Output.String())
 	}
 	for _, conn := range held {
 		conn.Close()

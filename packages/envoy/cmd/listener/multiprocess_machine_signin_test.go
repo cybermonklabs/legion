@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,13 +13,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func mpSignedCall(t *testing.T, p *mpPod, caller *ciphertokentest.Caller, token, path, body string) mpAnswer {
+func mpSignedCall(ctx context.Context, t *testing.T, p *mpPod, caller *ciphertokentest.Caller, token, path, body string) mpAnswer {
 	t.Helper()
 	signed := caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token)
 	start := time.Now()
-	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(p.port)+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(p.port)+path, strings.NewReader(body))
 	if err != nil {
 		return mpAnswer{err: err}
 	}
@@ -59,11 +61,11 @@ func TestTwoPodsAMachineSignInIsAnsweredByTheActivePodAndTheStandby(t *testing.T
 	a, b := mpStartPair(t, binary, uri, brokerProcessEnv(t, broker)...)
 
 	for _, pod := range []*mpPod{a, b} {
-		answer := mpSignedCall(t, pod, caller, signedIn, route, body)
+		answer := mpSignedCall(t.Context(), t, pod, caller, signedIn, route, body)
 		if answer.err != nil || answer.status != http.StatusOK {
 			t.Fatalf("%s answered the machine's signed-in caller %d (%v): %s", pod.instance, answer.status, answer.err, answer.body)
 		}
-		refused := mpSignedCall(t, pod, caller, notSignedIn, route, body)
+		refused := mpSignedCall(t.Context(), t, pod, caller, notSignedIn, route, body)
 		if refused.err != nil || refused.status != http.StatusUnauthorized {
 			t.Fatalf("%s answered a caller the broker knows nothing of %d (%v), want 401: %s",
 				pod.instance, refused.status, refused.err, refused.body)
@@ -71,19 +73,20 @@ func TestTwoPodsAMachineSignInIsAnsweredByTheActivePodAndTheStandby(t *testing.T
 	}
 
 	killed := a.kill(t)
+	deadline := killed.Add(10 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	var answer mpAnswer
 	var answered time.Duration
-	for deadline := killed.Add(10 * time.Second); ; time.Sleep(mpPoll) {
-		answer := mpSignedCall(t, b, caller, signedIn, route, body)
-		if answer.err == nil && answer.status == http.StatusOK {
-			answered = time.Since(killed)
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not answer the machine's signed-in caller within 10 s of the kill: %d (%v) %s\n%s",
-				b.instance, answer.status, answer.err, answer.body, mpTail(mpLinesWithout(b.Output.String()), 40))
-		}
+	if !testwait.Holds(time.Until(deadline), mpPoll, func() bool {
+		answer = mpSignedCall(ctx, t, b, caller, signedIn, route, body)
+		answered = time.Since(killed)
+		return answer.err == nil && answer.status == http.StatusOK && answered <= 10*time.Second
+	}) {
+		t.Fatalf("%s did not answer the machine's signed-in caller within 10 s of the kill: %d (%v) %s\n%s",
+			b.instance, answer.status, answer.err, answer.body, mpTail(mpLinesWithout(b.Output.String()), 40))
 	}
-	refused := mpSignedCall(t, b, caller, notSignedIn, route, body)
+	refused := mpSignedCall(t.Context(), t, b, caller, notSignedIn, route, body)
 	if refused.err != nil || refused.status != http.StatusUnauthorized {
 		t.Fatalf("%s answered a caller the broker knows nothing of %d (%v) after the kill, want 401: %s",
 			b.instance, refused.status, refused.err, refused.body)

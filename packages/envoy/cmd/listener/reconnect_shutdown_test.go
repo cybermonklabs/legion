@@ -50,6 +50,14 @@ type listenerRelay struct {
 	requests    []listenerRelayRequest
 
 	swallowed chan struct{}
+	writeGate atomic.Pointer[listenerWriteGate]
+}
+
+type listenerWriteGate struct {
+	connection string
+	marker     []byte
+	reached    chan struct{}
+	release    chan struct{}
 }
 
 type listenerRelayLink struct {
@@ -165,6 +173,16 @@ func (r *listenerRelay) toClient(link *listenerRelayLink, client, server net.Con
 				}
 			}
 			r.pass(link)
+			if gate := r.writeGate.Load(); gate != nil &&
+				link.connection() == gate.connection && bytes.Contains(c.data, gate.marker) &&
+				r.writeGate.CompareAndSwap(gate, nil) {
+				close(gate.reached)
+				select {
+				case <-gate.release:
+				case <-r.done:
+					return
+				}
+			}
 			if _, err := client.Write(c.data); err != nil {
 				failed = true
 			}
@@ -294,6 +312,16 @@ func (r *listenerRelay) delay(d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.latency = d
+}
+
+// holdClientWrite leaves the matching chunk in the relay, before its client socket write.
+func (r *listenerRelay) holdClientWrite(connection, marker string) (<-chan struct{}, func()) {
+	gate := &listenerWriteGate{connection: connection, marker: []byte(marker), reached: make(chan struct{}), release: make(chan struct{})}
+	r.writeGate.Store(gate)
+	return gate.reached, sync.OnceFunc(func() {
+		r.writeGate.CompareAndSwap(gate, nil)
+		close(gate.release)
+	})
 }
 
 func (r *listenerRelay) cut(d time.Duration) {
