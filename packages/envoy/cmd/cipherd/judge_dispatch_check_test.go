@@ -150,8 +150,6 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		t.Fatalf("the standalone diagnostic returned %v, %s; want three statuses and no content", err, output)
 	}
 
-	// The same pod, account and issuer cannot trade a projection for the broker API
-	// audience in place of a projection for the exchange audience.
 	wrongAudience := mintPodToken(t, issuer, signing, account, "judge-check-api", "judge-pod")
 	if err := os.WriteFile(exchangeFile, []byte(wrongAudience), 0o600); err != nil {
 		t.Fatal(err)

@@ -140,7 +140,6 @@ func TestJudgeServiceGatePrecedesGenericReadAndWhoami(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	judge := readOnlyToken(caller.jkt)
-	// A different session must not give the same service more routes.
 	judge.Service = "dispatch-judge"
 	rig.broker.Says("judge-reader", judge)
 	rig.broker.Says("ordinary-reader", readOnlyToken(caller.jkt))

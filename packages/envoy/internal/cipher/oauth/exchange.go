@@ -689,8 +689,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
 	}
-	// The judge asks for this fixed session before sending any credential to Dispatch.
-	// Other trades cannot use that session or service to pass as the public-only judge.
 	if claims.Session == oauthwire.DispatchJudge || claims.Service == oauthwire.DispatchJudge {
 		if subjectTokenType != oauthwire.SubjectTokenTypeKubernetes ||
 			claims.Session != oauthwire.DispatchJudge || claims.Service != oauthwire.DispatchJudge ||

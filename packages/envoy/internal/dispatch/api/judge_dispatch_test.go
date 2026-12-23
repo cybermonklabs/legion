@@ -40,8 +40,7 @@ import (
 )
 
 const (
-	judgeFixtureService = "dispatch-judge"
-	// Both projections name the same Kubernetes account, with different audiences.
+	judgeFixtureService   = "dispatch-judge"
 	judgeFixtureAccount   = serviceTokenSubject
 	readerFixtureAccount  = "system:serviceaccount:example:reader"
 	judgeExchangeAudience = "example-broker-exchange"
@@ -168,7 +167,6 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 	privateAsk := f.answeredAsk(t, private, "Private question?")
 	f.rig.makePrivate(t)
 
-	// First prove all three private rows exist and are served to their owner.
 	for _, path := range judgeFixturePaths(private, privateAsk) {
 		requireTaken(t, "owner reads "+path, f.rig.asPerson(t, http.MethodGet, path, nil), http.StatusOK)
 	}
@@ -257,8 +255,6 @@ func (p judgeReadProbe) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-// Only the request lifecycle is synthetic: the broker's policy and project checks, its issuer,
-// the Dispatch client and server, and the model request encoder are the production paths.
 type judgeHandoffProbe struct {
 	*requests.Machine
 	set      *policy.Set
@@ -316,7 +312,6 @@ func assertJudgeUsesPublicContentOnly(t *testing.T, broker *contractRig, f judge
 		t.Fatalf("private request: row=%v, content reads=%d, model calls=%d; want project handoff before any content read", row, len(reads), len(modelCalls))
 	}
 
-	// The reason names only the public issue. The cited UUID, however, is the private issue's ask.
 	pending.Reason = "Read dispatch://" + public + "/ask/" + privateAsk
 	runner.Consider(pending)
 	row = testwait.Receive(t, "public request completed after the model call", probe.handoffs)

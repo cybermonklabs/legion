@@ -2809,7 +2809,6 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.JudgeDispatchSettings, err = LoadJudgeDispatch(getenv); err != nil {
 		return Config{}, err
 	}
-	// An optional model protocol or account still requires a model endpoint.
 	judgeValues := [...]string{cfg.JudgeModelURL, cfg.JudgeModel, cfg.JudgeModelAudience}
 	var judgeMissing []string
 	for i, setting := range JudgeSettings {
