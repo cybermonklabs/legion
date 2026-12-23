@@ -3,7 +3,9 @@ package api
 import (
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
 // Only the todo event carries the corrected repository, so the restart must use that event's
@@ -21,7 +23,19 @@ func TestRepositoryCorrectionFollowsTheChildsDispatchTodo(t *testing.T) {
 	moved.ResolvedRepo = "sjawhar/legion"
 	statuses.issues[statusChild] = moved
 
-	dispatchStatusMove(t, h, handlers, statuses, statusChild, "todo")
+	statuses.moved(statusChild, "todo")
+	todo := intake.ObservedIssue(statuses.issues[statusChild])
+	todo.Observed, todo.Type, todo.PersonActor, todo.StatusChanged = false, "issue.updated", "fixture-owner", true
+	todo.PreparedAgainst = "acme/widgets"
+	prepared, err := testRepositories.prepare(t.Context(), todo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "corrected-todo", prepared, handlers...); err != nil || applied.Refusal != nil {
+		t.Fatalf("the prepared todo = %+v, %v", applied, err)
+	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
+	testrank.Drain(t, h.store.Pool(), handlers...)
 
 	rerun := recordedChild(t, h, statusChild)
 	if rerun == nil {

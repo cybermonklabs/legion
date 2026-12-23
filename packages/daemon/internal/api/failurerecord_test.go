@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,13 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -394,15 +399,21 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	})
 
 	t.Run("a Dispatch todo releases a held root", func(t *testing.T) {
-		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		statuses, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()})
 		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: failureStatusRoot, Project: testProject, Title: failureStatusRoot, Phase: phase.Held,
 			Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "U", HandedOver: true, LastDispatchSeq: 4})
+		statuses.openTree(t, testProject, failureStatusRoot)
+		if err := store.Transact(t.Context(), statuses.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: failureStatusRoot, Index: 0, AdmittedAt: time.Now()})
+		}); err != nil {
+			t.Fatalf("seed the held root's slot: %v", err)
+		}
 		statuses.handoffs.issues = map[string]dispatch.Issue{failureStatusRoot: {Key: failureStatusRoot, ResolvedRepo: "acme/widgets",
 			Title: failureStatusRoot, Status: "in_progress", Rank: "U", HandedOver: true, LastSeq: 4}}
-		dispatchStatusMove(t, statuses, statuses.rankHandlers, statuses.handoffs, failureStatusRoot, "todo")
+		dispatchStatusMove(t, statuses, []intake.Handler{engine, facts}, statuses.handoffs, failureStatusRoot, "todo")
 		released := recordedChild(t, statuses, failureStatusRoot)
 		if released == nil || released.Phase != phase.Implementing || released.Hold != nil {
 			t.Fatalf("the held root after its Dispatch event = %#v, want it back in implementing with its hold cleared", released)
