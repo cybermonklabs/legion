@@ -760,6 +760,73 @@ func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
 	}
 }
 
+// The holders a plan call reads before its first build are those of issues the person can see,
+// once an issue, and only for a proposal Build's count and argument checks accept: a private,
+// session-held issue beside a missing one, and a proposal of more changes than a plan holds, make
+// no request of the listener, and two changes naming one issue make one.
+func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, refusal string
+		asked         []string
+		changes       func(t *testing.T, visible, private string) []agentwire.PlanChange
+	}{
+		{"a private issue beside a missing one", planTargetRefusal().Reason, nil,
+			func(t *testing.T, _, private string) []agentwire.PlanChange {
+				return []agentwire.PlanChange{e4Claim(t, private), e4Claim(t, "TAKE-999")}
+			}},
+		{"more changes than a plan holds", "a plan needs 1 to 50 changes; got 51", nil,
+			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
+				changes := make([]agentwire.PlanChange, 51)
+				for index := range changes {
+					changes[index] = e4Claim(t, visible)
+				}
+				return changes
+			}},
+		{"two changes naming one issue", "the issue's claim is held by someone else", []string{"/v1/registry/s-live"},
+			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
+				return []agentwire.PlanChange{e4Claim(t, visible), e4Claim(t, visible)}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asked := make(chan string, 64)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked <- r.URL.Path
+				session, _ := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+				writeSessionRecord(t, w, `[{"session_id":"s-live","title":"working"}]`, session)
+			}))
+			testcleanup.Add(t, listener.Close)
+			mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+			visible := createTestIssue(t, mux, "TAKE", "Held by a session")
+			private := createTestIssue(t, mux, "VAULT", "Private and held by a session")
+			seedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+			seedMember(t, db, deps, "bob", "full", "")
+			for _, issue := range []string{visible, private} {
+				seedExec(t, db, "give the issue's claim to a session", `update issues
+					set claimed_by = jsonb_build_object('kind', 'session', 'id', 's-live'), claimed_at = now() where key = $1`, issue)
+			}
+			id := e4StartRun(t, mux, db, "bob")
+			client, req := e4Lease(t, served, id)
+			req.Proposal = &agentwire.PlanProposal{Summary: "Claim held issues", Changes: tc.changes(t, visible, private)}
+			reply, err := client.Call(testwait.Context(t), req)
+			e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+			var refused *agentwire.Error
+			if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
+				t.Errorf("refusal %v, want one that says %q", err, tc.refusal)
+			}
+			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+			var requests []string
+			for len(asked) > 0 {
+				requests = append(requests, <-asked)
+			}
+			if !slices.Equal(requests, tc.asked) {
+				t.Errorf("the listener was asked %v, want %v", requests, tc.asked)
+			}
+		})
+	}
+}
+
 func e4Claim(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()
 	args, err := json.Marshal(map[string]string{"issue": issue})

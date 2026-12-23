@@ -243,15 +243,24 @@ func planClaimRule(credential *model.Credential, release bool) personRule {
 	return personRule{forcible: !release, override: release && credential.Holds(model.ScopePerson)}
 }
 
-// readPlanClaimHolders reads, with no transaction open, the holder of each issue a claim change of
+// readPlanClaimHolders reads, with no transaction open, the claim of each issue a claim change of
 // proposal names, and what the listener answers about each holder the taking rule needs that for
-// (judgeHolder), into holders, so the plan's first build already judges those claims. It stops at
-// the first read that fails; a claim it did not reach, like a holder that moves after its read,
-// costs the call its one redo, whose read asks about every holder the build left unjudged. A
-// change whose arguments do not decode, or whose reference issueRefKeysOn rejects, is left for the
-// build to refuse; an issue the person cannot see and a closed issue are still read, and the build
-// refuses the first, and a claim, not a release, of the second, before it uses the read.
+// (judgeHolder), once an issue, into holders, so the plan's first build already judges those
+// claims. It reads an issue through the build's own read (planBackend.issue), so it asks nothing
+// about an issue the person cannot see, and only for a proposal whose count of changes and
+// arguments Build accepts (goingplan.CheckProposal), so a call makes no more reads than a plan
+// holds changes. It stops at the first read that fails; a claim it did not reach, like a holder
+// that moves after its read, costs the call its one redo, whose read asks about every holder the
+// build left unjudged. A reference the build refuses is left for it to refuse; a closed issue is
+// still read, and the build refuses a claim, not a release, of it before it uses the read.
 func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, proposal agentwire.PlanProposal, holders map[string]planHolder) error {
+	if goingplan.CheckProposal(proposal) != nil {
+		return nil
+	}
+	reader, err := s.goingPlanReader(ctx, s.deps.Store.Pool, actor)
+	if err != nil {
+		return err
+	}
 	for _, change := range proposal.Changes {
 		if change.Tool != "dispatch_claim" {
 			continue
@@ -263,28 +272,25 @@ func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, pr
 		if json.Unmarshal(change.Arguments, &args) != nil {
 			continue
 		}
-		keys, err := s.planIssueKeys(ctx, s.deps.Store.Pool, args.Issue)
-		if err != nil {
+		issue, err := reader.issue(ctx, args.Issue)
+		var refused goingplan.Refusal
+		if errors.As(err, &refused) {
 			continue
 		}
-		rule := planClaimRule(actor.Credential, args.Release)
-		for _, key := range keys {
-			claim, err := s.readIssueClaim(ctx, key)
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			judged := judgement{holder: claim}
-			if !errors.Is(claimBlockedBy(claim, actor, rule, judged, time.Now()), errHolderUnjudged) {
-				continue
-			}
-			judged.live, err = s.fetchHolderLiveness(ctx, *claim)
-			holders[key] = planHolder{judged: judged, err: err}
-			if err != nil {
-				return nil
-			}
+		if err != nil {
+			return err
+		}
+		if _, read := holders[issue.Key]; read {
+			continue
+		}
+		judged := judgement{holder: issue.Claim}
+		if !errors.Is(claimBlockedBy(issue.Claim, actor, planClaimRule(actor.Credential, args.Release), judged, time.Now()), errHolderUnjudged) {
+			continue
+		}
+		judged.live, err = s.fetchHolderLiveness(ctx, *issue.Claim)
+		holders[issue.Key] = planHolder{judged: judged, err: err}
+		if err != nil {
+			return nil
 		}
 	}
 	return nil
