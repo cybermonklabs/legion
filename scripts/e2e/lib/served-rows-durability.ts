@@ -5,7 +5,7 @@ import { loadEarlier, padAfterLeaf } from "./served-rows-answer";
 import { OUTPUT_HELD, UNDECIDED_LINE } from "./served-rows-held";
 import { RECORD_LINE, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
-import type { Session } from "./served-rows-session";
+import { pluginKind, pluginKindHolds, type Session } from "./served-rows-session";
 import {
   check,
   field,
@@ -54,7 +54,26 @@ interface HandoffSample {
   claudeRowMs: number | undefined;
   handoffRecordedInDispatch: string | null;
   handoffMarkMs: number | undefined;
+  // Where the plugin keeps records: its own call of Dispatch's handoff record, as the session's
+  // Dispatch proxy saw it, how long it took, and how long before the bridge's handover record it
+  // ended (negative where it ended after).
+  handoffRecordCallMs: number | undefined;
+  handoffRecordLeadMs: number | undefined;
   writeReceipt: string | null;
+}
+
+/** The plugin's calls of Dispatch's handoff record of attempt `attempt` of message `id` that
+ *  reached the session's Dispatch proxy, answered with success. */
+function handoffRecordCalls(session: Session, id: string, attempt: number | undefined) {
+  const path = `/api/v2/messages/${id}/deliveries/${attempt}/handoffs`;
+  return (session.dispatchProxy?.exchanges ?? []).filter(
+    (exchange) =>
+      exchange.method === "POST" &&
+      exchange.path === path &&
+      exchange.caller.role === "plugin" &&
+      exchange.status !== undefined &&
+      exchange.status < 300
+  );
 }
 
 /**
@@ -70,7 +89,21 @@ interface HandoffSample {
  * Code's own row of the Send.
  */
 export async function sendToHandoff(ctx: RowContext): Promise<void> {
-  const session = await ctx.session();
+  await measureHandoffs(ctx, false);
+}
+
+/**
+ * Send to handoff in a session whose plugin keeps records (`pluginRecords`), whose setup the row
+ * checks: the bridge asks for no handoff record of a line its plugin does not mark, so the plugin
+ * records each Send's handoff in Dispatch itself before it hands the line to the bridge, and the
+ * time that call takes is in each sample (the proxy's record of it) and in the p90.
+ */
+export async function sendToHandoffRecords(ctx: RowContext): Promise<void> {
+  await measureHandoffs(ctx, true);
+}
+
+async function measureHandoffs(ctx: RowContext, records: boolean): Promise<void> {
+  const session = await ctx.session(records ? { pluginRecords: true } : {});
   const stdin = session.sampleStdin();
   const view = await ctx.view(session);
   const anchor = token("anchor");
@@ -121,6 +154,7 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
       ? goDurationMs(/recorded in Dispatch (\S+) after/.exec(mark.line)?.[1] ?? "")
       : undefined;
     const handoverAt = handover ? Date.parse(String(handover.at)) : undefined;
+    const call = handoffRecordCalls(session, sent.id, attempt?.attempt)[0];
     // The take's first evidence, its echo or its transcript row, comes after Claude Code read the
     // line, so it bounds the write from above.
     const echoAt = session.lines(
@@ -148,6 +182,11 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
       claudeRowMs: claudeRow === undefined ? undefined : claudeRow - sent.clickedAt,
       handoffRecordedInDispatch: attempt?.handed_over_at ?? null,
       handoffMarkMs: markMs,
+      handoffRecordCallMs: call?.endedAt === undefined ? undefined : call.endedAt - call.at,
+      handoffRecordLeadMs:
+        call?.endedAt === undefined || handoverAt === undefined
+          ? undefined
+          : handoverAt - call.endedAt,
       writeReceipt: attempt?.write_receipt ?? null,
     });
   }
@@ -155,7 +194,13 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
     sample.handoffMs === undefined ? [] : [sample.handoffMs]
   );
   const diagnosis = (
-    key: "acceptToHandoffMs" | "handoffMarkMs" | "handoverRecordMs" | "claudeRowMs"
+    key:
+      | "acceptToHandoffMs"
+      | "handoffMarkMs"
+      | "handoverRecordMs"
+      | "claudeRowMs"
+      | "handoffRecordCallMs"
+      | "handoffRecordLeadMs"
   ) => {
     const values = samples.flatMap((sample) => {
       const value = sample[key];
@@ -176,6 +221,24 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
   ctx.facts.handoffMark = diagnosis("handoffMarkMs");
   ctx.facts.handoverRecord = diagnosis("handoverRecordMs");
   ctx.facts.claudeRow = diagnosis("claudeRowMs");
+  ctx.facts.handoffRecordCall = {
+    ...diagnosis("handoffRecordCallMs"),
+    p90: percentile(
+      samples.flatMap((sample) =>
+        sample.handoffRecordCallMs === undefined ? [] : [sample.handoffRecordCallMs]
+      ),
+      90
+    ),
+  };
+  ctx.facts.handoffRecordLead = diagnosis("handoffRecordLeadMs");
+  const kind = pluginKind(session);
+  ctx.facts.kind = kind;
+  if (records)
+    check(
+      pluginKindHolds(kind, true),
+      "the session's plugin keeps records: its receiptBridge is false (no LEGION_CLAUDE_INBOX_RECEIPTS in its environment, while Claude Code's names the bridge's), it saves attempt records, and no line the bridge handed over carries take_receipts",
+      kind
+    );
   check(
     samples.every((sample) => sample.rows === 1),
     "each Send of the cohort is one user row of Claude Code's transcript",
@@ -185,17 +248,34 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
     expected: cohort.length,
     counted: measured.length,
   });
-  check(
-    samples.every(
-      (sample) => sample.handoffRecordedInDispatch !== null && sample.handoffMarkMs !== undefined
-    ),
-    "the bridge waited for each Send's handoff record in Dispatch before its handoff",
-    samples.map((sample) => ({
-      token: sample.token,
-      handedOverAt: sample.handoffRecordedInDispatch,
-      markMs: sample.handoffMarkMs,
-    }))
-  );
+  if (records)
+    check(
+      samples.every(
+        (sample) =>
+          sample.handoffRecordedInDispatch !== null &&
+          sample.handoffRecordLeadMs !== undefined &&
+          sample.handoffRecordLeadMs >= 0
+      ),
+      "the plugin recorded each Send's handoff in Dispatch before the bridge's handover record of its line",
+      samples.map((sample) => ({
+        token: sample.token,
+        handedOverAt: sample.handoffRecordedInDispatch,
+        callMs: sample.handoffRecordCallMs,
+        leadMs: sample.handoffRecordLeadMs,
+      }))
+    );
+  else
+    check(
+      samples.every(
+        (sample) => sample.handoffRecordedInDispatch !== null && sample.handoffMarkMs !== undefined
+      ),
+      "the bridge waited for each Send's handoff record in Dispatch before its handoff",
+      samples.map((sample) => ({
+        token: sample.token,
+        handedOverAt: sample.handoffRecordedInDispatch,
+        markMs: sample.handoffMarkMs,
+      }))
+    );
   const p90 = ctx.facts.p90Ms as number;
   if (p90 > 1000)
     throw new RowFailure("the Send-to-handoff p90 is at most 1 s", {

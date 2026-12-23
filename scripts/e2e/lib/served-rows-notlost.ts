@@ -1,12 +1,13 @@
 // c-not-lost-local's served rows: step (12)'s L2 and step (13)'s gone-session group, under its
 // named test "a gone session preserves an unresolved or taken-but-unsaved handoff without Retry";
-// and c-crash-context-recovery's (c-take) and C3, the report of a take a restart finds with its turn
+// a pane whose inbox connection never opens, whose Send waits with the waiting line; and
+// c-crash-context-recovery's (c-take) and C3, the report of a take a restart finds with its turn
 // incomplete, as the person sees it.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ROW_SYNC_WAIT_MS } from "../../../packages/claude-envoy/src/claude-transcript";
 import { loadEarlier } from "./served-rows-answer";
-import { UNDECIDED_LINE } from "./served-rows-held";
+import { UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
   heldReports as heldReportsOf,
   openCard,
@@ -1158,4 +1159,151 @@ export async function takenIncomplete(ctx: RowContext): Promise<void> {
     ["stopped", (facts) => takenIncompletePart(ctx, "stopped", facts)],
     ["ended", (facts) => takenIncompletePart(ctx, "ended", facts)],
   ]);
+}
+
+/** The bridge's inbox socket, as Claude Code's environment names it (LEGION_CLAUDE_INBOX), which
+ *  the claude-envoy server it starts reads. */
+function inboxSocket(session: Session): string {
+  const claude = session.claude();
+  if (!claude) throw new Error("no Claude Code of the session runs");
+  const prefix = "LEGION_CLAUDE_INBOX=";
+  const entry = readFileSync(`/proc/${claude.pid}/environ`, "utf8")
+    .split("\0")
+    .find((each) => each.startsWith(prefix));
+  if (!entry) throw new Error("Claude Code's environment names no LEGION_CLAUDE_INBOX");
+  return entry.slice(prefix.length);
+}
+
+interface ConnectTry {
+  at: number;
+  errors: { at: number; code: string | null; message: string }[];
+}
+
+/** The claude-envoy server's tries to reach the inbox socket `socket`, from the errors its
+ *  sockets met: errors less than 500 ms apart are one try's, whose line connection and receipts
+ *  connection it opens together. */
+function connectTries(session: Session, socket: string): ConnectTry[] {
+  const tries: ConnectTry[] = [];
+  for (const error of session.socketErrors().filter((each) => each.message.includes(socket))) {
+    const last = tries.at(-1);
+    const lastAt = last?.errors.at(-1)?.at;
+    if (last && lastAt !== undefined && error.at - lastAt < 500) last.errors.push(error);
+    else tries.push({ at: error.at, errors: [error] });
+  }
+  return tries;
+}
+
+/** Whether an attempt's stored fields read as one waiting for its write receipt: `pending`, with
+ *  no expiry, hold, reply, withdrawal or reply reason, not failed, and its handoff none or
+ *  pending, as the accept asked, never recorded. */
+function waiting(attempt: Delivery | undefined): boolean {
+  return (
+    attempt !== undefined &&
+    attempt.write_receipt === "pending" &&
+    attempt.write_receipt_expired_at == null &&
+    attempt.held_reason == null &&
+    attempt.reply_id == null &&
+    attempt.withdrawn_at == null &&
+    attempt.reply_reason == null &&
+    attempt.state !== "failed" &&
+    (attempt.handoff == null || attempt.handoff === "none" || attempt.handoff === "pending")
+  );
+}
+
+/**
+ * A pane whose inbox connection never opens while the session reads live: once the session is up,
+ * before its first Send, the bridge's inbox socket is removed, so each connection the claude-envoy
+ * server opens for F's line fails before it opens, and the server gives the frame back for Envoy
+ * to offer again. The server logs nothing of such a failure, so the session runs it under the
+ * preload that keeps each socket error (`pluginSocketErrors`), and a line that reached the bridge
+ * on an older connection would leave a handover record. Over at least two offers F's stored
+ * attempt reads as waiting, and its card shows the waiting line.
+ */
+export async function inboxNeverOpens(ctx: RowContext): Promise<void> {
+  const session = await ctx.session({ pluginSocketErrors: true });
+  const view = await ctx.view(session);
+  const plugin = session.plugin();
+  const socket = inboxSocket(session);
+  rmSync(socket);
+  ctx.record.emit({ kind: "inbox-socket-removed", session: session.id, socket });
+  const f = token("F");
+  const sent = await view.send(`Inbox never opens F: reply with ${f}.`);
+  const offers: (ConnectTry & { socketPresent: boolean; attempt: Delivery | undefined })[] = [];
+  await waitFor(
+    "two tries of the claude-envoy server to hand F's line over",
+    async () => {
+      const tries = connectTries(session, socket);
+      // A try is read once the next has begun or 1 s has passed, so its errors are all in.
+      for (const [at, each] of tries.entries()) {
+        if (at < offers.length) continue;
+        if (tries[at + 1] === undefined && Date.now() - each.at < 1_000) break;
+        offers.push({
+          ...each,
+          socketPresent: existsSync(socket),
+          attempt: await ctx.dispatch.latest(sent.id),
+        });
+      }
+      return offers.length >= 2 ? true : undefined;
+    },
+    90_000,
+    200
+  ).catch(() => undefined);
+  const card = await openCard(ctx, session, sent.id);
+  const shown = await waitFor(
+    "F's card to show the waiting line",
+    async () => {
+      const read = await card.read();
+      return read?.text.includes(WAITING_LINE) ? read : undefined;
+    },
+    30_000,
+    500
+  ).catch(() => card.read());
+  await card.shot("card-F");
+  const after = await ctx.dispatch.latest(sent.id);
+  const handed = session
+    .journalFile()
+    .filter((record) => record.kind === "handover" && record.message === sent.id);
+  const pluginAfter = session.plugin();
+  Object.assign(ctx.facts, {
+    socket,
+    sent,
+    offers,
+    tries: connectTries(session, socket).length,
+    card: shown ?? null,
+    after,
+    handed,
+    plugin: { before: plugin ?? null, after: pluginAfter ?? null },
+  });
+  check(
+    offers.length >= 2 && offers.every((offer) => !offer.socketPresent),
+    "the bridge's inbox socket stays removed through at least two offers of F",
+    { socket, offers }
+  );
+  check(
+    offers.every((offer) =>
+      offer.errors.some((error) => error.code === "ENOENT" || error.code === "ECONNREFUSED")
+    ),
+    "at each offer the claude-envoy server's connection to the inbox fails before it opens",
+    offers.map((offer) => ({ at: offer.at, errors: offer.errors }))
+  );
+  check(
+    handed.length === 0,
+    "no line of F reaches the bridge: its journal holds no handover of F",
+    handed
+  );
+  check(
+    plugin !== undefined && pluginAfter?.pid === plugin.pid,
+    "the claude-envoy server lives through the offers",
+    { before: plugin, after: pluginAfter }
+  );
+  check(
+    offers.every((offer) => waiting(offer.attempt)) && waiting(after),
+    "at each offer and after them F's stored attempt waits: write receipt pending, no expiry, hold, reply, withdrawal or reply reason, not failed, handoff none or pending",
+    { offers: offers.map((offer) => offer.attempt), after }
+  );
+  check(
+    shown?.text.includes(WAITING_LINE) === true,
+    `past those offers F's card shows the waiting line, "${WAITING_LINE}"`,
+    shown ?? null
+  );
 }

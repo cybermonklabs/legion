@@ -35,6 +35,7 @@ import {
   idleControls,
   idleUndecided,
   sendToHandoff,
+  sendToHandoffRecords,
   transcriptSurvives,
   viewBeforeRow,
 } from "./lib/served-rows-durability";
@@ -86,6 +87,8 @@ import {
   stopQueuedCancel,
   stopStallAhead,
   stopStartedFrame,
+  twoSendsStop,
+  twoSendsStopRecords,
 } from "./lib/served-rows-held-stop";
 import { loadNeverWritten, loadStream } from "./lib/served-rows-load";
 import {
@@ -94,6 +97,7 @@ import {
   goneTakenUnsaved,
   goneUndecided,
   handoffMainDispatch,
+  inboxNeverOpens,
   takenIncomplete,
   undecidedLive,
 } from "./lib/served-rows-notlost";
@@ -833,6 +837,39 @@ const ROWS: Row[] = [
     shows: ["take-record-not-saved"],
     run: takenIncomplete,
   },
+  {
+    name: "two-sends-stop",
+    check: "c-held-status-view",
+    procedure:
+      "a Stop of two Sends of distinct words beside a bridge that takes receipts: F started, its answer held, and G behind it; the Stop removes G alone, which never runs, and F gets one take and one receipt",
+    hooks: "no: F's answer is held at the stand-in through the press, and G waits behind F",
+    run: twoSendsStop,
+  },
+  {
+    name: "two-sends-stop-records",
+    check: "c-held-status-view",
+    procedure:
+      "two-sends-stop in a session whose plugin keeps records: its receiptBridge false and no take_receipts on the bridge's lines, then the same Stop and the same claims",
+    hooks: "no: as two-sends-stop",
+    run: twoSendsStopRecords,
+  },
+  {
+    name: "inbox-never-opens",
+    check: "c-not-lost-local",
+    procedure:
+      "a pane whose inbox connection never opens while the session reads live: over at least two offers, each failing at the plugin's connect, the Send's stored attempt waits and its card shows the waiting line",
+    hooks: "no: the Send never reaches Claude Code",
+    run: inboxNeverOpens,
+  },
+  {
+    name: "send-to-handoff-records",
+    check: "c-output-durability",
+    procedure:
+      "Send to handoff in a session whose plugin keeps records, which records each Send's handoff in Dispatch itself before the bridge has its line: the p90 with that record, and the record's own time",
+    hooks:
+      "the witness only: Claude Code's echo comes after its UserPromptSubmit hooks, so a slower hook raises the echo's bound, never the bridge's write; a pass stands",
+    run: sendToHandoffRecords,
+  },
 ];
 
 // Each control is a patch under claude-served-rows/controls/ that the shell applies to the
@@ -962,6 +999,10 @@ const CONTROLS: Record<string, string[]> = {
   "taken-incomplete-unposted": ["taken-incomplete"],
   "taken-stall-in-block": ["taken-incomplete"],
   "restart-holds-rowless-take": ["taken-incomplete"],
+  "stop-names-every-send": ["two-sends-stop", "two-sends-stop-records"],
+  "stop-runs-started-again": ["two-sends-stop", "two-sends-stop-records"],
+  "pending-shows-no-line": ["inbox-never-opens"],
+  "connect-error-settles": ["inbox-never-opens"],
 };
 
 // The rows a run on main's whole stack runs (claude-served-rows.sh --main-stack): past its anchor,
