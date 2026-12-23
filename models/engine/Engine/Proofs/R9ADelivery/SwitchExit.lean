@@ -218,4 +218,32 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
 
 #print axioms nativeCarrySettlesAtExactConclusion
 
+/-- The actual quiet A2 drain can propose a still-open frozen debt
+without advancing its original clock. The proposal is not discharging
+delivery; only the separate covered conclusion can install it. -/
+theorem frozenDutyCarryOffered (s : RuleRunner.State) (i old : Nat) (duty : NativeDuties.Duty)
+    (before current : NativeDutyDrain.Debt)
+    (config : s.native.limits.isSome)
+    (live : (s.native.drain.ledger s.fleet i).process ≠ .crashed)
+    (quiet : s.native.pendingInput = none)
+    (drain : DutyDrainAt s i old)
+    (frozen : s.native.dutyDrain.cut s.fleet i .a2 old duty = some before)
+    (opened : NativeDutyDrain.eligible s.fleet i duty = some current)
+    (sameKey : before.key = current.key) (since : before.since = current.since)
+    (deadline : before.deadline = current.deadline)
+    (nudge : ∀ stamp, before.nudged = some stamp → current.nudged = some stamp)
+    (noProposal : s.native.dutyDrain.proposals (i, old, duty) = none)
+    (noDisposition : s.native.dutyDrain.dispositions (i, old, duty) = none) :
+    ∃ t, let action := RuleRunner.Event.dutyDrain i old duty ⟨current, .carry⟩
+      DutyDispositionSelects i old duty s action ∧ RuleRunner.Step Original s .dispatch action t ∧
+        RuleRunner.NativeUrgency.permits Original s action := by
+  obtain ⟨epoch, target, phase⟩ := drain
+  have allowed : s.dutyDrainMayRecord i old duty ⟨current, .carry⟩ :=
+    ⟨config, live, epoch, noDisposition, target, phase,
+      Or.inl ⟨noProposal, .carry before current frozen opened ⟨sameKey, since, deadline, nudge⟩⟩⟩
+  exact ⟨_, ⟨_, rfl, allowed⟩, .dutyDrain s i old duty _ allowed,
+    Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
+
+#print axioms frozenDutyCarryOffered
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
