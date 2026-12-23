@@ -682,7 +682,8 @@ func repositoryNotes(t *testing.T, w *workflowRuntime, key string) []string {
 // with no restart. An issue handed to Legion on it meanwhile is not refused and nothing is said on
 // it; once GitHub answers, the daemon recovers it from Dispatch's listing and admits it on it. A
 // repository recorded on whose read fails later stays recorded on its last answer and holds
-// nothing else back; once GitHub answers for it too, the daemon stops reading again.
+// nothing else back; once GitHub answers for it too, the daemon stops reading again: the refresher
+// then arms no wait on its clock, so no read again of its own comes after it.
 func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -763,6 +764,9 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 	refresher.run(t, 10*w.reads().retry.Max)
 	if got := installs.reads("review acme/widgets"); got != reads {
 		t.Fatalf("acme/widgets read %d times more once GitHub answered, want the reads again to stop", got-reads)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once GitHub answered for acme/widgets, want none: nothing is left to read again", armed)
 	}
 }
 
@@ -1114,8 +1118,8 @@ func listedAgain(t *testing.T, client *repositoryDispatch) {
 // listing once, as the boot would have had GitHub answered: a labelled root admitted, a child of a
 // live tree and that child's own child recorded under the tree, and a person's sub-issue under a
 // person's epic left as it is. After that the daemon reads nothing more and applies nothing more,
-// and tells the controller nothing. The per-issue hold this replaced kept the person's sub-issue
-// held for good, reading and applying it at every read again.
+// and tells the controller nothing: the refresher then arms no wait on its clock, so no pass of its
+// own comes after it.
 func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1175,6 +1179,9 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	}
 	if got := rowCount(t, w, "select count(*) from outbox where kind = 'controller_notice'"); got != notices {
 		t.Fatalf("%d controller notices queued by the recovery, want none", got-notices)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
 	}
 }
 
@@ -1279,7 +1286,8 @@ func TestAChildOnAServedRepositoryUnderAnUnreadParentIsRecovered(t *testing.T) {
 }
 
 // A recovery whose read of Dispatch's listing fails stays to recover, and is tried again on the
-// refresher's backoff: a later listing records the issue, and none is read after it.
+// refresher's backoff: a later listing records the issue, and none is read after it, since the
+// refresher then arms no wait on its clock.
 func TestARecoveryWhoseListingFailsIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1318,6 +1326,9 @@ func TestARecoveryWhoseListingFailsIsTriedAgain(t *testing.T) {
 	refresher.run(t, 10*w.reads().retry.Max)
 	if got := client.listingCount(); got != listings {
 		t.Fatalf("Dispatch listed %d times more once recovered, want none", got-listings)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
 	}
 }
 
@@ -1429,8 +1440,8 @@ func TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets(t *testing.T) {
 // A wake of the recovery whose run ends past the job's due time leaves the backoff as it was: the
 // job runs at once, its wait doubles, and the waits after it are its own. Here the woken
 // recovery's listing is held while the refresher's clock passes the first wait's due time, so the
-// wake's run always ends past it, the order daemon-go-race job 138963236285 met by chance. The
-// job's own runs then wait 10 ms, 20 ms, 40 ms, 80 ms.
+// wake's run always ends past it, an order a loaded runner meets by chance. The job's own runs
+// then wait 10 ms, 20 ms, 40 ms, 80 ms.
 func TestARecoveryWokenPastItsDueTimeKeepsItsBackoff(t *testing.T) {
 	t.Parallel()
 	const initial = 10 * time.Millisecond
@@ -1452,7 +1463,7 @@ func TestARecoveryWokenPastItsDueTimeKeepsItsBackoff(t *testing.T) {
 	t.Cleanup(release)
 	wake(w.recoverWake)
 	testwait.Eventually(t, "the woken recovery's listing held", func() bool { return client.heldListingCount() == 1 })
-	refresher.Set(armed[0].Add(time.Millisecond))
+	refresher.Set(refresher.Now().Add(5 * initial))
 	if runs := recoveryRuns(t, logs); len(runs) != 0 {
 		t.Fatalf("the recovery ran of its own (%v) before the woken run ended, so that run would not end past its due time", runs)
 	}
@@ -1850,8 +1861,8 @@ func (h *heldRefresher) open() { h.opened.Do(func() { close(h.gate) }) }
 // A repository's recovery tells the architect that owns each child's parent, else the tree root's
 // architect, once, which children a release_children left for the repository the recovery still
 // did not record, with what to release: here C, todo under a backlog parent P, which the recovery
-// records no child under. A child the recovery recorded, E, is not named. Before, such a child
-// stranded silently.
+// records no child under. A child the recovery recorded, E, is not named. Nothing more is told:
+// the refresher then arms no wait on its clock, so no pass of its own comes after it.
 func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1880,12 +1891,16 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after the recovery = %d, want the one only", len(got))
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
+	}
 }
 
 // A child release_children left for unread zeta/tools under a parent todo on served acme/widgets
 // that the daemon had not recorded yet is recorded with its parent once both happen: the parent's
 // own event records the parent, the recovery records the child, and the architect is told
-// nothing, since nothing is left unrecorded.
+// nothing, since nothing is left unrecorded, at the recovery or after it: the refresher then arms
+// no wait on its clock, so no pass of its own comes after it.
 func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
@@ -1907,6 +1922,9 @@ func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *tes
 	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 0 {
 		t.Fatalf("notices after the recovery = %q, want none: nothing is left unrecorded", got)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v once recovered, want none: nothing is left to recover", armed)
 	}
 }
 
@@ -1931,10 +1949,11 @@ func childEnvelope(t *testing.T, key, parent, repo string, id, seq int64) []byte
 
 // A recovery whose listing stays held, here because the todo parent's own event waits on a paused
 // Dispatch consumer and keeps it below the stream's last position, tells the architect of the child
-// its release left under that parent once the hold has lasted reads().holdBound, and only once;
-// when the consumer runs, the parent's event records the parent, the hold releases, the child is
-// recorded, and nothing more is told. Before, the notice waited for the hold to release, so while
-// the hold lasted the child was neither recorded nor named.
+// its release left under that parent once the hold has lasted reads().holdBound, and only once: the
+// pass after the told one lists Dispatch and, with nothing left to tell, settles the recovery while
+// the hold lasts, after which the refresher arms no wait on its clock, so no later pass of its own
+// can tell again. When the consumer runs, the parent's event records the parent, the hold
+// releases, the child is recorded, and nothing more is told.
 func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	t.Parallel()
 	refresher := newRefresherFake()
@@ -1965,6 +1984,9 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	if n := h.notices(t) - before; n != 1 || !h.admission.Held() {
 		t.Fatalf("notices = %d with the hold still %t, want the one only while the hold lasts", n, h.admission.Held())
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v after the pass that followed the told one, want none: a later pass could tell again", armed)
+	}
 
 	h.consume()
 	testwait.Eventually(t, "the parent recorded and the hold released once the consumer catches up", func() bool {
@@ -1980,6 +2002,9 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	}
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices after the hold released = %d, want the one only", n)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v with nothing left to recover, want none: a later pass could tell again", armed)
 	}
 }
 
@@ -2338,7 +2363,10 @@ func TestARecoveryRunDueAtTheBoundWhoseListingFailsWaitsTheBackoff(t *testing.T)
 // the same: the clock runs from the first held run, so the notice comes once, at about the bound.
 // Here the consumer stays behind the stream, so each run's listing is held, and the hold poller
 // reads a position that has reached it, so each hold is released before the next run. A clock
-// that started anew at each hold released and made again never reached the bound.
+// that started anew at each hold released and made again never reached the bound. Once told, the
+// recovery settles at the pass after the told one, or at the told one where its hold was released
+// before it was read, and the refresher then arms no wait on its clock, so no later pass of its own
+// tells again.
 func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	t.Parallel()
 	caughtUp := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}}
@@ -2382,16 +2410,24 @@ func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices = %d, want one", n)
 	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v after the pass that followed the told one, want none: a later pass could tell again", armed)
+	}
 }
 
-// failPastTheBound holds the recovery's listing, lets the bound pass with fault set, and then
-// checks the refresher waits its backoff (1 s here) between runs, not a busy loop: in 2 s, fewer
-// than five Dispatch listings and five installation reads of zeta/tools. It then clears the fault
-// with clear, and the notice comes once.
+// failPastTheBound holds the recovery's listing, lets the bound pass with fault set, and checks that
+// the refresher waits its backoff (1 s here) between runs past the bound, not a busy loop: the waits
+// it arms after its first and its second run past the bound are each the backoff, and from the hold
+// on to 2 s past twice its bound fewer than five Dispatch listings and five installation reads of
+// zeta/tools come. It then clears the fault with clear, and the notice comes once: the pass after
+// the told one, a backoff later, settles the recovery, and the refresher then arms no wait on its
+// clock, so no later pass of its own tells again.
 func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	t.Helper()
+	const backoff = time.Second
 	refresher := newRefresherFake()
-	h := newHeldRecoveryWith(t, time.Second, 300*time.Millisecond, []func(*workflowRuntime){refresher.install})
+	h := newHeldRecoveryWith(t, backoff, 300*time.Millisecond, []func(*workflowRuntime){refresher.install})
+	bound := h.w.reads().holdBound
 	before := h.notices(t)
 	h.behind(t, "LEGION-1970")
 	h.serve()
@@ -2400,12 +2436,21 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 		t.Fatalf("zeta/tools recorded on %t with the admission held %t and the hold's clock started %t once GitHub answered, want the recovery's listing held",
 			recordsOn(h.w, "zeta/tools"), h.admission.Held(), !h.heldSince().IsZero())
 	}
-	fault(h)
-	refresher.run(t, 2*h.w.reads().holdBound)
+	since := h.heldSince()
 	listings, reads := h.client.listingCount(), h.installs.reads("implement zeta/tools")
-	refresher.run(t, 2*time.Second)
+	fault(h)
+	for refresher.Now().Before(since.Add(bound)) {
+		refresher.tick(t)
+	}
+	if first := refresher.tick(t); first < backoff/2 {
+		t.Fatalf("the wait asked after the recovery's first run past the bound = %s, want the %s backoff: a fault past the bound must not run it again at once", first, backoff)
+	}
+	if next := refresher.tick(t); next < backoff/2 {
+		t.Fatalf("the wait asked after the recovery's second run past the bound = %s, want the %s backoff: a fault past the bound must not run it again at once after one wait", next, backoff)
+	}
+	refresher.run(t, since.Add(2*bound+2*time.Second).Sub(refresher.Now()))
 	if got, read := h.client.listingCount()-listings, h.installs.reads("implement zeta/tools")-reads; got >= 5 || read >= 5 {
-		t.Fatalf("in 2 s past the bound: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each at a 1 s backoff", got, read)
+		t.Fatalf("from the hold on to 2 s past twice its bound: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each at a %s backoff", got, read, backoff)
 	}
 	if n := h.notices(t) - before; n != 0 {
 		t.Fatalf("notices while the fault lasts = %d, want none", n)
@@ -2419,9 +2464,12 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	if took := refresher.Now().Sub(cleared); took > 4*time.Second {
 		t.Fatalf("the notice came %s after the fault cleared, want it within 4 s", took)
 	}
-	refresher.run(t, 500*time.Millisecond)
+	refresher.run(t, backoff)
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices = %d, want one", n)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v after the pass that followed the told one, want none: a later pass could tell again", armed)
 	}
 }
 
