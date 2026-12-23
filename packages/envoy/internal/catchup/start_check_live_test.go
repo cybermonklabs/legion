@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nats.go/micro"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// readinessSubject is the subject of fan-out's readiness entry.
 const readinessSubject = "$KV." + fanoutready.Bucket + "." + fanoutready.Key
 
 // startDispatch is a fake Dispatch of the start check's rows: it answers each GET with the /healthz
@@ -78,12 +78,14 @@ type startClock struct{ ahead atomic.Int64 }
 
 func (c *startClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
-// refusedOwnership is a PartitionOwnership whose every read of fan-out's readiness entry was
-// refused, which the rig cannot make the server answer for one key.
-type refusedOwnership struct{}
+type refusedOwnership struct{ reader *bus.Client }
 
-func (refusedOwnership) Owned(context.Context) (bool, string) {
-	return false, "the read of fan-out's readiness entry was refused"
+func (o refusedOwnership) Owned(ctx context.Context) (bool, string) {
+	ownership, err := fanoutready.Read(ctx, o.reader, time.Now())
+	if err != nil {
+		return false, err.Error()
+	}
+	return ownership.Owned, ownership.Reason
 }
 
 // startConfig is what a replica of the start check's rows reads: Dispatch's /healthz at dispatch,
@@ -104,7 +106,7 @@ type checkedReplica struct {
 // newStartRig is a rig whose cluster also holds fan-out's bucket envoy_fanout.
 func newStartRig(t *testing.T) *rig {
 	t.Helper()
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{dispatchIdentities: []string{"readiness-refused"}})
 	catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore())
 	return r
 }
@@ -239,15 +241,14 @@ func (c *checkedReplica) requireServesNothing(t *testing.T, r *rig, fact string)
 	}
 }
 
-// putReadiness stores data as fan-out's readiness entry, as the operator.
 func putReadiness(t *testing.T, r *rig, data []byte) {
 	t.Helper()
 	if _, err := r.js.Publish(testnats.Context(t), readinessSubject, data); err != nil {
 		t.Fatalf("store fan-out's readiness entry: %v", err)
 	}
+	awaitReadinessCopies(t, r)
 }
 
-// removeReadiness purges fan-out's readiness entry, so its key holds no entry.
 func removeReadiness(t *testing.T, r *rig) {
 	t.Helper()
 	stream, err := r.js.Stream(testnats.Context(t), "KV_"+fanoutready.Bucket)
@@ -257,6 +258,17 @@ func removeReadiness(t *testing.T, r *rig) {
 	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(readinessSubject)); err != nil {
 		t.Fatalf("purge fan-out's readiness entry: %v", err)
 	}
+	awaitReadinessCopies(t, r)
+}
+
+func awaitReadinessCopies(t *testing.T, r *rig) {
+	t.Helper()
+	js, err := r.operator.JetStream()
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	// A direct get may read any replica, so none may retain the previous row's entry.
+	testnats.AwaitSettledStream(t, js, "KV_"+fanoutready.Bucket)
 }
 
 // readinessOf is fan-out's readiness body of partitions partitions whose OwnerPhases lists slots, in
@@ -363,6 +375,7 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		if err := r.js.DeleteStream(testnats.Context(t), "KV_"+fanoutready.Bucket); err != nil {
 			t.Fatalf("delete fan-out's bucket: %v", err)
 		}
+		r.cluster.AwaitMetaApplied(t)
 		t.Cleanup(func() { catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore()) })
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
@@ -370,7 +383,8 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 	t.Run("row05_04_read_refused", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.FanoutOwned(t, r.cluster)
-		c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{}})
+		denied := &bus.Client{Conn: r.cluster.Connect(t, 1, r.cluster.Dispatch(t, "readiness-refused"))}
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{reader: denied}})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
 	})
 	t.Run("row08_01_undecodable", func(t *testing.T) {
