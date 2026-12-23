@@ -250,27 +250,7 @@ func writeWhole(path string, secrets []Secret) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), tempPrefix(path)+"*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return os.WriteFile(path, append(data, '\n'), 0o600)
 }
 
 // refuseSymlink refuses the file's path where it is a symbolic link, which a write's rename would
@@ -562,7 +542,7 @@ func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	}); err != nil {
 		return time.Time{}, err
 	}
-	return now.AddDate(0, 0, secretstore.RecoveryWindowDays), nil
+	return now.AddDate(0, 0, secretstore.RecoveryWindowDays+1), nil
 }
 
 func (w *Writer) Restore(ctx context.Context, id string) error {
