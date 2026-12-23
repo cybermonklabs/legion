@@ -16,25 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The R8 Job's measurement of the board's reads of the stored facts at root R14's size (spec
-// Design, "How R8 is measured"): the median execution time of each of the two statements the
-// board's request ran (the drive takes them from Postgres's statement log, with their arguments:
-// the project for the read of the open rows, and the project and the board's keys and roots for
-// the read of the closed rows) under its generic plan, over boardReadRuns EXPLAIN ANALYZE runs,
-// and the two medians' sum, as api's TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget
-// measures them at the test rig's size; and their plans, of which no arm may scan rows of issues
-// the reads do not answer. It runs in the R8 Job only, built with the farm tag, against the Job's
-// database:
-//
-//	LEGIONBENCH_DATABASE_URL=<url> LEGIONBENCH_FACTS_READ=<drive's facts-read.json> \
-//	  go test -tags farm -run '^TestFarmBoardFactsRead$' -v ./internal/dispatch/legion/legionbench
-
-// boardReadRuns is how many times the read runs under its generic plan, of which the median is
-// taken: the board's read-path test's boardReadRuns.
 const boardReadRuns = 11
 
-// planNode is one node of an `EXPLAIN (ANALYZE, FORMAT JSON)` plan, in the members the plan check
-// reads, with the nodes under it.
 type planNode struct {
 	Type          string     `json:"Node Type"`
 	Relation      string     `json:"Relation Name"`
@@ -50,7 +33,6 @@ type planNode struct {
 	Plans         []planNode `json:"Plans"`
 }
 
-// walk is n and every node under it, depth first.
 func (n planNode) walk() []planNode {
 	nodes := []planNode{n}
 	for _, child := range n.Plans {
@@ -59,8 +41,6 @@ func (n planNode) walk() []planNode {
 	return nodes
 }
 
-// outline is the plan one node a line, each under its parent: its type, the relation and the
-// index it reads, its conditions, and what it ran.
 func (n planNode) outline(depth int, lines *[]string) {
 	line := strings.Repeat("  ", depth) + n.Type
 	if n.Relation != "" {
@@ -185,10 +165,6 @@ func TestFarmBoardFactsRead(t *testing.T) {
 	}
 	fmt.Printf("RESULT r8 facts_read plan_verdict=%s answered_rows=%g\n", map[bool]string{true: "pass", false: "fail"}[len(failures) == 0], answered)
 
-	// The control: the read of the closed rows with its trees' arm written so no index answers its
-	// list (the root key read through an expression), whose plan reads the project's rows past the
-	// trees the read names. The check must refuse that plan, or it cannot see the arm it is there
-	// to catch.
 	wide := strings.Replace(closed.sql, "root_key = any($3)", "root_key || '' = any($3)", 1)
 	if wide == closed.sql {
 		fmt.Println("FAIL r8 facts_read control: the closed rows' read holds no `root_key = any($3)`, so the widened read was not built")
@@ -204,22 +180,10 @@ func TestFarmBoardFactsRead(t *testing.T) {
 	}
 }
 
-// armSets is how many of the project's stored rows each arm of the board's read names by its
-// index condition: the open rows, the rows of the trees whose roots it names, and the rows of the
-// cards it names; and how many keys and roots the read names.
 type armSets struct {
 	open, trees, cards, keys, roots int64
 }
 
-// checkArms answers what is wrong with a plan of the board's read of the stored facts, nothing for
-// a plan whose every arm reads its rows through an index condition naming one of the read's three
-// sets (the open rows, the trees' rows by root, the cards' rows by key) and reads no more rows than
-// that set holds. Every row of each set is a row the read answers: an open row through the open
-// arm, a tree's closed row through the trees' arm, and a card's closed row through the trees' arm
-// or the cards'. So an arm within its set reads no row of an issue the read does not answer, the
-// rows another arm answers and this one's filter drops included, and an arm past its set, or under
-// no such condition, does. The rows an arm reads are those it answered and those its filter or its
-// recheck dropped, over every loop. print prints a line for each arm.
 func checkArms(root planNode, sets armSets, print bool) []string {
 	var failures []string
 	arms := 0

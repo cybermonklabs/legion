@@ -50,13 +50,6 @@ func (r *roundTripRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 
 func (r *roundTripRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TracePrepareStart records a prepare as the round trip it is. The pool runs pgx's default
-// statement cache, which prepares a statement the connection has not seen before the trip that
-// runs it, so a prepare inside a store under the room's lock is part of what that store costs.
-// pgx reports a prepare of a statement the connection already holds too, which sends nothing
-// (TracePrepareEndData.AlreadyPrepared); nothing here prepares by hand, and the cache prepares
-// only on a miss, so every prepare recorded is a trip. The query that triggers one is reported
-// first (TraceQueryStart), so the prepare is recorded just after it.
 func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
 	r.sawSQL(conn, data.SQL)
 	r.record(roundTrip{conn: conn, sql: []string{data.SQL}, prepare: true})
@@ -65,11 +58,6 @@ func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, conn *pgx.Con
 
 func (r *roundTripRecorder) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
 
-// TraceBatchStart records the batch and, ahead of it, the prepare trip it owes. pgx prepares a
-// batch's uncached statements in a pipeline exchange of its own before it sends the batch
-// (SendPrepare, Sync, GetResults in pgx v5.11 conn.go), and reports no TracePrepareStart for it,
-// so a statement new to this connection costs a trip nothing else here would see. One trip covers
-// however many of the batch's statements are new, since they are prepared in that one exchange.
 func (r *roundTripRecorder) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	trip := roundTrip{conn: conn, batch: true}
 	for _, queued := range data.Batch.QueuedQueries {
@@ -265,19 +253,6 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	return service, artifactID, recorder
 }
 
-// A warm browser keystroke's store is three round trips, all of them under the document's
-// advisory lock the room's batch holds on a connection of the room-appends pool: the opening
-// pipeline, which takes the lock, begins the transaction and reads the gate; the writes
-// pipeline, the insert of the batch's rows with the writes they owe and the commit; and the end,
-// the unlock alone, a statement of its own rather than a pipeline, since nothing is left open to
-// roll back before it (appendRoomTx, duty.FreeSessionLock). The transaction-level lock is not
-// among them: the session already holds the document's lock on this very connection, so taking
-// it again would grant what the session has - and a prune's recovery is not, since no checkpoint
-// stands, which is the one case that costs a fourth trip. A prepare is one of the trips the list
-// below names, a statement's own and a pipeline's alike, and the measured keystroke runs on a
-// connection the warm-up keystroke has already prepared every statement of, so it makes none: a
-// statement new to that connection, in a pipeline or beside it, adds a trip the list does not
-// hold and fails this test, as a fourth pipeline does.
 // If this test fails because it is brittle, delete it.
 func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -304,27 +279,6 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	}
 }
 
-// What the saving above must not cost: the room's two durable writers of one document, a live
-// write and the room's own persistence worker, are serialised by the room's advisory lock. The
-// write takes it in its own transaction at its one read of the document (readFork,
-// headUnderDocumentLock) and holds it until the transaction ends; the worker's batch holds the
-// session-level form on its own connection for the whole of its store (appendRoomTx). That lock
-// is also what lets every append of a flush skip a lock of its own (Service.flushThrough's
-// rule): a flush runs inside the transaction its caller already locked the room in. The write's
-// own appends are queued on its write phase and go out with the rest of that batch
-// (appendWrites, store.WriteBatch), which is the trip named below.
-//
-// Here a transaction of the test's own holds the room's lock, Bob's keystroke queues on it and
-// the live write queues behind the keystroke, watched on its own backend: the write's one read
-// of the document is where it waits. Nothing either of them writes is stored while the lock is
-// held, and once it is free both land, one append each, with both edits in the document and
-// neither lost. Which of the two updates each stored version holds is not what this pins: the
-// write stores the keystroke's update ahead of its own (flushThrough), so either order of the
-// two writers leaves the same stored history.
-//
-// The holder is what isolates this lock: two live writes of one document never reach it
-// together, since each takes the document's owner row first (lockArtifactOwner), while nothing
-// but this lock orders a live write against the room's worker.
 // If this test fails because it is brittle, delete it.
 func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T) {
 	t.Parallel()
@@ -386,22 +340,6 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	}
 }
 
-// The room batch's transaction-id window, declared as the per-route window tests declare a
-// route's (docs/xid_window_test.go) but measured here instead: the xid rig reads a transaction
-// from the BEGIN and COMMIT its backend sent as statements of their own, and this transaction
-// sends both inside pipelines (appendRoomTx), so the rig sees no transaction of it at all. What
-// the rig would assert of a route - the window holds the write phase's one batch and its COMMIT,
-// and nothing else - is asserted here over the trips the recorder saw: every statement that
-// writes is in the one pipeline that also commits, so the transaction holds an xid from that
-// pipeline's first statement to the commit that ends it, and nothing runs in between.
-//
-// It is measured over the one path that could hold an id longer, a document whose prune a crash
-// left half done: the rest of that prune - the checkpoint taken and the rows above its ceiling
-// deleted - is queued with the append's writes, and the extra round trip it costs is the gate
-// read again, bounded by the ceiling. Run between the two gate reads instead, those two deletes
-// would open the window before the gate's verdict and before the decode a replaced history costs
-// it (gateAppend, storedHistoryHolds), which is Go work this transaction must not hold an xid
-// across.
 // If this test fails because it is brittle, delete it.
 func TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone(t *testing.T) {
 	t.Parallel()

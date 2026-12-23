@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RecordedStagingPull uses only a head read since the last recorded change.
-// Unknown/unread rows preserve their version, but need a fresh bot read.
 func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int) (mergebot.StagingPullFact, error) {
 	fact := mergebot.StagingPullFact{Number: number}
 	var state string
@@ -31,10 +29,6 @@ func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int
 	return fact, nil
 }
 
-// RetireStagingHalf fences the observation, including a missing head row, with
-// the same publication locks as delivery. No network call occurs in this transaction. In the same
-// transaction it records the drop of each member whose fact shows a new head as a departure of
-// the split (mergebot.RetiredStagingHalfDrops, insertHalfDropsTx).
 func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

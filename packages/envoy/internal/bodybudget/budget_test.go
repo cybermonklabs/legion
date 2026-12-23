@@ -55,12 +55,9 @@ func TestReservedBodyRoomCannotBeTakenByTheOtherRoute(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoRoom)
 }
 
-// A request that cannot get room holds nothing the budget has not charged: its next buffer is
-// allocated only once the charge succeeds, so requests waiting for room add nothing to memory.
 func TestABodyReadWaitingForRoomAllocatesNothing(t *testing.T) {
 	const step = 16 << 10
 	bodies := NewBodyBudget(step, nil)
-	// A read larger than the budget takes the one right to go past it, so the next read must wait.
 	over := bodies.begin(5 * time.Second)
 	defer over.release()
 	if _, err := over.grow(context.Background(), nil, 2*step); err != nil {
@@ -84,10 +81,6 @@ func TestABodyReadWaitingForRoomAllocatesNothing(t *testing.T) {
 	}
 }
 
-// observedBody is a request body that sees what a read takes from it: how often it was read, how
-// many bytes it gave, what the read held when it first read, and the most bytes it was asked to
-// fill beyond what the read had charged at that moment. held reads what the budget or partition
-// holds, and other is what it held for other bodies when the read began.
 type observedBody struct {
 	held      func() int64
 	other     int64
@@ -122,7 +115,6 @@ func (b *observedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// payload is size bytes that differ from their neighbours, so a body read out of order differs.
 func payload(size int) []byte {
 	data := make([]byte, size)
 	for i := range data {
@@ -131,9 +123,6 @@ func payload(size int) []byte {
 	return data
 }
 
-// A receiver partition is a hard bound: a body read against a full one takes no byte from its
-// sender, since its first buffer is charged before the body is read into it. The partitions are
-// filled with real bodies held through Read, and the waiting read's body counts what it gave.
 func TestAFullStrictPartitionReadsNoBodyIntoAnUnchargedBuffer(t *testing.T) {
 	t.Parallel()
 	for _, declared := range []int64{100, -1} {
@@ -176,8 +165,6 @@ func TestAFullStrictPartitionReadsNoBodyIntoAnUnchargedBuffer(t *testing.T) {
 	}
 }
 
-// Every byte a receiver partition takes from a body lands in room its read has already charged,
-// the first read included, and the read then holds exactly the buffer it returns.
 func TestEveryStrictBodyByteLandsInChargedRoom(t *testing.T) {
 	t.Parallel()
 	for _, size := range []int{1, 100, 512, 5000} {
@@ -206,8 +193,6 @@ func TestEveryStrictBodyByteLandsInChargedRoom(t *testing.T) {
 	}
 }
 
-// The listener's budget keeps its own rule: its first read goes into a small buffer nothing
-// charges, so a connection that has sent only headers holds no room.
 func TestTheListenersFirstReadStillChargesNothingBeforeBytesArrive(t *testing.T) {
 	t.Parallel()
 	bodies := NewBodyBudget(1<<20, nil)
@@ -221,9 +206,6 @@ func TestTheListenersFirstReadStillChargesNothingBeforeBytesArrive(t *testing.T)
 	require.Equal(t, int64(cap(data)), held, "the listener holds a charge other than its buffer")
 }
 
-// A tiny partition is no larger than configured: a one-byte share reads a one-byte body whole and
-// holds no more, the empty share takes an empty body, and a body longer than its share, of known
-// or unknown length, is refused with nothing read from its sender.
 func TestATinyStrictPartitionGivesNoExtraRoom(t *testing.T) {
 	t.Parallel()
 	empty, one := NewPartitioned(1, 1)
@@ -261,9 +243,6 @@ func TestATinyStrictPartitionGivesNoExtraRoom(t *testing.T) {
 	require.Equal(t, int64(1), onePeak, "the one-byte share held more than one byte")
 }
 
-// A body of unknown length that fills its route's cap exactly is read whole within a share of twice
-// that cap, and one byte more is refused 413 there: the byte past the cap needs no second cap-sized
-// buffer beside the first.
 func TestAnUndeclaredBodyAtItsCapFitsAShareOfTwiceTheCap(t *testing.T) {
 	t.Parallel()
 	const limit = 1 << 10
@@ -292,9 +271,6 @@ type panicBody struct{}
 
 func (panicBody) Read([]byte) (int, error) { panic("body reader ended") }
 
-// A receiver read gives back what it charged however it ends: refused before its first read, cut
-// short, failed by its reader, past its route's limit, ended by its context, or panicking in the
-// body's first read, which happens only once the first buffer is charged.
 func TestAStrictReadReturnsItsChargeOnEveryEnd(t *testing.T) {
 	t.Parallel()
 	broken := errors.New("connection reset")

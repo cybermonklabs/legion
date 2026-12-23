@@ -1,35 +1,3 @@
-// Package ownerlocks holds two prohibitions over every statement of the module, each a lock of
-// an owner table's row.
-//
-// The first is the room lock's rule (lockDocumentRoom, internal/dispatch/docs/persistence.go):
-// no statement locks issues, artifacts, projects or asks at the update level, the strongest row
-// lock. Under it a foreign key's key-share lock waits, and a durable writer holding the room lock
-// then deadlocks against whoever holds the owner row.
-//
-// The second is the owner lock's (internal/dispatch/store/ownerlock.go): no statement takes a row
-// lock of any level (update, no key update, share or key share) on issues, artifacts or projects
-// outside the write-phase exceptions (OwnerRowLockSites). A writer serialises on its owner's
-// advisory lock (store.LockOwner), which assigns no transaction id; a row lock does, so taking one
-// in a transaction's read phase would hold that id across every read. An owner row locked by a
-// writer that skips the advisory lock no longer excludes a reader that takes it. Asks are outside
-// the second rule, which names issues, artifacts and projects alone.
-//
-// The rule reads each statement as package sqltext folds it, in every non-test file of the
-// module: a lock clause spelled in a string literal, or in a chain of literals, constants and
-// package-level variables, and, for an operand the fold cannot resolve, the literals within it,
-// so strings.Join([]string{"for", "update"}, " ") beside an owner table is read. A keyword split
-// mid-word inside an operand the fold cannot resolve never forms, and keeping such a site off a
-// row lock is a review matter.
-//
-// The match is statement-scoped and conservative, and the message prints the statement, because
-// which row a statement locks is a property of the whole statement. A lock clause with no `of`
-// locks rows in every table of the from, so an owner table reached through a join is really
-// locked. Two shapes can be reported without a real offence, each with its tell in the printed
-// statement: a lock `of <alias>` where the alias names a table outside the rule and an owner
-// table is merely joined beside it, and a statement whose gap the literals of an unresolved
-// operand filled with an owner table's name or a lock clause the query never assembles.
-//
-// The packages Excluded names, with the packages under it, are outside both rules.
 package ownerlocks
 
 import (
@@ -43,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each statement that locks an owner table's row the rule refuses.
 var Analyzer = &analysis.Analyzer{
 	Name:     "ownerlocks",
 	Doc:      "reports a statement of a non-test file that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites",
@@ -51,11 +18,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// OwnerRowLockSites are the places allowed a row lock on an owner table, keyed by the file of the
-// module that declares them, each named as sqltext names where a statement is: a function, a
-// method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
-// takes the row at the no-key-update level when the transaction appends, under the owner's
-// advisory lock it takes first.
 var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
@@ -78,7 +40,6 @@ var Excluded = map[string]string{
 		"lockwaits.Exemptions' row locks, and send no statement to Postgres",
 }
 
-// excluded is whether path is a package Excluded names, or a package under one.
 func excluded(path string) bool {
 	for prefix := range Excluded {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {

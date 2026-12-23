@@ -23,39 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A correction that moves an issue to another repository (workflow's ApplyRepositoryChange) keeps
-// the issue's open pull request rows of the repository it left as they stood, and no GitHub fact of
-// such a row that the issue does not link applies to the issue (record.HoldsPullRequest).
-// Its close, merge and reopen still apply to the row alone, so the row's state stays GitHub's: each
-// launch of the issue names its open left rows (RepositoryCorrection), and the start would
-// otherwise read them at every start.
-//
-// So the close, the merge and the reopen GitHub sent write the row and nothing else: no outbox row,
-// no phase change, no issue marked moved. The start reads no row that is no longer open. It reads
-// an open left row of an issue in the workflow once per start, for its end alone: an end whose
-// webhook never came is applied and logged recovered once, and a head GitHub moved is neither
-// followed nor logged, and no merge state is read. A left row of an issue out of the workflow is
-// not read, and each start counts such rows in one line; once the issue links the row, the start
-// reads it as its issue's.
-//
-// A correction that brings the issue back to the row's repository, under either name of its rename
-// pair, or the issue's link of the pull request, sets the row open again where its end was written
-// alone, and asks one merge-state read of it, so the end applies in full: whether GitHub ended it
-// after the move or before it with the consumer applying it after (the end's clock decides nothing),
-// and however many repositories the issue worked on between. An end applied in full while the pull
-// request was the issue's is not applied again by a return, and GitHub's reopen of such an end while
-// the issue is away is not written: a return reads only open rows, and the start's read of the
-// issue's task branches finds such a pull request. A return, or a link, asks a read of a row that
-// stayed open too, so a head it moved while left is followed. A close GitHub redelivers after the
-// reopen that undid it changes nothing, so the row stays open as GitHub holds it. A row its issue's
-// record left before it carried that repository is left behind as one a correction left is: its
-// close applies to it, and the start reads it once and no more. A row whose issue's record names no
-// GitHub repository yet is read by no start, which counts it, since no fact or read applies to it
-// until the boot names it. CAPTURE-2's #87, its issue's own, is read at each start throughout.
 func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *testing.T) {
 	t.Parallel()
-	// at is GitHub's clock of an end made after the issue moved away, which happens at the
-	// engine's clock, now; before is that of an end made before it.
 	now := time.Now().UTC().Truncate(time.Second)
 	at, before := now.Add(time.Hour), now.Add(-time.Hour)
 	closedAnswer := startAnswer{state: "closed", head: "code", base: "main", mergeable: "null", mergeState: "unknown"}
@@ -63,49 +32,26 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 	closed := intake.PullRequestClosed{Repo: "acme/widgets", Number: 86, HeadSHA: "code", UpdatedAt: at}
 	away := []string{"acme/gadgets"}
 	for _, tc := range []struct {
-		name string
-		// uncorrected puts CAPTURE-1's record on acme/gadgets with no correction, as a record
-		// written before it carried its repository holds one, instead of moving it there (away);
-		// unnamed takes GitHub's spelling of its repository off its record, as a record written
-		// before it carried that spelling holds none until the boot names it. renamed configures
-		// acme/widgets as renamed to acme/gizmos.
+		name                          string
 		uncorrected, unnamed, renamed bool
 		away                          []string
-		// own is each fact the listener stored for #86 while it was CAPTURE-1's own, applied
-		// before the moves away, and own86 the state they leave #86's row in. stored is each fact
-		// stored for #86 after the moves away, applied in order as the GitHub consumer applies it,
-		// and stored86 the state they leave #86's row in.
-		own      []intake.Fact
-		own86    record.PullRequestState
-		stored   []intake.Fact
-		stored86 record.PullRequestState
-		// back is each correction after the stored facts, and linkAfter has CAPTURE-1 link #86
-		// through a Dispatch read of its links after them; back86 is the state they leave #86's
-		// row in, with queued86 whether they asked a merge-state read of #86. readQueued makes that
-		// read before the starts, as the daemon's merge-state reader does once the transaction
-		// commits, and the starts' counts below are of the starts alone.
-		back       []string
-		linkAfter  bool
-		back86     record.PullRequestState
-		queued86   bool
-		readQueued bool
-		// answer86 is GitHub's answer for #86 at the starts.
-		answer86 startAnswer
-		// done puts CAPTURE-1 out of the workflow (phase done) before the starts, and linkBetween
-		// has CAPTURE-1 link #86 between the two starts.
-		done, linkBetween bool
-		// reads86 is how many times the two starts ask GitHub for #86, under either name,
-		// recovered86 the recovered_by_boot_read lines they log of it, by their fields, and
-		// passedOver and unnamedOver how many starts count one row they passed over as left by an
-		// issue out of the workflow and as of an unnamed record. state86, head86 and merge86 are
-		// what the record holds of #86 after both starts, and full86 how many outbox rows of
-		// CAPTURE-1 name #86 then, which only an end applied in full writes (-1: not counted).
-		reads86                 int
-		recovered86             [][]any
-		passedOver, unnamedOver int
-		state86                 record.PullRequestState
-		head86, merge86         string
-		full86                  int
+		own                           []intake.Fact
+		own86                         record.PullRequestState
+		stored                        []intake.Fact
+		stored86                      record.PullRequestState
+		back                          []string
+		linkAfter                     bool
+		back86                        record.PullRequestState
+		queued86                      bool
+		readQueued                    bool
+		answer86                      startAnswer
+		done, linkBetween             bool
+		reads86                       int
+		recovered86                   [][]any
+		passedOver, unnamedOver       int
+		state86                       record.PullRequestState
+		head86, merge86               string
+		full86                        int
 	}{
 		{name: "the close GitHub sent closes the row", away: away, answer86: closedAnswer,
 			stored: []intake.Fact{closed}, stored86: record.PullRequestClosed,
@@ -262,8 +208,6 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 				move(repo)
 			}
 			if tc.linkAfter {
-				// A Dispatch read of CAPTURE-1 at the sequence its record took names #86 among its
-				// links (workflow.Engine.TakeRead, takeLinks).
 				if _, err := pool.Exec(ctx, `update issues set last_dispatch_seq = 7 where key = 'CAPTURE-1'`); err != nil {
 					t.Fatalf("set CAPTURE-1's Dispatch sequence: %v", err)
 				}
@@ -293,8 +237,6 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 					t.Fatalf("after the read the return queued, #86's row is %+v and the outbox holds %d rows of CAPTURE-1 naming #86; want it %q, with %d",
 						row, full, tc.state86, tc.full86)
 				}
-				// Only a merge applied in full as the issue's own pull request records it merged as
-				// its own; one written on the row alone never does.
 				if tc.state86 == record.PullRequestMerged && !row.MergedAsOwn {
 					t.Fatalf("after the read the return queued, #86's row is %+v, want its merge applied in full as CAPTURE-1's own (MergedAsOwn)", row)
 				}
@@ -367,8 +309,6 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 	}
 }
 
-// row86 is the row the record holds of acme/widgets#86, under that name or acme/gizmos, the name a
-// configured rename moves it to; nil for none.
 func row86(t *testing.T, pool *store.Pool) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -384,9 +324,6 @@ func row86(t *testing.T, pool *store.Pool) *record.PullRequest {
 	return pr
 }
 
-// fullEnds86 is how many outbox rows of CAPTURE-1 name #86: the read of its tasks' branches a close
-// in full queues (record.PullRequestBranchRead), or the notice of its last pull request closed
-// without a merge, which no write of the row alone queues.
 func fullEnds86(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var n int
@@ -397,9 +334,6 @@ func fullEnds86(t *testing.T, pool *store.Pool) int {
 	return n
 }
 
-// captureFootprint is what a fact of a pull request can change beyond its row: CAPTURE-1's phase
-// and the moment the record last marked it moved, and how many rows the outbox holds, which every
-// notice, read and status write the workflow queues adds to.
 type captureFootprint struct {
 	phase, moved string
 	outbox       int

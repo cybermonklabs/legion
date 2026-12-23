@@ -2,9 +2,6 @@ package model
 
 import "testing"
 
-// IsPerson is the person's own credential alone: one that holds the person scope and is no
-// person's pod's token. The pod's token holds the same scope as the person-scoped token it is
-// made from, and differs only in PersonPod.
 func TestIsPersonIsThePersonsOwnCredentialAlone(t *testing.T) {
 	t.Parallel()
 	personScoped := &Credential{Scopes: []string{ScopePerson, ScopeApprove}}

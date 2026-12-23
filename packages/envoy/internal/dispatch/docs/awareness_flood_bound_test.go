@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// A peer that sends frame after frame of invented awareness clients - some announced and taken
-// away again, some sent as null states straight away - must not grow a room's awareness without
-// limit, on the process its socket is on or on the one the relay reaches: each entry, a tombstone
-// included, is memory until a purge two expiries later, and the frames cost the peer nothing.
-// Here 16 frames of 1,024 clients each reach task A, half taken away again and half sent as nulls,
-// and each room may track no more than its own readers plus the relay's bound of live clients per
-// process: 2 * maxAwarenessClientsPerRoom.
 func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

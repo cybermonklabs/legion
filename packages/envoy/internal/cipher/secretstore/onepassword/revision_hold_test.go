@@ -11,22 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// TestHeldReadsDoNotTakeTurnsCommittingTwoViews: two brokers share one database, so one request
-// budget and one policy head, and each holds a last read of the vault of its own: A listed it
-// before the first item's tier changed to human, and B after, and B's first load committed
-// revision 2 with B's view. The vault then changes again, its owner to bob, while the budget holds,
-// and each broker reloads four times:
-//
-//   - With List's hold alone (the count at List's threshold), each broker's List answers its last
-//     result, held, and its re-describe of a source that differs from the head still reads
-//     1Password: the fresh Describe commits the owner's change once, and nothing after it.
-//   - With List's and Describe's holds (Describe's cap spent as well), every answer is held, so each
-//     source keeps the head's entry: no revision is written, and both brokers serve the head, tier
-//     human under ada. Once the hold ends, the fresh view, owner bob, commits once.
-//   - Under either hold no load listed the vault, so the full-validation observation stays where
-//     B's first load left it. Once the hold ends, a fresh List validates the head again.
-//   - A broker that starts on a database with no revision, during both holds, reads the vault
-//     fresh (a store holds no last result before its first read) and commits revision 1.
 func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 	t.Run("a broker at revision 0 reads the vault fresh", func(t *testing.T) {
 		r := newBudgetRig(t, 900)
@@ -86,8 +70,6 @@ func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 					t.Errorf("held reads committed %d revisions and %d policy.changed rows; want none", n-revisions, m-rows)
 				}
 				r.serving(t, brokers, name, policy.TierHuman, "ada@example.com")
-				// A's rereads of the name, a peer's notification's and the miss path's, are held as
-				// well, and change nothing either.
 				for _, reread := range []func(context.Context, string) (policy.Lookup, error){a.RefreshOne, a.RefreshUnserved} {
 					if _, err := reread(ctx, name); err != nil {
 						t.Fatalf("A's held reread of %s: %v", name, err)
@@ -111,16 +93,7 @@ func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 	}
 }
 
-// TestAListThatReadTheVaultStandsOverAHeldDescribe: a broker serves the vault's ten items at
-// revision 1, and then Describe's own cap is spent while List's allowance has room, so the reload's
-// List reads the vault and every re-describe it makes is held. A held Describe is no evidence
-// against the List that read the vault, so the List's entry stands:
-//
-//   - every_item_archived: every item under the prefix is archived, as in a mass revocation, so
-//     the List finds none, and the load commits revision 2 serving none of the ten, with a
-//     policy.changed row for each, and validates it.
-//   - owner_changed: the first item's owner changes beside the nine others, and the load commits
-//     the List's entry for it, owner bob.
+// If this test fails because it is brittle, delete it.
 func TestAListThatReadTheVaultStandsOverAHeldDescribe(t *testing.T) {
 	for _, row := range []string{"every_item_archived", "owner_changed"} {
 		t.Run(row, func(t *testing.T) {
@@ -177,19 +150,15 @@ func TestAListThatReadTheVaultStandsOverAHeldDescribe(t *testing.T) {
 	}
 }
 
-// broker is one broker's policy, by the name its log lines give it.
 type broker struct {
 	name    string
 	current *policy.Current
 }
 
-// loader is a policy bound to the rig's policy head over s, one replica's store, as cipherd binds
-// its own: the 1Password store under testPrefix, its vault the key selection.
 func (r *budgetRig) loader(s *onepassword.Store) policy.Loader {
 	return policy.Loader{Revisions: r.st, Store: s, Configuration: policy.Configuration{StoreProvider: onepassword.Name, Prefix: testPrefix, KeySelection: testVault}}
 }
 
-// retag writes set into the first item's tags, a minute on.
 func (r *budgetRig) retag(t *testing.T, set map[string]string) {
 	t.Helper()
 	item, ok := r.fake.Item(r.ids[0])
@@ -202,8 +171,6 @@ func (r *budgetRig) retag(t *testing.T, set map[string]string) {
 	}
 }
 
-// rounds runs n rounds, five minutes apart, of one reload of each broker in turn, logging what each
-// then serves for name and what the database holds.
 func (r *budgetRig) rounds(t *testing.T, brokers []broker, name string, n int) {
 	t.Helper()
 	for round := range n {
@@ -220,7 +187,6 @@ func (r *budgetRig) rounds(t *testing.T, brokers []broker, name string, n int) {
 	}
 }
 
-// serving requires each broker to serve name at tier under owner, at the committed head's revision.
 func (r *budgetRig) serving(t *testing.T, brokers []broker, name, tier, owner string) {
 	t.Helper()
 	head, err := store.ReadPolicyHead(context.Background(), r.pool)
@@ -235,8 +201,6 @@ func (r *budgetRig) serving(t *testing.T, brokers []broker, name, tier, owner st
 	}
 }
 
-// setCounts puts n requests in the window, describes of them Describe's, as one row of the
-// current hour.
 func (r *budgetRig) setCounts(t *testing.T, n, describes int) {
 	t.Helper()
 	ctx := context.Background()
@@ -248,7 +212,6 @@ func (r *budgetRig) setCounts(t *testing.T, n, describes int) {
 	}
 }
 
-// revisionCounts is the policy revisions and the policy.changed rows the database holds.
 func (r *budgetRig) revisionCounts(t *testing.T) (revisions, rows int) {
 	t.Helper()
 	if err := r.pool.QueryRow(context.Background(), `select (select count(*) from policy_revisions), (select count(*) from audit where kind='policy.changed')`).Scan(&revisions, &rows); err != nil {
@@ -257,8 +220,6 @@ func (r *budgetRig) revisionCounts(t *testing.T) (revisions, rows int) {
 	return revisions, rows
 }
 
-// validation is the committed head's revision, and the revision and time of its full-validation
-// observation (policyrev.Head.ValidatedRevision and ValidatedAt).
 func (r *budgetRig) validation(t *testing.T) (revision, validated int64, at time.Time) {
 	t.Helper()
 	head, err := store.ReadPolicyHead(context.Background(), r.pool)

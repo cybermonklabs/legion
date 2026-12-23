@@ -7,17 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// GitHub's verdict on merging a head - its mergeability and its merge state - is its answer about
-// the tree that head carries, so a move to another head leaves nothing to read: any push may have
-// changed the code GitHub answered about, and a verdict of another head must never move an
-// approval (dispatch://INFRA-714 R2). The time that verdict was read goes with it
-// (record.PullRequest.StateReadAt), and so do the count of open review requests and the head's
-// rollup the same read gave (ReviewsRequested, HeadChecks): a count or a rollup left behind would
-// say the head the record now stands at had been read when it was the head before it that was. A
-// synchronize that moves no head keeps all of them, since GitHub answered about that very tree.
-// The push that links a move judges it again:
-// the arrival replays with that push (replayRun), which gives the verdict back from the run's
-// anchor, so the order the webhooks arrive in decides nothing once both have arrived.
 func TestEveryMoveTakesTheMergeVerdictAndNoMoveKeepsIt(t *testing.T) {
 	read := time.Date(2026, 11, 12, 7, 5, 3, 0, time.UTC)
 	code := record.ClassifiedPush{SHA: "h3", Before: "h2"}
@@ -57,12 +46,6 @@ func TestEveryMoveTakesTheMergeVerdictAndNoMoveKeepsIt(t *testing.T) {
 	}
 }
 
-// A verdict read while a head run is open is GitHub's answer for the head the run has reached -
-// the engine drops a read that answers for any other head - so the push that closes the run must
-// not put the anchor's older answer back over it. The anchor gives its verdict back only to a
-// record holding none (withJudgement), which is the record a move no push linked yet left. The
-// read time travels with the verdict on both paths: the anchor keeps the one its own head was read
-// at, and the replay that keeps the record's own verdict keeps the time that one was read at.
 func TestAVerdictReadWhileAHeadRunIsOpenStandsOverTheAnchors(t *testing.T) {
 	anchored := time.Date(2026, 11, 12, 7, 0, 0, 0, time.UTC)
 	reread := time.Date(2026, 11, 12, 7, 5, 3, 0, time.UTC)
@@ -78,8 +61,6 @@ func TestAVerdictReadWhileAHeadRunIsOpenStandsOverTheAnchors(t *testing.T) {
 		t.Fatalf("the run is anchored at %q read at %v, want h2's own clean read at %v: the anchor keeps the whole verdict, the time it was read with it",
 			pr.Run.Anchor.MergeState, pr.Run.Anchor.StateReadAt, anchored)
 	}
-	// The read the arrival asks for, answering for h3 (workflow's askMergeState, mergeability),
-	// with a review request open and the head's checks concluded.
 	pr.Mergeability, pr.MergeState, pr.StateReadAt = record.MergeabilityMergeable, record.MergeStateBlocked, reread
 	pr.ReviewsRequested, pr.HeadChecks = &one, record.HeadChecksConcluded
 
@@ -91,10 +72,6 @@ func TestAVerdictReadWhileAHeadRunIsOpenStandsOverTheAnchors(t *testing.T) {
 	}
 }
 
-// A head run's anchor keeps the whole verdict of the head it was opened at, the count of open
-// review requests and the head's rollup with it, through the JSON the record stores it in; and the
-// replay gives all of it back to a record a move left with none (withJudgement), so the record
-// then holds the answer GitHub gave, whole, and never a merge state beside no count.
 func TestAnAnchoredVerdictComesBackWithItsCountAndRollup(t *testing.T) {
 	anchored := time.Date(2026, 11, 12, 7, 0, 0, 0, time.UTC)
 	three := 3
@@ -118,7 +95,6 @@ func TestAnAnchoredVerdictComesBackWithItsCountAndRollup(t *testing.T) {
 		t.Fatalf("the replay gave back %q with %v review requests, checks %q, %d null reads written at %v beside a read at %v, want the anchor's whole answer, standing",
 			back.MergeState, back.ReviewsRequested, back.HeadChecks, back.NullMergeableReads, back.EvidenceReadAt, back.StateReadAt)
 	}
-	// A record holding a read of its own keeps it, the count and rollup with it.
 	none := 0
 	read := pr
 	read.MergeState, read.ReviewsRequested, read.HeadChecks = record.MergeStateClean, &none, record.HeadChecksConcluded

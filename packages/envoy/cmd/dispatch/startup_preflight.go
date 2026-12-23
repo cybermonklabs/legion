@@ -29,19 +29,12 @@ func prepareStartup() *startupState {
 		os.Exit(1)
 	}
 	logConnectionBudget(boot.ConnectionBudget)
-	// Dispatch's Google Cloud identity at the listener needs a metadata server, decided once here:
-	// a machine with none refuses to start, naming the setting, and a metadata server that does
-	// not answer later fails only the call it was asked for, which its delivery tries again.
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
 			slog.Error("dispatch: Envoy listener identity", "error", err)
 			os.Exit(1)
 		}
 	}
-	// The registry's pace, before anything registers or reads what is live. The live window stays
-	// three beats, as processes.LiveWindow is of processes.HeartbeatInterval, so a run cannot give
-	// itself a window shorter than its own heartbeat, and the wait a refused process makes
-	// (Register: one live window and one heartbeat) shortens with it.
 	if boot.ProcessHeartbeat > 0 {
 		processes.HeartbeatInterval = boot.ProcessHeartbeat
 		processes.LiveWindow = 3 * boot.ProcessHeartbeat
@@ -56,16 +49,10 @@ func prepareStartup() *startupState {
 	if envoyConfig.Dispatch != nil {
 		serverURL = envoyConfig.Dispatch.ServerURL
 	}
-	// The served and the former addresses are beside the canonical origin: their own spellings
-	// were judged with the rest of the settings (collectBootFeatures), and their hosts against the
-	// canonical origin's, the proof origins' and each other's only now that the canonical origin
-	// is read; so are the sites that may frame the conversation page (checkAddresses).
 	if err := checkAddresses(boot, serverURL); err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
-	// The App credentials are read before anything connects, so the dev sign-in fence refuses a
-	// key it will not sign with before NATS or Postgres is dialled.
 	dataDir, err := defaultDataDir()
 	if err != nil {
 		slog.Error("dispatch: resolve data dir", "error", err)
@@ -110,9 +97,7 @@ func prepareStartup() *startupState {
 		stopSignals: stopSignals,
 		ctx:         ctx,
 		cancel:      cancel,
-		// One registry from the start: a step-on process's starting handler serves /metrics from
-		// it (listenWhileStarting) before the parts that count on it are built.
-		met: metrics.New(),
+		met:         metrics.New(),
 	}
 }
 
@@ -124,9 +109,6 @@ func defaultDataDir() (string, error) {
 	return filepath.Join(home, ".local", "share", "dispatch"), nil
 }
 
-// appCredentialSource is where loadAppCredentials found the App: the environment, or the data
-// dir's app.json at Path. The dev sign-in fence decides on it; String is the form the boot log
-// prints.
 type appCredentialSource struct {
 	Path string
 }
@@ -138,8 +120,6 @@ func (s appCredentialSource) String() string {
 	return "env"
 }
 
-// loadAppCredentials returns the App and where it came from. The environment (the DISPATCH_APP_*
-// rows of the settings table) wins over the file; either may be absent, which returns a nil App.
 func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, appCredentialSource, error) {
 	if cfg, err := auth.LoadAppFromEnv(env.get); err != nil {
 		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
@@ -157,9 +137,6 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 	return cfg, appCredentialSource{Path: path}, nil
 }
 
-// loadEnvoyConfig is envoy.json as Dispatch reads it: the files config.Load finds, the user file
-// under the XDG_CONFIG_HOME row, overridden by the DISPATCH_SERVER_URL and NATS_URLS rows of the
-// settings table. Each file config.Load found and did not read is logged at WARN once at start.
 func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
 	return loadEnvoyConfigLogged(env.lookup, options, slog.Default())
 }
