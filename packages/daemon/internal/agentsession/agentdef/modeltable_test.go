@@ -37,7 +37,8 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 		t.Errorf("openai-codex's provider %+v", p)
 	}
 	want := ModelEntry{Price: agentloop.Price{Input: 1.25, Output: 10, CacheWrite: 1.5, CacheRead: 0.125},
-		Vision: true, ImageLimit: 50, RemoteCompaction: true, ContextWindow: 922000}
+		Vision: true, ImageLimit: 50, RemoteCompaction: true, ContextWindow: 922000,
+		OutputTokens: 16000, ThinkingTokens: 32000}
 	if got := d.Entry(Route{Provider: "openai-codex", Model: "gpt-6.1-sol"}); got != want {
 		t.Errorf("gpt-6.1-sol's entry %+v; want every key the table writes, and no tool changes: %+v", got, want)
 	}
@@ -75,6 +76,7 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 		inConfig                bool
 	}{
 		{"a misspelled key", "context_window: 922000", "context_windw: 922000", "context_windw", false},
+		{"a negative thinking budget", "thinking_tokens: 32000", "thinking_tokens: -1", "token allowances must be", true},
 		{"an api agentloop does not call", "api: openai-responses", "api: openai-respones", "openai-respones", true},
 		{"a provider with no api", "    api: openai-responses\n", "", "openai-codex names no api", true},
 	} {

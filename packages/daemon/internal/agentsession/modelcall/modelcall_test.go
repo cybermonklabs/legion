@@ -214,6 +214,141 @@ func TestEachFailureEndsItsTurnWithItsCode(t *testing.T) {
 	}
 }
 
+func TestOutputLimitKeepsPartialReplyWithoutFallback(t *testing.T) {
+	first := newStandIn(t, stopsWith("m1-served", "max_tokens"))
+	fallback := newStandIn(t, textAndCall("m2"))
+	_, routes := deployment(t, first, fallback)
+	var recorded []event.Event
+	out, err := (Client{}).Call(t.Context(), routes, 0, same(request()), func(a Attempt) error {
+		ev, err := ReplyEvent(1, 1, 2, a)
+		recorded = append(recorded, ev)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Answer == nil || out.Answer.Code != "output_limit" || len(recorded) != 1 || fallback.requests() != 0 {
+		t.Fatalf("answer %+v, %d events, %d fallback requests; want partial answer and no fallback", out.Answer, len(recorded), fallback.requests())
+	}
+	reply, err := event.Decode[event.ModelReply](recorded[0].Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Fault != nil || reply.ServedModel != "m1-served" || reply.Items[0].Content[0].Text != "No." ||
+		len(recorded[0].Raw) == 0 {
+		t.Fatalf("reply %+v, raw %s; want the partial text, serving model and raw output", reply, recorded[0].Raw)
+	}
+}
+
+func TestProviderOverflowTriesTheLargerRoute(t *testing.T) {
+	small := newStandIn(t, stopsWith("m1", "model_context_window_exceeded"))
+	large := newStandIn(t, textAndCall("m2"))
+	_, routes := deployment(t, small, large)
+	routes[0].Entry.ContextWindow, routes[1].Entry.ContextWindow = 8_192, 32_768
+	out, err := (Client{}).Call(t.Context(), routes, 100, same(request()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Answer == nil || out.Answer.Route.Model.ID != "m2" {
+		t.Fatalf("outcome %+v; want an answer from the larger route", out)
+	}
+}
+
+func TestModelCatalogBudgetsAnswerAndThinkingSeparately(t *testing.T) {
+	first := newStandIn(t, cutMidReply("m1"))
+	second := newStandIn(t, textAndCall("m2"))
+	_, routes := deployment(t, first, second)
+	routes[0].Entry.OutputTokens, routes[0].Entry.ThinkingTokens = 3_000, 4_000
+	routes[1].Entry.OutputTokens, routes[1].Entry.ThinkingTokens = 2_000, 8_000
+	routes[1].Model.Effort = "off"
+	out, err := (Client{}).Call(t.Context(), routes, 0, same(request()), nil)
+	if err != nil || out.Answer == nil || out.Answer.Route.Model.ID != "m2" {
+		t.Fatalf("model fallback returned %+v, %v", out, err)
+	}
+	for i, s := range []*standIn{first, second} {
+		var wire struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		s.mu.Lock()
+		body := s.bodies[0]
+		s.mu.Unlock()
+		want := []int{7_000, 2_000}[i]
+		if err := json.Unmarshal(body, &wire); err != nil || wire.MaxTokens != want {
+			t.Fatalf("route %d max_tokens=%d, want %d: %s (%v)", i, wire.MaxTokens, want, body, err)
+		}
+	}
+}
+
+func TestCompactionCanCapTheCombinedModelAllowance(t *testing.T) {
+	provider := newStandIn(t, stopsWith("m1", "end_turn"))
+	_, routes := deployment(t, provider)
+	routes[0].Entry.OutputTokens, routes[0].Entry.ThinkingTokens = 3_000, 4_000
+	req := request()
+	req.MaxOutputTokens = 384
+	out, err := (Client{}).Call(t.Context(), routes, 0, same(req), nil)
+	if err != nil || out.Answer == nil {
+		t.Fatalf("bounded summary returned %+v, %v", out, err)
+	}
+	var wire struct {
+		MaxTokens int `json:"max_tokens"`
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if err := json.Unmarshal(provider.bodies[0], &wire); err != nil || wire.MaxTokens != 384 {
+		t.Fatalf("combined summary max_tokens=%d, want 384 (%v)", wire.MaxTokens, err)
+	}
+}
+
+func TestAdmissionEstimatesStructuralTokensWithoutRaisingTheProseRatio(t *testing.T) {
+	estimate := func(s string) int {
+		req := Request{Input: []agentloop.Message{{Role: agentloop.User,
+			Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: s}}}}}
+		return AdmissionTokens(req, agentloop.AnthropicMessages, agentdef.ModelEntry{})
+	}
+	prose := estimate(strings.Repeat("long word ", 100))
+	code := estimate(strings.Repeat("{}[];{}[];", 100))
+	if prose > 300 || code < 750 {
+		t.Fatalf("equal-byte inputs estimated as prose=%d and code=%d; want the syntax-heavy input to cost more", prose, code)
+	}
+}
+
+func TestReplyEventPreservesNativeItemBytes(t *testing.T) {
+	const raw = `[{ "type": "message", "text": "\u0061" },{"literal": "<>"}]`
+	a := Attempt{Result: agentloop.CallResult{Step: agentloop.Step{Native: []json.RawMessage{
+		json.RawMessage(`{ "type": "message", "text": "\u0061" }`),
+		json.RawMessage(`{"literal": "<>"}`),
+	}}}}
+	ev, err := ReplyEvent(1, 1, 2, a)
+	if err != nil || string(ev.Raw) != raw {
+		t.Fatalf("raw %s, %v; want %s", ev.Raw, err, raw)
+	}
+}
+
+func TestModelCallSuppliesWireAndReplyByteBounds(t *testing.T) {
+	s := newStandIn(t, textAndCall("m1"))
+	_, routes := deployment(t, s)
+	client := Client{Model: func(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+		if req.ReplyLimit <= 0 || req.StreamLimit < int64(req.ReplyLimit) {
+			t.Fatalf("wire limit %d, reply limit %d; want both bounded", req.StreamLimit, req.ReplyLimit)
+		}
+		return agentloop.Call(ctx, req)
+	}}
+	if out, err := client.Call(t.Context(), routes, 0, same(request()), nil); err != nil || out.Answer == nil {
+		t.Fatalf("bounded request returned %+v, %v", out, err)
+	}
+}
+
+func TestDollarBudgetSkipsAnUnpricedProviderRoute(t *testing.T) {
+	unpriced := newStandIn(t, textAndCall("unpriced"))
+	priced := newStandIn(t, textAndCall("priced"))
+	_, routes := deployment(t, unpriced, priced)
+	routes[1].Model.Price = agentloop.Price{Input: 1, Output: 1}
+	out, err := (Client{CostLimit: 1}).Call(t.Context(), routes, 0, same(request()), nil)
+	if err != nil || out.Answer == nil || out.Answer.ServedModel() != "priced" || unpriced.requests() != 0 {
+		t.Fatalf("budgeted call returned %+v, %v after %d requests to an unpriced provider", out, err, unpriced.requests())
+	}
+}
+
 // TestARecordThatFailsEndsTheCall stops at a record the log refused, as a driver that lost its
 // lease must call no further model.
 func TestARecordThatFailsEndsTheCall(t *testing.T) {
@@ -246,7 +381,7 @@ func TestARouteWhoseWindowCannotHoldTheRequestIsSkipped(t *testing.T) {
 		skipped       int
 		smallRequests int
 	}{
-		{"big fails, small is too small", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 1000, "", event.CodeContextOverflow, 1, 0},
+		{"big fails, small is too small", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 1000, "", event.CodeProviderError, 1, 0},
 		{"big fails, small holds it", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 300, "p2", "", 0, 1},
 		{"big fails, the size is unknown", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 0, "p2", "", 0, 1},
 		{"small first is skipped, big answers", []int{400, 4000}, textAndCall("never"), 1000, "p2", "", 1, 0},

@@ -20,6 +20,9 @@ import (
 type Log interface {
 	// Create records a new session with no events and no lease, or returns a session with the same key.
 	Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error)
+	// CreateTaskChild commits a child and the input waking it together while the parent's
+	// lease is live. The specification must name a parent and a stable task key.
+	CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error)
 	// Children are the children of parent that its close reaches: those not started detached, in
 	// the order they were created.
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
@@ -37,6 +40,8 @@ type Log interface {
 	// Write appends evs only while epoch is the session's lease epoch and the lease has not expired
 	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
 	// that already has one appends nothing and answers the first result's seq.
+	// A model reply with a request seq followed by one tool plan commits only if the locked
+	// head is still that request seq. If it moved, Write appends neither and returns ErrHeadMoved.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
 	// by epoch as Write is. A chunk already stored under (call, n) stays; a call this session
@@ -184,6 +189,8 @@ type Snapshot struct {
 var (
 	// ErrFenced is a fenced write, renewal or release whose epoch is not the session's live lease.
 	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
+	// ErrHeadMoved refuses a reply-and-plan batch after another event advanced the session.
+	ErrHeadMoved = errors.New("sessionlog: the session head moved after the model request")
 	// ErrHeld is an Acquire while another owner's lease is live.
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
 	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.

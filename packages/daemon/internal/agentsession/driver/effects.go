@@ -81,13 +81,12 @@ func (s *session) writeEvent(ev event.Event) error {
 	return s.catchUp()
 }
 
-// commit appends ev fenced by the lease's epoch and answers its seq. A model reply goes to the live
-// sink at once, as a model call writes it beside the loop; the loop hands each other event it wrote
-// to the sink when it reads it back (feed), since a result the log already held answers the first
-// one's seq. It reads only what never changes while the session is held, so a model call's
-// goroutine calls it too.
-func (s *session) commit(ev event.Event) (int64, error) {
-	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, ev)
+// commit appends evs under the lease's epoch and returns the first seq. A model reply goes to
+// the live sink at once. The loop publishes the other events after reading them back, since a
+// write of a result can return an earlier result's seq.
+func (s *session) commit(evs ...event.Event) (int64, error) {
+	ev := evs[0]
+	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
 	}
@@ -107,12 +106,16 @@ func (s *session) planTool(e core.PlanTool) error {
 		if !ok {
 			return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
 		}
-		planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
-		planned.Turn = int(c.Turn)
-		return s.write(event.KindToolPlanned, planned)
+		return s.write(event.KindToolPlanned, s.planItem(item, int(c.Turn)))
 	}
 	// A cancellation may have closed the call since PlanTool was queued.
 	return nil
+}
+
+func (s *session) planItem(item event.Item, turn int) event.ToolPlanned {
+	plan, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
+	plan.Turn = turn
+	return plan
 }
 
 // runTool runs a planned call where it was placed: a workspace call through the executor, which
@@ -132,7 +135,7 @@ func (s *session) runTool(call core.CallID) error {
 	}
 	if s.workspace == nil {
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
-			Result: event.TextResult("This session has no workspace now, so this call did not run.", true)})
+			Result: event.TextResult("No workspace is attached, so this call did not run.", true)})
 	}
 	ex, err := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
@@ -225,32 +228,38 @@ func (s *session) toolEnv() map[string]string {
 	return env
 }
 
+var errDriverToolCancelled = errors.New("the turn cancelled the driver tool before it started")
+
 // runDriverTool runs a call the driver holds (task, notes, history) or answers a call tools.Plan
 // refused with its reason, and writes the result. A call that runs is started first by a fenced
 // tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
 // call started with no result, which the next driver shows as may-have-run rather than run again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	var outcome tools.DriverResult
-	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
+	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.base); problem != nil {
 		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}
 	} else {
-		started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
-		if err != nil {
-			return err
-		}
-		if _, err := s.commit(started); err != nil && !errors.Is(err, sessionlog.ErrCancelled) {
-			return err
-		}
-		if err := s.catchUp(); err != nil {
-			return err
-		}
-		if s.callStatus(core.CallID(plan.CallID)) != core.Started {
-			// Its turn's cancel closed it first.
+		start := func() error {
+			started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
+			if err != nil {
+				return err
+			}
+			if _, err := s.commit(started); err != nil && !errors.Is(err, sessionlog.ErrCancelled) {
+				return err
+			}
+			if err := s.catchUp(); err != nil {
+				return err
+			}
+			if s.callStatus(core.CallID(plan.CallID)) != core.Started {
+				return errDriverToolCancelled
+			}
 			return nil
 		}
-		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
+		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.base, Depth: s.depth}, start, plan.CallID, plan.Name, plan.Args)
 		var refused *refusal
 		switch {
+		case errors.Is(err, errDriverToolCancelled):
+			return nil
 		case errors.As(err, &refused):
 			outcome = tools.DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true), Refused: true}
 		case err != nil:

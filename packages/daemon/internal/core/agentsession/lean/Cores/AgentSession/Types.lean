@@ -35,11 +35,12 @@ deriving DecidableEq, Repr, Inhabited
 
 inductive TurnCode where
   | done | cancelled | costLimit | contextOverflow | modelRefused | providerError | refusedLoop
-  | closed
+  | closed | outputLimit | stepLimit
 deriving DecidableEq, Repr, Inhabited
 
 inductive Fault where
-  | none | costLimit | contextOverflow | modelRefused | providerError | refusedLoop
+  | none | costLimit | contextOverflow | modelRefused | providerError | refusedLoop | outputLimit
+  | stepLimit
 deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `Fault.Code`: the turn code a failed model call ends its turn with. -/
@@ -48,7 +49,12 @@ def Fault.code : Fault → TurnCode
   | .contextOverflow => .contextOverflow
   | .modelRefused => .modelRefused
   | .refusedLoop => .refusedLoop
+  | .outputLimit => .outputLimit
+  | .stepLimit => .stepLimit
   | _ => .providerError
+
+def Fault.answered (f : Fault) : Bool :=
+  f == .none || f == .outputLimit || f == .refusedLoop
 
 structure Call where
   id : String
@@ -93,7 +99,7 @@ inductive Event where
   | opened (parent : String)
   | input (seq : Int64) (wake : Bool)
   | turnStarted (seq turn : Int64)
-  | reply (seq turn step : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
+  | reply (seq turn step requestSeq : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
   | toolPlanned (seq : Int64) (call : String) (endsTurn : Bool)
   | toolStarted (seq : Int64) (call : String)
   | toolResult (seq : Int64) (call : String) (status : ResultStatus)

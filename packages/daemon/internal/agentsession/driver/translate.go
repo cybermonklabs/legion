@@ -3,6 +3,7 @@ package driver
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ import (
 
 // translate is a log event as the core event Step takes, or nil for one the core does not read (a
 // document revision, a failed model attempt that ends no turn).
-func (s *session) translate(ev event.Event) (core.Event, error) {
+func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.Event, error) {
 	switch ev.Kind {
 	case event.KindInput:
 		in, err := s.window.Input(ev)
@@ -59,9 +60,20 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 			if !ok {
 				return nil, nil
 			}
-			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault}, nil
+			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault, RequestSeq: r.RequestSeq}, nil
 		}
-		return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items), Final: true}, nil
+		out := core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), RequestSeq: r.RequestSeq}
+		if r.Finish == string(event.CodeOutputLimit) {
+			out.Fault = core.FaultOutputLimit
+			return out, nil
+		}
+		streak, refused := sdkRefusals(r.Items, previous)
+		out.Calls = s.replyToolCalls(r.Items)
+		out.Final = !refused && r.Finish != "pause_turn"
+		if refused && len(out.Calls) == 0 && streak.Count >= refusalLimit {
+			out.Fault = core.FaultRefusedLoop
+		}
+		return out, nil
 	case event.KindToolPlanned:
 		b, err := event.Decode[event.ToolPlanned](ev.Body)
 		if err != nil {
@@ -132,26 +144,36 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 // answer itself, placed where its tool_planned placed it, or, before it is planned, where
 // tools.Plan places it, as PlanTool will record it.
 func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
-	answered := map[string]bool{}
-	for _, item := range items {
-		if item.Type == event.ItemFunctionCallOutput {
-			answered[item.CallID] = true
-		}
-	}
 	var calls []core.ToolCall
-	for _, item := range items {
-		if item.Type != event.ItemFunctionCall || item.CallID == "" || answered[item.CallID] {
-			continue
-		}
+	for item := range unansweredCalls(items) {
 		id := core.CallID(item.CallID)
 		planned, ok := s.planned[id]
 		if !ok {
-			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
 		}
 		s.replyCalls[id] = item
 		calls = append(calls, core.ToolCall{ID: id, Placement: corePlacement(planned.Placement)})
 	}
 	return calls
+}
+
+func unansweredCalls(items []event.Item) iter.Seq[event.Item] {
+	return func(yield func(event.Item) bool) {
+		var answered map[string]bool
+		for _, item := range items {
+			if item.Type == event.ItemFunctionCallOutput {
+				if answered == nil {
+					answered = make(map[string]bool)
+				}
+				answered[item.CallID] = true
+			}
+		}
+		for _, item := range items {
+			if item.Type == event.ItemFunctionCall && item.CallID != "" && !answered[item.CallID] && !yield(item) {
+				return
+			}
+		}
+	}
 }
 
 // terminalReplies finds, in a resume's tail, each failed model attempt that ended its turn: one
@@ -270,6 +292,8 @@ var turnCodes = []struct {
 	{event.CodeProviderError, core.CodeProviderError},
 	{event.CodeRefusedLoop, core.CodeRefusedLoop},
 	{event.CodeClosed, core.CodeClosed},
+	{event.CodeOutputLimit, core.CodeOutputLimit},
+	{event.CodeStepLimit, core.CodeStepLimit},
 }
 
 func coreCode(c event.TurnCode) (core.TurnCode, error) {
@@ -301,6 +325,8 @@ func faultOf(c event.TurnCode) core.Fault {
 		return core.FaultModelRefused
 	case event.CodeRefusedLoop:
 		return core.FaultRefusedLoop
+	case event.CodeStepLimit:
+		return core.FaultStepLimit
 	}
 	return core.FaultProviderError
 }

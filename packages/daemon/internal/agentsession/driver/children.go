@@ -24,13 +24,9 @@ type refusal struct{ err error }
 
 func (r *refusal) Error() string { return r.err.Error() }
 
-// StartChild creates a task call's child session: its agent and task, the tools tools.RunDriver
-// narrowed to this session's, the recursion limit one below, and this session's workspace, root
-// and environment. The child's definition is stored in the log under its digest, so the child
-// runs the definition the call saw, whichever driver serves it. The child's key is the call's id,
-// so a task call run again after a crash finds the child the first run made. The task reaches the
-// child as its first input, which wakes it.
-func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
+// StartChild validates the child's definition before recording a start. The fenced creation
+// commits the child, its pinned agent definition reference and its first wake input together.
+func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
 	body, path, err := s.d.cfg.Agents(c.Agent)
 	if err == nil {
 		_, err = agentdef.Parse(body)
@@ -43,28 +39,21 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 		return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)
 	}
 	parent := s.id
-	actor := event.SessionActor(parent)
-	child, err := s.log().Create(ctx, actor, sessionlog.SessionSpec{
+	spec := sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
 		Agent: c.Agent, AgentDigest: digest, AgentOrigin: path, Workspace: s.workspace,
 		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
-	})
+	}
+	if err := start(); err != nil {
+		return uuid.Nil, err
+	}
+	child, err := s.log().CreateTaskChild(ctx, spec, s.lease.epoch, c.Task)
 	if err != nil {
 		err = fmt.Errorf("create the child: %w", err)
-		if errors.Is(err, sessionlog.ErrForbidden) {
+		if errors.Is(err, sessionlog.ErrForbidden) || errors.Is(err, sessionlog.ErrEnded) {
 			return uuid.Nil, &refusal{err}
 		}
 		return uuid.Nil, err
-	}
-	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
-		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
-		Items: []event.Item{event.Text(event.RoleUser, c.Task)},
-	})
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{}); err != nil {
-		return uuid.Nil, fmt.Errorf("give the child %s its task: %w", child, err)
 	}
 	return child, nil
 }
@@ -93,6 +82,10 @@ func (s *session) sessionEnded(code core.TurnCode) event.SessionEnded {
 		ChangedFiles: append([]string{}, s.facts.totals.ChangedFiles...),
 		DurationMS:   s.d.cfg.Clock.Now().Sub(s.head.CreatedAt).Milliseconds(),
 	}}
+	if s.facts.child && len(s.facts.turn.FinalMessage) > 0 {
+		body.FinalMessage = s.facts.turn.FinalMessage
+		return body
+	}
 	for _, ev := range s.window.Events {
 		if ev.Kind != event.KindModelReply {
 			continue
@@ -207,6 +200,9 @@ func (s *session) closeChildren() error {
 // endOfSession is the session_ended body the window holds, or, where a checkpoint covered it, one
 // with the core's end code alone.
 func (s *session) endOfSession() event.SessionEnded {
+	if s.facts.childEnd != nil {
+		return *s.facts.childEnd
+	}
 	for i := len(s.window.Events) - 1; i >= 0; i-- {
 		ev := s.window.Events[i]
 		if ev.Kind != event.KindSessionEnded {

@@ -5,7 +5,6 @@ package modelcall
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -38,6 +37,9 @@ type Request struct {
 	ToolChoice   agentloop.ToolChoice
 	ToolChanges  []agentloop.ToolChange
 	OutputTokens int
+	// MaxOutputTokens caps the combined answer and thinking allowance when the caller
+	// must leave room in a fixed-size context (for example a compaction summary).
+	MaxOutputTokens int
 	// Time bounds each attempt, its one retry included.
 	Time time.Duration
 	// OnText is given the reply's prose as it streams, for the co-located mode's clients. An
@@ -91,8 +93,11 @@ type Attempt struct {
 	Code   event.TurnCode
 }
 
-// Answered reports whether the attempt brought a reply.
-func (a Attempt) Answered() bool { return a.Err == nil && a.Result.Fault == "" }
+// Answered reports whether the attempt brought a usable reply, including a reply whose prose
+// was cut at its output bound.
+func (a Attempt) Answered() bool {
+	return a.Err == nil && (a.Result.Fault == "" || a.Code == event.CodeOutputLimit)
+}
 
 // ServedModel is the model the provider says served the call, else the model asked for.
 func (a Attempt) ServedModel() string {
@@ -119,6 +124,9 @@ type Client struct {
 	Model   Caller
 	Tracer  trace.Tracer
 	Session Session
+	// CostLimit is the configured turn spend limit. Spent is its already recorded spend.
+	// A zero limit means the deployment does not use dollar budgets.
+	CostLimit, Spent float64
 }
 
 const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
@@ -135,11 +143,8 @@ var ErrContextWindow = errors.New("the request is larger than this model's conte
 // goes on to the next route. After each attempt, and before the next, it hands the attempt to
 // record, so the attempt is in the log before another model is called; an error from build or
 // record ends the call with that error, since a driver that lost its lease must call no more. A
-// context overflow a model answers and a cancelled context end the call at once: another model
-// would not fit the context either, and nobody waits for the reply. A refusal, a provider failure
-// and a request the route's model cannot take, such as tool changes it cannot render
-// (agentloop.ErrToolChangeUnsupported), fall through to the next route as provider_error, and the
-// last attempt's code is the turn's.
+// cancelled context ends the call at once. After provider-reported context overflow, only a
+// route with a known larger window can try the same request. Other failures fall through.
 func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
@@ -153,7 +158,16 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		tracer = otel.Tracer(tracerName)
 	}
 	var out Outcome
+	overflowWindow := -1
+	var lastOtherCode event.TurnCode
 	for i, route := range routes {
+		if c.CostLimit > 0 && c.Spent >= c.CostLimit {
+			out.Code = event.CodeCostLimit
+			return out, nil
+		}
+		if overflowWindow >= 0 && (overflowWindow == 0 || route.Entry.ContextWindow <= overflowWindow) {
+			continue
+		}
 		window := route.Entry.ContextWindow
 		size := inputTokens
 		req, err := build(route)
@@ -176,10 +190,17 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
 				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
+		} else if c.CostLimit > 0 && c.Model == nil && (route.Model.Price.Input <= 0 || route.Model.Price.Output <= 0) {
+			a = Attempt{Route: route, Code: event.CodeProviderError,
+				Err: errors.New("a model with no input or output price cannot use a turn's dollar budget")}
 		} else {
 			a = c.attempt(ctx, tracer, call, route, req)
+			if a.Code == event.CodeContextOverflow {
+				overflowWindow = window
+			}
 		}
 		out.Attempts = append(out.Attempts, a)
+		c.Spent += a.Result.Step.Usage.CostUSD
 		if record != nil {
 			if err := record(a); err != nil {
 				return out, err
@@ -191,9 +212,19 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 			return out, nil
 		}
 		out.Code = a.Code
-		if !skip && (a.Code == event.CodeContextOverflow || a.Code == event.CodeCancelled) {
+		if a.Code != event.CodeContextOverflow {
+			lastOtherCode = a.Code
+		}
+		if a.Code == event.CodeCancelled {
 			break
 		}
+	}
+	if c.CostLimit > 0 && c.Spent >= c.CostLimit && out.Code != event.CodeCancelled {
+		out.Code = event.CodeCostLimit
+		return out, nil
+	}
+	if lastOtherCode != "" {
+		out.Code = lastOtherCode
 	}
 	return out, nil
 }
@@ -220,7 +251,9 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		Tools:        req.Tools,
 		ToolChoice:   req.ToolChoice,
 		ToolChanges:  req.ToolChanges,
-		OutputTokens: req.OutputTokens,
+		OutputTokens: outputBudget(route, req),
+		StreamLimit:  maxStreamBytes,
+		ReplyLimit:   maxReplyBytes,
 		Time:         req.Time,
 		OnText:       req.OnText,
 		OnWait:       req.OnWait,
@@ -240,6 +273,31 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		span.SetStatus(codes.Error, failure(a))
 	}
 	return a
+}
+
+// The normalized reply limit covers prose, reasoning and arguments; the larger wire limit
+// allows for framing and providers that repeat output in the terminal event.
+const (
+	maxReplyBytes  = 8 << 20
+	maxStreamBytes = 64 << 20
+)
+
+func outputBudget(route Route, req Request) int {
+	output := route.Entry.OutputTokens
+	if output == 0 {
+		output = req.OutputTokens
+	}
+	switch route.Model.Effort {
+	case "none", "off", agentloop.EffortThinkingOff:
+	default:
+		// These APIs enforce a shared generation ceiling, not independent text and reasoning
+		// maxima. Add the catalog's reasoning allowance to reserve space for the answer.
+		output += route.Entry.ThinkingTokens
+	}
+	if req.MaxOutputTokens > 0 {
+		output = min(output, req.MaxOutputTokens)
+	}
+	return output
 }
 
 // overflowWords are the ways providers phrase a context-window overflow in a 400, as the model
@@ -262,6 +320,7 @@ func code(ctx context.Context, a Attempt) event.TurnCode {
 		if r.FinishRaw == "model_context_window_exceeded" {
 			return event.CodeContextOverflow
 		}
+		return event.CodeOutputLimit
 	case agentloop.FaultProviderError:
 		if r.Status == 400 && overflowWords.MatchString(r.Detail) {
 			return event.CodeContextOverflow
@@ -279,11 +338,8 @@ func failure(a Attempt) string {
 	return fmt.Sprintf("%s: %s", a.Result.Fault, a.Result.Detail)
 }
 
-// ReplyEvent is the model_reply event that records attempt a of a turn's step, whose request held
-// the log up to requestSeq: its items and raw provider output when it answered, and its fault, with
-// no items, when it did not, so no partial reply is saved. Its model is the route's model id, the
-// one the definition lists and the key a reply is replayed by, and its served model the one the
-// provider says served the call.
+// ReplyEvent records what held the log up to requestSeq: its reply and raw output, or its fault
+// with no reply. An output-limit reply retains prose but never schedules unfinished tool calls.
 func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error) {
 	r := a.Result
 	body := event.ModelReply{
@@ -305,12 +361,38 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 	}
 	var raw []byte
 	if a.Answered() {
-		body.Items = Items(r.Step.Blocks)
-		if len(r.Step.Native) > 0 {
-			var err error
-			if raw, err = json.Marshal(r.Step.Native); err != nil {
-				return event.Event{}, err
+		blocks := r.Step.Blocks
+		if a.Code == event.CodeOutputLimit {
+			body.Finish = string(event.CodeOutputLimit)
+			blocks = nil
+			for _, b := range r.Step.Blocks {
+				if b.Kind == agentloop.TextBlock {
+					blocks = append(blocks, b)
+				}
 			}
+		} else if r.FinishRaw == "pause_turn" {
+			body.Finish = r.FinishRaw
+		}
+		body.Items = Items(blocks)
+		wire := r.Step.Wire
+		if len(wire) == 0 {
+			wire = r.Step.Native
+		}
+		if len(wire) > 0 {
+			// The array framing is ours; every provider JSON value keeps its exact bytes.
+			size := 1 + len(wire)
+			for _, item := range wire {
+				size += len(item)
+			}
+			raw = make([]byte, 0, size)
+			raw = append(raw, '[')
+			for i, item := range wire {
+				if i != 0 {
+					raw = append(raw, ',')
+				}
+				raw = append(raw, item...)
+			}
+			raw = append(raw, ']')
 		}
 	} else {
 		body.Fault = &event.Fault{Detail: failure(a), Status: r.Status, RetryAfterMS: r.RetryAfter.Milliseconds()}

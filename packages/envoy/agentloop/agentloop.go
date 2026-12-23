@@ -241,8 +241,11 @@ type Usage struct {
 // Step is one model call and what came back from it.
 type Step struct {
 	Blocks []Block
-	// Native is the provider output for exact replay: Responses items or a Call's Anthropic blocks.
-	Native     []json.RawMessage
+	// Native holds provider-native output: Responses items, decoded Anthropic content
+	// blocks, or the original JSON chunks of a Chat Call.
+	Native []json.RawMessage
+	// Wire holds the original Anthropic JSON chunks of a Call, before block assembly.
+	Wire       []json.RawMessage
 	Usage      Usage
 	Finish     string
 	Model      string

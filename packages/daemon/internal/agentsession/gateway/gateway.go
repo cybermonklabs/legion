@@ -45,7 +45,7 @@ type Log interface {
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
-	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, error)
+	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, *event.WindowHead, error)
 }
 
 // Options configure a Gateway.
@@ -92,11 +92,7 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
 	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
-	for _, provider := range opts.Deployment.Providers {
-		for _, model := range provider.Models {
-			g.checkPromptSize = g.checkPromptSize || model.ContextWindow > 0
-		}
-	}
+	g.checkPromptSize = len(opts.Deployment.Providers) != 0
 	go g.follow(ctx, notices)
 	return g, nil
 }
