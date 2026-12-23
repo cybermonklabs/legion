@@ -1,0 +1,423 @@
+package atefake
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+)
+
+func fixture(t *testing.T, cfg Config) (*Server, ateapi.ControlClient) {
+	t.Helper()
+	cfg.StateDir = t.TempDir()
+	if cfg.Templates == nil {
+		cfg.Templates = map[string]Template{"test": {Command: []string{"sleep", "60"}}}
+	}
+	s, err := New(cfg)
+	must(t, err)
+	t.Cleanup(func() { must(t, s.Close()) })
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	g := grpc.NewServer()
+	s.Register(g)
+	go func() { _ = g.Serve(l) }()
+	t.Cleanup(g.Stop)
+	conn, err := grpc.NewClient(l.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	must(t, err)
+	t.Cleanup(func() { must(t, conn.Close()) })
+	return s, ateapi.NewControlClient(conn)
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func code(t *testing.T, err error, want codes.Code) {
+	t.Helper()
+	if status.Code(err) != want {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+}
+
+func actor(t *testing.T, c ateapi.ControlClient, selector map[string]string) (*ateapi.ObjectRef, string) {
+	t.Helper()
+	ref := &ateapi.ObjectRef{Atespace: "test", Name: "counter"}
+	a, err := c.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:       &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+		ActorTemplate:  &ateapi.ObjectRef{Atespace: "test", Name: "test"},
+		WorkerSelector: &ateapi.Selector{MatchLabels: selector},
+	}})
+	must(t, err)
+	return ref, a.GetMetadata().GetUid()
+}
+
+func readActor(t *testing.T, c ateapi.ControlClient, ref *ateapi.ObjectRef) *ateapi.Actor {
+	t.Helper()
+	a, err := c.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: ref})
+	must(t, err)
+	return a
+}
+
+func resume(ctx context.Context, c ateapi.ControlClient, ref *ateapi.ObjectRef, uid string) (*ateapi.ResumeActorResponse, error) {
+	return c.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: ref, Options: &ateapi.ResumeActorRequest_Options{Uid: uid}})
+}
+
+func suspend(ctx context.Context, c ateapi.ControlClient, ref *ateapi.ObjectRef, uid string) (*ateapi.SuspendActorResponse, error) {
+	return c.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref, Options: &ateapi.SuspendOptions{Uid: uid, Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS}})
+}
+
+func TestUIDGuards(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, old := actor(t, c, nil)
+	_, err := c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: old}})
+	must(t, err)
+	_, uid := actor(t, c, nil)
+	if uid == old || uid == "" {
+		t.Fatalf("UID after recreation = %q; old = %q", uid, old)
+	}
+	for _, row := range []struct {
+		name string
+		call func(string) error
+	}{
+		{"resume", func(uid string) error { _, err := resume(t.Context(), c, ref, uid); return err }},
+		{"suspend", func(uid string) error { _, err := suspend(t.Context(), c, ref, uid); return err }},
+		{"revert", func(uid string) error {
+			_, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref, Options: &ateapi.RevertActorRequest_Options{Uid: uid}})
+			return err
+		}},
+		{"delete", func(uid string) error {
+			_, err := c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: uid}})
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) { code(t, row.call(old), codes.Aborted) })
+	}
+	_, err = resume(t.Context(), c, ref, uid)
+	must(t, err)
+}
+
+func TestWorkerSelectors(t *testing.T) {
+	s, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sleep", "60"}, WorkerSelector: map[string]string{"class": "vm"}}}, Workers: map[string]map[string]string{"slot": {"class": "vm", "pool": "old"}}})
+	ref, uid := actor(t, c, map[string]string{"pool": "ready"})
+	_, err := resume(t.Context(), c, ref, uid)
+	code(t, err, codes.ResourceExhausted)
+	if state := readActor(t, c, ref).GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
+		t.Fatal(state)
+	}
+	must(t, s.SetWorkerLabels("slot", map[string]string{"class": "gvisor", "pool": "ready"}))
+	_, err = resume(t.Context(), c, ref, uid)
+	code(t, err, codes.ResourceExhausted)
+	must(t, s.SetWorkerLabels("slot", map[string]string{"class": "vm", "pool": "ready"}))
+	r, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if worker := r.GetActor().GetStatus().GetWorkerAssignment().GetWorker().GetName(); worker != "slot" {
+		t.Fatal(worker)
+	}
+}
+
+func TestRevertUnreachableAssignedWorker(t *testing.T) {
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	_, err = suspend(t.Context(), c, ref, uid)
+	must(t, err)
+	before, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	worker := before.GetActor().GetStatus().GetWorkerAssignment().GetWorker()
+	must(t, s.SetWorkerError(worker.GetName(), status.Error(codes.Unavailable, "worker stopped answering")))
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	code(t, err, codes.Unavailable)
+	a := readActor(t, c, ref).GetStatus()
+	if a.GetWorkerAssignment().GetWorker().GetName() != worker.GetName() || a.GetAssignedNode() == "" {
+		t.Fatalf("revert detached the actor: %s", a)
+	}
+}
+
+func TestWarmResumeKeepsMemory(t *testing.T) {
+	s, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sh", "-c", `n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/counter"; sleep 0.02; done`}}}})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	paths, err := s.Paths(ref)
+	must(t, err)
+	counter := filepath.Join(paths.Volume, "counter")
+	pid, _ := waitCounter(t, counter, 3)
+	_, err = suspend(t.Context(), c, ref, uid)
+	must(t, err)
+	_, frozen := waitCounter(t, counter, 3)
+	time.Sleep(80 * time.Millisecond)
+	_, still := waitCounter(t, counter, 3)
+	if still != frozen {
+		t.Fatalf("counter advanced during suspend: %d -> %d", frozen, still)
+	}
+	_, err = resume(t.Context(), c, ref, uid)
+	must(t, err)
+	after, value := waitCounter(t, counter, frozen+1)
+	if after != pid || value < frozen+1 {
+		t.Fatalf("lost memory: pid/value %d/%d -> %d/%d", pid, frozen, after, value)
+	}
+}
+
+func waitCounter(t *testing.T, path string, minimum int) (int, int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			var pid, n int
+			if fields, _ := fmt.Sscanf(lines[len(lines)-1], "%d %d", &pid, &n); fields == 2 && n >= minimum {
+				return pid, n
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("counter %s never reached %d", path, minimum)
+	return 0, 0
+}
+
+func TestCanceledTransitionCanBeRetried(t *testing.T) {
+	for _, method := range []string{"ResumeActor", "SuspendActor"} {
+		t.Run(method, func(t *testing.T) {
+			s, c := fixture(t, Config{})
+			ref, uid := actor(t, c, nil)
+			call := func(ctx context.Context) error { _, err := resume(ctx, c, ref, uid); return err }
+			held, final := ateapi.ActorState_ACTOR_STATE_RESUMING, ateapi.ActorState_ACTOR_STATE_RUNNING
+			if method == "SuspendActor" {
+				must(t, call(t.Context()))
+				call = func(ctx context.Context) error { _, err := suspend(ctx, c, ref, uid); return err }
+				held, final = ateapi.ActorState_ACTOR_STATE_SUSPENDING, ateapi.ActorState_ACTOR_STATE_SUSPENDED
+			}
+			gate := s.Hold(method)
+			defer gate.Release()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- call(ctx) }()
+			select {
+			case <-gate.Entered():
+			case <-time.After(3 * time.Second):
+				t.Fatal("call did not reach gate")
+			}
+			cancel()
+			code(t, <-done, codes.Canceled)
+			if got := readActor(t, c, ref).GetStatus().GetState(); got != held {
+				t.Fatalf("canceled %s left %s, want %s", method, got, held)
+			}
+			must(t, call(t.Context()))
+			if got := readActor(t, c, ref).GetStatus().GetState(); got != final {
+				t.Fatalf("retry left %s, want %s", got, final)
+			}
+		})
+	}
+}
+
+func TestLostSuspendReplyLeavesCommittedSnapshot(t *testing.T) {
+	s, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	s.FailNext("SuspendActor", codes.Internal)
+	_, err = suspend(t.Context(), c, ref, uid)
+	code(t, err, codes.Internal)
+	if state := readActor(t, c, ref).GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_RUNNING {
+		t.Fatal(state)
+	}
+	s.LoseReplyAfterCommit("SuspendActor")
+	_, err = suspend(t.Context(), c, ref, uid)
+	code(t, err, codes.Unavailable)
+	st := readActor(t, c, ref).GetStatus()
+	if st.GetState() != ateapi.ActorState_ACTOR_STATE_SUSPENDED || len(st.GetSnapshots()) != 1 {
+		t.Fatalf("suspend did not commit: %s", st)
+	}
+	again, err := suspend(t.Context(), c, ref, uid)
+	must(t, err)
+	if got := again.GetActor().GetStatus().GetLastAssignedGeneration(); got != 1 {
+		t.Fatalf("retry created snapshot generation %d", got)
+	}
+}
+
+func TestPolicySingleton(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, _ := actor(t, c, nil)
+	policy := &ateapi.EgressPolicy{Metadata: &ateapi.ResourceMetadata{Atespace: "test", Name: "other"}}
+	create := &ateapi.CreateActorEgressPolicyRequest{Actor: ref, EgressPolicy: policy}
+	_, err := c.CreateActorEgressPolicy(t.Context(), create)
+	code(t, err, codes.InvalidArgument)
+	policy.Metadata.Name = "default"
+	saved, err := c.CreateActorEgressPolicy(t.Context(), create)
+	must(t, err)
+	_, err = c.CreateActorEgressPolicy(t.Context(), create)
+	code(t, err, codes.AlreadyExists)
+	saved, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: saved})
+	must(t, err)
+	got, err := c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	must(t, err)
+	if got.GetMetadata().GetVersion() != 2 || got.GetMetadata().GetUid() != saved.GetMetadata().GetUid() {
+		t.Fatal(got)
+	}
+	_, err = c.DeleteActorEgressPolicy(t.Context(), &ateapi.DeleteActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	must(t, err)
+	_, err = c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
+	code(t, err, codes.NotFound)
+}
+
+func TestCrashRevertColdStartsNewTemplateWithSameVolume(t *testing.T) {
+	s, c := fixture(t, Config{Templates: map[string]Template{
+		"test": {Command: []string{"sh", "-c", `echo old >> "$ATEFAKE_VOLUME/starts"; exec sleep 60`}},
+		"new":  {Command: []string{"sh", "-c", `echo new >> "$ATEFAKE_VOLUME/starts"; exec sleep 60`}},
+	}})
+	ref, uid := actor(t, c, nil)
+	first, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	paths, err := s.Paths(ref)
+	must(t, err)
+	starts := filepath.Join(paths.Volume, "starts")
+	waitText(t, starts, "old\n")
+	_, err = s.Crash(ref, uid)
+	must(t, err)
+	_, err = resume(t.Context(), c, ref, uid)
+	code(t, err, codes.FailedPrecondition)
+	r, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref, Options: &ateapi.RevertActorRequest_Options{Uid: uid}})
+	must(t, err)
+	updated := r.GetActor()
+	updated.ActorTemplate.Name = "new"
+	_, err = c.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: updated})
+	must(t, err)
+	second, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	waitText(t, starts, "old\nnew\n")
+	st := second.GetActor().GetStatus().GetWorkerAssignment()
+	if st.GetActorActivationUid() == first.GetActor().GetStatus().GetWorkerAssignment().GetActorActivationUid() {
+		t.Fatal("cold start reused activation UID")
+	}
+	for name, want := range map[string]string{"actor-uid": uid, "actor-name": "counter", "atespace": "test", "activation-uid": st.GetActorActivationUid()} {
+		file, err := os.ReadFile(filepath.Join(paths.Metadata, name))
+		must(t, err)
+		if string(file) != want || want == "" {
+			t.Fatalf("%s: got %q, want %q", name, file, want)
+		}
+	}
+}
+
+func waitText(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	var data []byte
+	for time.Now().Before(deadline) {
+		data, _ = os.ReadFile(path)
+		if string(data) == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s: got %q, want %q", path, data, want)
+}
+
+func TestRevertWithoutWorker(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		complete  bool
+		workerErr error
+		want      codes.Code
+	}{
+		{"missing with completed upload", true, ErrNoWorkerOnNode, codes.OK},
+		{"unavailable with completed upload", true, status.Error(codes.Unavailable, "worker down"), codes.OK},
+		{"deadline with completed upload", true, status.Error(codes.DeadlineExceeded, "worker late"), codes.OK},
+		{"unavailable with pending upload", false, status.Error(codes.Unavailable, "worker down"), codes.Unavailable},
+		{"permission denied with completed upload", true, status.Error(codes.PermissionDenied, "refused"), codes.PermissionDenied},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, c := fixture(t, Config{})
+			ref, uid := actor(t, c, nil)
+			_, err := resume(t.Context(), c, ref, uid)
+			must(t, err)
+			_, err = c.SuspendActor(t.Context(), &ateapi.SuspendActorRequest{Actor: ref})
+			must(t, err)
+			if row.complete {
+				must(t, s.CompleteSnapshot(ref))
+			}
+			must(t, s.SetWorkerError("local", row.workerErr))
+			_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+			code(t, err, row.want)
+			node := readActor(t, c, ref).GetStatus().GetAssignedNode()
+			if (node == "") != (row.want == codes.OK) {
+				t.Fatalf("wrong node binding after revert: %q", node)
+			}
+		})
+	}
+}
+
+func TestWorkerDrainAndDelete(t *testing.T) {
+	s, c := fixture(t, Config{
+		DrainBudget: 400 * time.Millisecond,
+		Workers:     map[string]map[string]string{"a": nil, "b": nil},
+		Templates:   map[string]Template{"test": {Command: []string{"sh", "-c", `trap 'echo term >> "$ATEFAKE_VOLUME/status"' TERM; echo ready > "$ATEFAKE_VOLUME/status"; while :; do sleep .01; done`}}},
+	})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	paths, err := s.Paths(ref)
+	must(t, err)
+	file := filepath.Join(paths.Volume, "status")
+	waitText(t, file, "ready\n")
+	first := &ateapi.ObjectRef{Name: "a"}
+	req := &ateapi.ListWorkerActorAssignmentsRequest{Worker: first}
+	assigned, err := c.ListWorkerActorAssignments(t.Context(), req)
+	must(t, err)
+	if list := assigned.GetActorAssignments(); len(list) != 1 || list[0].GetActorUid() != uid {
+		t.Fatal(assigned)
+	}
+	drained, err := c.DrainWorker(t.Context(), &ateapi.DrainWorkerRequest{Worker: first})
+	must(t, err)
+	if drained.GetWorker().GetStatus().GetState() != ateapi.WorkerState_WORKER_STATE_DRAINING {
+		t.Fatal(drained)
+	}
+	waitText(t, file, "ready\nterm\n")
+	deadline := time.Now().Add(3 * time.Second)
+	for readActor(t, c, ref).GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_CRASHED {
+		if time.Now().After(deadline) {
+			t.Fatal("drain did not crash the actor at the end of its budget")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	assigned, err = c.ListWorkerActorAssignments(t.Context(), req)
+	must(t, err)
+	if len(assigned.GetActorAssignments()) != 0 {
+		t.Fatal(assigned)
+	}
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	must(t, err)
+	next, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	second := next.GetActor().GetStatus().GetWorkerAssignment().GetWorker()
+	if second.GetName() != "b" {
+		t.Fatal(next)
+	}
+	_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: second})
+	must(t, err)
+	if st := readActor(t, c, ref).GetStatus(); st.GetState() != ateapi.ActorState_ACTOR_STATE_CRASHED || st.GetWorkerAssignment() != nil {
+		t.Fatal(st)
+	}
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	must(t, err)
+	listed, err := c.ListWorkers(t.Context(), &ateapi.ListWorkersRequest{})
+	must(t, err)
+	if list := listed.GetWorkers(); len(list) != 1 || list[0].GetMetadata().GetName() != "a" {
+		t.Fatal(listed)
+	}
+}
