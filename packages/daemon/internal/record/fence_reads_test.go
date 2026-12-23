@@ -397,28 +397,6 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 	return calls
 }
 
-// Every function of the daemon that reads tree state across the project in the transaction a scope
-// governs refuses to under a tree scope: a fact that holds some trees' keys must not decide on
-// state of trees it does not hold, so such a read answers treelock.ErrNeedsExclusive before it is
-// sent, and the runner runs the fact again exclusive. The test calls every exported method of
-// record's Postgres, store's Store and store's PodRecords that takes a context, and the functions
-// argumentCalls names, on a store whose statements a sqlcheck.Tracer classes. Each runs three
-// times, each in a transaction of the test's own that stands for the runner's: under Exclusive(),
-// where the trace shows whether it reads tree state across the project in that transaction; under
-// ForTrees("A"), where it must send no such read where treelock.ProjectRead refuses and, where it
-// sent one under Exclusive(), answer ErrNeedsExclusive; and with nothing taken, where it must not
-// answer ErrNeedsExclusive. A read in a transaction the function opens for itself takes no scope,
-// so the fence does not govern it (sqlcheck.Read.Taken).
-//
-// A silent call fails: a call that sends no statement under Exclusive() is one whose reads the test
-// cannot see, a function that returns before its SQL when its arguments are zero among them. Such
-// a call fails unless argumentCalls gives it arguments that reach its SQL, or a silent table names
-// it by what it does instead: silentRefusals, which answer an error first, and silentEmpty, which
-// answer nil for an empty input. A call a silent table names fails when it sends a statement or
-// does the other thing, and a silent call that answers ErrNeedsExclusive under ForTrees("A") holds
-// the guard over a read the test cannot see, so it fails until argumentCalls reaches that read. The
-// other control is that the trace sees each read the plan names (listedFencedReads) read tree
-// state across the project under Exclusive().
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	trace := &sqlcheck.Tracer{All: true}
