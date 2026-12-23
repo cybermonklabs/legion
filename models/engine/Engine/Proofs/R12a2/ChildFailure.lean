@@ -880,7 +880,7 @@ local macro "failure_indices " n:Lean.Parser.Tactic.elimTarget : tactic =>
 
 local macro "prove_failure_points " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| failure_indices $n <;> first | omega |
-    (cases $b <;> constructor <;> intros <;> simp_all))
+    (cases $b <;> constructor <;> intros <;> simp_all <;> (subst_vars; simp_all)))
 
 private theorem firstBootInputs (bad : Bool) (n : Nat) (early : n < 8) : BootInputPoint bad n := by
   prove_failure_points n, bad
@@ -955,7 +955,7 @@ private theorem failureFits (merge : OpaqueMerge.State) (bad : Bool) :
 private theorem failureReadyOrder (bad : Bool) (n id : Nat) (ready : (failureInputs bad).at n = some (.ready id)) :
     (n = 20 ∧ id = 5) ∨ (n = 28 ∧ id = 6) := by
   by_cases early : n < 48
-  · failure_indices n <;> first | omega | (cases bad <;> cases ready; decide)
+  · failure_indices n <;> first | omega | (cases bad <;> cases ready <;> decide)
   · rw [failureInputPast bad n (by omega)] at ready
     cases ready
 
@@ -1012,7 +1012,7 @@ private theorem failureArmsBoot (merge : OpaqueMerge.State) (bad : Bool) :
   unfold Boots
   dsimp only
   rw [state, sender]
-  exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
+  exact ⟨⟨2, 1, 1, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
     (by intro _ impossible; cases impossible), rfl, rfl⟩
 
 private theorem failureSharedHistory (merge : OpaqueMerge.State) :
@@ -1030,9 +1030,9 @@ private theorem failureSharedHistory (merge : OpaqueMerge.State) :
     rw [g, gs, b, bs]
     by_cases boot : n < 34
     · simp only [failurePrefix, boot, ite_true, ChildFailureBoot.failureBootPrefix, and_self]
-    · have index : n - 34 ≤ 6 := by omega
-      simp only [failurePrefix, boot, ite_false, noticePrefix]
+    · simp only [failurePrefix, boot, ite_false, noticePrefix]
       let k := n - 34
+      have index : k ≤ 6 := by dsimp [k]; omega
       change noticeSample merge false k = noticeSample merge true k ∧ noticeSender merge false k = noticeSender merge true k
       rcases k with _ | _ | _ | _ | _ | _ | _ | k <;> first | exact ⟨rfl, rfl⟩ | omega
   · intro n early
@@ -1044,9 +1044,9 @@ private theorem failureSharedHistory (merge : OpaqueMerge.State) :
     rw [g, ge, gs, b, be, bs]
     by_cases boot : n < 34
     · simp only [failurePrefix, boot, ite_true, ChildFailureBoot.failureBootPrefix, and_self]
-    · have index : n - 34 < 6 := by omega
-      simp only [failurePrefix, boot, ite_false, noticePrefix]
+    · simp only [failurePrefix, boot, ite_false, noticePrefix]
       let k := n - 34
+      have index : k < 6 := by dsimp [k]; omega
       change noticeOwner false k = noticeOwner true k ∧ noticeEvent false k = noticeEvent true k ∧
         noticeWire false k = noticeWire true k
       rcases k with _ | _ | _ | _ | _ | _ | k <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
@@ -1151,10 +1151,11 @@ private theorem enqueueWritesRaw {s t : TimedFleet.State} {key : ParentDutyKey}
     s.fleet.engine.pending key = none ∧ ∃ owed, t.fleet.engine.pending key = some owed := by
   cases raw
   cases ‹Fleet.Step _ _ (.engine (.enqueue _)) _›
-  cases ‹V7.Step _ _ (.enqueue _) _›
-  all_goals
-    refine ⟨by assumption, _, ?_⟩
-    simp [TimedFleet.State.afterBase, put]
+  cases ‹V7.Step _ _ (.enqueue _) _› with
+  | overdueChild _ now _ deadline _ _ _ _ _ _ fresh =>
+    exact ⟨fresh, ⟨now, deadline⟩, by simp [TimedFleet.State.afterBase, put]⟩
+  | reportRepeatedFailure now _ deadline _ _ _ _ _ fresh =>
+    exact ⟨fresh, ⟨now, deadline⟩, by simp [TimedFleet.State.afterBase, put]⟩
 
 private theorem enqueueAccepted {rules : Rules} {s : RuleRunner.State} {after : TimedFleet.State} {key : ParentDutyKey}
     (cfg : s.native.limits = some {}) (raw : TimedFleet.Step s.fleet .daemon (enqueue key) after)
@@ -1177,14 +1178,12 @@ private theorem enqueueEnabledOnlyByCurrentFailure {rules : Rules} {s t : RuleRu
     | admission actual _ _ _ _ allowed _ =>
       cases actual with
       | native raw => exact enqueueAccepted cfg raw allowed
-      | observed obs => cases obs
       | _ => contradiction
     | parent actual _ _ _ allowed _ =>
       cases actual with
       | native raw _ => exact enqueueAccepted cfg raw allowed
-      | observed obs => cases obs
       | dropsOverdueChildDuty => exact (keepsOverdue (by assumption)).elim
-    | dropChildFailureDuty _ _ _ raw lawful => exact enqueueAccepted cfg raw lawful.native
+    | dropChildFailureDuty _ _ raw lawful => exact enqueueAccepted cfg raw lawful.native
   · cases move <;> expose_names <;> rw [ungapped] at tracked <;> cases tracked
 
 private theorem departedOnlyEnqueue (merge : OpaqueMerge.State) (bad : Bool) (time : Nat)
@@ -1193,8 +1192,8 @@ private theorem departedOnlyEnqueue (merge : OpaqueMerge.State) (bad : Bool) (ti
     (move : RuleRunner.Step (ChildFailureBoot.bootPolicy bad) (atClock (readersDeparted merge bad) time)
       .daemon event t) : bad = true ∧ key = subjectDuty := by
   have fleetMode : (ChildFailureBoot.bootPolicy bad).fleet = .original := by cases bad <;> rfl
-  have cfg : (readersDeparted merge bad).native.limits = some {} := by cases bad <;> rfl
-  have detached : (readersDeparted merge bad).gap = none := by cases bad <;> rfl
+  have cfg : (atClock (readersDeparted merge bad) time).native.limits = some {} := by cases bad <;> rfl
+  have detached : (atClock (readersDeparted merge bad) time).gap = none := by cases bad <;> rfl
   have keepsOverdue : (ChildFailureBoot.bootPolicy bad).parent ≠ .dropsOverdueChildDuty := by
     cases bad <;> decide
   have ⟨due, fresh⟩ := enqueueEnabledOnlyByCurrentFailure fleetMode keepsOverdue cfg detached seen move
