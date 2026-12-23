@@ -100,7 +100,13 @@ type virtualRig struct {
 
 func newVirtualRig(t *testing.T) *virtualRig {
 	t.Helper()
-	r := &virtualRig{t: t, run: &k6Runner{recordingRunner: newLocalRunner(t)}}
+	return newVirtualRigOn(t, newLocalRunner(t))
+}
+
+// newVirtualRigOn is newVirtualRig whose GitHub is run's remote.
+func newVirtualRigOn(t *testing.T, run *recordingRunner) *virtualRig {
+	t.Helper()
+	r := &virtualRig{t: t, run: &k6Runner{recordingRunner: run}}
 	r.history = newHistory(t, r.run.remote)
 	r.gitCache = fixturegit.ServeGitCache(t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
 	r.vwsd = vwstest.Serve(t, r.answer)
@@ -922,6 +928,30 @@ func TestProvisionVirtualFallsBackWhenUnavailable(t *testing.T) {
 			t.Errorf("the checkout's clone is shallow (%v): the virtual provision's clone was kept, where the checkout needs one made from the git cache", err)
 		}
 	})
+}
+
+// A virtual provision of a SHA-256 repository gives the pod the ordinary checkout, whose clone is
+// in its origin's format, and logs why: a virtual mount takes a SHA-1 commit alone. The control,
+// the same provision of a SHA-1 origin, is mounted virtually at the origin's head.
+func TestAVirtualProvisionChecksOutARepositoryThatIsNotSHA1(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			r := newVirtualRigOn(t, origin.runner())
+			working := r.provision()
+			if format == "sha1" {
+				r.requireVirtual(working, origin.head, origin.head)
+				return
+			}
+			requireFallback(t, r, working, "the repository's objects are "+format+", and a virtual mount takes a SHA-1 commit alone")
+			origin.requireCloneOf(working.Clone)
+			if len(r.mounted()) != 0 {
+				t.Errorf("a SHA-256 repository was mounted: %v", r.mounted())
+			}
+		})
+	}
 }
 
 // fsmonitorSettings is every fsmonitor setting jj reads for dir: its repository's and its

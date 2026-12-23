@@ -152,8 +152,7 @@ func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
 // commits are 64 hex digits, as it answers a SHA-1 repository's: its clone takes the origin's
 // format, a conflicting head is a conflict and a clean one is clean. That holds also on a fresh
 // worker whose first request about the repository names no commit, as the merge bot's delete of
-// its staging refs does: the clone that delete makes is replaced once a request names commits of
-// the other format.
+// its staging refs does, which makes a clone only in the format of a ref it deletes.
 func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
@@ -185,10 +184,10 @@ func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
 }
 
 // A request whose commits are all 40 digits about a SHA-256 repository, which the worker's API
-// takes from its caller, fails, and leaves the clone as it is: only an empty clone, which a
-// request that named no commit made, is replaced for the other format. Replacing a filled one would
-// drop every commit and kept result it holds, so each such request would wipe the repository's
-// work. The next question about commits the clone holds makes no repository.
+// takes from its caller, fails, and leaves the clone as it is: only an empty clone is replaced for
+// the other format (TestAnEmptyCloneIsReplacedForCommitsOfTheOtherFormat). Replacing a filled one
+// would drop every commit and kept result it holds, so each such request would wipe the
+// repository's work. The next question about commits the clone holds makes no repository.
 func TestAFilledCloneIsNotReplacedForCommitsOfTheOtherFormat(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOriginFormat(t, "sha256")
@@ -216,6 +215,29 @@ func TestAFilledCloneIsNotReplacedForCommitsOfTheOtherFormat(t *testing.T) {
 	after, _ := conflicts.Stats(h, "o/r")
 	if after.Git["init"].Calls != before.Git["init"].Calls {
 		t.Errorf("git init ran %d times after the first question, want 0: the clone was replaced", after.Git["init"].Calls-before.Git["init"].Calls)
+	}
+}
+
+// A request whose commits are of the other format than its repository's, the first a fresh worker
+// is asked about it, makes a clone of that format that holds nothing, and its question answers an
+// error. The next request, in the repository's own format, replaces that empty clone and is
+// answered, rather than refused as a commit of another format than the clone's.
+func TestAnEmptyCloneIsReplacedForCommitsOfTheOtherFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	sha1 := func(digit string) string { return strings.Repeat(digit, 40) }
+	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: sha1("a"), Questions: []conflicts.Question{
+		{Head: sha1("b"), Protected: sha1("c")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "error" {
+		t.Fatalf("the 40-digit question: %+v, %v; want an error answer", r, err)
+	}
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "conflict" {
+		t.Fatalf("the 64-digit question after it: %+v, %v; want a conflict", r, err)
 	}
 }
 

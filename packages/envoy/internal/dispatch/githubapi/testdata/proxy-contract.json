@@ -1,6 +1,6 @@
 {
   "prefix": "/api/github/rest/",
-  "readable": "^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$",
+  "readable": "^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>(?i:[0-9a-f]{7,64}))/check-runs|(?<runs>actions/runs))$",
   "referenceGroup": "reference",
   "checkRunsGroup": "checks",
   "checkRunsQuery": "^(per_page|page)=[0-9]+$",
@@ -13,10 +13,11 @@
     "per_page=100&page=2": true
   },
   "workflowRunsGroup": "runs",
-  "workflowRunsQuery": "^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$",
+  "workflowRunsQuery": "^(head_sha)=(?i:(?:[0-9a-f]{64}|[0-9a-f]{40}))$|^(per_page|page)=[0-9]+$",
   "workflowRunsCommit": "head_sha",
   "workflowRunsQueries": {
     "": false,
+    "head_sha=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA": true,
     "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false,
     "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": true,
     "head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&branch=main": false,

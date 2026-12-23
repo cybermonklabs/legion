@@ -8,7 +8,8 @@ import (
 
 // coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
 // release that runs the composed workflow core: the ways back above coreRunnerVersion-1 roll a
-// database back to the release before it.
+// database back to the release before it, but 20261222193707_commit_id_formats' leaves its wider
+// head checks standing.
 const coreRunnerVersion = 20261217084903
 
 // The release before the composed workflow core decodes each outbox row strictly, and it knows no
@@ -51,6 +52,10 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
 	applyVersion(t, before, projectReleaseVersion)
+	// The way back of 20261222193707 deletes its version row alone, so the release before's schema
+	// holds its wider head checks (TestMigration20261222193707WayBackLeavesTheWideChecksAndRollsForward).
+	applyVersion(t, before, commitIDFormatsVersion)
+	execAll(t, before, wayBackOf(t, commitIDFormatsVersion, commitIDFormatsRelease))
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The public package `commitid` holds each object format Legion works, generated from
+  `@legion/contracts/commit-id`: `Hex`, `Pattern` and `PrefixHex`, and `Format` (`Name`,
+  `HexLength`, `EmptyTree`, `Size`, `Hash`) with `Formats`, `FormatOf`, `FormatNamed`,
+  `FormatOfSize` and `SHA1`.
+time: 2026-12-18T22:09:02Z
+custom:
+  Issue: INFRA-9239

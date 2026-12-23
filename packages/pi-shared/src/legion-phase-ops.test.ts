@@ -2371,6 +2371,8 @@ test("request_backward_move names the issue an architect returns from accepting,
 
 /** A report_defect call whose every field holds, at the head `HEAD_SEEN`. */
 const HEAD_SEEN = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b";
+/** The head of a pull request of a SHA-256 repository: a commit id of 64 digits. */
+const HEAD_SEEN_64 = "f1e2b72baeb0fa3b9581bcf4d8776f8aee37929372634117ff3ff121ec9d42d8";
 const DEFECT_REPORT = {
   op: "report_defect",
   issue: "LEGION-208",
@@ -2404,9 +2406,9 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "c7".repeat(32).slice(0, 63) }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: `${"c7".repeat(32)}0` }, HEAD_REFUSAL],
-    [{ ...DEFECT_REPORT, head: "C7".repeat(32) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN_64.toUpperCase() }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN_64.slice(0, 63) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN_64}0` }, HEAD_REFUSAL],
     [
       { ...DEFECT_REPORT, check: " " },
       "report_defect's check is the block id of one of the issue's checks",
@@ -2494,13 +2496,10 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       check: "c-after",
     },
   });
-
-  // A pull request of a SHA-256 repository stands at a 64-digit head, which the tool posts as it
-  // posts a 40-digit one.
+  // A SHA-256 repository's head, 64 digits, goes as it was given.
   posted.length = 0;
-  const sha256Head = "c7".repeat(32);
   await expect(
-    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: sha256Head })
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: HEAD_SEEN_64 })
   ).resolves.toEqual(recorded);
   expect(posted.at(-1)).toEqual({
     route: "/legion/v1/defects/report",
@@ -2508,7 +2507,7 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       grantId: "grant-for-one-command",
       issue: "LEGION-208",
       defect: DEFECT_REPORT.defect,
-      head: sha256Head,
+      head: HEAD_SEEN_64,
     },
   });
 

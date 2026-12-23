@@ -3,6 +3,8 @@ package contracts
 import (
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // GithubBodyHeadroom is what the listener leaves free under the hub's max payload on an envelope
@@ -72,9 +74,6 @@ func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, r
 	return item
 }
 
-// githubZeroSHA is the commit GitHub names as a push's after where the push deleted its ref.
-const githubZeroSHA = "0000000000000000000000000000000000000000"
-
 // githubBodyObject is the object a delivery of event names, as a marker names it: a pull
 // request's, a review's, a comment's or an issue's id with its pull request's or issue's number,
 // and the head commit the object was made at; a push's ref, its head (none for a deleted ref),
@@ -96,7 +95,7 @@ func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitt
 		return EnvelopeGithubBodyOmitted{ObjectID: nestedNumberString(body, "sub_issue", "id"), Number: githubNumber(event, body)}
 	case "push":
 		after := stringValue(body["after"])
-		if after == githubZeroSHA {
+		if commitid.Zero(after) {
 			after = ""
 		}
 		return EnvelopeGithubBodyOmitted{

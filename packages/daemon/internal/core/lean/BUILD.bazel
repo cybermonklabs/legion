@@ -81,3 +81,12 @@ harness_test(
         "//bazel/sh:deadline.sh",
     ],
 )
+
+# The file gen-go.ts --check compares with its render, which //packages/contracts:check_go names
+# in its data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["Cores/CommitId.lean"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

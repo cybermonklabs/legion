@@ -6,9 +6,9 @@
 // answer, the run a result entry's token carries and the one reading of it every reader holds it
 // to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
 // introspection answer says it holds (MaxValidFor), and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
-// rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
-// storage.
+// projects. It imports nothing of the broker — only the standard library, the project-key rule
+// internal/contracts generates and the commit-id form of commitid — so the agent-secrets helper
+// reads it without the broker's storage.
 package oauthwire
 
 import (

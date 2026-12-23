@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
@@ -88,9 +89,6 @@ const (
 	TypeTesting        = "testing"
 	TypeReview         = "review"
 )
-
-// noCommit is the head GitHub names for a deleted branch.
-const noCommit = "0000000000000000000000000000000000000000"
 
 // The two bounds of a run of null `mergeable` reads, in milliseconds: read to read, and from the
 // first read by the event's time.
@@ -263,7 +261,7 @@ func approvalSetAside(pr PullRequest, reviewed string) bool {
 // it replaced, its new head not arrived yet; a deletion of the branch names no code.
 func codeOnItsWay(pr PullRequest) bool {
 	return slices.ContainsFunc(pr.Pushes, func(p Push) bool {
-		return p.SHA != noCommit && (p.Before == "" || p.Before == pr.Head)
+		return !commitid.Zero(p.SHA) && (p.Before == "" || p.Before == pr.Head)
 	})
 }
 

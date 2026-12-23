@@ -115,7 +115,7 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 			vouched := tc.vouched(t, run.remote, streamed)
 			cache := &fakeCache{body: cacheTar(t, streamed), verified: vouched}
 			gitDir := filepath.Join(t.TempDir(), "widgets.git")
-
+			runSetup(t, filepath.Dir(gitDir), "git", "init", "--bare", "--quiet", gitDir)
 			report, err := StreamCache(context.Background(), run, cacheStream(cache.serve(t), newTestClock(), func(string) {}), gitDir)
 			if tc.says != "" {
 				// "not whole" is git fsck's refusal, and "does not verify" pack-check's, ahead of it.

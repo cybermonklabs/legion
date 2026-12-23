@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch deploy` takes a commit of 64 lower-case hex digits, a SHA-256 repository's, as it takes
+  one of 40, and its refusal and help say "40 lowercase hex characters, or 64 for a SHA-256
+  repository". The
+  plugin's NATS connection names a build-commit stamp of 64 digits as its build, as it names one
+  of 40.
+time: 2026-12-18T22:15:00Z
+custom:
+  Issue: INFRA-9239

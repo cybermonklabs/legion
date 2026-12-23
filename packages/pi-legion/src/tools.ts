@@ -8,6 +8,7 @@ import {
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import {
   LEGION_PHASES,
   LegionGateRegisterRequest,
@@ -722,7 +723,7 @@ function toolSchema(pi: PiApi): unknown {
     pull_request: z
       .unknown()
       .describe(
-        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
+        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full lower-case head commit id"
       )
       .optional(),
     round: phaseOp.round,
@@ -1253,8 +1254,8 @@ export function createLegionTool(deps: {
         "An answer to a rerun_child can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
         "Then read the child again before you decide again. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
-        "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
-        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
+        "reviews: pull request pull_request of repo, the issue's own repository, at head, its full lower-case " +
+        "head commit id as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
         "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
         "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
         "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +
@@ -1905,9 +1906,9 @@ export function createLegionTool(deps: {
               );
             }
             const head = requiredString(parameters, operation, "head");
-            if (!/^[0-9a-f]{40}$/.test(head)) {
+            if (!COMMIT_ID.test(head)) {
               throw new Error(
-                `${operation}'s head is the pull request's full 40-character lower-case head commit`
+                `${operation}'s head is the pull request's full lower-case head commit id`
               );
             }
             await client.reviewAssign({

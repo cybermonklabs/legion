@@ -178,7 +178,8 @@ const (
 	genRepo    = "acme/widgets"
 	genHexA    = "1111111111111111111111111111111111111111"
 	genHexB    = "abcdef0123456789abcdef0123456789abcdef01"
-	// A SHA-256 head, which GitHub spells in 64 hex characters: no head of this core (isHead).
+	// A SHA-256 head, which GitHub spells in 64 hex characters: a head of this core as a SHA-1 one is
+	// (commitid.Valid).
 	genHexC   = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	genChecks = "GitHub reported on head h2: unit success"
 )
@@ -1259,7 +1260,9 @@ func (g *stepGen) pullRequest(task string) workflow.PullRequest {
 	case 1:
 		pr.Pushes = []workflow.Push{{SHA: g.head()}}
 	case 2:
-		pr.Pushes = []workflow.Push{{Before: pr.Head, SHA: "0000000000000000000000000000000000000000"}}
+		pr.Pushes = []workflow.Push{{Before: pr.Head, SHA: strings.Repeat("0", 40)}}
+	case 3:
+		pr.Pushes = []workflow.Push{{Before: pr.Head, SHA: strings.Repeat("0", 64)}}
 	}
 	if r.IntN(4) == 0 {
 		pr.MergeForward = g.mergeForward(pr.Head)
@@ -2498,7 +2501,7 @@ var stepRules = []string{
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"retro held under a resting root with no steps",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
-	"review step completed at a commit of more than 40 hex characters",
+	"review step keeps a reviewed head of 64 hex characters",
 	"reviewer's completion at the conflicting head, out of the workflow",
 	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
 	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
@@ -3030,12 +3033,20 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 			if before.MergerOwed && !after.MergerOwed {
 				seen["taken, merger no longer owed"] = true
 			}
-			// isHead (reviewedHead): a commit GitHub never spells as a head, since a head is 40 hex
-			// characters, so the step's review keeps none of it.
-			if i, ran := genLatest(before.Runs, t.ID, t.At, rep.Role); ran && len(rep.Commit) > 40 &&
+			// reviewedHead: a plan role's review step files a SHA-256 repository's commit among its
+			// reviews as it files a SHA-1 one (commitid.Valid). A role the deployment defines keeps a
+			// commit of any spelling, so only the filed review tells the commit's form was read.
+			if i, ran := genLatest(before.Runs, t.ID, t.At, rep.Role); ran && len(rep.Commit) == 64 &&
 				before.Runs[i].ReviewType && before.Runs[i].Given && before.Runs[i].Entry == rep.Entry &&
 				t.Line[t.At-1].Phase == workflow.StepPhase {
-				seen["review step completed at a commit of more than 40 hex characters"] = true
+				key := workflow.Row{Task: t.ID, Place: t.At, Role: rep.Role}
+				filed := func(row workflow.Row) bool {
+					return slices.ContainsFunc(row.Reviews, func(r workflow.ReviewRead) bool { return r.Head == rep.Commit })
+				}
+				old, _ := genRowOf(before.Rows, key)
+				if row, ok := genRowOf(after.Rows, key); ok && !filed(old) && filed(row) {
+					seen["review step keeps a reviewed head of 64 hex characters"] = true
+				}
 			}
 			// technicalReadOwed's first test: out of the workflow, a reviewer's completion with no
 			// decision at the confirmed conflicting head owes no read of the merge state.

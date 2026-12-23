@@ -8,7 +8,7 @@
 # The e2e lines read their inputs from the run's environment: check-states-publish.sh needs
 # DATABASE_URL, a loopback PostgreSQL database each run resets, and LEGION_E2E_NATS_BIN; without
 # DATABASE_URL its prerequisites fail before any case starts, and the line reads NO-TEST.
-# check-states.sh needs LEGION_TEST_PG_DSN and go, awk, python3, git, tmux, libpq and jj 0.38 or
+# check-states.sh needs LEGION_TEST_PG_DSN and go, awk, python3, git, tmux, libpq and jj 0.44 or
 # later on its host; LEGION_E2E_NATS_BIN is optional, since it builds a nats-server without it.
 go packages/envoy/internal/dispatch/api ^TestEveryWriteAStateIsComputedFromMarksTheIssue$ packages/envoy/internal/dispatch/api/check_states_marks_test.go packages/envoy/internal/dispatch/api/check_states_ci_test.go packages/envoy/internal/dispatch/api/check_states_former_heads_test.go packages/envoy/internal/dispatch/api/check_states_route_test.go packages/envoy/internal/dispatch/api/check_states_settle_test.go packages/envoy/internal/dispatch/api/check_states_subjects_test.go packages/envoy/internal/dispatch/api/check_states_test.go packages/envoy/internal/dispatch/api/server_test.go
 go packages/envoy/internal/dispatch/api ^TestAFormerHeadIsAHeadAPushEventNamed$ packages/envoy/internal/dispatch/api/check_states_former_heads_test.go packages/envoy/internal/dispatch/api/check_states_ci_test.go packages/envoy/internal/dispatch/api/check_states_marks_test.go packages/envoy/internal/dispatch/api/check_states_route_test.go packages/envoy/internal/dispatch/api/check_states_settle_test.go packages/envoy/internal/dispatch/api/check_states_subjects_test.go packages/envoy/internal/dispatch/api/check_states_test.go packages/envoy/internal/dispatch/api/server_test.go

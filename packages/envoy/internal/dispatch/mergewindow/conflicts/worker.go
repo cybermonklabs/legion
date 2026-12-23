@@ -1,5 +1,5 @@
 // Package conflicts implements the merge window's versioned Git conflict method.
-// It depends on the standard library alone and never checks out a branch's tree.
+// It depends on the standard library and commitid alone and never checks out a branch's tree.
 package conflicts
 
 import (
@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // MethodVersion names the method's steps. Raise it on any change to them: every answer carries
@@ -266,7 +268,8 @@ type handler struct {
 
 // deadlineClock is the part of internal/clock's Clock, with the same signatures, that forwardBy
 // reads (handler.clock), so clock.Real and a clocktest.Fake fit it. The worker builds from the
-// standard library alone (docker/merge-window.Dockerfile), so it imports no clock package.
+// standard library and commitid alone (docker/merge-window.Dockerfile), so it imports no clock
+// package.
 type deadlineClock interface {
 	Now() time.Time
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
@@ -325,13 +328,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // and neither part reads as a Git option.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
-// A commit is its whole id in lowercase hex, 40 digits in a SHA-1 repository or 64 in a SHA-256
-// one: no ref name, no abbreviation, nothing an option. The same rule reads the object ids git
-// prints, since a clone takes its origin's object format (repository.objectFormat). It is
-// packages/contracts' COMMIT_ID_PATTERN, the rule envoy's commitid holds every Dispatch route to,
-// spelled here because this package depends on the standard library alone; a test holds the two
-// equal (TestTheWorkersCommitRuleIsTheSharedOne).
-var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+// A commit is a full commit id of either object format in lowercase hex (commitid.Pattern): no ref
+// name, no abbreviation, nothing an option. The same rule reads each object id git answers.
+var shaRule = regexp.MustCompile(commitid.Pattern)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
 // The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
@@ -358,7 +357,7 @@ func parseRepo(repo string) (string, error) {
 // Every git argument the worker builds from a commit comes from its answer.
 func parseCommit(field, sha string) (string, error) {
 	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
+		return "", fmt.Errorf("%s is not a whole commit id (%s)", field, commitid.Words)
 	}
 	return sha, nil
 }

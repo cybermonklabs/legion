@@ -22,7 +22,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 ```
 
 The live proof of the daemon's answer to a message the listener refuses for the message itself (`notify.ErrMessageRefused`, a 400 or a 413 that carries the listener's own error): the row ends at that run, with the one line `outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent` at ERROR, and is never retried (`permanentRefusal`, `messageRefused` and `finishRefused` in `packages/daemon/internal/daemon/outbox.go`).
-The remote Linux runner needs `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root).
+The remote Linux runner needs `go`, `git`, `jj` 0.44 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root).
 It also needs an executable Oh My Pi (`LEGION_OMP_PATH`) and a loopback test PostgreSQL (`LEGION_TEST_PG_DSN`), never the live sessions database the file `OMP_SESSION_SQL_DSN_FILE` names.
 The rig itself needs no Docker, kube context or tmux.
 

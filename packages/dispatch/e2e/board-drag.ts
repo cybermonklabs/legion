@@ -4,6 +4,7 @@
  *  with it, so each takes this one body, and `board.e2e.ts` waits on `viewAtRest` itself too. */
 
 import type { Locator, Page } from "@playwright/test";
+import { clicksDelivered } from "./drop-clicks";
 
 /**
  * Waits until no card is mid-flight. dnd-kit lands every reorder it did not animate itself - the
@@ -19,36 +20,6 @@ async function boardAtRest(page: Page): Promise<void> {
         return;
       }
       await Promise.allSettled(running.map((animation) => animation.finished));
-    }
-  });
-}
-
-/**
- * Waits until a click reaches its target again. dnd-kit's pointer sensors stop every click at the
- * document (capture phase) from the lift until a 50 ms timer after the drop, and a busy main
- * thread runs that timer late, so a control clicked straight after a drop is silently ignored.
- * The probe is a node under `body` outside the React root: only that suppressor can stop it.
- */
-async function clicksDelivered(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const probe = document.body.appendChild(document.createElement("div"));
-    let delivered = false;
-    probe.addEventListener("click", () => {
-      delivered = true;
-    });
-    try {
-      for (;;) {
-        delivered = false;
-        probe.dispatchEvent(new MouseEvent("click"));
-        if (delivered) {
-          return;
-        }
-        const turn = Promise.withResolvers<void>();
-        setTimeout(turn.resolve, 0);
-        await turn.promise;
-      }
-    } finally {
-      probe.remove();
     }
   });
 }

@@ -3017,6 +3017,26 @@ test("a review assignment refuses an empty field, a head that is no full commit 
   expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
 });
 
+// A pull request of a SHA-256 repository has a head of 64 digits, which an assignment names as
+// the full commit ID it is, beside a SHA-1 repository's 40. A head one digit short of that format
+// or one past it is no full commit ID.
+test("a review assignment takes a SHA-256 head of 64 digits and refuses 63 or 65", () => {
+  const head = "51de000000000000000000000000000000000000000000000000000000000046";
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pullRequest: 46,
+    head,
+  };
+  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  for (const malformed of [head.slice(0, 63), `${head}6`]) {
+    expect(
+      LegionReviewAssignRequest.safeParse({ ...request, head: malformed }).success
+    ).toBeFalse();
+  }
+});
+
 // The defect routes (the defect-calls entry): a report names the issue, the defect's text and
 // the head it was seen at, and may name the check it is about; a withdrawal names the issue, the
 // defect's id and why. Each refuses a body that leaves out a field it requires, or sends it

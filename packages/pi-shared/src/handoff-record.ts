@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -26,7 +27,7 @@ import { staleGitLockNote } from "./git-lock";
  * of the role's own (`FILE_BACKED`) ends with a handoff record on the issue, so its completion
  * carries the report; one of the issue's own phase, where the claim's run stands, that carries none
  * is refused naming the report. The completion's `commit` is the head the report names: every
- * file-backed role's report carries `head`, the 40-character lower-case commit the work it reports
+ * file-backed role's report carries `head`, the full lower-case commit id the work it reports
  * was done against, and the daemon takes a completion of an earlier phase entry only at that head.
  * It is read from the report and never from the workspace, because a sibling role's push moves
  * `legion/<issue>@origin` under a worker whose evidence is older. A report that holds no `head`,
@@ -334,10 +335,6 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 /** The jj command that answers the commit the workspace stands on, `@-`. */
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-/** A commit as a handoff report names it: 40 lower-case hexadecimal characters, the shape every
- * role's prompt asks for and the one the daemon compares a completion's head against. */
-export const RECORD_HEAD = /^[0-9a-f]{40}$/;
-
 /** The head a handoff report names, the commit the work it reports was done against, or
  * `undefined` when it is no JSON object, carries no `head`, or carries one of another shape. A
  * report this cannot read throws nothing: what a completion whose report names no readable head
@@ -351,7 +348,7 @@ function reportHead(report: string): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
+  return typeof head === "string" && COMMIT_ID.test(head) ? head : undefined;
 }
 
 /** The head of the step's branch at origin (`legion/<issue>@origin` where no step names another),
@@ -411,7 +408,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     // A left phase with no report sends `@-` alone (the module doc's left-phase rule).
     if (!works) return standingReport(input, jj);
     throw new Error(
-      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give`
+      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the full lower-case commit id the work it reports was done against, and the fields your role's instructions give`
     );
   }
   const head = reportHead(report);
@@ -423,7 +420,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (head === undefined) {
     if (role !== "implementer") return { report };
     throw new Error(
-      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
+      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the full lower-case commit id you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
   // A left phase's report goes as it stands (the module doc's left-phase rule). Only the
@@ -449,7 +446,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     const merged =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
-      RECORD_HEAD.test(pullRequest.head)
+      COMMIT_ID.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
     const mergedHead =

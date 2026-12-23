@@ -17,7 +17,11 @@
 // failure of a reviewer whose assigned pull request moved (MovedHeadFix).
 package reviewround
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
+)
 
 // CommitLabel labels the commit a reviewer's task names (record.PhaseRow.ReviewedHead). The
 // reviewer's prompt names it to the reviewer, and the tests of the packages that read a
@@ -46,8 +50,8 @@ func AnotherAgentsSentence(commit string) string {
 	return " " + anotherAgentLabel + ": " + commit + "."
 }
 
-// none is what the reviewer's sentence names where there is no commit. A commit is 40 hexadecimal
-// characters, so it is never this word.
+// none is what the reviewer's sentence names where there is no commit. A commit is a full commit id
+// in lower-case hex (commitid.Valid), so it is never this word.
 const none = "none"
 
 // RoundSentence is the sentence that ends a reviewer's task, " Last reviewed commit: <commit>."
@@ -62,15 +66,16 @@ func RoundSentence(commit string) string {
 // CommitSentence is the sentence " Last reviewed commit: <commit>.", naming commit as it is given.
 // It is the one place that sentence is written: the reviewer's (RoundSentence), and the last
 // sentence of a task of a review step of a role the deployment or the plan defines, which the
-// workflow writes only where that step's row holds a head (IsHead, workflow's namingTheReviewRound).
+// workflow writes only where that step's row holds a full commit id (commitid.Valid, workflow's
+// namingTheReviewRound).
 func CommitSentence(commit string) string {
 	return " " + CommitLabel + ": " + commit + "."
 }
 
 // Split is task cut before the sentence that ends it: body, the text before it, and sentence, the
 // sentence exactly as it stands, with named true. It reads the one form CommitSentence writes, at
-// the task's very end with nothing after its period, its commit spelled as a head is (IsHead) or
-// `none`, which only the reviewer's sentence names. Any other task answers task whole, "" and
+// the task's very end with nothing after its period, its commit a full commit id (commitid.Valid)
+// or `none`, which only the reviewer's sentence names. Any other task answers task whole, "" and
 // false, so a task whose earlier text quotes the words, a retry's reason among it, is never cut
 // there.
 func Split(task string) (body, sentence string, named bool) {
@@ -80,33 +85,10 @@ func Split(task string) (body, sentence string, named bool) {
 		return task, "", false
 	}
 	commit, last := strings.CutSuffix(task[at+len(label):], ".")
-	if !last || commit != none && !IsHead(commit) {
+	if !last || commit != none && !commitid.Valid(commit) {
 		return task, "", false
 	}
 	return task[:at], task[at:], true
-}
-
-// IsHead says whether commit is a head a review round can name: exactly 40 lowercase hexadecimal
-// characters, a SHA-1 commit. GitHub also names a SHA-256 repository's heads in 64 digits
-// (commitid.Valid, which intake, workflow and the defects route take), but a reviewer's launch
-// reads its commits through the review object store, a SHA-1 repository
-// (workspace/review_object.go's `--object-format=sha1`), so a head of 64 digits is refused here, at
-// assignment (`400 INVALID_HEAD`), rather than at the launch. Widen this only with that store.
-// Nothing shorter is compared with a head, since a prefix names a commit only by chance. It is the
-// one test of that spelling: the head the daemon records with a review it submits is held to it
-// (record.SubmittedReview), and workflow's namingTheReviewRound reads a deployment review step's
-// recorded commit through it before calling CommitSentence, so every commit either form writes is
-// one Split reads back.
-func IsHead(commit string) bool {
-	if len(commit) != 40 {
-		return false
-	}
-	for _, c := range []byte(commit) {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound

@@ -5,6 +5,7 @@ go_library(
     srcs = ["decide.go"],
     importpath = "github.com/sjawhar/envoy/mergegroupcancel",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/commitid"],
 )
 
 go_test(

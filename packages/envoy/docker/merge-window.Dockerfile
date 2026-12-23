@@ -2,8 +2,8 @@
 # of its own. Build context is the repo root, as for docker/Dockerfile.
 #
 # A Dockerfile of its own rather than a stage of docker/Dockerfile: the worker compiles the
-# standard library, mergewindow/conflicts and internal/logging alone, so it needs none of the
-# Envoy image's web stage or other binaries, and .github/scripts/check-image-trigger-paths.sh
+# standard library, commitid, mergewindow/conflicts and internal/logging alone, so it needs none of
+# the Envoy image's web stage or other binaries, and .github/scripts/check-image-trigger-paths.sh
 # reads every COPY of a Dockerfile whatever stage a build stops at. Each COPY below names a file
 # the worker builds from, and the image target that builds this file in CI
 # (//packages/envoy:merge_window_image) holds each of them in its data, so a change to any of them
@@ -46,9 +46,11 @@ RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
     GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 
 # The packages the worker compiles, and nothing else of the module: the command, the conflict
-# method and the log handler, each importing the standard library alone.
+# method, the log handler and the commit-id form, which import the standard library and these
+# packages alone.
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/merge-window ./cmd/merge-window
+COPY packages/envoy/commitid ./commitid
 COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
 COPY packages/envoy/internal/logging ./internal/logging
 

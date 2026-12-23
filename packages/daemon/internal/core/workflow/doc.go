@@ -634,9 +634,9 @@
 //     Current at step, before the task moves, where entry, the run r reports on, is given, is of
 //     entry r.Entry and kept the type review at its start, row keeps the commit r read: for a role
 //     neither Legion's own (plan.IsLegionName) nor in PlanRoles, a nonempty r.Commit becomes row's
-//     ReviewedHead; for any other role, an r.Commit spelled as a head (forty lower-case hexadecimal
-//     characters) is filed in row's Reviews under entry's Claim and Entry, replacing that claim's,
-//     and becomes row's ReviewedHead.
+//     ReviewedHead; for any other role, an r.Commit that is a full commit id (commitid.Valid) is
+//     filed in row's Reviews under entry's Claim and Entry, replacing that claim's, and becomes
+//     row's ReviewedHead.
 //     Last, whatever r moved, the attestations settle (below).
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate

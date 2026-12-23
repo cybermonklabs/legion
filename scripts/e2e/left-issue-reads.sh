@@ -31,7 +31,7 @@
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
 # the run non-zero. scripts/e2e/docs/left-issue-reads.md says the negative controls.
 #
-# Run it from a checkout on a Linux host with go, awk, python3, git and jj 0.38 or later (the
+# Run it from a checkout on a Linux host with go, awk, python3, git and jj 0.44 or later (the
 # daemon's boot refuses to start without them), as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/left-issue-reads.sh

@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient"
@@ -45,17 +47,17 @@ import (
 //   - configuration: Provision's, but for the worktree lock and a file monitor, which a virtual
 //     workspace runs none of.
 //
-// An issue volume that holds the issue's checkout, a sidecar that is not READY, a branch with no
-// one fork point, and a mount vwsd refuses each give the pod a checkout instead: it logs `virtual
-// workspace unavailable (<reason>); checking out`, runs Provision at the issue volume's workspace
-// (Location), makes the virtual workspace's path a symlink to that checkout, and logs
-// `virtual-miss reason=<reason>`, so the pod counts as a miss. A directory an earlier attempt of
-// the same pod left at the virtual path is taken away first where it is the issue's own and no
-// mount (clearVirtualPath). A clone this provision made is taken away first, so the checkout's own
-// fill makes the clone a checkout needs. request.Source must be the issue pod's on the git cache
-// (ForIssuePodFromGitCache): vwsd reads the repository's objects from it, the provision answers
-// independence queries from its default branch's commits (virtualFetch.heads), and a checkout made
-// instead is filled from it.
+// An issue volume that holds the issue's checkout, a sidecar that is not READY, a repository
+// whose objects are not SHA-1, a branch with no one fork point, and a mount vwsd refuses each give
+// the pod a checkout instead: it logs `virtual workspace unavailable (<reason>); checking out`,
+// runs Provision at the issue volume's workspace (Location), makes the virtual workspace's path a
+// symlink to that checkout, and logs `virtual-miss reason=<reason>`, so the pod counts as a miss.
+// A directory an earlier attempt of the same pod left at the virtual path is taken away first
+// where it is the issue's own and no mount (clearVirtualPath). A clone this provision made is
+// taken away first, so the checkout's own fill makes the clone a checkout needs. request.Source
+// must be the issue pod's on the git cache (ForIssuePodFromGitCache): vwsd reads the repository's
+// objects from it, the provision answers independence queries from its default branch's commits
+// (virtualFetch.heads), and a checkout made instead is filled from it.
 func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vwsclient.Client) (Workspace, error) {
 	workspace, err := LocationIn(cmp.Or(request.WorkspaceRoot, VirtualRoot), request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -183,6 +185,13 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	branches, err := fetch.advertise(ctx, run, filepath.Join(dir, ".git"))
 	if err != nil {
 		return "", err
+	}
+	// The mount names its commit to vwsd in a SHA-1 commit's 20 bytes (vws-mount below), and
+	// virtualClone's staging repository is SHA-1, git's default, so a repository in another object
+	// format gets the ordinary checkout, which takes the format its listing gives, before anything
+	// fetches into the staging repository.
+	if fetch.format != commitid.SHA1 {
+		return "the repository's objects are " + fetch.format.Name() + ", and a virtual mount takes a SHA-1 commit alone", nil
 	}
 	if err := configureIssueOrigin(ctx, run, dir, fetch.url, issuePodRefspecs(fetch.defaults[0], workspace.Bookmark)); err != nil {
 		return "", err

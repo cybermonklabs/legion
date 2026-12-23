@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -109,9 +110,11 @@ func (e *adviceQueryError) Unwrap() error {
 // generic plan too: a change of this list needs a new index whose predicate holds the new list.
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
-// Programs read these record lines; no person is meant to answer them.
+// Programs read these record lines; no person is meant to answer them. Postgres matches them too
+// (sessionWritesSinceHumanQuery), and its regular expressions take no scoped (?i:...) group, so
+// the commit's hex classes take upper case themselves.
 var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + strings.ReplaceAll(commitid.Hex, "a-f", "a-fA-F") + `$`,
 }
 
 var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))

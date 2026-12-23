@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -143,7 +145,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	}
 	candidates := OutputLines(listed)
 	for _, id := range candidates {
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return nil, fmt.Errorf("jj answered %q for a side head, not a commit id", id)
 		}
 	}
@@ -157,7 +159,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	madeBy := map[string]string{}
 	for _, line := range OutputLines(entries) {
 		id, op, _ := strings.Cut(line, " ")
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return nil, fmt.Errorf("jj answered %q for a side head's evolution, not a commit id and its operation", line)
 		}
 		if _, seen := madeBy[id]; !seen {
@@ -257,18 +259,18 @@ func mergedAncestry(mergedHeads []string) string {
 	return "::(" + strings.Join(named, " | ") + ")"
 }
 
-// CheckMergedHeads refuses a merged head that is not a commit id, 40 lowercase hexadecimal digits
-// (commitID), naming it. ReadWork and ReadAllWork run it before any command (readWork), since each
-// head goes into a jj revset and a git command line, so a value of any other shape is never put
-// into either: a revset such as `all()` in a head's place would subtract every commit and read a
-// workspace full of work as none. The daemon's frame is held to the same shape
+// CheckMergedHeads refuses a merged head that is not a full commit id of a format Legion works
+// (commitid.Valid), naming it. ReadWork and ReadAllWork run it before any command (readWork), since
+// each head goes into a jj revset and a git command line, so a value of any other shape is never
+// put into either: a revset such as `all()` in a head's place would subtract every commit and read
+// a workspace full of work as none. The daemon's frame is held to the same shape
 // (shimwire.WorkspaceWork.Validate); this is the read's own guard, which the launcher's read in a
 // namespace of its own also runs on the heads its command line carries (internal/launcher's
 // WorkspaceRead).
 func CheckMergedHeads(mergedHeads []string) error {
 	for _, head := range mergedHeads {
-		if !commitID.MatchString(head) {
-			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, 40 lowercase hexadecimal digits", head)
+		if !commitid.Valid(head) {
+			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, in lowercase hexadecimal as jj prints it", head)
 		}
 	}
 	return nil
@@ -629,9 +631,9 @@ func stashReflog(git func(args ...string) (string, error)) ([]string, error) {
 // rev-list --no-walk --ignore-missing` prints each named commit and skips a name Git does not hold,
 // where the walks ReadWork and ReadAllWork make would fail on it (`fatal: bad object`): a clone
 // lacks a merged head its fetch found on no branch, as mergedAncestry says. An object that is no
-// commit prints nothing either, so the walk is handed commits alone. Git takes 40 hexadecimal
-// digits as an object id before any ref, so here and in the walk a head named bare is its commit,
-// whatever ref a role named with its id.
+// commit prints nothing either, so the walk is handed commits alone. Git reads a full object id of
+// the repository's format as that object before any ref, so here and in the walk a head named bare
+// is its commit, whatever ref a role named with its id.
 func heldHeads(git func(args ...string) (string, error), mergedHeads []string) ([]string, error) {
 	if len(mergedHeads) == 0 {
 		return nil, nil

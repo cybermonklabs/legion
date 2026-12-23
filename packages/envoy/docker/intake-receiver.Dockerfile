@@ -15,6 +15,7 @@ COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
 COPY packages/envoy/checknames/*.go ./checknames/
 COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/consumernames/*.go ./consumernames/
+COPY packages/envoy/commitid/*.go ./commitid/
 COPY packages/envoy/internal/buildversion/*.go ./internal/buildversion/
 COPY packages/envoy/internal/clock/*.go ./internal/clock/
 COPY packages/envoy/internal/id/*.go ./internal/id/

@@ -143,7 +143,6 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/stateevent",

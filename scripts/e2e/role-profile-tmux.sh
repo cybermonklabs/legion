@@ -11,7 +11,7 @@
 # Run it from a checkout in a Legion issue pod, or a devbox, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/role-profile-tmux.sh [--control <control>]
-# on an amd64 (x86_64) Linux host with go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3
+# on an amd64 (x86_64) Linux host with go, git, jj 0.44 or later, bun, npm, jq, awk, tar, python3
 # and tmux (built under TMPDIR by lib/build-tmux.sh where none is on PATH). No model route and no
 # secret: every model is the stand-in.
 # - LEGION_OMP_PATH (default the worker image's /opt/omp/bin/omp) is the Oh My Pi every pane runs.

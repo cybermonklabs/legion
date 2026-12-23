@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon API schemas say what the daemon API entry 20261218224358 (`commit-id-formats`)
+  changes: `LegionReviewAssignRequest.head` takes a full commit id of either object format
+  (`COMMIT_ID`), 40 lower-case hex digits of a SHA-1 repository or 64 of a SHA-256 repository, as
+  does `LegionReviewSubmitRequest.head`, and the words of a handoff record's `head` name a full
+  lower-case commit id rather than 40 characters. No field is added, removed or retyped.
+time: 2026-12-18T22:46:04Z
+custom:
+    Issue: commit-id-formats

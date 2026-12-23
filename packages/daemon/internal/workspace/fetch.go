@@ -5,8 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlstimeout"
 
@@ -135,10 +134,11 @@ func (r FetchRequest) bound() time.Duration {
 // cache's history and refs and verifies them, before the caller fetches its issue refs from
 // GitHub: from the cache's bucket where the cache serves GET /packs and everything the bucket gave
 // verifies (fromBucket), and otherwise from the cache's /tar, once whatever the bucket's attempt
-// wrote is gone (fromCache). gitDir may already be the .git directory of the normal clone being
-// made; when it is absent this function initializes the bare repository a cache test or caller
-// needs. Either source leaves gitDir as /tar does: the cache's refs and its packs, each with its
-// index, and nothing else of the cache's.
+// wrote is gone (fromCache). gitDir is a git directory its caller made in the object format of the
+// repository it clones, as issuePodClone makes the .git of the clone it fills: one that is not
+// there is refused, naming it, since StreamCache knows no format to make it in. Either source
+// leaves gitDir as /tar does: the cache's refs and its packs, each with its index, and nothing else
+// of the cache's.
 //
 // A cache that is not ready within CacheWaitTimeout, that refuses the pod's token or names another
 // repository (its /packs or its /tar), fails with ErrOutsideVolume, and so does a /tar the cache
@@ -170,9 +170,7 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 		return StreamReport{}, err
 	}
 	if !exists {
-		if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", gitDir}), isolatedGitConfig, filepath.Dir(gitDir)); err != nil {
-			return StreamReport{}, err
-		}
+		return StreamReport{}, fmt.Errorf("the git directory %s the repository cache is to fill is not there: its caller makes it, in the object format of the repository it clones", gitDir)
 	}
 	var report StreamReport
 	if err := report.fromCache(ctx, run, stream, gitDir); err != nil {
@@ -342,18 +340,21 @@ func (e outsideVolume) Unwrap() []error { return []error{e.err, ErrOutsideVolume
 // reaches GitHub as the tmux runtime's Source does, so the token's holders share one credential
 // rule.
 //
-// A cache clone that already holds the repository has the delta fetched into it from GitHub, once
-// the locks and partial packs a killed fetch left are gone (RemoveStaleCacheLocks). A cache clone
-// in a shape Fetch does not write is removed and filled afresh. An absent cache clone is filled in a
-// temporary sibling, its own configuration written first (cacheConfiguration: no garbage collection,
-// and the fetch's objects kept as the pack they arrive in, which a fetch of fewer objects than git's
-// default unpack limit would otherwise explode into loose objects the cache's pack-only stream
-// leaves out), and renamed into place once everything that fills it succeeded, so the repository is
-// whole and current, or absent. Both fetch GitHub's default branch alone, as GitHub's HEAD names
-// it, with --no-tags: the first fill is that fetch into an empty bare repository, never a
-// `git clone`, which asks GitHub for every annotated tag that points into the branch it brings
-// (include-tag) even with --no-tags, so the cache would hold, and stream to every pod, tag objects
-// no ref names.
+// Each fill reads GitHub's listing of its HEAD once (remoteRefs), and takes from it the default
+// branch it fetches and the object format of the repository (remoteListing.Format). A cache clone
+// that already holds the repository has the delta fetched into it from GitHub, once the locks and
+// partial packs a killed fetch left are gone (RemoveStaleCacheLocks). A cache clone in a shape
+// Fetch does not write is removed and filled afresh, and so is one in another object format than
+// GitHub's listing, from that listing (cacheInListedFormat): a fetch into it would stop at git's
+// refusal. An absent cache clone is filled in a temporary sibling, made in the listing's format and
+// its own configuration written first (cacheConfiguration: no garbage collection, and the fetch's
+// objects kept as the pack they arrive in, which a fetch of fewer objects than git's default unpack
+// limit would otherwise explode into loose objects the cache's pack-only stream leaves out), and
+// renamed into place once everything that fills it succeeded, so the repository is whole and
+// current, or absent. Both fetch GitHub's default branch alone, as GitHub's HEAD names it, with
+// --no-tags: the first fill is that fetch into an empty bare repository, never a `git clone`,
+// which asks GitHub for every annotated tag that points into the branch it brings (include-tag)
+// even with --no-tags, so the cache would hold, and stream to every pod, tag objects no ref names.
 //
 // Each GitHub transfer gets FetchTimeout unless the request sets Bound (the repository cache's own
 // first fill), and none starts past the one it is in. The repository cache's first fill may take
@@ -409,19 +410,30 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 		return fmt.Errorf("create cache parent: %w", err)
 	}
 	held := newFetchCredential(credential, request.Token)
+	var listing *remoteListing
 	if present {
 		deadline := request.Clock.Now().Add(request.bound())
-		if _, err := fetchDefaultBranch(ctx, run, request, cache, held, deadline, false); err != nil {
-			return err
-		}
-		fetched, err := repositoryRefs(ctx, run, cache)
+		listed, err := remoteRefs(ctx, run, request, cache, held, deadline)
 		if err != nil {
 			return err
 		}
-		if err := followHead(ctx, run, request, cache, fetched, held, deadline); err != nil {
+		listing = &listed
+		if present, err = cacheInListedFormat(ctx, run, request, cache, listed); err != nil {
 			return err
 		}
-		return credential.remove()
+		if present {
+			if _, err := fetchDefaultBranch(ctx, run, request, cache, listed, held, deadline, false); err != nil {
+				return err
+			}
+			fetched, err := repositoryRefs(ctx, run, cache)
+			if err != nil {
+				return err
+			}
+			if err := followHead(ctx, run, request, cache, fetched, held, deadline); err != nil {
+				return err
+			}
+			return credential.remove()
+		}
 	}
 
 	staging, err := stageBeside(cache, request.Log)
@@ -431,13 +443,22 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	defer func() {
 		_ = rolefile.RemoveTree(staging)
 	}()
-	if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", staging}), isolatedGitConfig, filepath.Dir(staging)); err != nil {
+	deadline := request.Clock.Now().Add(request.bound())
+	// The staging directory is not yet a repository: git lists a remote from it as from none.
+	if listing == nil {
+		listed, err := remoteRefs(ctx, run, request, staging, held, deadline)
+		if err != nil {
+			return err
+		}
+		listing = &listed
+	}
+	if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet"}, listing.objectFormatArgs(), []string{staging}), isolatedGitConfig, filepath.Dir(staging)); err != nil {
 		return err
 	}
 	if err := cacheConfiguration(ctx, run, staging); err != nil {
 		return err
 	}
-	target, err := fetchDefaultBranch(ctx, run, request, staging, held, request.Clock.Now().Add(request.bound()), true)
+	target, err := fetchDefaultBranch(ctx, run, request, staging, *listing, held, deadline, true)
 	if err != nil {
 		return err
 	}
@@ -450,16 +471,35 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	return credential.remove()
 }
 
-// fetchDefaultBranch reads the branch GitHub's HEAD names and fetches it alone into the bare
-// repository gitDir (cacheFetchInto), both under the one-shot credential held, with Fetch's
-// retries, before deadline, and answers the branch's ref. With sweep set, each retry first removes
-// the locks and partial packs a failed attempt left in gitDir, so it starts from the repository as
-// the first attempt found it: the first fill's temporary sibling.
-func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, sweep bool) (string, error) {
-	target, err := remoteHead(ctx, run, request, gitDir, held, deadline)
-	if err != nil {
-		return "", err
+// cacheInListedFormat is whether the cache clone gitDir is in the object format of GitHub's
+// listing (remoteListing.Format), as git reports its own (`git rev-parse --show-object-format`).
+// One in another format is removed as a cache clone Fetch did not write is (removeForeignCache),
+// for Fetch to fill afresh in the listing's: a fetch into it would stop at git's refusal. A listing
+// of no format, an empty repository's, keeps the cache: the fill then fails at fetchDefaultBranch,
+// since such a listing names no default branch.
+func cacheInListedFormat(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing) (bool, error) {
+	format, ok := listing.Format()
+	if !ok {
+		return true, nil
 	}
+	named, err := CacheGit(ctx, run, gitDir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return false, err
+	}
+	current := strings.TrimSpace(named.Stdout)
+	if current == format.Name() {
+		return true, nil
+	}
+	return false, removeForeignCache(gitDir, request.Repo.String(), fmt.Sprintf("its object format is %s, and GitHub's is %s", current, format.Name()), request.Log)
+}
+
+// fetchDefaultBranch fetches the branch GitHub's HEAD names in listing alone into the bare
+// repository gitDir (cacheFetchInto), under the one-shot credential held, with Fetch's retries,
+// before deadline, and answers the branch's ref. With sweep set, each retry first removes the
+// locks and partial packs a failed attempt left in gitDir, so it starts from the repository as the
+// first attempt found it: the first fill's temporary sibling.
+func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, gitDir string, listing remoteListing, held *fetchCredential, deadline time.Time, sweep bool) (string, error) {
+	target := listing.Head
 	if target == "" {
 		return "", fmt.Errorf("GitHub names no default branch for %s", request.Repo)
 	}
@@ -489,38 +529,95 @@ func cacheFetchInto(gitDir, url, target string) gitHubTransfer {
 	}
 }
 
-// remoteHead is the ref GitHub's HEAD names, read as remoteRefs reads it; "" when GitHub names
-// none.
-func remoteHead(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time) (string, error) {
-	target, _, err := remoteRefs(ctx, run, request, gitDir, held, deadline)
-	return target, err
-}
-
-// remoteRefs is the ref GitHub's HEAD names, and every ref GitHub lists matching patterns with the
-// object it names (`git ls-remote --symref <url> HEAD <patterns…>`), run as a transfer under the
-// fetch's credential, retries and deadline; "" when GitHub names no HEAD. A HEAD that names
-// anything but a branch is the fetch's failure.
-func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (string, map[string]string, error) {
+// remoteRefs is GitHub's listing of its HEAD and of every ref matching patterns
+// (`git ls-remote --symref <url> HEAD <patterns…>`, parseRemoteListing), run as a transfer under
+// the fetch's credential, retries and deadline. A HEAD that names anything but a branch is the
+// fetch's failure.
+func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (remoteListing, error) {
 	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", request.Origin.URL(request.Repo), "HEAD"}, patterns)
 	result, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "ls-remote", argv: argv, dir: gitDir}, held, deadline)
 	if err != nil {
-		return "", nil, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)
+		return remoteListing{}, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)
 	}
-	target := ""
-	listed := map[string]string{}
-	for _, line := range strings.Split(result.Stdout, "\n") {
-		if ref, rest, ok := strings.Cut(strings.TrimPrefix(line, "ref: "), "\t"); ok && strings.HasPrefix(line, "ref: ") && rest == "HEAD" {
-			target = ref
+	listing, err := parseRemoteListing(result.Stdout)
+	if err != nil {
+		return remoteListing{}, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)
+	}
+	if listing.Head != "" && !strings.HasPrefix(listing.Head, "refs/heads/") {
+		return remoteListing{}, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", request.Repo, listing.Head)
+	}
+	return listing, nil
+}
+
+// remoteListing is what `git ls-remote --symref <url> HEAD [<patterns>]` printed: Head, the ref
+// the remote's HEAD names; HeadID, the object on its `<id>\tHEAD` line; and Refs, every other ref
+// it listed with its object. Head and HeadID are "" where the remote names no HEAD, as GitHub's
+// answer for an empty repository does.
+type remoteListing struct {
+	Head   string
+	HeadID string
+	Refs   map[string]string
+}
+
+// parseRemoteListing reads a remoteListing from what git ls-remote printed. Each `ref: <target>`
+// line other than HEAD's, a symbolic ref the patterns matched, names no object and is passed over.
+// An id that is no full commit id of a format Legion works (commitid.Valid) is refused, naming it.
+func parseRemoteListing(stdout string) (remoteListing, error) {
+	listing := remoteListing{Refs: map[string]string{}}
+	for _, line := range strings.Split(stdout, "\n") {
+		if target, symbolic := strings.CutPrefix(line, "ref: "); symbolic {
+			if ref, name, ok := strings.Cut(target, "\t"); ok && name == "HEAD" {
+				listing.Head = ref
+			}
 			continue
 		}
-		if id, ref, ok := strings.Cut(line, "\t"); ok && ref != "HEAD" {
-			listed[ref] = id
+		id, ref, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if !commitid.Valid(id) {
+			return remoteListing{}, fmt.Errorf("git ls-remote listed %s at %q, which is no object id of a format Legion works", ref, id)
+		}
+		if ref == "HEAD" {
+			listing.HeadID = id
+		} else {
+			listing.Refs[ref] = id
 		}
 	}
-	if target != "" && !strings.HasPrefix(target, "refs/heads/") {
-		return "", nil, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", request.Repo, target)
+	return listing, nil
+}
+
+// Format is the object format of the repository the listing is of: that of HEAD's id, or, where
+// the remote names no HEAD, that of any listed ref's, since every ref of a repository is in its
+// format. A listing of no id at all, an empty repository's, has none.
+func (l remoteListing) Format() (commitid.Format, bool) {
+	if l.HeadID != "" {
+		return commitid.FormatOf(l.HeadID)
 	}
-	return target, listed, nil
+	for _, id := range l.Refs {
+		return commitid.FormatOf(id)
+	}
+	return commitid.Format{}, false
+}
+
+// objectFormatArgs is the --object-format git init takes for the listing's format, and none for a
+// listing of no format, which keeps git's default for an empty repository.
+func (l remoteListing) objectFormatArgs() []string {
+	format, ok := l.Format()
+	if !ok {
+		return nil
+	}
+	return []string{"--object-format=" + format.Name()}
+}
+
+// objectHashArgs is the --object-hash jj git clone takes for the listing's format, for a format
+// other than SHA-1 alone: SHA-1 is jj's default (commitid.SHA1).
+func (l remoteListing) objectHashArgs() []string {
+	format, ok := l.Format()
+	if !ok || format == commitid.SHA1 {
+		return nil
+	}
+	return []string{"--object-hash", format.Name()}
 }
 
 // followHead points the bare repository gitDir's HEAD at the branch GitHub's HEAD names now
@@ -534,10 +631,11 @@ func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir st
 // clone takes GitHub's HEAD itself. A repository GitHub answers with no default branch (nothing
 // pushed yet) keeps its HEAD.
 func followHead(ctx context.Context, run Runner, request FetchRequest, gitDir string, fetched map[string]string, held *fetchCredential, deadline time.Time) error {
-	target, err := remoteHead(ctx, run, request, gitDir, held, deadline)
+	listing, err := remoteRefs(ctx, run, request, gitDir, held, deadline)
 	if err != nil {
 		return err
 	}
+	target := listing.Head
 	if target == "" {
 		return nil
 	}
@@ -631,7 +729,8 @@ const CacheWaitTimeout = CacheFetchTimeout + CacheStartTimeout
 // FetchBudget is the issue-pod fill's clocked budget: CacheWaitTimeout for a narrowed cache to
 // become ready, then BucketFetchTimeout for the attempt on the cache's bucket (its /packs, its
 // downloads and their verification), then FetchTimeout to verify the tar StreamCache unpacked when
-// that attempt failed, and FetchTimeout for the GitHub delta, which has a bound of its own so that
+// that attempt failed, and FetchTimeout for the transfers from GitHub, the read of its object format
+// before the clone's git init (issuePodClone) and the delta, which have a bound of their own so that
 // a slow verification cannot leave the delta minutes to run in (sjawhar/legion#2235): 205 minutes.
 // A bucket attempt that runs its whole bound and fails leaves /tar's verification and the delta
 // theirs. The tar stream itself holds its low-speed bound instead of a clock, so a stream that keeps
@@ -926,26 +1025,23 @@ var errHistoryNotWhole = errors.New("the repository cache's history is not whole
 var errHistoryCheckRanOut = errors.New("ran out while checking the repository cache's history is whole")
 
 // ObjectHash is the hash function the repository at gitDir names its objects with, as git reports
-// it (`git rev-parse --show-object-format`). Every checksum a pack and its index carry is that
-// hash's, so its size is how those files end. Today it is always sha1: the fill streams into the
-// .git of a clone it makes with `git init`, StreamCache makes a bare repository with `git init
-// --bare` under no configuration only where its caller names none, and the repository cache
-// refuses any object format but sha1 (cacheConfigKeys), so a SHA-256 cache is refused at its pack's
-// checksum. The sha256 case is for a git whose default format has changed, and reads the same file
-// layout with 32-byte hashes.
+// it (`git rev-parse --show-object-format`), of the format git names (commitid.FormatNamed). Every
+// checksum a pack and its index carry is that hash's, so its size is how those files end. The
+// clone the fill streams into is in its origin's format, which issuePodClone reads from GitHub's
+// listing before it makes the clone, and so is the repository cache whose packs it streams, which
+// Fetch fills in that same format; a cache in another format than the clone is refused at its
+// pack's checksum. A format Legion does not work is refused, naming it.
 func ObjectHash(ctx context.Context, run Runner, gitDir string) (func() hash.Hash, error) {
 	named, err := CacheGit(ctx, run, gitDir, "rev-parse", "--show-object-format")
 	if err != nil {
 		return nil, err
 	}
-	switch format := strings.TrimSpace(named.Stdout); format {
-	case "sha1":
-		return sha1.New, nil
-	case "sha256":
-		return sha256.New, nil
-	default:
-		return nil, fmt.Errorf("the repository at %s names its objects with %q, which this fetch does not know", gitDir, format)
+	name := strings.TrimSpace(named.Stdout)
+	format, ok := commitid.FormatNamed(name)
+	if !ok {
+		return nil, fmt.Errorf("the repository at %s names its objects with %q, which this fetch does not know", gitDir, name)
 	}
+	return format.Hash(), nil
 }
 
 // packChecksums holds a pack and the index git reads it through to the checksums git wrote into

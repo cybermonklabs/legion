@@ -20,7 +20,7 @@ The Job supplies these inputs:
 - `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`: both endpoints of a separate real JetStream broker.
   No other test binary may use that broker during the run.
 
-- Go, Bun, git, jj 0.38 or later, compiled gh, tmux, python3, curl, psql and awk.
+- Go, Bun, git, jj 0.44 or later, compiled gh, tmux, python3, curl, psql and awk.
   Run `bun install --frozen-lockfile` in the candidate checkout first.
 
 - `TMPDIR`: writable external scratch storage for builds, caches and temporary files.
