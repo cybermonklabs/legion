@@ -161,24 +161,35 @@ func TestLoadWebhookConfig(t *testing.T) {
 // no setting.
 func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 	for _, tc := range []struct {
-		value, want, err string
+		value, former, want, err string
+		wantWarnings             int
 	}{
 		{value: "", want: "5341243"},
 		{value: "  ", want: "5341243"},
 		{value: " 5341240 ", want: "5341240"},
+		{former: "app123", want: "app123", wantWarnings: 1},
 		{value: "not-a-number", err: `ENVOY_VERDICT_APP_ID "not-a-number" is not a GitHub App id`},
 		{value: "05341240", err: `ENVOY_VERDICT_APP_ID "05341240" is not a GitHub App id`},
 		{value: "0", err: `ENVOY_VERDICT_APP_ID "0" is not a GitHub App id`},
 		{value: "-5341240", err: `ENVOY_VERDICT_APP_ID "-5341240" is not a GitHub App id`},
 		{value: "5341240.0", err: `ENVOY_VERDICT_APP_ID "5341240.0" is not a GitHub App id`},
 	} {
-		t.Run(fmt.Sprintf("%q", tc.value), func(t *testing.T) {
+		t.Run(fmt.Sprintf("current=%q former=%q", tc.value, tc.former), func(t *testing.T) {
 			clearEnvoyEnvironment(t)
 			t.Setenv("ENVOY_WEBHOOKS", "github")
 			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
-			t.Setenv("ENVOY_REVIEWER_APP_ID", "5341243")
+			former := tc.former
+			if former == "" {
+				former = "5341243"
+			}
+			t.Setenv("ENVOY_REVIEWER_APP_ID", former)
 			t.Setenv("ENVOY_VERDICT_APP_ID", tc.value)
+			logged := captureLog(t)
 			cfg, err := LoadWebhookConfig()
+			warnings := linesStarting(logged.String(), "WARN ENVOY_REVIEWER_APP_ID ")
+			if len(warnings) != tc.wantWarnings {
+				t.Errorf("warnings naming ENVOY_REVIEWER_APP_ID = %q; want %d", warnings, tc.wantWarnings)
+			}
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
@@ -336,42 +347,6 @@ func TestLoadWebhookConfigReadsTheBodiesSwitch(t *testing.T) {
 			}
 			if cfg.GitHub.Bodies != tc.on {
 				t.Fatalf("GitHub.Bodies = %t, want %t", cfg.GitHub.Bodies, tc.on)
-			}
-		})
-	}
-}
-
-// ENVOY_REVIEWER_APP_ID, the verdict App's former name, is read while ENVOY_VERDICT_APP_ID is unset,
-// and ENVOY_VERDICT_APP_ID wins where both are set. A former value that is no GitHub App id starts
-// the listener, matching no App, with a warning naming it; a value of ENVOY_VERDICT_APP_ID that is
-// no App id refuses the start (TestLoadWebhookConfigReadsTheVerdictAppID).
-func TestOldVerdictAppSettingIsRead(t *testing.T) {
-	for _, tc := range []struct {
-		name, former, current, want, warning string
-	}{
-		{name: "the former name alone", former: "5341243", want: "5341243"},
-		{name: "the former name alone, no App id", former: "app123", want: "app123",
-			warning: `WARN ENVOY_REVIEWER_APP_ID "app123" is not a GitHub App id`},
-		{name: "both names", former: "5341243", current: "5341240", want: "5341240"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clearEnvoyEnvironment(t)
-			t.Setenv("ENVOY_WEBHOOKS", "github")
-			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
-			t.Setenv("ENVOY_REVIEWER_APP_ID", tc.former)
-			if tc.current != "" {
-				t.Setenv("ENVOY_VERDICT_APP_ID", tc.current)
-			}
-			logged := captureLog(t)
-			cfg, err := LoadWebhookConfig()
-			if err != nil {
-				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
-			}
-			if cfg.GitHub.VerdictAppID != tc.want {
-				t.Fatalf("GitHub.VerdictAppID = %q, want %q", cfg.GitHub.VerdictAppID, tc.want)
-			}
-			if tc.warning != "" && !strings.Contains(logged.String(), tc.warning) {
-				t.Fatalf("the start logged %q, want a line holding %q", logged.String(), tc.warning)
 			}
 		})
 	}

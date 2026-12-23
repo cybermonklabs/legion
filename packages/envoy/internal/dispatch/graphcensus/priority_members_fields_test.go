@@ -287,7 +287,7 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 //nolint:paralleltest // it reads the fill's log through the default logger (logtest.SetDefault), which a fill in another test of this package writes to as well.
 func TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration(t *testing.T) {
 	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration")
+	database := openBefore(t, firstPriorityMembersFieldsMigration)
 
 	seedPriorityProject(t, database, "FILF")
 	createPriorityNode(t, database, "filf-p1")
@@ -501,7 +501,7 @@ func rowsOfGoneIssues(t *testing.T, database *store.Store, stage string) int {
 func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersFieldsMigration, "TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers")
+	database := openBefore(t, firstPriorityMembersFieldsMigration)
 	seedPriorityProject(t, database, "GONE")
 	createPriorityNode(t, database, "gone-p")
 	kept := insertPriorityIssue(t, database, "GONE", 1, nil)
@@ -527,6 +527,11 @@ func TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers(t *testing.T)
 		t.Fatalf("before the fill the census reads %d rows the walk lacks and %d the table lacks, want 2 and 0:\n%s",
 			before.OnlyInTable, before.OnlyInWalk, lines.String())
 	}
+
+	// This test checks orphan cleanup, not the migration wait. The separate fields-fill
+	// test holds an older transaction open; here a writer in another database can otherwise
+	// delay the fill because PostgreSQL's transaction horizon spans the server.
+	execIssues(t, database, "clear the fields fill's migration horizon", `update priority_members_fields_fill set migration_xid = '0'::xid8`)
 
 	if _, err := database.FillPriorityMembersFields(ctx); err != nil {
 		t.Fatalf("FillPriorityMembersFields: %v", err)

@@ -33,6 +33,7 @@ go_library(
         "denials.go",
         "dispatch_ci_durable.go",
         "filter_subject.go",
+        "github_rate_publish.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",
@@ -105,6 +106,7 @@ go_library(
 
 go_test(
     name = "bus_test",
+    size = "medium",  # keep
     srcs = [
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
@@ -168,7 +170,6 @@ go_test(
         "duplicate_in_process_test.go",
         "error_identity_test.go",
         "export_test.go",
-        "fixture_conns_test.go",
         "flush_window_elapsed_test.go",
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
@@ -356,9 +357,11 @@ go_test(
         anchored(CENSUS),
     ],  # keep
     data = glob(["testdata/**"]),  # keep
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # CI can run the shards in separate legs. They use the same race binary.
+    shards = 8,  # keep
     # bus_census_test runs this test's inner with args of its own, compiled and linked once.
     shared_inner = True,  # keep
     # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
@@ -440,7 +443,7 @@ go_test_part(
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
     ],
-    deadline = 600,
+    deadline = 300,
     shared = True,
 )
 

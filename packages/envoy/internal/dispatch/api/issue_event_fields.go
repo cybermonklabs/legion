@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -106,8 +107,8 @@ func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor m
 }
 
 func (s *server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueEvent(ledger, issueOwner(*after.Parent).event("child.status", actor, map[string]any{
-		"child_key": after.Key, "from": previousStatus, "to": after.Status,
+	return s.queueEvent(ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
 

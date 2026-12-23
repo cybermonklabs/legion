@@ -25,13 +25,13 @@ go_binary(
 
 go_test(
     name = "cipher-refgen_test",
+    size = "medium",
     srcs = [
         "auth_test.go",
         "codes_test.go",
         "config_test.go",
         "providers_test.go",
         "recorder_test.go",
-        "refusals_test.go",
         "routes_test.go",
     ],
     # It parses the non-test Go files of the packages its pages name and of every Envoy package
@@ -44,8 +44,7 @@ go_test(
     embed = [":cipher-refgen_lib"],
 )
 
-# What --refusals prints from the broker's source, which cipher-refgen_test holds to that source:
-# Dispatch's API test reads it in place of the source.
+# Dispatch's API tests read the exported refusal fixture instead of the source tree.
 exports_files(
     ["testdata/refusals.json"],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],

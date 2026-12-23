@@ -24,9 +24,7 @@ const jobFunctions = scriptFunctions(jobScript);
 const hostUname = hostTool("uname");
 type ClientMachine = "x86_64" | "aarch64";
 
-/** The runner as the Job runs it: tools.tar, written by daemon-go-job.sh's daemon_go_tools_tar,
- *  unpacked into `dir`/tools, so the runner sources the port reporter beside it and nothing of the
- *  checkout it runs in. Returns the unpacked runner's path. */
+/** Stage the same tools archive the Job unpacks before it runs. */
 function stagedRunner(dir: string): string {
   const tools = join(dir, "tools");
   mkdirSync(tools, { recursive: true });
@@ -183,6 +181,7 @@ function checkout(
     "lib/daemon-go-job-envoy.py",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
+    "lib/daemon-go-nats-image.py",
     "lib/report-port.sh",
     "lib/daemon-go-skip-report.jq",
   ]) {
@@ -1063,12 +1062,12 @@ test("a history walk limited to a path reads no object from GitHub", () => {
 });
 
 /** The client's arguments for one step of packages/daemon with NATS on, its output at `out`. */
-function natsClientArgs(out: string): string[] {
+function natsClientArgs(out: string, moduleDir = "packages/daemon"): string[] {
   return [
     "--ref",
     "HEAD",
     "--step",
-    "packages/daemon:./internal/intake:TestExample",
+    `${moduleDir}:./internal/intake:TestExample`,
     "--session",
     "abc",
     "--session-title",
@@ -1083,7 +1082,7 @@ function natsClientArgs(out: string): string[] {
  *  fails. Its go is natsBuild's, with `release` as the Go release `go env GOVERSION` names, and the
  *  caller's GOWORK is auto. Returns the key in the copy's object name, the configuration the run
  *  wrote, and the directory natsBuild keeps its record in. */
-function natsCopyRun(dir: string, repo: string, release: string) {
+function natsCopyRun(dir: string, repo: string, release: string, moduleDir?: string) {
   const run = join(
     dir,
     `copy-run-${readdirSync(dir).filter((name) => name.startsWith("copy-run-")).length}`
@@ -1108,7 +1107,7 @@ ${straceAnswers}
     { mode: 0o755 }
   );
   const calls = join(run, "calls");
-  const result = client(repo, natsClientArgs(join(run, "out")), {
+  const result = client(repo, natsClientArgs(join(run, "out"), moduleDir), {
     LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
     CALLS: calls,
     GO_RELEASE: release,
@@ -1139,6 +1138,20 @@ ${straceAnswers}
     record: join(run, "nats-build"),
   };
 }
+
+test.each(["packages/daemon", "./packages/daemon", "./packages//./daemon/"])(
+  "the client stages both fixtures for daemon path %s",
+  (moduleDir) => {
+    const dir = scratch();
+    const { config } = natsCopyRun(dir, checkout(dir), "go1.27.3", moduleDir);
+    expect(config.jj).toMatchObject({
+      generation: "7",
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(config.nats_server).toMatchObject({ generation: "7" });
+    expect(config.steps[0].dir).toBe("packages/daemon");
+  }
+);
 
 /** Runs `measure` with the first `from` in `file` replaced by `to`, and puts the file back after. */
 function withEdit<T>(file: string, from: string, to: string, measure: () => T): T {
@@ -1358,6 +1371,12 @@ function jjDigest(manifest: string): string {
   return row[1];
 }
 
+function jjVersion(manifest: string): string {
+  const row = /\n {2}- name: jj\n(?: {4}.*\n)*? {4}version: ([\w.-]+)\n/.exec(manifest);
+  if (!row) throw new Error("the manifest has no jj row with a version");
+  return row[1];
+}
+
 /** A client run of the fixture checkout's HEAD whose gcloud records its calls in `calls`, answers
  *  with `answers` first, and refuses the run pack's upload, so the run stops after config.json. */
 function jjClient(dir: string, repo: string, calls: string, answers = "") {
@@ -1403,6 +1422,7 @@ test("the client names in the Job's configuration the jj copy of the digest the 
   const manifest = join(repo, ".github/ci-tools.yaml");
   const text = readFileSync(manifest, "utf8");
   const pinned = jjDigest(text);
+  const version = jjVersion(text);
   const other = "e".repeat(64);
   writeFileSync(manifest, text.replace(`    digest: ${pinned}\n`, `    digest: ${other}\n`));
   expect(jjDigest(readFileSync(manifest, "utf8"))).toBe(other);
@@ -1420,6 +1440,7 @@ test("the client names in the Job's configuration the jj copy of the digest the 
     object: `gs://example/out/builds/infra/jj/${pinned}/jj`,
     generation: "7",
     sha256: pinned,
+    version,
   });
 });
 
@@ -2418,9 +2439,9 @@ test.each([
   const replay = scenario === "" || scenario === "template-change" || moduleRecovery;
   const unavailable = scenario === "snapshot" || scenario === "modules" ? scenario : "";
   const dir = scratch();
-  const jjContents = "fixture jj\n";
-  const jjSHA = new Bun.CryptoHasher("sha256").update(jjContents).digest("hex");
   const manifest = readFileSync(join(root, ".github/ci-tools.yaml"), "utf8");
+  const jjContents = `#!/bin/sh\n[ "$1" = --version ] || exit 1\nprintf '%s\\n' 'jj ${jjVersion(manifest)}'\n`;
+  const jjSHA = new Bun.CryptoHasher("sha256").update(jjContents).digest("hex");
   const repo = checkout(
     dir,
     moduleRecovery
@@ -4878,7 +4899,11 @@ fi`;
  *  configuration names the client's copy of the nats-server in the bucket, held to its digest when
  *  `valid` and to another otherwise. The go stand-in touches BUILD_MARKER where it is asked to build
  *  the server, which a run with a copy must not do. */
-function runWithNatsCopy(valid: boolean) {
+function runWithNatsCopy(
+  valid: boolean,
+  jjMode: "reuse" | "download" | "wrong" = "reuse",
+  probe?: { tree: "none" | "docker-only" | "process"; release: string; appendLog: boolean }
+) {
   const dir = scratch();
   const bin = join(dir, "bin");
   const remote = join(dir, "remote");
@@ -4887,12 +4912,41 @@ function runWithNatsCopy(valid: boolean) {
   mkdirSync(bin);
   mkdirSync(remote);
   fakePostgres(bin);
+  if (probe && probe.tree !== "none") {
+    const helper = join(dir, "packages/envoy/internal/testnats/cmd/natsimage");
+    mkdirSync(helper, { recursive: true });
+    writeFileSync(join(helper, "main.go"), "package main\n");
+    if (probe.tree === "process") writeFileSync(join(helper, "process.go"), "package main\n");
+  }
+  const callerLog = join(dir, "caller.log");
+  if (probe?.appendLog) writeFileSync(callerLog, "previous log entry\n");
+  const rpc = probe
+    ? JSON.stringify({
+        method: "Helper.Start",
+        params: [{ Release: probe.release, Config: "", Log: probe.appendLog ? callerLog : "" }],
+        id: 1,
+      })
+    : "";
+  const fakeGoHelper = join(bin, "native-helper");
+  writeFileSync(fakeGoHelper, '#!/bin/sh\necho \'{"error":"native helper selected"}\'\n', {
+    mode: 0o755,
+  });
   writeFileSync(join(bin, "uname"), "#!/bin/sh\necho x86_64\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
-if [ "$1" = -C ] && [ "$3" = build ]; then touch "$BUILD_MARKER"; exit 1; fi
+if [ "$1" = -C ] && [ "$3" = build ] && [[ "$4" == -modfile=* ]]; then touch "$BUILD_MARKER"; exit 1; fi
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [ "$3" = build ]; then cp "$NATIVE_HELPER" "$5"; exit; fi
+if [ -n "$RPC_REQUEST" ]; then
+  helper=$LEGION_TEST_NATS_IMAGE_HELPER
+  case $helper in /*) ;; *) helper=$RUNFILES_DIR/$helper;; esac
+  printf '%s\\n' "$RPC_REQUEST" | timeout 10s "$helper" > "$LEGION_GO_JOB_ARTIFACTS/helper-result.json" || exit 1
+else
+[ "$LEGION_TEST_NATS_IMAGE_HELPER" = natsimage ] && [ -x "$RUNFILES_DIR/$LEGION_TEST_NATS_IMAGE_HELPER" ] || exit 1
+[ "$JOB_NATS_SERVER" = "$RUNFILES_DIR/nats-server" ] || exit 1
+fi
+[ "$(jj --version)" = 'jj 0.46.0-0123456789abcdef' ] || exit 1
 echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
 `,
@@ -4900,14 +4954,28 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   );
   const binary = join(dir, "stored-nats-server");
   const contents = `#!/bin/sh
+if [ "$1" = --version ]; then echo 'nats-server: v2.15.4'; exit 0; fi
 echo 'Starting http monitor on 127.0.0.1:8222'
 echo 'Listening for client connections on 127.0.0.1:4222'
 echo 'Server is ready'
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = --ports_file_dir ]; then
+    printf '%s\\n' '{"nats":["nats://127.0.0.1:4222"],"monitoring":["http://127.0.0.1:8222"]}' > "$2/nats-server_$$.ports"
+    break
+  fi
+  shift
+done
 exec sleep 30
 `;
   writeFileSync(binary, contents);
   const digest = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
   const object = "gs://example/shared/nats-server";
+  const jjObject = object.replace(/nats-server$/, "jj");
+  const jjBinary = join(dir, "stored-jj");
+  const jjContents = "#!/bin/sh\necho 'jj 0.46.0-0123456789abcdef'\n";
+  const jjDigest = new Bun.CryptoHasher("sha256").update(jjContents).digest("hex");
+  writeFileSync(jjBinary, jjMode === "wrong" ? "#!/bin/sh\nexit 1\n" : jjContents);
+  if (jjMode === "reuse") writeFileSync(join(bin, "jj"), jjContents, { mode: 0o755 });
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -4915,6 +4983,9 @@ shift 2
 if [ "$1" = "${object}#42" ]; then
   echo "$1" > "$COPY_MARKER"
   cp "$NATS_COPY" "$2"
+elif [ "$1" = "${jjObject}#43" ]; then
+  touch "$JJ_MARKER"
+  cp "$JJ_COPY" "$2"
 elif [ "$1" = --recursive ]; then
   cp -R "$2" "$3"
 else
@@ -4934,40 +5005,81 @@ fi
       ...postgresConfig,
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
       nats_server: { object, generation: "42", sha256: valid ? digest : "e".repeat(64) },
+      jj: { object: jjObject, generation: "43", sha256: jjDigest, version: "0.46.0" },
     })
   );
   const staged = stagedRunner(dir);
+  const fetchMarker = join(dir, "fetch-called");
+  const fetch = join(dirname(staged), ".github/scripts/fetch-ci-tool.sh");
+  expect(existsSync(fetch)).toBe(false);
+  mkdirSync(dirname(fetch), { recursive: true });
+  writeFileSync(fetch, '#!/bin/sh\ntouch "$FETCH_MARKER"\nexit 1\n', { mode: 0o755 });
   const buildMarker = join(dir, "build-called");
   const copyMarker = join(dir, "copy-called");
+  const jjMarker = join(dir, "jj-copied");
   const result = Bun.spawnSync(["bash", staged, config, out, remote, work], {
-    // A checkout without the NATS image helper, so the runner builds none (the helper's own test).
     cwd: dir,
     env: {
       ...process.env,
       NATS_COPY: binary,
       COPY_MARKER: copyMarker,
+      FETCH_MARKER: fetchMarker,
+      JJ_MARKER: jjMarker,
+      JJ_COPY: jjBinary,
+      NATIVE_HELPER: fakeGoHelper,
+      RPC_REQUEST: rpc,
       BUILD_MARKER: buildMarker,
       PATH: `${bin}:${process.env.PATH}`,
     },
     stdout: "pipe",
     stderr: "pipe",
   });
-  return { result, out, remote, work, buildMarker, copyMarker, contents, object };
+  return {
+    result,
+    out,
+    remote,
+    work,
+    fetchMarker,
+    buildMarker,
+    copyMarker,
+    jjMarker,
+    contents,
+    object,
+    callerLog,
+  };
 }
 
 test("the runner uses the configured nats-server copy without building one", () => {
-  const { result, remote, work, buildMarker, copyMarker, contents, object } = runWithNatsCopy(true);
+  const { result, remote, work, fetchMarker, buildMarker, copyMarker, jjMarker, contents, object } =
+    runWithNatsCopy(true);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
     code: 0,
     stderr: "",
   });
   expect(readFileSync(copyMarker, "utf8")).toBe(`${object}#42\n`);
+  expect(existsSync(fetchMarker)).toBe(false);
+  expect(existsSync(jjMarker)).toBe(false);
   expect(existsSync(buildMarker)).toBe(false);
   expect(readFileSync(join(work, "bin/nats-server"), "utf8")).toBe(contents);
   expect(readFileSync(join(remote, "artifacts/go-ran.txt"), "utf8")).toBe("ran\n");
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFake\tPASS\t./internal/intake\n"
   );
+});
+
+test("the runner downloads pinned Jujutsu once when the image has no matching executable", () => {
+  const { result, jjMarker, remote } = runWithNatsCopy(true, "download");
+  expect(result.exitCode).toBe(0);
+  expect(existsSync(jjMarker)).toBe(true);
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toContain("TestFake\tPASS");
+});
+
+test("the runner refuses a Jujutsu copy with the wrong checksum before starting tests", () => {
+  const { result, jjMarker, out } = runWithNatsCopy(true, "wrong");
+  expect(result.exitCode).toBe(3);
+  expect(existsSync(jjMarker)).toBe(true);
+  expect(result.stderr.toString()).toContain("could not install the tested tree's CI-pinned");
+  expect(existsSync(join(out, "step-1.log"))).toBe(false);
 });
 
 test("the runner refuses a configured nats-server copy with the wrong digest before any step", () => {
@@ -4980,6 +5092,41 @@ test("the runner refuses a configured nats-server copy with the wrong digest bef
   expect(existsSync(join(out, "artifacts/go-ran.txt"))).toBe(false);
   expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
 });
+
+test.each([
+  ["a Docker-only tested tree", "docker-only", "2.15.4", true],
+  ["an empty log on a process-capable tested tree", "process", "2.15.4", false],
+  ["an unstaged release on a process-capable tested tree", "process", "2.10.29", false],
+] as const)(
+  "the daemon Job handles %s through its selected helper",
+  (_, tree, release, appendLog) => {
+    for (const checkout of ["none", tree] as const) {
+      const { result, remote, callerLog } = runWithNatsCopy(true, "reuse", {
+        tree: checkout,
+        release,
+        appendLog,
+      });
+      expect({ exit: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({
+        exit: 0,
+      });
+      const reply = JSON.parse(readFileSync(join(remote, "artifacts/helper-result.json"), "utf8"));
+      if (release === "2.15.4") {
+        expect(reply).toMatchObject({ error: null, result: { URL: "nats://127.0.0.1:4222" } });
+        if (appendLog) {
+          const log = readFileSync(callerLog, "utf8");
+          expect(log).toStartWith("previous log entry\n");
+          expect(log).toContain("Server is ready");
+        }
+      } else {
+        expect(reply).toEqual({
+          id: 1,
+          result: null,
+          error: "requested nats-server 2.10.29, staged executable reports nats-server: v2.15.4",
+        });
+      }
+    }
+  }
+);
 
 test("a nats-server packages/envoy/go.mod names that Go cannot build stops the runner before any step", () => {
   const dir = scratch();
@@ -5040,6 +5187,49 @@ echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
   expect(existsSync(join(out, "step-1.log"))).toBe(false);
   expect(existsSync(join(out, "artifacts", "go-ran.txt"))).toBe(false);
 });
+
+test.each(["private", "append"])("the NATS helper handles a %s log", (mode) => {
+  const dir = scratch();
+  const server = join(dir, "nats-server");
+  writeFileSync(
+    server,
+    `#!/bin/sh
+if [ "$1" = --version ]; then echo 'nats-server: v2.15.4'; exit; fi
+printf '[%s] Starting http monitor on 127.0.0.1:18222\\n' "$$"
+printf '[%s] Listening for client connections on 127.0.0.1:14222\\n' "$$"
+printf '[%s] Server is ready\\n' "$$"
+for arg; do ports_dir=$arg; done
+printf '%s\\n' '{"nats":["nats://127.0.0.1:14222"],"monitoring":["http://127.0.0.1:18222"]}' > "$ports_dir/nats-server_$$.ports"
+exec sleep 20
+`,
+    { mode: 0o755 }
+  );
+  const log = mode === "append" ? join(dir, "server.log") : "";
+  const prior =
+    "Starting http monitor on 127.0.0.1:8222\nListening for client connections on 127.0.0.1:4222\nServer is ready\n";
+  if (log) writeFileSync(log, prior);
+  const request = {
+    method: "Helper.Start",
+    params: [{ Release: "2.15.4", Config: "", Log: log }],
+    id: 1,
+  };
+  const result = Bun.spawnSync(["python3", join(root, "scripts/e2e/lib/daemon-go-nats-image.py")], {
+    stdin: Buffer.from(JSON.stringify(request) + "\n"),
+    env: { ...process.env, JOB_NATS_SERVER: server, TMPDIR: dir },
+    timeout: 10_000,
+  });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({
+    error: null,
+    result: { URL: "nats://127.0.0.1:14222", Monitor: "http://127.0.0.1:18222" },
+  });
+  if (log) {
+    const appended = readFileSync(log, "utf8");
+    expect(appended).toStartWith(prior);
+    expect(appended).toContain("Starting http monitor on 127.0.0.1:18222");
+  }
+});
+
 test("a step list past the 128 KiB argument limit reaches the Job's configuration whole", () => {
   const dir = scratch();
   const repo = checkout(dir);
@@ -5118,7 +5308,7 @@ esac`
   );
   program(
     "gcloud",
-    'shift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi'
+    'shift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "${1%#*}" "$2"; fi'
   );
   const config = join(dir, "run.json");
   writeFileSync(
@@ -5400,8 +5590,8 @@ test("the runner raises a missing require or one older than v2.15.4, and only wh
 // The pod has no Docker, so a test of a nats-server release itself (testnats.StartContainer) runs
 // the nats-server the runner built through the tested tree's image helper; a tree without the
 // helper gets none.
-test("the runner builds the tested tree's NATS image helper and names it and the release's binary to each step", () => {
-  for (const name of ["with-helper", "without-helper"]) {
+test("a non-daemon step keeps the tested tree's process-capable Go helper", () => {
+  for (const name of ["with-helper", "docker-only", "without-helper"]) {
     const dir = join(scratch(), name);
     const bin = join(dir, "bin");
     const remote = join(dir, "remote");
@@ -5410,25 +5600,30 @@ test("the runner builds the tested tree's NATS image helper and names it and the
     const builds = join(dir, "builds");
     mkdirSync(bin, { recursive: true });
     mkdirSync(remote);
-    mkdirSync(join(ref, "packages/daemon"), { recursive: true });
-    if (name === "with-helper") {
-      mkdirSync(join(ref, "packages/envoy/internal/testnats/cmd/natsimage"), { recursive: true });
+    const checker = "packages/envoy/scripts/database-skips.sh";
+    mkdirSync(dirname(join(ref, checker)), { recursive: true });
+    copyFileSync(join(root, checker), join(ref, checker));
+    if (name !== "without-helper") {
+      const helper = join(ref, "packages/envoy/internal/testnats/cmd/natsimage");
+      mkdirSync(helper, { recursive: true });
+      writeFileSync(join(helper, "main.go"), "package main\n");
+      if (name === "with-helper") writeFileSync(join(helper, "process.go"), "package main\n");
     }
     fakePostgres(bin);
     writeFileSync(
       join(bin, "go"),
       `#!/bin/bash
-if [ "$3" = build ] && [ "$5" = "$WORK/bin/natsimage" ]; then printf '%s %s\\n' "$PWD" "$*" >> "$BUILDS"; : > "$5"; exit 0; fi
+if [ "$3" = build ] && [ "$5" = "$WORK/bin/natsimage-go" ]; then printf '%s %s\\n' "$PWD" "$*" >> "$BUILDS"; : > "$5"; exit 0; fi
 ${natsBuild(dir, forkPin)}
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
-printf '%s\\n' "\${LEGION_TEST_NATS_IMAGE_HELPER-unset}" "\${TESTNATS_SERVER_2_15_4-unset}" > "$LEGION_GO_JOB_ARTIFACTS/helper-env.txt"
+printf '%s\\n' "\${LEGION_TEST_NATS_IMAGE_HELPER-unset}" "\${TESTNATS_SERVER_2_15_4-unset}" > "$LEGION_GO_JOB_ARTIFACTS/helper-env-\${2##*/}.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"TestFake"}'
 `,
       { mode: 0o755 }
     );
     writeFileSync(
       join(bin, "gcloud"),
-      '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+      '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "${1%%#*}" "$2"; fi',
       { mode: 0o755 }
     );
     const config = join(dir, "run.json");
@@ -5440,11 +5635,16 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
         race: false,
         timeout: "60m",
         ...postgresConfig,
-        steps: [{ dir: "packages/daemon", packages: ["./internal/daemon"], tests: ["TestFake"] }],
+        steps: [
+          { dir: "packages/daemon", packages: ["./internal/daemon"], tests: ["TestFake"] },
+          { dir: "packages/envoy", packages: ["./internal/daemon"], tests: ["TestFake"] },
+        ],
       })
     );
     const env = Object.fromEntries(
-      Object.entries(process.env).filter(([key]) => !key.startsWith("LEGION_TEST_NATS_"))
+      Object.entries(process.env).filter(
+        ([key]) => key !== "BUILD_IO_BUCKET" && !key.startsWith("LEGION_TEST_NATS_")
+      )
     );
     const result = Bun.spawnSync(
       ["bash", stagedRunner(dir), config, join(dir, "out"), remote, work],
@@ -5465,12 +5665,18 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
       code: 0,
       stderr: "",
     });
-    const helperEnv = readFileSync(join(remote, "artifacts/helper-env.txt"), "utf8");
+    const artifacts = join(remote, "artifacts");
+    expect(readFileSync(join(artifacts, "helper-env-daemon.txt"), "utf8").split("\n")[0]).toBe(
+      "natsimage"
+    );
+    const helperEnv = readFileSync(join(artifacts, "helper-env-envoy.txt"), "utf8");
     if (name === "with-helper") {
       expect(readFileSync(builds, "utf8")).toBe(
-        `${ref} -C packages/envoy build -o ${join(work, "bin/natsimage")} ./internal/testnats/cmd/natsimage\n`
+        `${ref} -C packages/envoy build -o ${join(work, "bin/natsimage-go")} ./internal/testnats/cmd/natsimage\n`
       );
-      expect(helperEnv).toBe(`${join(work, "bin/natsimage")}\n${join(work, "bin/nats-server")}\n`);
+      expect(helperEnv).toBe(
+        `${join(work, "bin/natsimage-go")}\n${join(work, "bin/nats-server")}\n`
+      );
     } else {
       expect(existsSync(builds)).toBe(false);
       expect(helperEnv).toBe("unset\nunset\n");
@@ -5500,8 +5706,10 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
     { mode: 0o755 }
   );
   const pinned = join(dir, "pinned-jj");
-  writeFileSync(pinned, "#!/bin/sh\necho pinned jj\n");
-  const digest = new Bun.CryptoHasher("sha256").update("#!/bin/sh\necho pinned jj\n").digest("hex");
+  const contents =
+    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'jj 0.46.0-test'; else echo 'pinned jj'; fi\n";
+  writeFileSync(pinned, contents);
+  const digest = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => key !== "BUILD_IO_BUCKET")
   );
@@ -5523,7 +5731,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
         timeout: "60m",
         ...postgresConfig,
         steps: [{ dir: "packages/daemon", packages: ["./internal/daemon"], tests: ["TestFake"] }],
-        jj: { object: pinned, generation: "7", sha256 },
+        jj: { object: pinned, generation: "7", sha256, version: "0.46.0-test" },
       })
     );
     const result = Bun.spawnSync(["bash", runner, config, out, remote, work], {
@@ -5538,12 +5746,12 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
         stderr: "",
       });
       expect(readFileSync(join(remote, "artifacts/jj.txt"), "utf8")).toBe(
-        `${join(work, "jj/jj")}\npinned jj\n`
+        `${join(work, "bin/jj")}\npinned jj\n`
       );
     } else {
       expect(result.exitCode).toBe(3);
       expect(result.stderr.toString()).toContain(
-        `the jj copy is not the binary of sha256 ${sha256} that the client read`
+        `is not the copy of sha256 ${sha256} that the client read`
       );
       expect(existsSync(join(out, "artifacts/jj.txt"))).toBe(false);
       expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
