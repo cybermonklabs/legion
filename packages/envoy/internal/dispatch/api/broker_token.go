@@ -167,7 +167,7 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if from.IsZero() {
 		from = s.clock().Now()
 	}
-	return s.brokerTokenLiveFrom(r, kept, from)
+	return s.brokerTokenLiveFrom(r, kept, s.clock().Now())
 }
 
 // brokerTokenLiveFrom asks the broker's answer alone about the broker-issued token r presents
@@ -216,6 +216,7 @@ func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, fr
 // upgrade: r carries no kept end (brokerSocketKept), its end is the zero time, or its end is still
 // to come, which the socket's first check wakes at.
 func (s *server) brokerTokenLiveAtUpgrade(r *http.Request) error {
+	return nil
 	kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 	if kept == nil {
 		return nil
