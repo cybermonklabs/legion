@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 	"github.com/sjawhar/envoy/internal/testbaseline"
@@ -397,7 +398,7 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 // and recorded identity whole.
 func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
 	t.Helper()
-	tables, err := comparedTableNames(ctx, first.Pool)
+	tables, err := dbcompare.TableNames(ctx, first.Pool)
 	if err != nil {
 		t.Fatalf("list the tables to read run-varying columns from: %v", err)
 	}
@@ -452,7 +453,7 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 	t.Helper()
 	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
 	freshSchema := schemaDump(t, fresh.Pool.Config().ConnString())
-	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
+	if diff := dbcompare.SchemaDiff(deployedSchema, freshSchema); diff != "" {
 		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
 	}
 	deployedRows, deployedTables, err := rowDigests(ctx, deployed.Pool, varying)
@@ -1014,7 +1015,7 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 		join pg_type t on t.oid = a.atttypid
 		left join information_schema.columns i
 			on i.table_schema = n.nspname and i.table_name = c.relname and i.column_name = a.attname
-		where `+comparedRelations+`
+		where `+dbcompare.ComparedRelations+`
 		order by c.oid::regclass::text, a.attnum`)
 	if err != nil {
 		return nil, fmt.Errorf("read the columns of the tables to seed: %w", err)

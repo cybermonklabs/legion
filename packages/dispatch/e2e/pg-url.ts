@@ -1,7 +1,8 @@
 // The split of a Postgres URL that e2e/psql.ts gives psql: the URL without its password as psql's
 // argument, and the password for psql's environment (PGPASSWORD). It imports nothing, so
 // e2e/psql.ts stays a module any other can import statically. The same rules are the shell's
-// packages/envoy/scripts/lib/pg-url.sh and the Python scripts/search-measure/pg.py.
+// packages/envoy/scripts/lib/pg-url.sh, the Python scripts/search-measure/pg.py and the Go
+// packages/envoy/pgdsn's WithoutPassword.
 //
 // The same reading also answers where a URL reaches Postgres (`databaseAddress`, which
 // e2e/pg-notify-relay.ts connects to) and writes the URL with another database (`withDatabase`,

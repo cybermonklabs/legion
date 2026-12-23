@@ -2,7 +2,9 @@
 // the address it points at and the driver's detail, never its credential. The Legion daemon (its
 // record store and Oh My Pi's session database), the secrets broker and Dispatch each read their
 // DSN through it: Refusal at boot, before any connection, and ConnectError for every failure to
-// parse, open or reach the database.
+// parse, open or reach the database. WithoutPassword splits a URL's password out of it, so a
+// caller hands that password to a libpq client in its environment (PGPASSWORD) and never in its
+// arguments, which every user of the machine can read.
 package pgdsn
 
 import (
@@ -390,8 +392,8 @@ func atPastUserinfo(dsn string) bool {
 // at its first byte with a lower-case postgres:// or postgresql://; its user info, the text after
 // the scheme up to the first "@" ahead of the first "/", and whether it has one (only a "/" stops
 // that search); and the rest, after that "@", or after the scheme when it has none. It is the one
-// cut refusalOf, atPastUserinfo, urlSettings, URLHasPassword and dsnSecrets read, so they cannot
-// disagree on where the user info ends.
+// cut refusalOf, atPastUserinfo, urlSettings, URLHasPassword, dsnSecrets and WithoutPassword read,
+// so they cannot disagree on where the user info ends.
 func cutURL(dsn string) (userinfo string, hasUserinfo bool, rest string, isURL bool) {
 	rest, isURL = strings.CutPrefix(dsn, "postgresql://")
 	if !isURL {
@@ -475,6 +477,131 @@ func URLHasPassword(dsn string) bool {
 		}
 	}
 	return false
+}
+
+// WithoutPassword is dsn, a postgres:// or postgresql:// URL, without its password (bare), the
+// password, percent-decoded, and whether the URL gives one (given), split as libpq splits a URL
+// (fe-connect.c, conninfo_uri_parse_options). The same rules are the shell's
+// packages/envoy/scripts/lib/pg-url.sh, the Python scripts/search-measure/pg.py and the
+// TypeScript packages/dispatch/e2e/pg-url.ts, which change with this one and share its corpus,
+// packages/envoy/scripts/fixtures/pg-url.json:
+//   - the user info runs to the first "@" ahead of the first "/" (cutURL), and its password is
+//     what follows its first ":"; libpq reads an empty one as none (`postgres://u:@h` gives none);
+//   - each query parameter whose name, percent-decoded, is password gives a password too, an empty
+//     one (`?password=`) included, which libpq takes over PGPASSWORD: it leaves the URL with its
+//     "&", and the last one wins over every other, as it does in libpq;
+//   - every other byte (the user, the hosts, the ports, the database and every other parameter)
+//     stays as written, and a URL that gives no password is its own bare URL.
+//
+// It refuses what libpq refuses in a password (a "%" that starts no %XX escape, and %00), a host
+// in "[ ]" that libpq cannot read, a raw "@" in the hosts and an "@" between the first "/" and the
+// "?" (where a password's raw "@" or "/" leaves its tail, which libpq prints), and any other value,
+// since a keyword DSN can hold a password this does not take out. A refusal names its fault and
+// nothing of the URL.
+func WithoutPassword(dsn string) (bare, password string, given bool, err error) {
+	userinfo, hasUserinfo, location, isURL := cutURL(dsn)
+	if !isURL {
+		return urlRefused("it is not a postgres:// or postgresql:// URL")
+	}
+	scheme, afterScheme, _ := strings.Cut(dsn, "://")
+	beforeQuery, _, _ := strings.Cut(afterScheme, "?")
+	if _, path, slashed := strings.Cut(beforeQuery, "/"); slashed && strings.Contains(path, "@") {
+		return urlRefused("an @ sits between the first / and the ?")
+	}
+	user := ""
+	if hasUserinfo {
+		user = userinfo + "@"
+		if name, encoded, _ := strings.Cut(userinfo, ":"); encoded != "" {
+			decoded, ok := libpqDecoded(encoded)
+			if !ok {
+				return urlRefused("its password holds a % that starts no %XX escape, or %00")
+			}
+			password, given, user = decoded, true, name+"@"
+		}
+	}
+	hosts := location
+	if end := strings.IndexAny(location, "/?"); end >= 0 {
+		hosts = location[:end]
+	}
+	if strings.Contains(hosts, "@") {
+		return urlRefused("a host holds a raw @")
+	}
+	tail := location
+	for {
+		if after, bracketed := strings.CutPrefix(tail, "["); bracketed {
+			_, past, closed := strings.Cut(after, "]")
+			if !closed {
+				return urlRefused("a host's [ has no ]")
+			}
+			tail = past
+		} else if end := strings.IndexAny(tail, ":/?,"); end >= 0 {
+			tail = tail[end:]
+		} else {
+			tail = ""
+		}
+		if port, ported := strings.CutPrefix(tail, ":"); ported {
+			tail = ""
+			if end := strings.IndexAny(port, "/?,"); end >= 0 {
+				tail = port[end:]
+			}
+		}
+		next, more := strings.CutPrefix(tail, ",")
+		if !more {
+			break
+		}
+		tail = next
+	}
+	if tail != "" && tail[0] != '/' && tail[0] != '?' {
+		return urlRefused("a host's ] is followed by something other than :, /, ? or ,")
+	}
+	if strings.HasPrefix(tail, "/") {
+		if at := strings.IndexByte(tail, '?'); at >= 0 {
+			tail = tail[at:]
+		} else {
+			tail = ""
+		}
+	}
+	head := location[:len(location)-len(tail)]
+	if query, asked := strings.CutPrefix(tail, "?"); asked {
+		var kept []string
+		removed := false
+		for _, param := range strings.Split(query, "&") {
+			key, value, valued := strings.Cut(param, "=")
+			if name, ok := libpqDecoded(key); !valued || !ok || name != "password" {
+				kept = append(kept, param)
+				continue
+			}
+			decoded, ok := libpqDecoded(value)
+			if !ok {
+				return urlRefused("its query string's password holds a % that starts no %XX escape, or %00")
+			}
+			password, given, removed = decoded, true, true
+		}
+		if removed {
+			tail = ""
+			if len(kept) > 0 {
+				tail = "?" + strings.Join(kept, "&")
+			}
+		}
+	}
+	return scheme + "://" + user + head + tail, password, given, nil
+}
+
+// libpqDecoded is text percent-decoded as libpq decodes a URL's part, each %XX the byte XX, and
+// false where libpq refuses it: a "%" that starts no %XX escape, and a NUL (%00), which no C
+// string holds.
+func libpqDecoded(text string) (string, bool) {
+	decoded, err := url.PathUnescape(text)
+	if err != nil || strings.Contains(decoded, "\x00") {
+		return "", false
+	}
+	return decoded, true
+}
+
+// urlRefused is WithoutPassword's refusal of a URL for fault, in the words of the shell's, the
+// Python and the TypeScript splits, with nothing of the URL.
+func urlRefused(fault string) (bare, password string, given bool, err error) {
+	return "", "", false, errors.New("refused a Postgres URL: " + fault + " (the URL is not printed)")
 }
 
 // ConnectError is err, a failure to parse, open or reach the Postgres dsn names, as an operator

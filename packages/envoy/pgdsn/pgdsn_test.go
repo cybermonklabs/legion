@@ -698,17 +698,37 @@ func TestADatabaseNameHoldingAnAtIsRefusedWrittenEitherWay(t *testing.T) {
 	}
 }
 
-// pgURLCorpus is the libpq split's corpus, which the Dispatch e2e (TypeScript), the shell and the
-// search-measure (Python) splits share: each case checked against libpq's own PQconninfoParse.
+// pgURLCorpus is the libpq split's corpus, which the Dispatch e2e (TypeScript), the shell, the
+// search-measure (Python) and WithoutPassword's splits share: each case checked against libpq's
+// own PQconninfoParse. An accepted case's password is null where the URL gives none.
 type pgURLCorpus struct {
 	Accepted []struct {
-		URL          string `json:"url"`
-		LibpqRefuses string `json:"libpq_refuses"`
+		URL          string  `json:"url"`
+		Password     *string `json:"password"`
+		Bare         string  `json:"bare"`
+		LibpqRefuses string  `json:"libpq_refuses"`
 	} `json:"accepted"`
 	Refused []struct {
 		URL   string `json:"url"`
 		Fault string `json:"fault"`
 	} `json:"refused"`
+}
+
+// sharedPgURLCorpus is the corpus, read from the scripts' fixtures, which pgdsn_test's data names.
+func sharedPgURLCorpus(t *testing.T) pgURLCorpus {
+	t.Helper()
+	body, err := os.ReadFile("../scripts/fixtures/pg-url.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corpus pgURLCorpus
+	if err := json.Unmarshal(body, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	if len(corpus.Accepted) == 0 || len(corpus.Refused) == 0 {
+		t.Fatalf("the corpus accepts %d URLs and refuses %d; want some of each", len(corpus.Accepted), len(corpus.Refused))
+	}
+	return corpus
 }
 
 // spillFaults are the corpus's faults of a URL part of whose credential stands in the address.
@@ -727,14 +747,7 @@ var queryValueAt = map[string]bool{}
 // query key no keyword's shape has, which libpq itself refuses (libpq_refuses) and pgx sends the
 // server as a parameter's name: it is refused by the query key rule, and named so.
 func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
-	body, err := os.ReadFile("../scripts/fixtures/pg-url.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var corpus pgURLCorpus
-	if err := json.Unmarshal(body, &corpus); err != nil {
-		t.Fatal(err)
-	}
+	corpus := sharedPgURLCorpus(t)
 	spills := 0
 	for _, refused := range corpus.Refused {
 		if !spillFaults[refused.Fault] {
@@ -748,9 +761,7 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	if spills != len(spillFaults) {
 		t.Fatalf("the corpus holds %d spill faults, want %d: it no longer names them as this row reads", spills, len(spillFaults))
 	}
-	if len(corpus.Accepted) == 0 {
-		t.Fatal("the corpus accepts no URL")
-	}
+
 	for _, accepted := range corpus.Accepted {
 		err := Refusal("postgres_dsn", accepted.URL)
 		queryKey := err != nil && strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+queryKeyWords)
@@ -760,6 +771,37 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 		case accepted.LibpqRefuses != "" && queryKey:
 		case !queryValueAt[accepted.URL] && err != nil:
 			t.Errorf("Refusal(%q) = %v, want the corpus's accepted URL kept", accepted.URL, err)
+		}
+	}
+}
+
+// WithoutPassword splits each URL of the shared corpus as libpq does, as the shell, Python and
+// TypeScript splits do: an accepted URL into the corpus's bare URL and password, given for an
+// empty password (`?password=`) and not for the corpus's null, and a refused URL refused, naming
+// the corpus's fault and no part of its password, each of which holds "not-a-secret".
+func TestWithoutPasswordSplitsAsLibpq(t *testing.T) {
+	t.Parallel()
+	corpus := sharedPgURLCorpus(t)
+	for _, accepted := range corpus.Accepted {
+		wantPassword, wantGiven := "", accepted.Password != nil
+		if wantGiven {
+			wantPassword = *accepted.Password
+		}
+		bare, password, given, err := WithoutPassword(accepted.URL)
+		if err != nil || bare != accepted.Bare || password != wantPassword || given != wantGiven {
+			t.Errorf("WithoutPassword(%q) = %q, %q, %t, %v; want %q, %q, %t, nil",
+				accepted.URL, bare, password, given, err, accepted.Bare, wantPassword, wantGiven)
+		}
+	}
+	for _, refused := range corpus.Refused {
+		_, _, _, err := WithoutPassword(refused.URL)
+		switch {
+		case err == nil:
+			t.Errorf("WithoutPassword(%q) split it; want it refused: %s", refused.URL, refused.Fault)
+		case strings.Contains(err.Error(), "not-a-secret"):
+			t.Errorf("WithoutPassword(%q)'s refusal %q quotes the password", refused.URL, err)
+		case !strings.Contains(err.Error(), refused.Fault):
+			t.Errorf("WithoutPassword(%q) = %q; want a refusal naming the corpus's fault: %s", refused.URL, err, refused.Fault)
 		}
 	}
 }

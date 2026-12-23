@@ -201,9 +201,10 @@ test("acceptance/ci-check.sh hands psql DATABASE_URL without its password, and t
   expect(pgpassword).toBe("not-a-secret!");
 });
 
-/** The corpus the three splits share, packages/envoy/scripts/fixtures/pg-url.json, which
- *  scripts/search-measure/pg_test.py and packages/envoy/scripts/dev-broker.test.sh read too, so the
- *  three are held to one table; each case was checked against libpq's own PQconninfoParse. */
+/** The corpus the four splits share, packages/envoy/scripts/fixtures/pg-url.json, which
+ *  scripts/search-measure/pg_test.py, packages/envoy/scripts/dev-broker.test.sh and
+ *  packages/envoy/pgdsn's TestWithoutPasswordSplitsAsLibpq read too, so the four are held to one
+ *  table; each case was checked against libpq's own PQconninfoParse. */
 const corpus = (await Bun.file(
   new URL("../../../envoy/scripts/fixtures/pg-url.json", import.meta.url)
 ).json()) as {

@@ -4,7 +4,9 @@
 // package, so a test helper every Postgres-backed test links (the broker's storetest among them)
 // does not pay testcontainers' package init, which walks every process on the machine before any
 // test runs. internal/testpg keeps the container path and calls this. Every database made here
-// runs with JIT off, as production's databases do (WithoutJIT).
+// runs with JIT off, as production's databases do (WithoutJIT). ServerOf, Connect and
+// CreateScratch are for a command that measures or proves on a server it is given, such as
+// cmd/coldmigration: a scratch database it makes and drops outside any test.
 package testdb
 
 import (
@@ -80,15 +82,9 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := ""
-	if template != "" {
-		from = " template " + pgx.Identifier{template}.Sanitize()
-	}
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
-	// A copy of the source's files: created the default way, through the write-ahead log, an empty
-	// database costs 4.4 MB of log (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
-	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+	adminExec(t, conn.Conn, server.Host, createStatement(name, template))
 	t.Cleanup(func() {
 		ctx, cancel := DropContext(t)
 		defer cancel()
@@ -176,6 +172,20 @@ func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 // in pg_stat_activity, so it takes the text from here rather than keeping a copy.
 func dropStatement(name string) string {
 	return "drop database if exists " + pgx.Identifier{name}.Sanitize()
+}
+
+// createStatement is the statement DatabaseOn and CreateScratch make the database name with: a
+// copy of template's files, or of template1's where template is "", Postgres's own default. Made
+// the default way, through the write-ahead log, an empty database costs 4.4 MB of log
+// (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates"); a copy of the
+// files writes a few hundred bytes. Both names are quoted, as the URL and the drop name them:
+// Postgres folds a bare name to lowercase.
+func createStatement(name, template string) string {
+	from := ""
+	if template != "" {
+		from = " template " + pgx.Identifier{template}.Sanitize()
+	}
+	return "create database " + pgx.Identifier{name}.Sanitize() + from + " strategy file_copy"
 }
 
 // objectInUse is Postgres's SQLSTATE 55006 (object_in_use), which a plain drop answers when a

@@ -30,8 +30,8 @@ def split_dsn(dsn):
     raw /, which leaves libpq no credentials, so it reads the user as the host and the password's
     head as the port, and prints that), and any DSN but a postgres:// or postgresql:// URL,
     since a key=value string can hold a password this does not take out. The same rules are the
-    shell's packages/envoy/scripts/lib/pg-url.sh and the TypeScript packages/dispatch/e2e/pg-url.ts,
-    which change with this one.
+    shell's packages/envoy/scripts/lib/pg-url.sh, the TypeScript packages/dispatch/e2e/pg-url.ts
+    and the Go packages/envoy/pgdsn's WithoutPassword, which change with this one.
     """
     scheme, separator, rest = dsn.partition("://")
     if not separator or scheme not in ("postgres", "postgresql"):
