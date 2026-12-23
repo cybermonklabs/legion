@@ -38,7 +38,8 @@ private theorem exactQueue {s : NativeDrain.State} {f t : TimedFleet.State} {id 
       ((NativeDuties.world f).dispatch.issues key.issue).map (fun y =>
         (⟨id, .terminalRequest, NativeDrain.issueMode y,
           ((t.fleet.finalRequests id).map requestEpoch).getD y.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
-    rw [written, found]
+    have atIssue : (NativeDuties.world f).dispatch.issues key.issue = some x := found
+    rw [written, atIssue]
     simp [fresh, requestEpoch, TerminalRequest.key]
 
 /-- An actual configured submission stamps the exact extant issue, payload and

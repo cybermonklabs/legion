@@ -52,23 +52,31 @@ theorem bootToRecordedStop (merge : OpaqueMerge.State) :
     refine ⟨fun _ x saved => ⟨x, saved, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect captured
       cases kind <;> try cases captured
-      by_cases exactIssue : i = 0 <;> by_cases exactId : id = 2
-      · subst i
-        subst id
-        have exactEffect : (⟨2, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
-          Option.some.inj captured
-        subst effect
-        exact ⟨rfl, rfl, row, found, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
-      all_goals
-        simp [NativeDrain.captureQueue, NativeDrain.authors, submitted, next, TimedFleet.afterBaseFleet,
-          Fleet.State.applyTerminal, nextTerminal, s, RuleRunner.grantLaunchState, put, request,
-          TerminalRequest.key, key, exactIssue, exactId, Ne.symm] at captured
+      change (if decide (2 = id ∧ (fleet s).finalRequests id = none) &&
+          (next.fleet.finalRequests id).any (fun q => decide (q.key.issue = i)) then
+        ((world s).dispatch.issues i).map (fun x =>
+          (⟨id, .terminalRequest, NativeDrain.issueMode x,
+            ((next.fleet.finalRequests id).map fun q => match q with
+              | .close _ _ epoch _ | .stop _ _ epoch _ => epoch).getD x.modeEpoch⟩ : OpaqueModeDrain.Effect))
+        else none) = some effect at captured
+      by_cases exactId : id = 2
+      · subst id
+        by_cases exactIssue : i = 0
+        · subst i
+          have exactEffect : (⟨2, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+            Option.some.inj captured
+          subst effect
+          exact ⟨rfl, rfl, row, found, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+        · change (if decide (0 = i) then _ else none) = some effect at captured
+          simp [Ne.symm exactIssue] at captured
+      · simp [Ne.symm exactId] at captured
     · rintro _ ⟨kind, _⟩ fired
       cases kind <;> cases fired
   have queued : RuleRunner.Step Original s .agent (.fleet submitted) before :=
     .fleet s (.native submitStep) (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ permit
   have stamp : ReadyTerminalStamp before 2 request :=
-    ⟨⟨2, .terminalRequest, .a2, 0⟩, row, rfl, found, ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+    ⟨⟨2, .terminalRequest, .a2, 0⟩, row, rfl, found, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩,
+      rfl, rfl⟩
   obtain ⟨edge, after, label, finish, _⟩ := terminalHandlerEnabled before 2 request rfl rfl
     (by intro _ h; cases h) rfl (fun _ => stamp)
   have canStop : request.ready (world before) :=
