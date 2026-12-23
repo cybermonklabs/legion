@@ -264,6 +264,38 @@ func wtobWB55Image(table string, named *time.Time) func(left, right any) (any, a
 	}
 }
 
+// wtobWB55Stored takes expires_at out of the token B's keyed agent-token write stored in its key's
+// row, {raw, json}, where W's stored token lacks it, held as the answer's is (wtobWB55Body): from
+// the JSON and from the raw bytes. settleRequestKey stores the answer the handler wrote
+// (api/request_keys.go:1748-1784 at B ccd91893), the token with its expires_at (agentTokenColumns,
+// api/agent_tokens.go:34).
+func wtobWB55Stored(named *time.Time) func(left, right any) (any, any, bool, error) {
+	body := wtobWB55Body(named)
+	return func(left, right any) (any, any, bool, error) {
+		l, _ := left.(map[string]any)
+		r, _ := right.(map[string]any)
+		raw, isRaw := identifierEffectBytes(r["raw"])
+		token, _ := r["json"].(map[string]any)
+		wToken, _ := l["json"].(map[string]any)
+		if !isRaw || token == nil || wToken == nil {
+			return left, right, false, nil
+		}
+		if _, held := token["expires_at"]; !held {
+			return left, right, false, nil
+		}
+		_, stripped, _, err := body(l["json"], token)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("B's stored answer: %w", err)
+		}
+		if raw, _, err = identifierCutMember(slices.Clone(raw), "$.expires_at"); err != nil {
+			return nil, nil, false, fmt.Errorf("B's stored answer: %w", err)
+		}
+		o := maps.Clone(r)
+		o["json"], o["raw"] = stripped, identifierRawJSONBytes(raw)
+		return left, o, false, nil
+	}
+}
+
 // wtobWB55Answer permits B's expires_at in its agent-token answers (wtobWB55Body) and in its
 // window's agent_tokens and agent_read_tokens images (wtobWB55Image), which W's answers and schema
 // lack: B's migration adds the column, its mint takes the default or the named expiry
@@ -279,6 +311,9 @@ func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	}
 	if wtobWB55Route(c.Request.Pattern) && wtobFxSucceeded(answer) && len(answer.Body) > 0 {
 		out.Paths = append(out.Paths, wtobFxPath("WB-55", "$", wtobWB55Body(named)))
+		if key, w, b, ok := wtobKeyRows(c); ok && w["response"] != nil && b["response"] != nil {
+			out.Paths = append(out.Paths, wtobFxPath("WB-55", wtobKeyPath(key, "response"), wtobWB55Stored(named)))
+		}
 	}
 	if _, b, ok := wtobFxObserved(c); ok {
 		for _, table := range identifierTokenTables {
