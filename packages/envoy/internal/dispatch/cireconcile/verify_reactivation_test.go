@@ -115,53 +115,26 @@ func TestOneTakeUpRestoresTheSameSHAWithoutAWebhookAndPublishesOnlyTheNewEpisode
 	}
 }
 
-func TestAStoppedHeadWithoutTakeUpWaitsForItsRetry(t *testing.T) {
+func TestARetiredHeadWithoutTakeUpDoesNotRetry(t *testing.T) {
 	t.Parallel()
 	for _, ttlOld := range []bool{false, true} {
-		name := "finite backoff"
+		name := "recent observation"
 		if ttlOld {
 			name = "TTL-old stop"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h, settlements, writes, retired, stopped := stoppedProofHarness(t, ttlOld)
+			h, settlements, writes, _, stopped := stoppedProofHarness(t, ttlOld)
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 			h.github.setCheckSuites(gitHubRepository, headSHA)
-			if ttlOld {
-				h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
-				h.noSettlement(settlements, "without take-up of a current but TTL-old stopped head")
-				if after, _, _ := h.record(); !reflect.DeepEqual(after, stopped) || stopped.VerifyRetryAt != 0 {
-					t.Fatalf("a TTL-old stop restarted without a take-up: before %+v, after %+v", stopped, after)
-				}
-				h.requireProofReads(1, 1)
-				if got := h.verifyRequestWrites(writes); got != 1 {
-					t.Fatalf("request puts = %d, want the retired episode alone", got)
-				}
-			} else {
-				retry := time.UnixMilli(stopped.VerifyRetryAt)
-				h.advanceSummaryTo(retry.Add(-time.Millisecond))
-				if state, _, _ := h.record(); state.Claim != nil || len(h.requests()) != 0 {
-					t.Fatalf("the stopped head restarted before VerifyRetryAt: %+v", state)
-				}
-				h.advanceSummaryTo(retry)
-				next := h.waitForRequest(retired.Revision)
-				claimed, _, _ := h.record()
-				if claimed.Claim == nil || claimed.Claim.ClaimedAt != retry.UnixMilli() ||
-					next.Episode != stopped.Generation || next.ClaimID == retired.ClaimID {
-					t.Fatalf("the head did not restart exactly at %s on its new episode: claim %+v, request %+v", retry, claimed.Claim, next)
-				}
-				h.noSettlement(settlements, "at VerifyRetryAt before the new request is answered")
-				h.verifyPass()
-				if summary := h.settlement(settlements, "after the retry episode's own answer"); summary.Generation != next.Episode {
-					t.Fatalf("the retry published the wrong episode: %+v", summary)
-				}
-				h.settledRecord()
-				h.advanceSummaryTo(retry.Add(11 * time.Minute))
-				h.noSettlement(settlements, "after the retry episode settled once")
-				h.requireProofReads(2, 1)
-				if got := h.verifyRequestWrites(writes); got != 2 {
-					t.Fatalf("request puts = %d, want the retired and retry episodes", got)
-				}
+			h.advanceSummaryTo(h.ciClock.Now().Add(31 * time.Minute))
+			h.noSettlement(settlements, "without take-up of a current but retired head")
+			if after, _, _ := h.record(); !reflect.DeepEqual(after, stopped) || stopped.VerifyRetryAt != 0 {
+				t.Fatalf("a retirement restarted without a take-up: before %+v, after %+v", stopped, after)
+			}
+			h.requireProofReads(1, 1)
+			if got := h.verifyRequestWrites(writes); got != 1 {
+				t.Fatalf("request puts = %d, want the retired episode alone", got)
 			}
 			if len(h.lines(verifyReactivated)) != 0 {
 				t.Fatal("a stop was cleared without a Dispatch take-up")
@@ -244,7 +217,7 @@ func TestStoppedHeadReactivationRequiresConclusiveFreshEvidence(t *testing.T) {
 func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 	t.Parallel()
 	for _, repeats := range []bool{false, true} {
-		name := "a later backoff stop"
+		name := "a later stop of a changed snapshot"
 		if repeats {
 			name = "clear claim stop repeats count one retry zero"
 		}
@@ -267,7 +240,8 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 						t.Fatalf("clear the earlier stop before a new claim: %v, %v", cleared, err)
 					}
 				} else {
-					h.advanceSummaryTo(time.UnixMilli(earlier.VerifyRetryAt))
+					run := checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:06:00Z")
+					h.post("check_run", webhookFor("check_run", run, 7), "change-the-snapshot-before-the-clear")
 				}
 				newerRequest = h.waitForRequest(oldRequest.Revision)
 				outcome, _, err := writer.Writer.RetireVerify(h.ctx, newerRequest)
@@ -299,12 +273,8 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 				t.Fatalf("the stale take-up reactivated or logged an ERROR for the newer stopped episode:\n%s\n%s", h.logs.String(), h.loopLogs.String())
 			}
 			h.requireProofReads(2, 2)
-			wantWrites := 3
-			if repeats {
-				wantWrites = 2
-			}
-			if got := h.verifyRequestWrites(writes); got != wantWrites {
-				t.Fatalf("request puts = %d, want %d for the two stopped episodes and any due unproved successor", got, wantWrites)
+			if got := h.verifyRequestWrites(writes); got != 2 {
+				t.Fatalf("request puts = %d, want one for each of the two stopped episodes", got)
 			}
 		})
 	}
