@@ -2,7 +2,9 @@ package driver
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -122,16 +124,31 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 // The call and its output have the same id; an output alone cannot advance the streak.
 func sdkRefusals(items []event.Item, streak event.RefusalStreak) (event.RefusalStreak, bool) {
 	var refused bool
+	var calls map[string]event.Item
 	for _, result := range items {
 		if result.Type != event.ItemFunctionCallOutput || result.Status != "incomplete" || result.CallID == "" {
 			continue
 		}
-		for _, call := range items {
-			if call.Type == event.ItemFunctionCall && call.CallID == result.CallID {
-				streak = refusalAfter(streak, event.ToolPlanned{Name: call.Name, Args: []byte(call.Arguments)}, true)
-				refused = true
-				break
+		if calls == nil {
+			calls = make(map[string]event.Item)
+			for _, item := range items {
+				if item.Type == event.ItemFunctionCall {
+					calls[item.CallID] = item
+				}
 			}
+		}
+		if call, ok := calls[result.CallID]; ok {
+			args := []byte(call.Arguments)
+			var v any
+			d := json.NewDecoder(strings.NewReader(call.Arguments))
+			d.UseNumber()
+			if json.Valid(args) && d.Decode(&v) == nil {
+				if canonical, err := json.Marshal(v); err == nil {
+					args = canonical
+				}
+			}
+			streak = refusalAfter(streak, event.ToolPlanned{Name: call.Name, Args: args}, true)
+			refused = true
 		}
 	}
 	return streak, refused

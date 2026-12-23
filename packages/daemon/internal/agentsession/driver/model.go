@@ -38,14 +38,20 @@ type modelResult struct {
 	err  error
 }
 
+// maxModelSteps bounds a turn even when pricing is unavailable or its spend stays under budget.
+const maxModelSteps = 128
+
 // callModel starts the model call of a turn's step. Each attempt is written as a model_reply,
 // fenced, before the next route is tried; an attempt a cancel request stopped is not written.
 func (s *session) callModel(e core.CallModel) error {
 	if !s.stillCalling(e) {
 		return nil
 	}
+	if e.Step > maxModelSteps {
+		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", maxModelSteps))
+	}
 	if s.setupErr != nil {
-		return s.failReply(e, s.setupErr)
+		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
 	if err := s.compactIfFull(); err != nil {
 		return err
@@ -54,6 +60,9 @@ func (s *session) callModel(e core.CallModel) error {
 		// The compaction stopped the turn: it failed, or its spend reached the cost limit, whose
 		// cancel_applied is not written yet. No model call is made after the core read either.
 		return nil
+	}
+	if s.setupErr != nil {
+		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.
@@ -68,10 +77,11 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
+	workspaceChanges := s.window.WorkspaceChanges
 	configure := func(req modelcall.Request, route modelcall.Route) modelcall.Request {
 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
 		if route.Model.ToolChanges {
-			req.ToolChanges = reqctx.WorkspaceChanges(current, req)
+			req.ToolChanges = workspaceChanges(current, req)
 		}
 		req.OnText = func(text string) error {
 			live.Delta(sid, turn, step, false, text)
@@ -85,7 +95,7 @@ func (s *session) callModel(e core.CallModel) error {
 	firstRoute := s.routes[0]
 	firstReq, err := s.window.Build(current, reqctx.Target{API: firstRoute.Model.Endpoint.Kind, Model: firstRoute.Model.ID})
 	if err != nil {
-		return s.failReply(e, fmt.Errorf("build the request: %w", err))
+		return s.failReply(e, event.CodeProviderError, fmt.Errorf("build the request: %w", err))
 	}
 	// The active call owns projection builds until modelFinished.
 	window := s.window
@@ -152,7 +162,7 @@ func (s *session) modelFinished(r modelResult) error {
 	e := core.CallModel{Turn: r.run.turn, Step: r.run.step}
 	failed := r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil
 	if failed && len(r.seqs) == 0 && r.out.Code != event.CodeCostLimit {
-		return s.failReply(e, errors.New("the model call recorded no attempt"))
+		return s.failReply(e, event.CodeProviderError, errors.New("the model call recorded no attempt"))
 	}
 	retry := failed && r.out.Code == event.CodeContextOverflow && s.retried != e
 	if failed && !retry && r.out.Code != event.CodeCostLimit {
@@ -177,10 +187,9 @@ func (s *session) modelFinished(r modelResult) error {
 	return s.callModel(e)
 }
 
-// failReply records a model call that could not be made, as a failed attempt that ends its turn
-// with provider_error.
-func (s *session) failReply(e core.CallModel, cause error) error {
-	a := modelcall.Attempt{Err: cause, Code: event.CodeProviderError}
+// failReply records a model call that could not be made and the reason it ends the turn.
+func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) error {
+	a := modelcall.Attempt{Err: cause, Code: code}
 	if len(s.routes) > 0 {
 		a.Route = s.routes[0]
 	}
@@ -192,7 +201,7 @@ func (s *session) failReply(e core.CallModel, cause error) error {
 	if err != nil {
 		return err
 	}
-	s.terminal[seq] = core.FaultProviderError
+	s.terminal[seq] = faultOf(code)
 	return s.catchUp()
 }
 

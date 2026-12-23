@@ -242,6 +242,7 @@ const (
 	CodeCostLimit       TurnCode = "cost_limit"
 	CodeContextOverflow TurnCode = "context_overflow"
 	CodeOutputLimit     TurnCode = "output_limit"
+	CodeStepLimit       TurnCode = "step_limit"
 	CodeModelRefused    TurnCode = "model_refused"
 	CodeProviderError   TurnCode = "provider_error"
 	CodeRefusedLoop     TurnCode = "refused_loop"
@@ -252,7 +253,7 @@ const (
 // turnCodes are the codes a turn_ended may carry.
 var turnCodes = []TurnCode{
 	CodeDone, CodeCancelled, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
-	CodeRefusedLoop, CodeOutputLimit,
+	CodeRefusedLoop, CodeOutputLimit, CodeStepLimit,
 }
 
 // TurnCodes are the codes a turn_ended may carry, in a copy of the caller's own.

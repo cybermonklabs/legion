@@ -15,7 +15,7 @@ import (
 
 // translate is a log event as the core event Step takes, or nil for one the core does not read (a
 // document revision, a failed model attempt that ends no turn).
-func (s *session) translate(ev event.Event) (core.Event, error) {
+func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.Event, error) {
 	switch ev.Kind {
 	case event.KindInput:
 		in, err := event.Decode[event.Input](ev.Body)
@@ -59,24 +59,20 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 			if !ok {
 				return nil, nil
 			}
-			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault}, nil
+			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: fault, RequestSeq: r.RequestSeq}, nil
 		}
+		out := core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), RequestSeq: r.RequestSeq}
 		if r.Finish == string(event.CodeOutputLimit) {
-			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Fault: core.FaultOutputLimit}, nil
-		}
-		streak, refused := sdkRefusals(r.Items, s.facts.turn.Refusal)
-		if refused {
-			calls := s.replyToolCalls(r.Items)
-			out := core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: calls}
-			if len(calls) == 0 && streak.Count >= refusalLimit {
-				out.Fault = core.FaultRefusedLoop
-			}
+			out.Fault = core.FaultOutputLimit
 			return out, nil
 		}
-		if r.Finish == "pause_turn" {
-			return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items)}, nil
+		streak, refused := sdkRefusals(r.Items, previous)
+		out.Calls = s.replyToolCalls(r.Items)
+		out.Final = !refused && r.Finish != "pause_turn"
+		if refused && len(out.Calls) == 0 && streak.Count >= refusalLimit {
+			out.Fault = core.FaultRefusedLoop
 		}
-		return core.Reply{Seq: ev.Seq, Turn: int64(r.Turn), Step: int64(r.Step), Calls: s.replyToolCalls(r.Items), Final: true}, nil
+		return out, nil
 	case event.KindToolPlanned:
 		b, err := event.Decode[event.ToolPlanned](ev.Body)
 		if err != nil {
@@ -286,6 +282,7 @@ var turnCodes = []struct {
 	{event.CodeRefusedLoop, core.CodeRefusedLoop},
 	{event.CodeClosed, core.CodeClosed},
 	{event.CodeOutputLimit, core.CodeOutputLimit},
+	{event.CodeStepLimit, core.CodeStepLimit},
 }
 
 func coreCode(c event.TurnCode) (core.TurnCode, error) {
@@ -317,6 +314,8 @@ func faultOf(c event.TurnCode) core.Fault {
 		return core.FaultModelRefused
 	case event.CodeRefusedLoop:
 		return core.FaultRefusedLoop
+	case event.CodeStepLimit:
+		return core.FaultStepLimit
 	}
 	return core.FaultProviderError
 }

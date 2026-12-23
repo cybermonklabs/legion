@@ -29,22 +29,30 @@ func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Acto
 // promptSize compares the irreducible text with an empty window, not with the current history:
 // compaction and fallback can make room for an input that does not fit the current request.
 func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input) error {
-	spec, body, err := g.log.InputAgent(ctx, sid)
+	spec, body, policy, err := g.log.InputAgent(ctx, sid)
 	if err != nil {
 		return err
 	}
-	if spec.AgentDigest == "" {
-		if g.opts.Agents == nil {
-			return fmt.Errorf("no definition reader for agent %q", spec.Agent)
+	var def agentdef.Definition
+	var system string
+	if policy != nil && len(policy.Models) != 0 {
+		def = agentdef.Definition{Name: spec.Agent, Models: policy.Models}
+		system = policy.SystemPrompt
+	} else {
+		if spec.AgentDigest == "" {
+			if g.opts.Agents == nil {
+				return fmt.Errorf("no definition reader for agent %q", spec.Agent)
+			}
+			body, _, err = g.opts.Agents(spec.Agent)
+			if err != nil {
+				return err
+			}
 		}
-		body, _, err = g.opts.Agents(spec.Agent)
+		def, err = agentdef.Parse(body)
 		if err != nil {
 			return err
 		}
-	}
-	def, err := agentdef.Parse(body)
-	if err != nil {
-		return err
+		system = (reqctx.Head{Role: def.Prompt, Rules: g.opts.Rules}).System()
 	}
 	routes, err := g.opts.Deployment.Resolve(def)
 	if err != nil {
@@ -54,9 +62,7 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 	if err != nil {
 		return err
 	}
-	head := reqctx.Head{Role: def.Prompt, Rules: g.opts.Rules}
-	fits := func() (bool, int, int) {
-		system := head.System()
+	fits := func(system string) (bool, int, int) {
 		var best, largest int
 		for _, route := range routes {
 			provider := g.opts.Deployment.Providers[route.Provider]
@@ -77,13 +83,13 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 		}
 		return false, best, largest
 	}
-	ok, estimate, window := fits()
+	ok, estimate, window := fits(system)
 	if ok && len(def.Skills) > 0 {
-		head.Skills, err = agentdef.LoadSkills(g.opts.SkillDirs, def.Skills)
+		skills, err := agentdef.LoadSkills(g.opts.SkillDirs, def.Skills)
 		if err != nil {
 			return fmt.Errorf("check prompt size: %w", err)
 		}
-		ok, estimate, window = fits()
+		ok, estimate, window = fits((reqctx.Head{Role: def.Prompt, Rules: g.opts.Rules, Skills: skills}).System())
 	}
 	if ok {
 		return nil

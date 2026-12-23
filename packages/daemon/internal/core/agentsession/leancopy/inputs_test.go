@@ -1,7 +1,6 @@
 package leancopy_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -201,10 +200,7 @@ func TestAReplyConsumesWaitingInputsItsRequestIncluded(t *testing.T) {
 			for _, seq := range tc.waiting {
 				s, _ = agentsession.Step(s, agentsession.Input{Seq: seq, Wake: true})
 			}
-			r := agentsession.Reply{Seq: 9, Turn: 1, Step: 2, Final: !tc.stop}
-			if err := json.Unmarshal([]byte(`{"RequestSeq":7}`), &r); err != nil {
-				t.Fatal(err)
-			}
+			r := agentsession.Reply{Seq: 9, Turn: 1, Step: 2, RequestSeq: 7, Final: !tc.stop}
 			s, effects := agentsession.Step(s, r)
 			code := agentsession.CodeDone
 			if tc.stop {

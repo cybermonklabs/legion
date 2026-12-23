@@ -45,7 +45,7 @@ type Log interface {
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
-	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, error)
+	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, *event.WindowHead, error)
 }
 
 // Options configure a Gateway.

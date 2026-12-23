@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1485,7 +1486,7 @@ func TestSDKRefusalGivesTheModelAnotherStep(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i, Items: items})
 		s.facts.open, s.facts.turn.Turn = true, 1
-		got, err := s.translate(ev)
+		got, err := s.translate(ev, s.facts.turn.Refusal)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1542,6 +1543,128 @@ func TestPolicyKeepsRoutesAndPromptTogetherAcrossTakeover(t *testing.T) {
 	got := r.model.seen()
 	if len(got) != 2 || got[1].system != "Original prompt." || got[1].model != "m1" {
 		t.Fatalf("requests %+v; takeover should keep the original window's prompt and route together", got)
+	}
+}
+
+func TestWorkspaceAttachKeepsTheToolsArrayAndChangesAvailability(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 || (req.lastUser() == "after attach" && len(req.results()) == 1) {
+			return calls(toolCall{"bash-call", "bash", `{"command":"echo still-authorized"}`}), nil
+		}
+		return say("done"), nil
+	}
+	r.start("driver", func(c *Config) {
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{"m1": {ToolChanges: true}}
+		c.Deployment.Providers["fake"] = p
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash", "history"}})
+	r.send(sid, "before", "before attach")
+	r.await(sid, "the workspace-free turn to end", turnEnded(1))
+	attach := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway,
+		event.WorkspaceSet{DeliveryID: "attach", Workspace: r.ws})
+	if _, _, err := r.log.AppendInput(t.Context(), sid, testOwner, attach, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.send(sid, "after", "after attach")
+	r.await(sid, "the attached turn to end", turnEnded(2))
+	requests := r.model.seen()
+	if len(requests) != 4 {
+		t.Fatalf("got %d requests; want an attempt and a result in each turn", len(requests))
+	}
+	for i, req := range requests {
+		if !slices.Equal(req.tools, []string{"bash", "history"}) {
+			t.Fatalf("request %d rewrote its tool array: %v", i, req.tools)
+		}
+	}
+	first, last := requests[0].toolChanges, requests[2].toolChanges
+	if len(first) != 1 || !slices.Equal(first[0].Allowed, []string{"history"}) ||
+		len(last) != 2 || !slices.Equal(last[1].Allowed, []string{"bash", "history"}) {
+		t.Fatalf("tool changes before=%+v and after=%+v; want withdrawal and re-addition", first, last)
+	}
+	if before := requests[1].results(); len(before) != 1 || !before[0].isError || !strings.Contains(before[0].text, "No workspace is attached") {
+		t.Fatalf("workspace-free call returned %+v; want refusal before execution", before)
+	}
+	if after := requests[3].results(); len(after) != 2 || after[1].isError || !strings.Contains(after[1].text, "still-authorized") {
+		t.Fatalf("attached call returned %+v; want the authorized Bash command's result", after)
+	}
+}
+
+func TestTurnStopsAtTheModelStepLimitWithoutACharge(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	var calls atomic.Int32
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		if calls.Add(1) > 128 {
+			return say("the step limit did not stop me"), nil
+		}
+		return agentloop.CallResult{FinishRaw: "pause_turn"}, nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "step-limit", "continue as long as allowed")
+	end := decode[event.TurnEnded](t, r.await(sid, "the turn to hit its model-step limit", turnEnded(1)))
+	if end.Code != event.CodeStepLimit || end.Model != "m1" || calls.Load() != 128 {
+		t.Fatalf("end %+v after %d model calls; want step_limit after 128 calls", end, calls.Load())
+	}
+}
+
+func TestPartialOutputEndsTurnWithoutLosingTheReply(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1", "fake/fallback")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "max_tokens", Step: agentloop.Step{
+			Blocks: []agentloop.Block{
+				{Kind: agentloop.TextBlock, Text: "the partial answer"},
+				{Kind: agentloop.ToolCallBlock, ToolCallID: "unfinished", Name: "bash", Input: []byte(`{"command":"false"}`)},
+			},
+		}}, nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	seq := r.send(sid, "cut", "give me a long answer")
+	end := decode[event.TurnEnded](t, r.await(sid, "the output limit to end the turn", turnEnded(1)))
+	if end.Code != event.CodeOutputLimit || end.Model != "m1" || !slices.Equal(end.InputSeqs, []int64{seq}) || len(r.model.seen()) != 1 {
+		t.Fatalf("end %+v after %d requests; want the one partial answer", end, len(r.model.seen()))
+	}
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindModelReply:
+			reply := decode[event.ModelReply](t, ev)
+			if reply.Fault != nil || len(reply.Items) != 1 || text(reply.Items) != "the partial answer" {
+				t.Fatalf("recorded reply %+v; want only the partial answer", reply)
+			}
+		case event.KindToolStarted, event.KindToolPlanned:
+			t.Fatalf("cut reply scheduled a tool: %+v", ev)
+		}
+	}
+}
+
+func TestChildNoticeSurvivesCoveredRepliesAndSessionEnd(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	d, _ := r.start("driver", nil)
+	f := facts{child: true}
+	f = f.add(mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}), nil)
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "m1", Items: []event.Item{event.Text(event.RoleAssistant, "the child found it")},
+		Usage: event.Usage{Input: 10, Output: 5, CacheRead: 1000, CacheWrite: 200},
+	}), nil)
+	cp := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Turn: &f.turn, Totals: f.totals})
+	state := core.State{Parent: "parent", Session: core.SessionEnding, Turn: 1}
+	s := session{d: d, state: state, facts: factsOf(decode[event.Checkpoint](t, cp), state),
+		head: sessionlog.Head{CreatedAt: d.cfg.Clock.Now()}}
+	end := s.sessionEnded(core.CodeDone)
+	if text(end.FinalMessage) != "the child found it" || end.Summary.Model != "m1" || end.Summary.Tokens != 1215 {
+		t.Fatalf("child end after compacted reply: %+v", end)
+	}
+	f = s.facts.add(mustEvent(t, event.KindSessionEnded, event.AuthorDriver, end), nil)
+	state.Session = core.SessionPublishing
+	cp = mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Turn: &f.turn, Totals: f.totals, ChildEnd: f.childEnd})
+	s.facts = factsOf(decode[event.Checkpoint](t, cp), state)
+	if got := s.endOfSession(); !reflect.DeepEqual(got, end) {
+		t.Fatalf("publication after the checkpoint has %+v; want original notice %+v", got, end)
 	}
 }
 

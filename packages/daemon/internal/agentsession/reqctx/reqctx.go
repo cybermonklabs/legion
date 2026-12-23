@@ -59,8 +59,9 @@ type Window struct {
 	Checkpoint *event.Checkpoint
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
-	bodies      []body
-	projections map[Target]*projection
+	bodies          []body
+	projections     map[Target]*projection
+	workspaceNotice bool
 }
 
 type body struct {
@@ -111,10 +112,12 @@ func decodeBody(ev event.Event) body {
 // Append keeps the decoded body alongside ev for later requests.
 func (w *Window) Append(ev event.Event) {
 	for i := len(w.bodies); i < len(w.Events); i++ {
+		w.workspaceNotice = w.workspaceNotice || w.Events[i].Kind == event.KindWorkspaceSet
 		w.bodies = append(w.bodies, decodeBody(w.Events[i]))
 	}
 	w.bodies = append(w.bodies[:len(w.Events)], decodeBody(ev))
 	w.Events = append(w.Events, ev)
+	w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 }
 
 func (w Window) body(i int) body {
@@ -160,6 +163,7 @@ func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 		w := Window{Events: tail, bodies: make([]body, len(tail))}
 		for i, ev := range tail {
 			w.bodies[i] = decodeBody(ev)
+			w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 		return w, nil
 	}
@@ -231,8 +235,8 @@ func request(head event.WindowHead, msgs []agentloop.Message, split int) modelca
 // WorkspaceChanges renders provider-native tool changes without editing the window's tools
 // array. Anchor each change after the last message of a user/tool group, which is where
 // Anthropic permits changes. The workspace event also has prose for routes with no native change.
-func WorkspaceChanges(head event.WindowHead, req modelcall.Request) []agentloop.ToolChange {
-	if len(head.WorkspaceTools) == 0 {
+func (w Window) WorkspaceChanges(head event.WindowHead, req modelcall.Request) []agentloop.ToolChange {
+	if len(head.WorkspaceTools) == 0 || head.WorkspaceAtOpen && !w.workspaceNotice {
 		return nil
 	}
 	var changes []agentloop.ToolChange

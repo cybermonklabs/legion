@@ -368,16 +368,19 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 			body.Finish = r.FinishRaw
 		}
 		body.Items = Items(blocks)
-		if len(r.Step.Native) > 0 {
-			// Joining JSON values rather than re-marshalling retains whitespace and escaping in
-			// each native item. The array framing is ours; the provider's item bytes are not.
-			size := 1 + len(r.Step.Native)
-			for _, item := range r.Step.Native {
+		wire := r.Step.Wire
+		if len(wire) == 0 {
+			wire = r.Step.Native
+		}
+		if len(wire) > 0 {
+			// The array framing is ours; every provider JSON value keeps its exact bytes.
+			size := 1 + len(wire)
+			for _, item := range wire {
 				size += len(item)
 			}
 			raw = make([]byte, 0, size)
 			raw = append(raw, '[')
-			for i, item := range r.Step.Native {
+			for i, item := range wire {
 				if i != 0 {
 					raw = append(raw, ',')
 				}

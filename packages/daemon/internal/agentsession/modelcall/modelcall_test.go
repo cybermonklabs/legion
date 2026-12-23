@@ -295,7 +295,7 @@ func TestModelCallSuppliesWireAndReplyByteBounds(t *testing.T) {
 	s := newStandIn(t, textAndCall("m1"))
 	_, routes := deployment(t, s)
 	client := Client{Model: func(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
-		if req.ReplyLimit <= 0 || req.StreamLimit < req.ReplyLimit {
+		if req.ReplyLimit <= 0 || req.StreamLimit < int64(req.ReplyLimit) {
 			t.Fatalf("wire limit %d, reply limit %d; want both bounded", req.StreamLimit, req.ReplyLimit)
 		}
 		return agentloop.Call(ctx, req)
@@ -337,7 +337,7 @@ func TestARouteWhoseWindowCannotHoldTheRequestIsSkipped(t *testing.T) {
 		skipped       int
 		smallRequests int
 	}{
-		{"big fails, small is too small", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 1000, "", event.CodeContextOverflow, 1, 0},
+		{"big fails, small is too small", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 1000, "", event.CodeProviderError, 1, 0},
 		{"big fails, small holds it", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 300, "p2", "", 0, 1},
 		{"big fails, the size is unknown", []int{4000, 400}, status(529, "overloaded_error", "Overloaded"), 0, "p2", "", 0, 1},
 		{"small first is skipped, big answers", []int{400, 4000}, textAndCall("never"), 1000, "p2", "", 1, 0},

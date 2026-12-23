@@ -103,6 +103,7 @@ const (
 	// CodeClosed ends a session that a close request ended.
 	CodeClosed
 	CodeOutputLimit
+	CodeStepLimit
 )
 
 // Fault is why a model call failed: FaultNone for a reply, else the turn code the failure ends the
@@ -119,6 +120,7 @@ const (
 	FaultRefusedLoop
 	// FaultOutputLimit is a terminal stop on a partial reply, not a provider failure.
 	FaultOutputLimit
+	FaultStepLimit
 )
 
 // Code is the turn code a failed model call ends its turn with.
@@ -134,6 +136,8 @@ func (f Fault) Code() TurnCode {
 		return CodeRefusedLoop
 	case FaultOutputLimit:
 		return CodeOutputLimit
+	case FaultStepLimit:
+		return CodeStepLimit
 	}
 	return CodeProviderError
 }
@@ -143,9 +147,9 @@ var (
 	placementWords = [...]string{"executor", "driver"}
 	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run", "not_started"}
 	codeWords      = [...]string{"done", "cancelled", "", "cost_limit", "context_overflow", "model_refused",
-		"provider_error", "refused_loop", "closed", "output_limit"}
+		"provider_error", "refused_loop", "closed", "output_limit", "step_limit"}
 	faultWords = [...]string{"none", "", "cost_limit", "context_overflow", "model_refused", "provider_error",
-		"refused_loop", "output_limit"}
+		"refused_loop", "output_limit", "step_limit"}
 )
 
 func word(words []string, v uint8) string {
@@ -247,11 +251,18 @@ type TurnStarted struct{ Seq, Turn int64 }
 
 // Reply is a committed model_reply of step Step of turn Turn. A reply with calls asks for them; a
 // reply with none ends the turn if Final, and asks for the next step if not (a paused turn).
+// RequestSeq is the highest seq its request held (the model_reply's request_seq).
 type Reply struct {
-	Seq, Turn, Step int64
-	Calls           []ToolCall
-	Final           bool
-	Fault           Fault
+	Seq, Turn, Step, RequestSeq int64
+	Calls                       []ToolCall
+	Final                       bool
+	Fault                       Fault
+}
+
+// Answered reports whether this reply saw its request, including a partial reply cut at
+// the output limit and a reply that took the session to its tool-refusal limit.
+func (r Reply) Answered() bool {
+	return r.Fault == FaultNone || r.Fault == FaultOutputLimit || r.Fault == FaultRefusedLoop
 }
 
 // ToolPlanned is a committed tool_planned; EndsTurn marks a call whose result ends the turn.

@@ -21,7 +21,7 @@ import (
 //	opened ""
 //	input 1 wake
 //	turn_started 2 1
-//	reply 3 1 1 more none "a" executor "b" driver
+//	reply 3 1 1 2 more none "a" executor "b" driver
 //	tool_planned 4 "a" ends_turn
 //	tool_started 5 "a"
 //	tool_result 6 "a" ok
@@ -73,7 +73,7 @@ func FormatEvent(e agentsession.Event) string {
 		if e.Final {
 			final = "final"
 		}
-		line := fmt.Sprintf("reply %d %d %d %s %s", e.Seq, e.Turn, e.Step, final, e.Fault)
+		line := fmt.Sprintf("reply %d %d %d %d %s %s", e.Seq, e.Turn, e.Step, e.RequestSeq, final, e.Fault)
 		for _, c := range e.Calls {
 			line += " " + q(string(c.ID)) + " " + c.Placement.String()
 		}
@@ -175,7 +175,7 @@ func ParseEvent(line string) (agentsession.Event, error) {
 	case "turn_started":
 		e = agentsession.TurnStarted{Seq: p.int(), Turn: p.int()}
 	case "reply":
-		r := agentsession.Reply{Seq: p.int(), Turn: p.int(), Step: p.int(), Final: p.flag("final", "more"),
+		r := agentsession.Reply{Seq: p.int(), Turn: p.int(), Step: p.int(), RequestSeq: p.int(), Final: p.flag("final", "more"),
 			Fault: agentsession.Fault(p.enum(faultWordsOf()))}
 		for p.more() {
 			r.Calls = append(r.Calls, agentsession.ToolCall{ID: agentsession.CallID(p.str()),
@@ -254,11 +254,11 @@ func resultWordsOf() []string {
 }
 
 func codeWordsOf() []string {
-	return wordsOf(int(agentsession.CodeOutputLimit)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
+	return wordsOf(int(agentsession.CodeStepLimit)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
 }
 
 func faultWordsOf() []string {
-	return wordsOf(int(agentsession.FaultOutputLimit)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
+	return wordsOf(int(agentsession.FaultStepLimit)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
 }
 
 // token is a word, or a Go-quoted string already unquoted.

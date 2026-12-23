@@ -1,5 +1,7 @@
 package agentsession
 
+import "slices"
+
 // Step applies one event to the state and answers the next state and the effects, in the order the
 // driver carries them out.
 func Step(s State, e Event) (State, []Effect) {
@@ -197,8 +199,23 @@ func reply(s State, e Reply) (State, []Effect) {
 		return s, nil
 	}
 	s.Calling = false
-	// The reply's request held the inputs the call joined, so the turn's end lists them.
-	s.Taken = concatInts(s.Taken, s.Joined)
+	// Between CallModel and building the request, catch-up may have added more wake
+	// inputs to Waiting. The reply commits which of those inputs the request held.
+	seen := 0
+	if e.Answered() && e.RequestSeq > 0 {
+		for seen < len(s.Waiting) && s.Waiting[seen] <= e.RequestSeq {
+			seen++
+		}
+	}
+	if seen > 0 {
+		s.Taken = slices.Concat(s.Taken, s.Joined, s.Waiting[:seen])
+		s.Waiting = s.Waiting[seen:]
+		if len(s.Waiting) == 0 {
+			s.Waiting = nil
+		}
+	} else {
+		s.Taken = concatInts(s.Taken, s.Joined)
+	}
 	s.Joined = nil
 	if e.Fault != FaultNone {
 		return endTurn(s, e.Fault.Code())

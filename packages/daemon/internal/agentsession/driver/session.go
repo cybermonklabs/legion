@@ -545,7 +545,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 		}
 	}
 	s.index(ev)
-	ce, err := s.translate(ev)
+	ce, err := s.translate(ev, s.facts.turn.Refusal)
 	if err != nil {
 		return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
 	}
@@ -625,7 +625,7 @@ func (s *session) at(seq int64) (core.State, facts) {
 		if ev.Seq > seq {
 			break
 		}
-		if ce, err := s.translate(ev); err == nil && ce != nil {
+		if ce, err := s.translate(ev, f.turn.Refusal); err == nil && ce != nil {
 			st, _ = core.Step(st, ce)
 		}
 		f = f.add(ev, s.planned)
