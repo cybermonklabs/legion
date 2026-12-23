@@ -28,15 +28,20 @@ theorem nativeDrainConclusionEnabled (s : RuleRunner.State) (i epoch : Nat) (row
     (phase : (s.native.drain.ledger s.fleet i).phase = .draining old target)
     (generation : (s.native.drain.ledger s.fleet i).epoch = epoch)
     (covered : s.native.drain.coveredAtSwitch s.fleet i (if abort then epoch + 1 else epoch))
+    (dutiesCovered : s.native.dutyDrain.covered s.fleet i old (epoch - 1))
     (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet) :
     let event := RuleRunner.Event.drain (if abort then .abortSwitch i epoch else .finishSwitch i epoch target)
     ∃ t, RuleRunner.Step Original s .dispatch event t ∧ RuleRunner.NativeUrgency.permits Original s event := by
+  have typed : Original.permitsDutyConclusion s i (.draining old target) epoch :=
+    Or.inr (Or.inr dutiesCovered)
   cases abort
   · exact ⟨_, .drain s rfl (.finishSwitch _ _ i row old target epoch found live phase generation storedEpoch covered)
-      (nativeReflectionKeepsAttachment s i row target epoch unattached mode) (Or.inr (Or.inr unattached)),
+      (nativeReflectionKeepsAttachment s i row target epoch unattached mode) (Or.inr (Or.inr unattached))
+      (by simpa only [RuleRunner.Rules.permitsNativeDutyDrain, phase, generation] using typed),
       quietPriority s quiet _⟩
   · exact ⟨_, .drain s rfl (.abortSwitch _ _ i row old target epoch found live phase generation storedEpoch covered)
-      (nativeReflectionKeepsAttachment s i row old (epoch + 1) unattached mode) (Or.inr (Or.inr unattached)),
+      (nativeReflectionKeepsAttachment s i row old (epoch + 1) unattached mode) (Or.inr (Or.inr unattached))
+      (by simpa only [RuleRunner.Rules.permitsNativeDutyDrain, phase, generation] using typed),
       quietPriority s quiet _⟩
 
 /-- A configured attached drain uses the single mirrored phase writer. The
@@ -49,23 +54,30 @@ theorem attachedDrainConclusionEnabled (s : RuleRunner.State) (i epoch : Nat) (l
     (phase : (s.native.drain.ledger s.fleet i).phase = .draining old target)
     (generation : (s.native.drain.ledger s.fleet i).epoch = epoch)
     (covered : s.native.drain.coveredAtSwitch s.fleet i (if abort then epoch + 1 else epoch))
+    (dutiesCovered : s.native.dutyDrain.covered s.fleet i old (epoch - 1))
     (legacyCovered : abort = false → s.mode.covered) (quiet : s.native.pendingInput = none) :
     let event := RuleRunner.Event.mode (if abort then .abortSwitch epoch else .finishSwitch epoch target)
     ∃ t, RuleRunner.Step Original s .dispatch event t ∧ RuleRunner.NativeUrgency.permits Original s event := by
   have opaqueLive : s.mode.available := fun crashed => live (aligned.2.2.trans crashed)
   have opaquePhase : s.mode.phase = .draining old target := aligned.1.symm.trans phase
   have opaqueEpoch : epoch = s.mode.epoch := generation.symm.trans aligned.2.1
+  have typed : Original.permitsDutyConclusion s i (.draining old target) epoch :=
+    Or.inr (Or.inr dutiesCovered)
   cases abort
   · have guard : Original.permitsAttachedMode s i (.finishSwitch epoch target) := by
       rw [RuleRunner.Rules.permitsAttachedMode, config]
       exact ⟨Or.inl covered, fun _ => aligned⟩
     exact ⟨_, .mode s (.finishSwitch s.mode old target epoch opaqueLive opaquePhase opaqueEpoch
-      (Or.inl (legacyCovered rfl))) tracked observed guard, quietPriority s quiet _⟩
+      (Or.inl (legacyCovered rfl))) tracked observed guard
+      (by simpa only [RuleRunner.Rules.permitsAttachedDutyDrain, opaquePhase, ← opaqueEpoch] using typed),
+      quietPriority s quiet _⟩
   · have guard : Original.permitsAttachedMode s i (.abortSwitch epoch) := by
       rw [RuleRunner.Rules.permitsAttachedMode, config]
       exact ⟨covered, fun _ => aligned⟩
     exact ⟨_, .mode s (.abortSwitch s.mode old target epoch opaqueLive opaquePhase opaqueEpoch)
-      tracked observed guard, quietPriority s quiet _⟩
+      tracked observed guard
+      (by simpa only [RuleRunner.Rules.permitsAttachedDutyDrain, opaquePhase, ← opaqueEpoch] using typed),
+      quietPriority s quiet _⟩
 
 /-- A pre-fence receipt enables the actual same-address completion edge.
 Ordinary dispositions may still use their native writer on an attached issue. -/

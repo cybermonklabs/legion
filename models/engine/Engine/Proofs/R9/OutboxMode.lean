@@ -18,19 +18,19 @@ private theorem outboxEstablishesMode {s t : RuleRunner.State} {p event} (req : 
     (stored : req.atCut t) : t.keepsMode t.fleet := by
   have carried := step.preservesModeAttachment.2
   cases req <;> cases step <;> first | assumption | exact carried (prior stored) | skip
-  all_goals
-    first
-    | (expose_names;
-        cases e <;> try exact keepsMode;
-        cases Audit.originalStep move;
-        exact carried (prior stored))
-    | (expose_names;
-        cases e <;> try exact keepsMode;
-        rename_i label;
-        cases label <;> try exact keepsMode;
-        cases move;
-        cases ‹TimedFleet.Step _ _ _ _›;
-        exact carried (prior stored))
+  case work.fleet | grant.fleet =>
+    expose_names
+    cases e <;> try exact keepsMode
+    cases Audit.originalStep move
+    exact carried (prior stored)
+  case work.gap | grant.gap =>
+    expose_names
+    cases e <;> try exact keepsMode
+    rename_i label
+    cases label <;> try exact keepsMode
+    cases move
+    cases ‹TimedFleet.Step _ _ _ _›
+    exact carried (prior stored)
 
 /-- From a booted composed run, a durable request justifies the attached
 mode frame. This doesn't require a live transport cursor at that cut. -/

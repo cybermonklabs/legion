@@ -5,16 +5,20 @@ namespace Engine.V7.Contracts.Proofs.R9
 
 open Engine.V6 TimedFleet
 
+noncomputable section
+
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def grantCut (merge : OpaqueMerge.State) : RuleRunner.State := RuleRunner.grantLaunchState merge 4
 
 def firstDrainCut (merge : OpaqueMerge.State) : RuleRunner.State :=
   let before := grantCut merge
+  let f := NativeDrain.reflect before.fleet 0 row .a2 1
   { before with
-    fleet := NativeDrain.reflect before.fleet 0 row .a2 1
+    fleet := f
     native := { before.native with
-      drain := before.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 } }
+      drain := before.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+      dutyDrain := Original.afterNativeDutyDrain before 0 f (.fence 0 .a1) }
     gap := before.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
 private theorem fenceStep (merge : OpaqueMerge.State) :
@@ -321,9 +325,11 @@ private noncomputable def concludeGrant (s : RuleRunner.State) (abort : Bool) : 
   let mode := if abort then OpaqueModeDrain.Mode.a2 else .a1
   let drain := (s.native.drain.handoverGrants s.fleet 0 mode generation).setControl 0
     { phase := .active mode, epoch := generation }
+  let f := NativeDrain.reflect s.fleet 0 fencedChild mode generation
+  let event : NativeDrain.Event := if abort then .abortSwitch 0 1 else .finishSwitch 0 1 .a1
   { s with
-    fleet := NativeDrain.reflect s.fleet 0 fencedChild mode generation
-    native := { s.native with drain }
+    fleet := f
+    native := { s.native with drain, dutyDrain := Original.afterNativeDutyDrain s 0 f event }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
 private theorem completeBeforeConclusion (merge : OpaqueMerge.State) :
@@ -332,12 +338,22 @@ private theorem completeBeforeConclusion (merge : OpaqueMerge.State) :
   completeGrantStep _ ⟨(by intro h; cases h), .a2, .a1, rfl⟩
     ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl rfl rfl
 
+private theorem noLiveFencedDuties (merge : OpaqueMerge.State) :
+    let s := completeGrant (firstDrainCut merge)
+    s.native.dutyDrain.covered s.fleet 0 .a2 0 := by
+  constructor
+  · intro duty _ incoming
+    cases duty <;> cases incoming
+  · intro _ _ incoming
+    cases incoming
+
 private theorem finishGrantStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (completeGrant (firstDrainCut merge)) .dispatch (.drain (.finishSwitch 0 1 .a1))
       (concludeGrant (completeGrant (firstDrainCut merge)) false) :=
   .drain _ rfl (.finishSwitch _ _ 0 fencedChild .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl
     (initialGrantDisposed merge 1))
     (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr (noLiveFencedDuties merge)))
 
 private theorem abortGrantStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (completeGrant (firstDrainCut merge)) .dispatch (.drain (.abortSwitch 0 1))
@@ -345,6 +361,7 @@ private theorem abortGrantStep (merge : OpaqueMerge.State) :
   .drain _ rfl (.abortSwitch _ _ 0 fencedChild .a2 .a1 1 rfl (by intro h; cases h) rfl rfl rfl
     (initialGrantDisposed merge 2))
     (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr (noLiveFencedDuties merge)))
 
 /-- From the same admitted drain, the original Dispatch handlers preserve
 the slot on both finish and abort. Finish selects A1 at the fence epoch;
@@ -372,5 +389,7 @@ theorem bootToEitherConclusion (merge : OpaqueMerge.State) :
 #print axioms firstDrainCut
 #print axioms bootToFirstDrainCut
 #print axioms firstDrainCutFailsOldClassification
+
+end
 
 end Engine.V7.Contracts.Proofs.R9

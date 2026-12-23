@@ -76,7 +76,9 @@ private theorem dutiesRetain {s t : NativeDuties.State} {a b zi zt p e}
     Retains a.fleet b.fleet key duty := by
   cases step <;> try exact unchanged rfl rfl rfl
   case delivery => expose_names; cases duty_1 <;> exact unchanged rfl rfl rfl
-  case finalized => exact finalizationRetains (by assumption) key duty
+  case finalized =>
+    expose_names
+    exact finalizationRetains recorded key duty
 
 private theorem nativeRetains {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t)
     (key : ParentDutyKey) (duty : ParentDuty) : Retains (fleet s) (fleet t) key duty := by
@@ -143,6 +145,16 @@ private theorem rearmRouting {e : RuleRunner.Event} {key : ParentDutyKey}
   case dutyInput duty attempt => cases duty <;> cases label
   all_goals cases label
 
+private theorem fleetRearmOwes {s t : Fleet.State} {p key duty}
+    (move : Fleet.Step s p (.engine (.rearmDuty key)) t)
+    (known : s.engine.pending key = some duty) : t.engine.owed key = some duty := by
+  cases move
+  cases ‹V7.Step _ _ _ _›
+  expose_names
+  have same := Option.some.inj (sent.symm.trans known)
+  subst duty
+  simp [put]
+
 private theorem selectedRearmOwes {s t : RuleRunner.State} {p e key duty}
     (move : RuleRunner.Step Original s p e t) (label : timedEvent e = some (rearmLabel key))
     (known : (fleet s).engine.pending key = some duty) : (fleet t).engine.owed key = some duty := by
@@ -160,14 +172,7 @@ private theorem selectedRearmOwes {s t : RuleRunner.State} {p e key duty}
     · cases move
       cases ‹GapControls.Step _ _ _ _ _›
       assumption
-  cases timedStep
-  rw [TimedFleet.afterBaseFleet]
-  cases ‹Fleet.Step _ _ _ _›
-  cases ‹V7.Step _ _ _ _›
-  expose_names
-  have same := Option.some.inj (sent.symm.trans known)
-  subst duty
-  simp [put]
+  exact fleetRearmOwes (TimedFleet.projectsFleet timedStep) known
 
 /-- Once a previously refused parent envelope is current again, either the
 same parent/child premise becomes stale or Dispatch opens the exact retained
