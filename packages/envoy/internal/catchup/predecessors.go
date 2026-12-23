@@ -249,10 +249,14 @@ type inheritance struct {
 	visibilities visibilities
 }
 
+// predecessor is one gone or unresponsive predecessor of an inherited read's walk: its chain row,
+// its progress key, the floors of its own contexts, and the predecessor check of the records of
+// its mailboxes the walk reads from its progress on.
 type predecessor struct {
 	row      ChainRow
 	progress progressKey
 	floors   *mergedView
+	links    *mailboxChain
 }
 
 func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainRow) (*predecessor, error) {
@@ -260,7 +264,12 @@ func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainR
 	if err != nil {
 		return nil, err
 	}
-	return &predecessor{row: row, progress: progress, floors: &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn}}, nil
+	return &predecessor{
+		row:      row,
+		progress: progress,
+		floors:   &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn},
+		links:    newMailboxChain(in.identity, progress.value.Progress, false),
+	}, nil
 }
 
 func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string, floors *mergedView, frame native.Frame) (bool, error) {
@@ -281,28 +290,73 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string,
 	return s.permitted(ctx, in.conn, &in.visibilities, in.scope, item.OriginProject, item.OriginSubject)
 }
 
-func (s *Service) nextCopy(ctx context.Context, in *inheritance, p *predecessor, from uint64) (bus.SubjectMessage, bool, bool, error) {
-	if from > in.tail {
-		return bus.SubjectMessage{}, false, false, nil
-	}
-	msg, err := in.conn.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
-	if errors.Is(err, bus.ErrNoMessage) || err == nil && msg.Sequence > in.tail {
-		return bus.SubjectMessage{}, false, false, nil
-	}
-	if err != nil {
-		return bus.SubjectMessage{}, false, false, fmt.Errorf("read the mailboxes of %s from %d: %w", p.row.Predecessor, from, err)
-	}
-	if p.row.State == PredecessorLive || msg.Sequence <= p.progress.value.Progress || !msg.Time.Before(p.row.EffectiveEnd) {
-		return msg, true, false, nil
-	}
-	frame, err := storedFrame(msg, in.identity, in.requestID)
-	if err != nil {
-		return msg, true, false, nil
-	}
-	eligible, err := s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame)
-	return msg, true, eligible, err
+// inheritedRecord is a record of a predecessor's mailboxes that an inherited read delivers:
+// whether the successor inherits it, the frame builder's refusal of a record in the range the
+// successor inherits from, nil for one the builder frames, and whether the predecessor check told a
+// retention gap before it.
+type inheritedRecord struct {
+	msg      bus.SubjectMessage
+	eligible bool
+	refused  error
+	gap      bool
 }
 
+// nextCopies reads the next record of p's mailboxes from from at the leader on in.conn, checks the
+// predecessor it names (chainStep), and answers each record that delivers at or below the captured
+// tail, those a re-read healed first, with whether the successor inherits it (inheritedCopy), up
+// to one the frame builder refuses; none where no record remains through the tail.
+func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecessor, from uint64) ([]inheritedRecord, error) {
+	if from > in.tail {
+		return nil, nil
+	}
+	msg, err := in.conn.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the mailboxes of %s from %d: %w", p.row.Predecessor, from, err)
+	}
+	step, err := s.chainStep(ctx, in.conn, p.links, msg)
+	if err != nil {
+		return nil, err
+	}
+	var records []inheritedRecord
+	for _, record := range step.deliveries(msg) {
+		if record.msg.Sequence > in.tail {
+			break
+		}
+		eligible, refused, err := s.inheritedCopy(ctx, in, p, record.msg)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, inheritedRecord{msg: record.msg, eligible: eligible, refused: refused, gap: record.gap})
+		if refused != nil {
+			break
+		}
+	}
+	return records, nil
+}
+
+// inheritedCopy reports whether the successor inherits msg, a record of p's mailboxes: a copy of a
+// gone or unresponsive predecessor above its progress and before its effective end that the
+// successor's scope takes (inheritable). A record in that range that the frame builder refuses
+// (storedFrame) is neither inherited nor passed over: refused is the builder's refusal, and the
+// read ends before it.
+func (s *Service) inheritedCopy(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage) (eligible bool, refused error, err error) {
+	if p.row.State == PredecessorLive || msg.Sequence <= p.progress.value.Progress || !msg.Time.Before(p.row.EffectiveEnd) {
+		return false, nil, nil
+	}
+	frame, refused := storedFrame(msg, in.identity, in.requestID)
+	if refused != nil {
+		return false, refused, nil
+	}
+	eligible, err = s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame)
+	return eligible, nil, err
+}
+
+// predecessorMail reports whether a predecessor of chain holds a record the successor inherits
+// after its progress, at or below the captured tail. A record the frame builder refuses counts as
+// such mail, so the inherited read is asked for and stops at it, which counts and alerts.
 func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
 	for _, row := range chain {
 		if row.State == PredecessorLive {
@@ -313,14 +367,19 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 			return false, err
 		}
 		for from := p.progress.value.Progress + 1; ; {
-			msg, held, eligible, err := s.nextCopy(ctx, in, p, from)
-			if err != nil || eligible {
-				return eligible, err
+			records, err := s.nextCopies(ctx, in, p, from)
+			if err != nil {
+				return false, err
 			}
-			if !held {
+			if len(records) == 0 {
 				break
 			}
-			from = msg.Sequence + 1
+			for _, record := range records {
+				if record.eligible || record.refused != nil {
+					return true, nil
+				}
+			}
+			from = records[len(records)-1].msg.Sequence + 1
 		}
 	}
 	return false, nil

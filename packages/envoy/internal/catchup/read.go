@@ -624,9 +624,12 @@ func (s *Service) streamState(ctx context.Context, name string) (streamState, er
 // subject after the cursor up to the stream's last sequence and stops before the first kept item
 // the page would not take. A page of ENVOY_NOTIFICATIONS that the first pass returned items for is
 // read again through the first pass's last item (readAgain), unless a test turned the double read
-// off (singlePageRead), and its candidate set is the union of its passes. The page takes the
-// largest prefix of that set that its bounds take (takePage). A gap's first_seq is the page's
-// first item, or the stream's last sequence and one when the page holds none.
+// off (singlePageRead), and its candidate set is the union of its passes. A page of
+// ENVOY_MAILBOXES, a daemon read's, makes its one pass under the predecessor check
+// (mailboxChain), which discards the start's cursor after stream_replaced and tells a retention
+// gap only at the page's first item. The page takes the largest prefix of that set that its bounds
+// take (takePage). A gap's first_seq is the page's first item, or the stream's last sequence and
+// one when the page holds none.
 func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (native.StoredReadPage, uint64, error) {
 	state, err := s.streamState(ctx, r.stream)
 	if err != nil {
@@ -636,9 +639,16 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 	if err != nil {
 		return native.StoredReadPage{}, 0, err
 	}
-	items, _, err := s.readPass(ctx, r, cursor, state.last, budget, nil)
+	var chain *mailboxChain
+	if r.stream == native.MailboxStream {
+		chain = newMailboxChain(state.identity, cursor, gapKind != "")
+	}
+	items, _, err := s.readPass(ctx, r, cursor, state.last, budget, nil, chain)
 	if err != nil {
 		return native.StoredReadPage{}, 0, err
+	}
+	if gapKind == "" && len(items) > 0 && items[0].gap {
+		gapKind = native.GapKindRetention
 	}
 	s.hooks.pagePass(ctx, r.subject, cursor+1, 1, false)
 	if r.stream == bus.Stream && len(items) > 0 && !s.singlePageRead.Load() {
@@ -662,12 +672,14 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 }
 
 // passItem is an item a pass of a page returned: whether the page keeps it (pageRead.keep), an
-// item it does not keep being held back, and its encoded size on the page
-// (native.StoredReadItemBytes), 0 until measured.
+// item it does not keep being held back, its encoded size on the page
+// (native.StoredReadItemBytes), 0 until measured, and whether the predecessor check told a
+// retention gap before it, which only a page's first item carries.
 type passItem struct {
 	item native.StoredReadItem
 	kept bool
 	size int64
+	gap  bool
 }
 
 // readPass is one pass of a page: it reads r's subject after cursor through the sequence through,
@@ -677,11 +689,15 @@ type passItem struct {
 // (native.StoredReadPageTake, under budget and r.max), so its last item is the page's. A later pass
 // reads through and returns only the items that known, those the page's earlier passes returned in
 // sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
-// (repositoryVisible), decides each item of the page once.
-func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint64, budget int64, known []passItem) ([]passItem, bool, error) {
+// (repositoryVisible), decides each item of the page once. Under chain, each record it reads, one
+// past through included, has the predecessor it names checked (chainStep): the records a re-read
+// heals come first, a term marker is held back, and the pass stops before a record whose retention
+// gap the check told, unless it is the pass's first, so the next page tells that gap.
+func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint64, budget int64, known []passItem, chain *mailboxChain) ([]passItem, bool, error) {
 	var items []passItem
 	var sizes []int64
 	read := cursor
+pass:
 	for next := cursor + 1; next <= through && !(known == nil && len(sizes) == r.max); {
 		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
@@ -690,31 +706,43 @@ func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint
 		if err != nil {
 			return nil, false, err
 		}
-		if msg.Sequence > through {
-			break
-		}
-		next, read = msg.Sequence+1, msg.Sequence
-		if _, found := slices.BinarySearchFunc(known, msg.Sequence, func(p passItem, seq uint64) int { return cmp.Compare(p.item.Seq, seq) }); found {
-			continue
-		}
-		item := passItem{
-			item: native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data},
-			kept: r.keep == nil || r.keep(msg),
-		}
-		if known == nil && item.kept {
-			if item.size, err = native.StoredReadItemBytes(item.item); err != nil {
-				return nil, false, fmt.Errorf("measure the item %d of %s: %w", msg.Sequence, r.stream, err)
-			}
-			taken, err := native.StoredReadPageTake(append(slices.Clip(sizes), item.size), budget, r.max)
+		records := []chainRecord{{msg: msg, frame: true}}
+		if chain != nil {
+			step, err := s.chainStep(ctx, s.store, chain, msg)
 			if err != nil {
 				return nil, false, err
 			}
-			if taken <= len(sizes) {
-				break
-			}
-			sizes = append(sizes, item.size)
+			records = step.deliveries(msg)
 		}
-		items = append(items, item)
+		for _, record := range records {
+			msg := record.msg
+			if msg.Sequence > through || record.gap && len(items) > 0 {
+				break pass
+			}
+			next, read = msg.Sequence+1, msg.Sequence
+			if _, found := slices.BinarySearchFunc(known, msg.Sequence, func(p passItem, seq uint64) int { return cmp.Compare(p.item.Seq, seq) }); found {
+				continue
+			}
+			item := passItem{
+				item: native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data},
+				kept: record.frame && (r.keep == nil || r.keep(msg)),
+				gap:  record.gap,
+			}
+			if known == nil && item.kept {
+				if item.size, err = native.StoredReadItemBytes(item.item); err != nil {
+					return nil, false, fmt.Errorf("measure the item %d of %s: %w", msg.Sequence, r.stream, err)
+				}
+				taken, err := native.StoredReadPageTake(append(slices.Clip(sizes), item.size), budget, r.max)
+				if err != nil {
+					return nil, false, err
+				}
+				if taken <= len(sizes) {
+					break pass
+				}
+				sizes = append(sizes, item.size)
+			}
+			items = append(items, item)
+		}
 	}
 	return items, read == through, nil
 }
@@ -732,7 +760,7 @@ func (s *Service) readAgain(ctx context.Context, r pageRead, cursor uint64, firs
 	last := first[len(first)-1].item.Seq
 	items := first
 	for pass := 2; pass <= 3; pass++ {
-		missed, reached, err := s.readPass(ctx, r, cursor, last, 0, items)
+		missed, reached, err := s.readPass(ctx, r, cursor, last, 0, items, nil)
 		if err != nil {
 			return nil, err
 		}

@@ -86,6 +86,12 @@ type SessionCopy struct {
 	SessionContexts []string
 	// TTL is the copy's Nats-TTL; empty for fan-out's native.FanoutCopyTTL.
 	TTL string
+	// Predecessor is the copy's Envoy-Mailbox-Predecessor, fan-out's name for the record stored
+	// before it on its mailbox subject; nil writes none, as on the first record of a chain.
+	Predecessor *native.MailboxPredecessor
+	// PredecessorValue is the copy's Envoy-Mailbox-Predecessor as written, for a value fan-out
+	// never writes; empty writes Predecessor's.
+	PredecessorValue string
 	// Data is the copy's body.
 	Data []byte
 }
@@ -146,7 +152,78 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	if c.TTL != "" {
 		header.Set(native.HeaderNatsTTL, c.TTL)
 	}
+	if value := w.predecessorValue(c.Predecessor, c.PredecessorValue); value != "" {
+		header.Set(native.HeaderMailboxPredecessor, value)
+	}
 	return w.store(&natsgo.Msg{Subject: mailbox, Header: header, Data: c.Data})
+}
+
+// predecessorValue is the Envoy-Mailbox-Predecessor value a record names: value where it is not
+// empty, else predecessor's as fan-out formats it (native.FormatMailboxPredecessor), and "" for
+// none.
+func (w *Writer) predecessorValue(predecessor *native.MailboxPredecessor, value string) string {
+	w.t.Helper()
+	if value != "" || predecessor == nil {
+		return value
+	}
+	formatted, err := native.FormatMailboxPredecessor(*predecessor)
+	if err != nil {
+		w.t.Fatalf("the predecessor %+v of a session record: %v", *predecessor, err)
+	}
+	return formatted
+}
+
+// TermMarker stores in context ctx's mailbox of session sid fan-out's term marker, the content-free
+// marker of an owner term's first write to the mailbox, with the header fan-out writes
+// (native.BuildFanoutMarkerHeader): a nonce of its own, its one condition, that predecessor is the
+// mailbox subject's last sequence, and Envoy-Mailbox-Predecessor naming predecessor. It returns the
+// sequence the stream stored it at.
+func (w *Writer) TermMarker(sid, ctx string, predecessor native.MailboxPredecessor) uint64 {
+	w.t.Helper()
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		w.t.Fatalf("the mailbox of a term marker: %v", err)
+	}
+	headers, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
+		Kind:            native.MarkerTerm,
+		MailboxSubject:  mailbox,
+		MailboxStreamID: w.MailboxIdentity(),
+		ExpectedSeq:     predecessor.Seq,
+		Nonce:           id.New(),
+	})
+	if err != nil {
+		w.t.Fatalf("the header of a term marker: %v", err)
+	}
+	header := natsgo.Header(headers.Map())
+	header.Set(native.HeaderMailboxPredecessor, w.predecessorValue(&predecessor, ""))
+	msg := &natsgo.Msg{Subject: mailbox, Header: header}
+	for {
+		ack, err := w.js.PublishMsg(testnats.Context(w.t), msg)
+		if err == nil {
+			return ack.Sequence
+		}
+		// A replicated stream answers 10164 to a write conditional on a subject that a write
+		// acknowledged just before is still being applied on, while the subject's last sequence
+		// is the one named.
+		var refused *jetstream.APIError
+		if !errors.As(err, &refused) || refused.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant || w.lastOnMailbox(mailbox) != predecessor.Seq {
+			w.t.Fatalf("store a term marker on %s naming %d: %v", mailbox, predecessor.Seq, err)
+		}
+	}
+}
+
+// lastOnMailbox is the last sequence of subject in ENVOY_MAILBOXES, read at its leader, 0 where the
+// subject holds no message.
+func (w *Writer) lastOnMailbox(subject string) uint64 {
+	w.t.Helper()
+	msg, err := w.client().LastBySubject(testnats.Context(w.t), native.MailboxStream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return 0
+	}
+	if err != nil {
+		w.t.Fatalf("read the last sequence of %s: %v", subject, err)
+	}
+	return msg.Sequence
 }
 
 // Marker stores one of fan-out's markers in the context's mailbox: a registration marker, which
@@ -253,6 +330,14 @@ func (w *Writer) ContextUnknownMarker(sid, ctx, other, loss string) uint64 {
 // stays below every session copy stored after it while those expire.
 func (w *Writer) RoleCopy(project, role string, predecessor uint64) uint64 {
 	w.t.Helper()
+	return w.RoleCopyNaming(project, role, predecessor, "")
+}
+
+// RoleCopyNaming is RoleCopy whose Envoy-Role-Predecessor is value as written, for a value the
+// role service never writes, while its store still expects predecessor as the subject's last
+// sequence; empty keeps predecessor's.
+func (w *Writer) RoleCopyNaming(project, role string, predecessor uint64, value string) uint64 {
+	w.t.Helper()
 	mailbox, err := native.RoleMailboxSubject(project, role)
 	if err != nil {
 		w.t.Fatalf("the role mailbox: %v", err)
@@ -269,7 +354,23 @@ func (w *Writer) RoleCopy(project, role string, predecessor uint64) uint64 {
 	if err != nil {
 		w.t.Fatalf("the header of a role copy: %v", err)
 	}
-	return w.store(&natsgo.Msg{Subject: mailbox, Header: natsgo.Header(headers.Map()), Data: []byte(`{"role":"copy"}`)})
+	header := natsgo.Header(headers.Map())
+	if value != "" {
+		header.Set(native.HeaderRolePredecessor, value)
+	}
+	msg := &natsgo.Msg{Subject: mailbox, Header: header, Data: []byte(`{"role":"copy"}`)}
+	for {
+		ack, err := w.js.PublishMsg(testnats.Context(w.t), msg)
+		if err == nil {
+			return ack.Sequence
+		}
+		// The store expects predecessor as the subject's last sequence: a replicated stream
+		// answers 10164 while the write acknowledged just before is still being applied there.
+		var refused *jetstream.APIError
+		if !errors.As(err, &refused) || refused.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant || w.lastOnMailbox(mailbox) != predecessor {
+			w.t.Fatalf("store a role copy on %s after %d: %v", mailbox, predecessor, err)
+		}
+	}
 }
 
 func (w *Writer) store(msg *natsgo.Msg) uint64 {

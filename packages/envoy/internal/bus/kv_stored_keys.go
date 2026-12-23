@@ -35,15 +35,16 @@ var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its
 
 // subjectsPage is one STREAM.INFO answer with its subject list (nats-server v2.15.1
 // jetstream_api.go:503-507): the page's place in the whole list, when the stream was created and
-// its configuration, the stream's state with that page of its subjects, and the cluster the
-// answering copy names, with its leader.
+// its configuration, the stream's state with that page of its subjects, the cluster the answering
+// copy names, with its leader, and the answering server's clock as it gathered the answer (ts).
 type subjectsPage struct {
-	Error   *jetstream.APIError    `json:"error,omitempty"`
-	Total   int                    `json:"total"`
-	Created time.Time              `json:"created"`
-	Config  *streamPageConfig      `json:"config,omitempty"`
-	State   *jetstream.StreamState `json:"state,omitempty"`
-	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Error     *jetstream.APIError    `json:"error,omitempty"`
+	Total     int                    `json:"total"`
+	Created   time.Time              `json:"created"`
+	Config    *streamPageConfig      `json:"config,omitempty"`
+	State     *jetstream.StreamState `json:"state,omitempty"`
+	Cluster   *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	TimeStamp time.Time              `json:"ts"`
 }
 
 // id is the identity the page's stream carries under StreamIDMetadataKey, "" for none.

@@ -91,7 +91,9 @@ type hooks struct {
 	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan,
 	// proves that a mailbox read's filter holds nothing to read, or decides whether a key read's
 	// "no message" is unlisted (readKey), so a test supplies a stale or incomplete subject index
-	// independently of the message-get answers.
+	// independently of the message-get answers; and, with the record's mailbox subject, the answer
+	// whose ts the session rule of a missing predecessor reads after its re-read (explainMissing),
+	// so a test supplies a server's clock that only days of waiting reach.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// evidenceFirstRecord replaces the server-stored time of the record that an evidence read's
 	// message get of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none, so a test supplies

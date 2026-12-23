@@ -170,8 +170,8 @@ type owedReading struct {
 // one names no cursor of this stream, so the stream counts from its first item; a position under
 // another pair than the resolved one names no cursor of this registration, so its read_seq counts as
 // 0 and it has not passed the activation point. Each item is found by leader-routed reads of
-// ENVOY_MAILBOXES on conn (bus.Client.NextBySubject), one for each item passed over and none past
-// the captured tail, never by a reader, so a tail check still makes none.
+// ENVOY_MAILBOXES on conn (bus.Client.NextBySubject), one for each item passed over and each a
+// predecessor's re-read makes (chainStep), never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair native.ContextRetirementPair, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, conn, h.sid, h.cid)
 	if err != nil {
@@ -219,12 +219,14 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 // stream, so a sequence of another stream history does not match. It has once the position's
 // read_seq, valid for that registration (its registration_seq and registration_stream are the
 // pair), is at or above the marker. The own mailbox is read forward on conn at the stream's leader
-// from its first item until the marker or past read_seq: the head keeps no mailbox identity beside
-// its pair, so its tail is no place to start from.
+// from its first item until the marker or past read_seq, each item's predecessor checked
+// (chainStep): the head keeps no mailbox identity beside its pair, so its tail is no place to start
+// from.
 func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading, mailbox string, pair native.ContextRetirementPair, position native.NativePosition) (bool, error) {
 	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
 		return false, nil
 	}
+	links := newMailboxChain(r.identity, 0, false)
 	for next := uint64(1); next <= position.ReadSeq; {
 		msg, err := conn.NextBySubject(ctx, native.MailboxStream, mailbox, next)
 		if errors.Is(err, bus.ErrNoMessage) {
@@ -233,17 +235,23 @@ func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading
 		if err != nil {
 			return false, fmt.Errorf("read %s from %d: %w", mailbox, next, err)
 		}
-		if msg.Sequence > position.ReadSeq {
-			return false, nil
-		}
 		next = msg.Sequence + 1
-		frame, err := storedFrame(msg, r.identity, r.requestID)
-		if err != nil || frame.Item.Type != native.ItemTypeMarker || frame.Item.Marker != native.MarkerRegistration ||
-			frame.Item.MarkerSource == nil || frame.Item.MarkerSource.Seq != pair.Seq {
-			continue
+		step, err := s.chainStep(ctx, conn, links, msg)
+		if err != nil {
+			return false, err
 		}
-		if stream, err := native.RegistrationStream(frame.Item.MarkerSource.StreamID); err == nil && stream == pair.Stream {
-			return true, nil
+		for _, record := range step.deliveries(msg) {
+			if record.msg.Sequence > position.ReadSeq {
+				return false, nil
+			}
+			frame, err := storedFrame(record.msg, r.identity, r.requestID)
+			if err != nil || frame.Item.Type != native.ItemTypeMarker || frame.Item.Marker != native.MarkerRegistration ||
+				frame.Item.MarkerSource == nil || frame.Item.MarkerSource.Seq != pair.Seq {
+				continue
+			}
+			if stream, err := native.RegistrationStream(frame.Item.MarkerSource.StreamID); err == nil && stream == pair.Stream {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
@@ -251,9 +259,11 @@ func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading
 
 // firstOwed is the first data copy on filter after sequence after and at or below the reading's
 // tail that view admits (admits), every data copy where view is nil, read forward on conn at the
-// leader of ENVOY_MAILBOXES one item at a time, and nil when there is none. An item the frame
-// builder refuses is no data copy any frame carries, and is passed over with every marker and gap.
+// leader of ENVOY_MAILBOXES one item at a time, each item's predecessor checked (chainStep), and
+// nil when there is none. An item the frame builder refuses is no data copy any frame carries, and
+// is passed over with every marker and gap.
 func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading, filter string, after uint64, view *mergedView) (*bus.SubjectMessage, error) {
+	links := newMailboxChain(r.identity, after, false)
 	for next := after + 1; next <= r.tail; {
 		msg, err := conn.NextBySubject(ctx, native.MailboxStream, filter, next)
 		if errors.Is(err, bus.ErrNoMessage) {
@@ -262,24 +272,30 @@ func (s *Service) firstOwed(ctx context.Context, conn *bus.Client, r owedReading
 		if err != nil {
 			return nil, fmt.Errorf("read %s from %d: %w", filter, next, err)
 		}
-		if msg.Sequence > r.tail {
-			return nil, nil
-		}
 		next = msg.Sequence + 1
-		frame, err := storedFrame(msg, r.identity, r.requestID)
-		if err != nil || frame.Item.Type != native.ItemTypeCopy {
-			continue
+		step, err := s.chainStep(ctx, conn, links, msg)
+		if err != nil {
+			return nil, err
 		}
-		if view != nil {
-			in, err := s.admits(ctx, view, frame)
-			if err != nil {
-				return nil, err
+		for _, record := range step.deliveries(msg) {
+			if record.msg.Sequence > r.tail {
+				return nil, nil
 			}
-			if !in {
+			frame, err := storedFrame(record.msg, r.identity, r.requestID)
+			if err != nil || frame.Item.Type != native.ItemTypeCopy {
 				continue
 			}
+			if view != nil {
+				in, err := s.admits(ctx, view, frame)
+				if err != nil {
+					return nil, err
+				}
+				if !in {
+					continue
+				}
+			}
+			return &record.msg, nil
 		}
-		return &msg, nil
 	}
 	return nil, nil
 }
