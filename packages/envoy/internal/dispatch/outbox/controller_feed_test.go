@@ -562,3 +562,79 @@ func TestTheOutboxSeeksBothDeliveryLanesWithoutWalkingTheOther(t *testing.T) {
 		})
 	}
 }
+
+func TestADueRetryDoesNotWalkTheOtherDeliveryLane(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		name       string
+		sparseType string
+		denseType  string
+	}{
+		{"ordinary retry behind many due feeds", "project.updated", model.ControllerFeedEventType},
+		{"feed retry behind many due ordinary events", model.ControllerFeedEventType, "project.updated"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			ctx := t.Context()
+			database := storetest.Open(t)
+			seedProject(t, database)
+			// Place the single sparse event last in retry order, but give it the first id
+			// so it is selected by the send budget once the retry query finds it.
+			if _, err := database.Pool.Exec(ctx, `
+				insert into events (project_key, seq, type, actor, payload, notify, next_attempt_at)
+				select 'TT', n, case when n = 1 then $1 else $2 end,
+					'{"kind":"system","id":"fixture"}', '{}', false,
+					now() - case when n = 1 then interval '1 minute' else interval '2 minutes' end
+				from generate_series(1, 4001) n order by n
+			`, fixture.sparseType, fixture.denseType); err != nil {
+				t.Fatalf("write the due retry backlog: %v", err)
+			}
+			var sparseID int64
+			if err := database.Pool.QueryRow(ctx, `select id from events where type = $1`, fixture.sparseType).Scan(&sparseID); err != nil {
+				t.Fatalf("read the sparse retry's identity: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, "analyze events"); err != nil {
+				t.Fatalf("analyze the due backlog: %v", err)
+			}
+			var raw []byte
+			if err := database.Pool.QueryRow(ctx, "explain (analyze, buffers, format json) "+readBatchSQL,
+				batchSize, []string{}, model.RecordEventTypes, recordLanePrefix, controllerFeedLanePrefix).Scan(&raw); err != nil {
+				t.Fatalf("explain the live batch query: %v", err)
+			}
+			var explanation []struct{ Plan planNode }
+			if err := json.Unmarshal(raw, &explanation); err != nil || len(explanation) != 1 {
+				t.Fatalf("decode the live batch plan: %v: %s", err, raw)
+			}
+			t.Logf("claim plan with one due %s and 4000 due %s:\n%s", fixture.sparseType, fixture.denseType, raw)
+			var eventScans int
+			explanation[0].Plan.walk(func(node planNode) {
+				if node.Relation != "events" {
+					return
+				}
+				eventScans++
+				if node.NodeType == "Seq Scan" || node.RemovedByFilter != 0 {
+					t.Errorf("retry batch walks the other lane: %s on %s removed %.0f rows", node.NodeType, node.Index, node.RemovedByFilter)
+				}
+			})
+			if eventScans == 0 {
+				t.Fatal("the plan contained no scans of events")
+			}
+			items, _, _, err := readBatch(ctx, Deps{Store: database, lanes: newLanes(nil)})
+			if err != nil {
+				t.Fatalf("claim the due retry fixtures: %v", err)
+			}
+			var sparse, dense int
+			for _, item := range items {
+				switch {
+				case item.event.ID == sparseID && item.event.Type == fixture.sparseType:
+					sparse++
+				case item.event.Type == fixture.denseType:
+					dense++
+				}
+			}
+			if sparse != 1 || dense != batchSize-1 {
+				t.Errorf("selected %d sparse and %d dense retries; want one exact sparse retry %d and %d dense retries",
+					sparse, dense, sparseID, batchSize-1)
+			}
+		})
+	}
+}
