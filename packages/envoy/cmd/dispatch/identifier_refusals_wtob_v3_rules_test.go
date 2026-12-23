@@ -92,6 +92,9 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-68", wtobV3TestWB68)
 	t.Run("WB-69", wtobV3TestWB69)
 	t.Run("WB-70", wtobV3TestWB70)
+	t.Run("WB-71", wtobV3TestWB71)
+	t.Run("WB-72", wtobV3TestWB72)
+	t.Run("WB-74", wtobV3TestWB74)
 }
 
 // wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -247,3 +249,198 @@ func wtobWB68Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB68Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-71: B'' records whether a role holder's publisher proved its session ----
+
+// wtobWB71Routes are the role-holder publications, each of which inserts its by-session rows with
+// its caller's proof (api/issue_role_holders.go:742-751 at 298a7f84).
+var wtobWB71Routes = []string{"/api/v1/issues/{key}/role-holders", "/api/v2/issues/{key}/role-holder-set", "/api/v2/issues/{key}/role-holder-session-set"}
+
+// wtobWB71Proven is the daemon_proven a publication of c's request writes: writer.actor.Proven, true
+// for a broker token that proves the daemon's session legion-daemon:<project>, the one session that
+// publishes, and false for a credential that proves no session, as the shared agent token; ok is
+// false for any other credential, whose proof the entry does not state.
+func wtobWB71Proven(c *identifierWToBCase) (proven, ok bool) {
+	switch c.Request.Credential {
+	case credSharedAgent, credUnauthenticated:
+		return false, true
+	case credBrokerPerson:
+		return true, strings.HasPrefix(c.Request.ProvedSession, "legion-daemon:")
+	}
+	return false, false
+}
+
+// wtobWB71Image takes daemon_proven out of B's image of an issue_role_session_holders row, where W's
+// image lacks it, held to want: migration 20261222141800 adds the column (its :12 at 298a7f84) and
+// the publication writes its caller's proof into each row it inserts.
+func wtobWB71Image(want bool) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		if _, wHas := l["daemon_proven"]; wHas {
+			return nil, nil, false, errors.New("W's issue_role_session_holders row holds daemon_proven, a column W's schema lacks")
+		}
+		v, bHas := r["daemon_proven"]
+		if !bHas {
+			return nil, nil, false, errors.New("B's issue_role_session_holders row lacks daemon_proven, a column B's schema adds")
+		}
+		if v != any(want) {
+			return nil, nil, false, fmt.Errorf("B's issue_role_session_holders daemon_proven is %s, where the request's credential proves %t", wtobFxShownJSON(v), want)
+		}
+		return left, wtobWithout(r, "daemon_proven"), false, nil
+	}
+}
+
+// wtobWB71Answer permits B's daemon_proven on the role-holder publications' rows (wtobWB71Image).
+func wtobWB71Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	_, b, observed := wtobFxObserved(c)
+	if !observed || !identifierWToBRoute(c, http.MethodPut, wtobWB71Routes...) {
+		return nil
+	}
+	rows := b.Tables["issue_role_session_holders"]
+	if !slices.ContainsFunc(rows, func(row r4TableRow) bool {
+		_, has := wtobFxImage(row, "after")["daemon_proven"]
+		_, had := wtobFxImage(row, "before")["daemon_proven"]
+		return has || had
+	}) {
+		return nil
+	}
+	proven, ok := wtobWB71Proven(c)
+	if !ok {
+		return fmt.Errorf("WB-71 states no proof for a %s credential proving %q", c.Request.Credential, c.Request.ProvedSession)
+	}
+	wtobFxRowPaths(out, "WB-71", "issue_role_session_holders", rows, wtobWB71Image(proven))
+	return nil
+}
+
+func wtobWB71Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-72: B'' records each release pass it completes at boot ----
+
+// wtobWB72Passes are the passes a step-off boot of 298a7f84 records a receipt of, under its release
+// build (readiness.PassVersionCountsFill, PassDecisionsPhase1, PassParentStatusRepair,
+// internal/dispatch/readiness/readiness.go:18-21; cmd/dispatch/release_passes.go:109-185).
+var wtobWB72Passes = []string{"version-counts-fill", "decisions-phase-1", "parent-status-repair"}
+
+// wtobWB72Rows judges B's release_pass_receipts rows of a window, a table W's schema lacks
+// (store/migrations/20261222175000_release_pass_receipts.up.sql:9-14 at 298a7f84): each a receipt
+// RecordPassReceipt upserts at a boot (internal/dispatch/readiness/readiness.go:44-52), so only where
+// the window launched a process, under the build of B's own stack (its stamped commit,
+// cmd/dispatch/release_build.go:21-24), of one of the boot's passes, with completed_at inside the
+// window and, on a row the boot updated, only completed_at moved.
+func wtobWB72Rows(rows []r4TableRow, own string, launched int, window identifierTimeWindow) error {
+	if launched == 0 {
+		return errors.New("B's window holds release_pass_receipts rows, where it launched no process whose boot records one")
+	}
+	for _, row := range rows {
+		after := wtobFxImage(row, "after")
+		if after == nil {
+			return fmt.Errorf("B's release_pass_receipts row %s was %s, where a boot only upserts a receipt", row.Key, wtobFxOperation(row))
+		}
+		if build := wtobFxText(after["build"]); build != own {
+			return fmt.Errorf("B's release_pass_receipts row %s names build %s, not %s, the build of B's own stack", row.Key, build, own)
+		}
+		if pass := wtobFxText(after["pass"]); !slices.Contains(wtobWB72Passes, pass) {
+			return fmt.Errorf("B's release_pass_receipts row %s names pass %s, which a boot does not record", row.Key, pass)
+		}
+		if before := wtobFxImage(row, "before"); before != nil {
+			for _, column := range sortedMapKeys(before, after) {
+				if column != "completed_at" && !jsonEqualExact(before[column], after[column]) {
+					return fmt.Errorf("B's release_pass_receipts row %s changed %s, where a boot's upsert moves completed_at alone", row.Key, column)
+				}
+			}
+		}
+		at, ok := wtobFxTime(after["completed_at"])
+		if !ok || at.Before(window.Start.Truncate(time.Microsecond)) || at.After(window.End) {
+			return fmt.Errorf("B's release_pass_receipts row %s completed_at %s is outside the window", row.Key, wtobFxShownJSON(after["completed_at"]))
+		}
+	}
+	return nil
+}
+
+// wtobWB72Answer takes B's release_pass_receipts out of a window whose boot recorded them
+// (wtobWB72Rows), where W's window holds no such table.
+func wtobWB72Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok || len(b.Tables["release_pass_receipts"]) == 0 {
+		return nil
+	}
+	if _, wHas := w.Tables["release_pass_receipts"]; wHas {
+		return errors.New("W's window holds release_pass_receipts, a table W's schema lacks")
+	}
+	if err := wtobWB72Rows(b.Tables["release_pass_receipts"], cmp.Or(c.B.BuildCommit, b.BuildCommit), b.Launched, b.Window); err != nil {
+		return err
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-72", Source: "the release pass receipts of the boot of a process the window launched", Side: 1,
+		Table: "release_pass_receipts", WholeTable: true})
+	return nil
+}
+
+func wtobWB72Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-74: B'' reports its CI intake on /metrics ----
+
+// wtobWB74Gauges are the CI intake's four gauges with no labels, which every scrape of a 298a7f84
+// process with NATS carries from its start (delivery/ci_event_intake.go:49-61,97-108,
+// ci_event_intake_tuning.go:95-127, internal/metrics/metrics.go:455-461 at 298a7f84), each with the
+// values a quiet intake gives it: no message held, none pending, none waiting, and bound 1 on the
+// process that holds the intake's hold and 0 on another (ci_event_intake.go:213,276-280).
+var wtobWB74Gauges = map[string][]string{
+	"envoy_dispatch_ci_intake_held_messages":          {"0"},
+	"envoy_dispatch_ci_intake_lag_messages":           {"0"},
+	"envoy_dispatch_ci_intake_oldest_pending_seconds": {"0"},
+	"envoy_dispatch_ci_intake_bound":                  {"0", "1"},
+}
+
+// wtobWB74Families are wtobWB74Gauges as families, none with a label.
+var wtobWB74Families = func() []wtobFxMetricFamily {
+	var out []wtobFxMetricFamily
+	for _, name := range slices.Sorted(maps.Keys(wtobWB74Gauges)) {
+		out = append(out, wtobFxMetricFamily{name: name, labels: map[string]func(string) bool{}})
+	}
+	return out
+}()
+
+// wtobWB74Judge holds B's samples of the four gauges to their shape and values: each present once,
+// with no label, at a value wtobWB74Gauges permits.
+func wtobWB74Judge(samples map[string]wtobFxMetricSample) error {
+	if err := wtobFxMetricShape(wtobWB74Families)(samples); err != nil {
+		return err
+	}
+	values := map[string]string{}
+	for series, sample := range samples {
+		values[sample.name] = sample.value
+		value, err := strconv.ParseFloat(sample.value, 64)
+		if err != nil || !slices.ContainsFunc(wtobWB74Gauges[sample.name], func(want string) bool { w, _ := strconv.ParseFloat(want, 64); return value == w }) {
+			return fmt.Errorf("B's %s is %s, where a quiet CI intake gives it %v", series, sample.value, wtobWB74Gauges[sample.name])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(wtobWB74Gauges)) {
+		if _, ok := values[name]; !ok {
+			return fmt.Errorf("B's scrape lacks %s, which every scrape of a process with NATS carries", name)
+		}
+	}
+	return nil
+}
+
+func wtobWB74Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB74Observation takes B's four CI intake gauges out of a case's metrics scrape where W's holds
+// none (wtobWB74Judge). The intake's other families have no sample until a CI message, a gap or a
+// retried parked row arrives (internal/metrics/metrics.go:102-107; cievents/handlers.go:223-260 at
+// 298a7f84), and no harness listener publishes a CI copy, so a sample of another
+// envoy_dispatch_ci_ family fails, named.
+func wtobWB74Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	if b := c.B.Logs[wtobFxMetricsStream]; len(b) == 1 {
+		for _, series := range slices.Sorted(maps.Keys(b[0].Attrs)) {
+			name := wtobFxMetricSampleOf(series, b[0].Attrs[series]).name
+			if _, gauge := wtobWB74Gauges[name]; strings.HasPrefix(name, "envoy_dispatch_ci_") && !gauge {
+				return fmt.Errorf("log:%s: B's scrape holds %s, a CI intake series no quiet intake serves", wtobFxMetricsStream, series)
+			}
+		}
+	}
+	return wtobFxMetricTakeOut(c, out, "WB-74", "the CI intake's gauges", wtobWB74Families, wtobWB74Judge)
+}

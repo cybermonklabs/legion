@@ -126,3 +126,120 @@ func wtobV3TestWB68(t *testing.T) {
 		build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", nil),
 			token("t-1", map[string]any{"projects": []any{}, "expires_at": "2027-03-17T12:01:00.5Z"})), wtobWB55Answer, wtobWB68Answer))
 }
+
+// wtobV3TestWB71 holds B's daemon_proven on a role-holder publication's rows to the request's
+// credential: false on the shared agent token, true on a broker token proving the daemon's session;
+// each near miss fails by name.
+func wtobV3TestWB71(t *testing.T) {
+	row := func(extra map[string]any) map[string]any {
+		out := map[string]any{"issue_key": "K7-1", "role": "architect", "session": "legion-daemon:K7", "claim": "", "works_step": false, "recorded_at": "2026-12-17T12:01:00.5+00:00"}
+		maps.Copy(out, extra)
+		return out
+	}
+	build := func(pattern string, cred identifierCredentialKind, proved string, wExtra, bExtra map[string]any) identifierWToBCase {
+		tables := func(extra map[string]any) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"issue_role_session_holders": {wtobFxRow("issue_key=K7-1,role=architect,session=legion-daemon:K7", "added", nil, row(extra))}}
+		}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: pattern, Credential: cred, ProvedSession: proved},
+			W:       wtobFxNeutral(wtobFxDelta(wtobFxLWin, tables(wExtra), nil, nil), nil),
+			B:       wtobFxNeutral(wtobFxDelta(wtobFxRWin, tables(bExtra), nil, nil), nil)}
+	}
+	const set = "/api/v2/issues/{key}/role-holder-set"
+	proof := func(v bool) map[string]any { return map[string]any{"daemon_proven": v} }
+	recorded := build(set, credSharedAgent, "", nil, proof(false))
+	wtobFxExpect(t, "the shared token's publication", true, wtobFxEffects(compareWToB, recorded, wtobWB71Answer))
+	wtobFxExpect(t, "the daemon's proved publication", true, wtobFxEffects(compareWToB, build("/api/v1/issues/{key}/role-holders", credBrokerPerson, "legion-daemon:K7", nil, proof(true)), wtobWB71Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB71Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	wtobFxExpect(t, "another route", false, wtobFxEffects(compareWToB, build("/api/v2/issues/{key}/role-holders-other", credSharedAgent, "", nil, proof(false)), wtobWB71Answer))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"true on a shared token":                    {build(set, credSharedAgent, "", nil, proof(true)), "daemon_proven is true, where the request's credential proves false"},
+		"false on the daemon's proof":               {build(set, credBrokerPerson, "legion-daemon:K7", nil, proof(false)), "daemon_proven is false, where the request's credential proves true"},
+		"the member on W":                           {build(set, credSharedAgent, "", proof(false), proof(false)), "W's issue_role_session_holders row holds daemon_proven"},
+		"a credential the entry names no proof for": {build(set, credPersonalPerson, "", nil, proof(false)), "WB-71 states no proof for a personal-person credential"},
+		"another new member":                        {build(set, credSharedAgent, "", nil, map[string]any{"daemon_proven": false, "proof_at": nil}), "proof_at unexpected member on right"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB71Answer))
+	}
+}
+
+// wtobV3TestWB72 holds B's release_pass_receipts to the boot of a process the window launched: its
+// own build's receipts of the boot's passes, completed inside the window, taken out whole; each near
+// miss fails by name.
+func wtobV3TestWB72(t *testing.T) {
+	const own, other = "298a7f84cee49e726c8f0e7f85faaa7d3b083517", "6cece6d2631cdcae657df24b08c873a9acc6e08d"
+	in := wtobFxRWin.Start.Add(500 * time.Millisecond).Format(time.RFC3339Nano)
+	receipt := func(pass, build, at string) map[string]any {
+		return map[string]any{"pass": pass, "build": build, "completed_at": at}
+	}
+	build := func(launched int, rows ...r4TableRow) identifierWToBCase {
+		b := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"release_pass_receipts": rows}, nil, nil)
+		b.Launched, b.BuildCommit = launched, own
+		return identifierWToBCase{Mode: compareWToB, Answer: "window:restart",
+			W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{}, nil, nil), nil), B: wtobFxNeutral(b, nil)}
+	}
+	added := func(pass, build, at string) r4TableRow {
+		return wtobFxRow("pass="+pass+",build="+build, "added", nil, receipt(pass, build, at))
+	}
+	recorded := build(1, added("version-counts-fill", own, in), added("decisions-phase-1", own, in))
+	wtobFxExpect(t, "a launched process's receipts", true, wtobFxEffects(compareWToB, recorded, wtobWB72Answer))
+	renewed := build(1, wtobFxRow("pass=version-counts-fill,build="+own, "changed", receipt("version-counts-fill", own, wtobFxStart.Format(time.RFC3339Nano)), receipt("version-counts-fill", own, in)))
+	wtobFxExpect(t, "a restart of the same build renewing its receipt", true, wtobFxEffects(compareWToB, renewed, wtobWB72Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB72Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	onW := recorded
+	onW.W = wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"release_pass_receipts": {added("version-counts-fill", own, in)}}, nil, nil), nil)
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"another build's receipt":     {build(1, added("version-counts-fill", other, in)), "names build " + other + ", not " + own},
+		"no process start":            {build(0, added("version-counts-fill", own, in)), "where it launched no process whose boot records one"},
+		"another pass":                {build(1, added("document-search", own, in)), "names pass document-search, which a boot does not record"},
+		"another column changed":      {build(1, wtobFxRow("pass=version-counts-fill,build="+own, "changed", receipt("version-counts-fill", other, in), receipt("version-counts-fill", own, in))), "changed build"},
+		"a receipt before the window": {build(1, added("version-counts-fill", own, wtobFxStart.Format(time.RFC3339Nano))), "is outside the window"},
+		"a deleted receipt":           {build(1, wtobFxRow("pass=version-counts-fill,build="+own, "deleted", receipt("version-counts-fill", own, in), nil)), "was deleted, where a boot only upserts a receipt"},
+		"the table on W":              {onW, "W's window holds release_pass_receipts"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB72Answer))
+	}
+}
+
+// wtobV3TestWB74 holds B's CI intake gauges on a case's metrics scrape: the four, each with no
+// label, held messages, lag and oldest pending at 0 and bound 0 or 1, taken out where W's scrape
+// holds none; each near miss fails by name.
+func wtobV3TestWB74(t *testing.T) {
+	const held, lag, oldest, bound = "envoy_dispatch_ci_intake_held_messages", "envoy_dispatch_ci_intake_lag_messages",
+		"envoy_dispatch_ci_intake_oldest_pending_seconds", "envoy_dispatch_ci_intake_bound"
+	gauges := func(edit func(map[string]any)) map[string]any {
+		out := map[string]any{held: "0", lag: "0", oldest: "0", bound: "1"}
+		if edit != nil {
+			edit(out)
+		}
+		return out
+	}
+	scrape := func(edit func(map[string]any)) identifierWToBObservationCase {
+		return wtobV3Scrape(wtobV3ScrapeCommon, wtobV3Series(wtobV3ScrapeCommon, gauges(edit)))
+	}
+	wtobFxExpect(t, "the holder's gauges", true, wtobFxR4(compareWToB, scrape(nil), wtobWB74Observation))
+	wtobFxExpect(t, "a standby's gauges", true, wtobFxR4(compareWToB, scrape(func(s map[string]any) { s[bound] = "0" }), wtobWB74Observation))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxR4(compareBToH, scrape(nil), wtobWB74Observation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, scrape(nil), func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }))
+	for name, tc := range map[string]struct {
+		c    identifierWToBObservationCase
+		want string
+	}{
+		"a held message":    {scrape(func(s map[string]any) { s[held] = "1" }), "B's " + held + " is 1, where a quiet CI intake gives it [0]"},
+		"bound 2":           {scrape(func(s map[string]any) { s[bound] = "2" }), "B's " + bound + " is 2, where a quiet CI intake gives it [0 1]"},
+		"a label":           {scrape(func(s map[string]any) { delete(s, lag); s[lag+`{durable="dispatch-ci"}`] = "0" }), "has the labels"},
+		"a gauge missing":   {scrape(func(s map[string]any) { delete(s, oldest) }), "B's scrape lacks " + oldest},
+		"an intake counter": {scrape(func(s map[string]any) { s[`envoy_dispatch_ci_intake_applied_total{kind="check_run"}`] = "1" }), "a CI intake series no quiet intake serves"},
+		"the gauges on W":   {wtobV3Scrape(wtobV3Series(wtobV3ScrapeCommon, gauges(nil)), wtobV3Series(wtobV3ScrapeCommon, gauges(nil))), "W's scrape holds"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB74Observation))
+	}
+}

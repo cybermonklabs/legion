@@ -209,6 +209,9 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-68", wtobWB68Answer, wtobWB68Observation},
 	{"WB-69", wtobWB69Answer, wtobWB69Observation},
 	{"WB-70", wtobWB70Answer, wtobWB70Observation},
+	{"WB-71", wtobWB71Answer, wtobWB71Observation},
+	{"WB-72", wtobWB72Answer, wtobWB72Observation},
+	{"WB-74", wtobWB74Answer, wtobWB74Observation},
 }
 
 // identifierWToBAfterTables are the tables whose rows after a request the list's builders bind
