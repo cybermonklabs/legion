@@ -65,6 +65,8 @@ type recordWatchRig struct {
 	barriers atomic.Uint64
 	// between, when set, runs at the next attach, between the watch's start and its mark.
 	between atomic.Pointer[func()]
+	// logs is what the watch and the intake log (captureIntakeLogs).
+	logs func() []map[string]any
 }
 
 func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
@@ -82,7 +84,7 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	storeMarksHead(t, ctx, pool, marksRepo, betweenPull, watchH1, "open", marksIssue)
 	storeMarksHead(t, ctx, pool, marksRepo, sentinelPull, watchH1, "open", watchSentinel)
 	storeMarksHead(t, ctx, pool, marksOtherRepo, unheldPull, watchH1, "open", "")
-	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url}
+	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url, logs: captureIntakeLogs(t)}
 	hook := func() {
 		r.attaches.Add(1)
 		if between := r.between.Swap(nil); between != nil {
@@ -249,19 +251,36 @@ func (r *recordWatchRig) settle(number int, sha string, claimed cistore.State) {
 	}
 }
 
-// barrier writes a run of #79 at its current head and waits until the watch has applied that put,
-// which moves #79's expiry later: the watch applies puts in order, so every put before the barrier
-// has been applied, and every mark it made is in, by then.
+// barrier writes a run of #79 at its current head and waits until the watch has applied that put:
+// it moves #79's expiry later, or, where another transaction of the test's database holds #79's head
+// row, the watch marks #79's issues and leaves the expiry to the settle (writeRecord), which no
+// test here runs. The watch applies puts in order, so every put before the barrier has been
+// applied, and every mark it made is in, by then.
 func (r *recordWatchRig) barrier() {
 	r.t.Helper()
 	before, _ := r.expiresAt(sentinelPull)
+	held := r.heldRowPuts(sentinelPull)
 	r.record(sentinelPull, watchH1, "sentinel", 5000+r.barriers.Add(1), "in_progress", "")
 	waitFor(r.t, func() bool {
 		at, kept := r.expiresAt(sentinelPull)
-		return kept && at.After(before)
+		return kept && at.After(before) || r.heldRowPuts(sentinelPull) > held
 	}, func() string {
-		return fmt.Sprintf("the watch never applied the barrier's write: #79's expiry stays %s", before)
+		return fmt.Sprintf("the watch never applied the barrier's write: #79's expiry stays %s, and the watch found its head row held for %d puts, as before the write", before, held)
 	})
+}
+
+// heldRowPuts is how many puts of acme/tools' pull request number the watch found the head row of
+// held by another transaction (writeRecord's line).
+func (r *recordWatchRig) heldRowPuts(number int) int {
+	r.t.Helper()
+	puts := 0
+	for _, line := range r.logs() {
+		if line["msg"] == "dispatch delivery: the CI record watch found a head row held; it marks the pull request's issues, whose settle keeps the record's expiry" &&
+			line["pr"] == float64(number) {
+			puts++
+		}
+	}
+	return puts
 }
 
 // holders is the marks of the two issues holding #70, after a barrier.
@@ -552,7 +571,6 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 	t.Run("with no App key, a replaced connection attaches the watch again", func(t *testing.T) {
 		t.Parallel()
-		logs := captureIntakeLogs(t)
 		_, uri := testnats.Start(t)
 		proxy := testnats.StartProxy(t, uri)
 		r := newRecordWatchRig(t, uri)
@@ -577,7 +595,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			t.Fatalf("the watch's hold is %q after the replaced connection, want %q still: no new take of the hold", again, holder)
 		}
 		takes := 0
-		for _, line := range logs() {
+		for _, line := range r.logs() {
 			if line["msg"] == "dispatch delivery: took the CI record watch's hold" {
 				takes++
 			}
