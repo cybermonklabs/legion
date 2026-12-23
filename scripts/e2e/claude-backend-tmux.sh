@@ -88,20 +88,6 @@
 #     alone, and a run of the proxy route that sets one is refused by name.
 # The run's notes name the App and the broker profile of each role and of the proof human
 # (note_github_route).
-# Postgres and NATS are docker containers where docker is on PATH. Where it is not, as in a Legion
-# issue pod, Postgres is a private cluster of the pod's legion-testpg in the run's work directory,
-# on a loopback port the kernel picked, for the user legion_e2ecc with no password, and NATS is the
-# nats-server packages/envoy/go.mod pins, built for the run (start_postgres, start_nats); the
-# teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
-# refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
-# pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
-# own Claude launch installs it, and runs that binary (resolve_claude_code). The daemon's PATH
-# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj and tmux stand
-# right behind it (real_bin_path), each the one mise names, or, where mise pins no version of it, as
-# in such a pod, the first on PATH that is the program itself, past the pod's wrapper scripts, with
-# the pinned bun beside them (pinned_bun). With LEGION_OMP_PATH set, as a pod sets it to its own
-# Oh My Pi, every Oh My Pi pane and both plugin installs (lib/install-plugin-profile.sh --omp-path)
-# run that binary, and the run installs no build of .omp-pin (resolve_omp).
 # The NATS container publishes its port, and the built nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
@@ -699,26 +685,8 @@ fi
 # preamble gives its agent-secrets this shell's own broker and identity back.
 github_apps_client_preamble=$dispatch_broker_client_preamble
 write_role_apps
-# The Bun on PATH must be the release the repository's .bun-version pins, the file
-# packages/claude-envoy/scripts/build.ts reads: the rig builds the run's claude-envoy with it, and
-# that build refuses any other (assertPinnedBun, LEGION-568). Checked here, before the first bun this
-# run starts (lib/app-logins.ts, just below), so a devbox whose version manager defaults to another
-# release is refused by name rather than at the build line in the rig. After write_github_apps, so
-# the App inputs' own checks above run whatever the Bun. The bun is asked once, by pinned_bun
-# (lib/rig.sh), for its release and the binary it runs, which `$bun_bin` holds; a bun that cannot
-# run is refused with its own words.
 bun_bin=$(pinned_bun "the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568)") || exit 1
 read_app_logins
-# The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
-# global config from the box's own gh, jj, tmux and bun shims: a pane's jj shim hands the call back
-# to itself (exit 127), and the pane's MCP server finds no bun. So the real gh, jj and tmux mise
-# resolves here, or where it pins none, as in a Legion issue pod, the first of each on PATH that is
-# the program itself, past the pod's wrapper scripts, and the pinned bun (`$bun_bin`) come first on
-# the daemon's PATH behind its launcher directory, which must lead it (legion_path, lib/rig.sh), and
-# which every pane inherits with the rest of the daemon's own environment; LEGION_BUN_PATH names
-# that bun. The real tmux is among them because the daemon runs the first tmux on its own PATH past
-# the launcher directory under the pane environment, where a shimmed tmux finds the operator's mise
-# config untrusted.
 realbin=$(real_bin_path "$work/realbin" gh jj tmux)
 ln -sfn "$bun_bin" "$realbin/bun"
 route_proof_human_gh
@@ -774,7 +742,6 @@ note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_
 # before the listener starts.
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 # The fake broker runs this checkout's fake-broker.ts, which needs its node_modules.
-# `env` (here and below): lib/source-scan.ts's runUnknownHead would read "$bun_bin" as `source`.
 (cd "$root" && env "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
 dispatch_broker_start

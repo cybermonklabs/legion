@@ -71,14 +71,6 @@ function programAt(candidate: string, name: string, outside: string | undefined)
   return existsSync(path) && beyond(outside, path) ? path : null;
 }
 
-/**
- * A directory of a link to each of `tools` this host has, by its name, for a test to put first on
- * each child's PATH; each tool is read with hostTool at the test file's module scope, before any
- * directory of a row's own goes first on a child's PATH. Call it where temporaryDirectory is
- * called, at a test file's module scope or in a `describe` body: it reserves the directory there
- * under `prefix`, and registers the `beforeAll` that makes the links below the one that makes the
- * directory.
- */
 export function hostToolsBin(
   prefix: string,
   tools: Readonly<Record<string, string | null>>
@@ -91,12 +83,6 @@ export function hostToolsBin(
   return bin;
 }
 
-/**
- * The interpreter `python3` names in this process's own environment (`sys.executable`), by its
- * absolute path, for a test that starts Python under an environment of its own
- * (docs/testing/bun-tests.md). Call it once, where the test starts: it runs python3, and it throws,
- * naming what python3 answered, when that is no absolute path.
- */
 export function pythonInterpreter(): string {
   const answer = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"], {
     stdout: "pipe",

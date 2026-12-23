@@ -15,7 +15,6 @@ import { restoreEnvironment } from "./environment";
 import { callerMiseEnvironment } from "./mise-environment";
 import { temporaryDirectories } from "./temporary-directories";
 
-/** Every name callerMiseEnvironment reads. */
 const READ = [
   "MISE_DATA_DIR",
   "MISE_CONFIG_DIR",
@@ -32,13 +31,8 @@ const READ = [
 ];
 restoreEnvironment(READ);
 const directory = temporaryDirectories("test-fixtures-mise-environment");
-// Bun reads the home directory once per process, so no row can move it: the defaults are read
-// against the real one.
 const home = homedir();
 
-/** This process's environment as a caller's whose mise names are `values` alone. Unless `values`
- *  names a state directory of the caller's, MISE_STATE_DIR is an empty one of the row's own, so no
- *  row reads the real home's mise state. */
 function caller(values: Record<string, string>): void {
   for (const name of READ) delete process.env[name];
   if (values["MISE_STATE_DIR"] === undefined && values["XDG_STATE_HOME"] === undefined)
@@ -46,7 +40,6 @@ function caller(values: Record<string, string>): void {
   Object.assign(process.env, values);
 }
 
-/** A state directory for the child, not made yet, in a directory of the row's own. */
 const childState = () => join(directory(), "child-state");
 
 test("names the caller's data and config directories as mise falls back to them, a state directory of the child's own and no config env", () => {
@@ -73,7 +66,6 @@ test("names the caller's data and config directories as mise falls back to them,
     MISE_DATA_DIR: "/mise/data",
     MISE_CONFIG_DIR: "/mise/config",
   });
-  // mise reads an empty path variable as unset.
   caller({ MISE_DATA_DIR: "", XDG_DATA_HOME: "/xdg/data", MISE_CONFIG_DIR: "" });
   expect(callerMiseEnvironment(childState())).toMatchObject({
     MISE_DATA_DIR: "/xdg/data/mise",
@@ -132,8 +124,6 @@ test("passes a set list of trusted paths without its empty entries, and a set bu
   expect(callerMiseEnvironment(childState())).not.toHaveProperty("MISE_TRUSTED_CONFIG_PATHS");
 });
 
-/** Records in the caller state directory `root` as mise writes them: a trust record that links to
- *  a config with a file beside it, an ignore record and a tracking link. */
 function callerRecords(root: string): { config: string } {
   const config = join(directory(), "config.toml");
   writeFileSync(config, "[tools]\n");

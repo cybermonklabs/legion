@@ -27,10 +27,6 @@ import {
   shellQuote,
 } from "./script-functions";
 
-// Credential isolation, PostgreSQL image selection and the Bun the run starts in
-// claude-backend-tmux.sh, using the script's functions and those of lib/tmux-deployment.sh and
-// lib/rig-services.sh, under the script's shell settings and lib/rig.sh. Stand-ins record calls
-// without reaching an outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rigServices = join(import.meta.dir, "rig-services.sh");
 const rig = join(import.meta.dir, "rig.sh");
@@ -791,27 +787,20 @@ fact grant "$(cat "$work/airlock-grant")"`;
   );
 });
 
-// lib/rig.sh's pinned_bun, which the run asks once, before the first Bun it starts, for the binary
-// the first `bun` on PATH runs: it answers only for the release .bun-version pins, and refuses any
-// other first `bun` by name. Each row's stand-in `bun` is alone in a directory first on its PATH.
 host.describe("the Bun the run starts (pinned_bun)", () => {
   const pin = readFileSync(join(root, ".bun-version"), "utf8").trim();
   const reason = "the row runs on it";
-  // An assignment, so the run ends where pinned_bun fails (set -e), as the script's own does.
   const call = `bun=$(pinned_bun ${shellQuote(reason)})\nfact bun "$bun"`;
   const standInDirectory = temporaryDirectories("claude-backend-choices-bun");
-  /** A directory of a row's own holding only a `bun` that runs BODY, and that `bun`'s path. */
   function bunStandIn(body: string): { bin: string; bun: string } {
     const bin = standInDirectory();
     standIn(join(bin, "bun"), body);
     return { bin, bun: join(bin, "bun") };
   }
-  /** Every host program of the run but bun. */
   const noBun = hostToolsBin(
     "claude-backend-choices-no-bun",
     Object.fromEntries([...found].filter(([name]) => name !== "bun"))
   );
-  /** The scratch files for bun's stderr that pinned_bun left in the run's work directory. */
   const stderrLeft = (r: Run) =>
     readdirSync(join(r.run, "work")).filter((name) => name.startsWith("bun-stderr."));
 

@@ -15,9 +15,6 @@ export const dispatchEntry = fileURLToPath(
  *  token's act names it (`actingPerson` in `packages/envoy/internal/dispatch/api/server.go`). */
 export const cliSession = "e2e-dispatch-cli";
 
-/** The bun the caller's own environment runs, by its path, read once: the command runs under the
- *  row's own HOME. This module runs under Playwright's Node, so the bun is asked for its own
- *  `process.execPath` rather than read from this process's. */
 let bun: string | undefined;
 function bunExecutable(): string {
   if (bun === undefined) {

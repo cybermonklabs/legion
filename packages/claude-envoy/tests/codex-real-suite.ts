@@ -265,8 +265,6 @@ function codexTests(group: "exec" | "terminal"): void {
       writeFileSync(manifest, JSON.stringify(definition))
       const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
-      // The shipped PostToolUse command, run through the launcher: `bun <entry>` becomes
-      // `<the running Bun> <launcher> <log> <entry>`.
       const postToolUse = entries.hooks.PostToolUse[0].hooks[0]
       const shipped = /^bun (.+)$/.exec(postToolUse.command)
       if (shipped === null)
@@ -303,9 +301,6 @@ function codexTests(group: "exec" | "terminal"): void {
     model?.stop(true)
   })
 
-  /** Codex's environment: this test's Codex home and a home with no envoy.json, so the plugin's
-   *  MCP server finds Envoy off and touches no listener. The plugin's server and hooks start `bun`
-   *  by name. */
   function environment(): Record<string, string> {
     return {
       CODEX_HOME: codexHome,

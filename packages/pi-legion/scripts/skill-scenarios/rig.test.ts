@@ -308,9 +308,6 @@ describe("a setup that fails after install_model_route", () => {
   });
 });
 
-/** Runs SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1..., through
- * childSpawn, after the line that binds `bun_bin` to the running Bun (bunBinLine), which a SCRIPT
- * that names another sets again. */
 function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
   const result = childSpawn(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
@@ -1138,7 +1135,6 @@ describe("judge-omp without Docker", () => {
       if (executable === null) throw new Error(`judge fixture needs ${tool}`);
       symlinkSync(executable, path.join(bin, tool));
     }
-    // rig.sh's top asks the first bun on PATH for its release and binary (pinned_bun).
     symlinkSync(process.execPath, path.join(bin, "bun"));
     standInCgroupRmdir(bin, parent);
     writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
@@ -1544,7 +1540,6 @@ sleep() { open_gate; command sleep 0.05; }`;
       "memory_cap_remove",
       "launch",
     ];
-    // The stand-in for the Bun rig.sh's commands start as `$bun_bin`, which the view binds.
     const result = bash(
       `${defs(...functions)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, "omp@pin", "5".repeat(64)],
@@ -2521,7 +2516,6 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       'nats_ready() { echo "nats_ready $*" >>"$calls"; }',
       "listener_up() { envoy_port=1; }",
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
-      // own_dispatch's seed.ts runs this row's stand-in.
       bunBinLine(path.join(bin, "bun")),
       "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t",
       'mkdir -p "$S"',
@@ -2642,7 +2636,6 @@ describe("a batch's own Postgres container", () => {
           mode: 0o755,
         }
       );
-      // own_dispatch's seed.ts runs this row's stand-in.
       const result = bash(`${bunBinLine(path.join(bin, "bun"))}\n${script}`, [root, dir], {
         PATH: `${bin}:${callerPath}`,
       });
@@ -3866,7 +3859,6 @@ scored_attempt forward-only head retro-defect 1`,
           "controller_plugin_inventory",
           "controller_session"
         ),
-        // controller_session's world checks start `$bun_bin`.
         bunBinLine(),
         String.raw`
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps here=$SCENARIOS co=$SCENARIOS
@@ -4054,7 +4046,6 @@ controller_session "$3" "$R/fixed"
       const env = {
         ...process.env,
         HOME: operatorHome,
-        // rig.sh's pinned_bun starts the first `bun` on PATH under this HOME.
         ...mise,
         BASH_ENV: undefined,
         ENV: undefined,
@@ -4287,16 +4278,8 @@ interface FakeOmpPlan {
  * bin/omp of this archive, at the archive's digest. */
 let fakeOmpRelease: FakeRelease | undefined;
 
-/** A link to jq itself (hostTool), first on the pane's PATH: FAKE_OMP runs jq under the pane's HOME
- * and its lines alone. */
 const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
 
-/** launch_rpc on the fake Oh My Pi with PLAN, in a run directory of its own, START's texts as its
- * start files and THEN's as its THEN files, and, with CHECK, rpc_part_done that command, each turn
- * bound to BOUND seconds (30 unless given) and rpc_poll at POLL seconds; with SESSIONS, rpc_sessions
- * that directory; with NOTICE, rpc_notice_publish that shell command, the owner's background
- * catch-up publisher. PANE's lines go after the run's own, and its bin goes first on the rig's PATH
- * and on the pane's, behind only paneTools. */
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,

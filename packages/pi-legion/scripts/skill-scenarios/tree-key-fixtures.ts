@@ -1,5 +1,3 @@
-// label-features.test.ts plants these failures to check that a failed tree key leaves no feature
-// record.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";

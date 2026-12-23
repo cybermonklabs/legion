@@ -7,11 +7,6 @@
 # [PROJECT], scope legion-status) and answers Dispatch's introspection of it. It checks no subject
 # token and no caller, so the identity file the daemon presents is a placeholder.
 #
-# Sourced, never run, after lib/rig.sh (start_process, await_start, report_port). It records the
-# caller's own AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY and AGENT_SECRETS_MACHINE_TOKEN_FILE
-# when it is sourced. dispatch_broker_start needs $bun_bin, the Bun lib/rig.sh's pinned_bun printed,
-# and this checkout's node_modules (bun install), starts the broker as the service dispatch_broker on
-# a port the kernel chose, and sets:
 #   dispatch_broker_url            the broker's URL
 #   dispatch_broker_dispatch_env   DISPATCH_AGENT_SECRETS_URL and _ACCOUNT_TOKEN_FILE, for Dispatch
 #   dispatch_broker_daemon_env     AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and

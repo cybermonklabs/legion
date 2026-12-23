@@ -16,10 +16,6 @@ import { delimiter, dirname } from "node:path";
  */
 export const bunCacheOff = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } as const;
 
-/**
- * `path`, this process's PATH unless given, behind the running Bun's own directory: the PATH of a
- * child that starts `bun` by name under a HOME of the test's own (docs/testing/bun-tests.md).
- */
 export function runningBunFirst(path: string = process.env["PATH"] ?? ""): string {
   return `${dirname(process.execPath)}${delimiter}${path}`;
 }

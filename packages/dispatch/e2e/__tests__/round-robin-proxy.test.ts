@@ -147,11 +147,6 @@ let proxyPort = 0;
 let origin = "";
 /** A home for every child this file starts, so none of them reads the caller's. */
 const childHome = temporaryDirectory("round-robin-proxy-home");
-/** A directory first on the PATH of each run-server.sh run below, where the row that has
- *  run-server.sh hold its port links `python3` to the interpreter itself (`pythonInterpreter`):
- *  run-server.sh starts held-port.py with the python3 on PATH, and a mise shim there would read
- *  `childHome` for its config, refuse the caller's mise config above the checkout as untrusted
- *  or find no version, and exit 1 before the server starts. */
 const realPython = temporaryDirectory("round-robin-proxy-python");
 
 afterAll(() => {

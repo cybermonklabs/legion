@@ -97,9 +97,6 @@ printf 'status %s: %s\\n' "$status" "$found"`;
       // owned by root, so its own user can no longer read its environment. The stand-in writes its
       // ready file only once prctl succeeded and PR_GET_DUMPABLE reads 0, and keeps its stderr; the
       // run asserts it is still running, not a zombie, on both sides of the check.
-      // It runs the interpreter python3 reports as sys.executable (pythonInterpreter), passed as
-      // data, not the first python3 on PATH: under `env -i` a version manager's shim there (mise's,
-      // with no python selected) has no version and starts nothing.
       requireHostTools("python3");
       const python = pythonInterpreter();
       const r = run(

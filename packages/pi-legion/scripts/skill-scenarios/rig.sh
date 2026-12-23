@@ -274,12 +274,6 @@
 # its port. The NATS container binds a loopback address of the batch's own, which
 # packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 #
-# What the rig pins, and what it takes from the caller: Oh My Pi is the release .omp-pin names, run
-# by its path (pinned_omp), and the Postgres, NATS and judge images are named by digest. Bun is the
-# release .bun-version pins, held there before any command starts anything (`$bun_bin`, below).
-# Every other tool is the caller's own, found on PATH, and nothing checks its version: jq, jj, git,
-# go (under the caller's GOTOOLCHAIN), python3 (scripts/e2e/lib/rig.sh's held-port.py), docker,
-# tmux, curl, and mise, which runs the pinned Oh My Pi.
 
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which the
 # caller gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
@@ -760,9 +754,6 @@ timeout_hook=
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
 . "$here/owner-cases.sh"
 
-# Every Bun the rig starts, in this file and in the files it sources, is `$bun_bin`, never `bun` by
-# name: the binary the first `bun` on PATH runs, held to the release the repository pins
-# (pinned_bun in scripts/e2e/lib/rig.sh).
 bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
 
 tag=skill-scenarios-$(printf '%s' "$work" | sha256sum | cut -c1-8)
@@ -1328,9 +1319,6 @@ base_env() {
   } | owner_only "$R/pane.env"
 }
 
-# Unconfined runs use stand-ins in $R/bin. `gh` answers from $R/fixtures.json and records its
-# calls. `bun` invokes the real Bun by its path (`$bun_bin`) and records its calls in
-# $R/calls.jsonl too.
 # Only the controller's Bun wrapper records whether the effective environment uses broker mode.
 # A world with no fixtures acts as a host with no GitHub sign-in.
 standins() {
@@ -3457,10 +3445,6 @@ controller_launch() {
     echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
 }
 
-# pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
-# scored-runs-contracts.ts), each a shim that runs it on the rig's Bun (`$bun_bin`). `credentials`
-# also shims agent-secrets, not Dispatch, whose real CLI still runs through the Bun wrapper. Each
-# shim records and refuses calls in pod-calls.jsonl.
 pod_standins() {
   local tool bun_env_flag printed=()
   # shellcheck disable=SC2016 # JavaScript for bun, not shell

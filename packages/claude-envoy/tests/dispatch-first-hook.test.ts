@@ -14,10 +14,6 @@ const sessionStart = {
   hook_event_name: "SessionStart",
 }
 
-/** Runs the hook as Claude Code does, with `env` as its whole environment. The session's cwd is
- *  the test's scratch HOME unless the input names one: the hook reads `<cwd>/.envoy/envoy.json`'s
- *  Dispatch, so a shared directory's file (a `/tmp/.envoy/envoy.json` another process left) would
- *  configure every row's Dispatch. */
 async function runHook(
   env: Record<string, string>,
   input: Record<string, unknown> = sessionStart,
@@ -96,7 +92,6 @@ test("a subagent gets the skill under its own SubagentStart event", async () => 
       { HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot, ...withDispatch },
       {
         session_id: "s-1",
-        // No cwd: runHook gives the row's own HOME.
         hook_event_name: "SubagentStart",
         agent_id: "agent-1",
         agent_type: "general-purpose",

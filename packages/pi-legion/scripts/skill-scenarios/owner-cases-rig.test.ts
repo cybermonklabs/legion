@@ -59,8 +59,6 @@ function guardedScenario(name: string, run: () => void | Promise<void>): void {
 
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
-/** jq itself (hostTool), which replayRun hands a scripted session as `$5`: SUB_OWNER_SESSIONS runs
- * it under the fixture's HOME. */
 const realJq = hostTool("jq") ?? "jq";
 /** rig.sh's and owner-cases.sh's functions, which rig.sh sources. */
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
@@ -98,8 +96,6 @@ function run(wait: Wait, argv: string[], env: Record<string, string> = {}) {
     stderr: result.stderr.toString(),
   };
 }
-/** SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1..., after the line that
- * binds `bun_bin` to the running Bun (bunBinLine), which a SCRIPT that names another sets again. */
 function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
   return run(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },

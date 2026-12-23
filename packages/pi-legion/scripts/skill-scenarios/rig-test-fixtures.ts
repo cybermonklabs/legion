@@ -13,12 +13,6 @@ import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 export const SYSTEMCTL_USER_MANAGER =
   '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n';
 
-/**
- * The bash line that sets `bun_bin` to `bun`, the running Bun unless given. rig.sh starts every Bun
- * as `$bun_bin`, which pinned_bun (scripts/e2e/lib/rig.sh) sets at its top; a test that runs
- * rig.sh's functions without that top puts this line above them. It sets a shell variable, not an
- * environment variable, so a stand-in that records its environment records nothing of it.
- */
 export function bunBinLine(bun: string = process.execPath): string {
   return `bun_bin='${bun.replaceAll("'", "'\\''")}'`;
 }
@@ -33,13 +27,7 @@ export interface RigChildren {
   readonly operatorHome: string;
   /** The caller's PATH, which a row puts its stand-ins ahead of. */
   readonly callerPath: string;
-  /** The variables every child gets (below). Its mise ones are added by the file's beforeAll, so it
-   *  is complete only in a test row or a later hook: callerMiseEnvironment makes the children's mise
-   *  state directory, and a directory is made in a hook, never at module scope
-   *  (docs/testing/bun-tests.md). */
   readonly childEnv: Readonly<Record<string, string>>;
-  /** The caller's mise configuration of childEnv (callerMiseEnvironment), empty until the file's
-   *  beforeAll fills it, for the same reason. */
   readonly mise: Readonly<Record<string, string>>;
   /** Runs ARGV within WAIT's bound (spawnWithin), in the children's cwd, with childEnv and ENV over it. */
   childSpawn(
@@ -81,61 +69,6 @@ const PREBUILT_PROGRAMS = [
   "TEST_SRCDIR",
 ] as const;
 
-/**
- * The work directory, the operator's home and the children's environment of one rig test file,
- * reserved and staged for that file: call it once, at the file's own module scope, since the work
- * directory's removal is registered there (temporaryDirectory). `file` names the file in the one
- * line printed when the work directory cannot be on memoryRoot.
- *
- * The work directory goes in memoryRoot, so /dev/shm where the machine has a tmpfs there, unless
- * its real path holds a character other than letters, digits and `/._-`, or is in the developer's
- * home, and then /tmp. A plain path, because the model route installers and judge-omp write the
- * path of each key command, and of the key file, into a profile as one plain `!command` word, and
- * refuse any other character in it (install-model-gateway.sh and install-key-file-model-route.sh at
- * `--dest`, rig.sh's judge_keys at the key file): under a TMPDIR with a space or a quote in its name,
- * every row that installs a route failed on that refusal. Not in the developer's home, because the
- * children's cwd is in this directory (memoryRoot gives TMPDIR where /dev/shm does not suit, and a
- * TMPDIR can be in the home). A tmpfs, because the file's afterAll removes the whole directory under
- * the file's 60 s: on the disk TMPDIR names, that removal of about 1,600 entries took 70 to 90 s at
- * a five-minute load of about 2,200, and failed the file with "a beforeEach/afterEach hook timed
- * out" after every row had passed. `need` holds what the rows write there themselves: profiles,
- * plugin trees, checkouts and logs. No row writes Oh My Pi's native module there, about 125 MiB a
- * pin: each row that runs the real binary first links it into the .omp/natives that binary reads,
- * from the one copy under the user's cache directory (linkOmpNatives).
- *
- * The children's cwd: the test runner's own cwd is in the checkout, and every checkout on a devbox
- * is in the developer's home. mise reads a config file in the cwd and in each directory above it.
- * Under a HOME that is not the developer's, it reads the developer's ~/.config/mise/config.toml
- * found there as the config of a project, not as its global config. That file holds [settings],
- * [env] and [tool_alias], and mise loads each of them only from a trusted file. Under that HOME no
- * record marks the file trusted, so every mise shim exits 1 there, python3 included ("Config files
- * in /home/<user>/.config/mise/config.toml are not trusted", in services_up's row). The work
- * directory is not in the developer's home, so no directory above this one is.
- *
- * The operator's home holds the one thing a probe looks for in it: a judge that could read it would
- * list its .ssh. It, the children's mise state directory and their cwd are staged in a hook, below
- * the one the reservation registered: a run that selects no row of the file makes none of them.
- * Each level is made on its own, never with `recursive`, so the hook makes nothing above the
- * reserved root and a root the fixture did not make is an error there rather than a directory
- * nothing removes.
- *
- * The children's environment: the caller's PATH, a HOME of the file's own, and the caller's mise
- * configuration with a state directory of the work directory's own (`callerMiseEnvironment` says
- * what it holds and why), since a tool on PATH can be a mise shim (bun, jq and jj are, on a
- * devbox). make_omp_home keeps the operator's mise data directory and XDG_CONFIG_HOME for the
- * processes it starts for the same reason, and base_env passes MISE_DATA_DIR to every agent.
- * XDG_CONFIG_HOME itself is not passed, so no other tool's configuration of the caller's reaches a
- * child, whether the caller sets it or not. A Bun process started under that HOME keeps no
- * transpiler cache there (`bunCacheOff`). Each owner-cases case a child reads is of the tests' case
- * list (owner-cases-fixture.ts). The caller's Go settings (GO_SETTINGS) reach each child as the
- * caller names them, for the same reason: a child that runs go (daemon-pane.ts's `go run`) under a
- * fresh HOME without them takes go's defaults, a module cache under that HOME and proxy.golang.org,
- * so it downloads every module again, and under bazel test, whose tests reach no network, it fails;
- * with them it reads the modules bazel/tools' go tool declares (GOPROXY=file://…) into the test's
- * own caches. The programs a run takes Bazel's build of (PREBUILT_PROGRAMS) reach each child for
- * the same reason: a child that lost one links its own, compiling the daemon or envoy module from
- * the test's empty cache.
- */
 export function useRigChildren(file: string): RigChildren {
   const memory = memoryRoot({ need: 256 * 1024 * 1024 });
   const memoryPath = realpathSync(memory);
