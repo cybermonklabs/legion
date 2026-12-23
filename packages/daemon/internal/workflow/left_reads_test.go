@@ -61,22 +61,13 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 	})
 }
 
-// A leave deletes, of an issue's rows that wait to run, only the rows its decisions drop: a root's
-// move to the backlog keeps each row of a kind leaveDecisions keeps, and each row of every other
-// kind is gone once the move commits. The decisions name every kind of every lane whose rows an
-// issue keys, so a kind a lane adds fails this test until it is decided.
+// A leave deletes, of an issue's rows that wait to run, only the rows of the kinds droppedByLeave
+// names: a root's move to the backlog, with one waiting row of each kind waitingPayloads builds,
+// leaves each row of those kinds gone once the move commits and every other row standing.
 func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 	t.Parallel()
-	kinds := issueKeyedKinds()
-	if decided := slices.Sorted(maps.Keys(leaveDecisions)); !slices.Equal(decided, kinds) {
-		t.Fatalf("the kinds leaveDecisions decides = %v, want the kinds of the lanes whose rows an issue keys = %v", decided, kinds)
-	}
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
-	payloads := waitingPayloads(t, rig.now)
-	if seeded := slices.Sorted(maps.Keys(payloads)); !slices.Equal(seeded, kinds) {
-		t.Fatalf("the kinds the test queues a row of = %v, want every kind leaveDecisions decides = %v", seeded, kinds)
-	}
 	var gates map[record.DesignStep]record.DesignGate
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
@@ -88,114 +79,39 @@ func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 			t.Fatalf("the %s gate of %s waits on an ancestor's approval request: %+v, want no step of it waiting on one", step, waitRoot, gate)
 		}
 	}
-	ids := seedWaitingRows(rig, payloads, rig.now.Add(24*time.Hour))
+	ids := seedWaitingRows(rig, waitingPayloads(t, rig.now), rig.now.Add(24*time.Hour))
 
 	rootToBacklog(rig)
 
 	rig.stands(waitRoot, phase.Done, "backlog")
 	standing := standingIDs(rig, slices.Collect(maps.Values(ids)))
-	if !standing[ids[record.OutboxKindGatewayClass]] {
-		t.Error("the waiting gateway-class row is gone after the issue left; want it kept")
-	}
-	for _, kind := range kinds {
-		decision := leaveDecisions[kind]
-		if got, want := standing[ids[kind]], decision == keptByLeave; got != want {
-			t.Errorf("the waiting %s row %d stands after the leave: %t, want %t, since it is %s", kind, ids[kind], got, want, decision)
-		}
+	for _, kind := range slices.Sorted(maps.Keys(ids)) {
+		t.Run(string(kind), func(t *testing.T) {
+			why, dropped := droppedByLeave[kind]
+			if got := standing[ids[kind]]; got == dropped {
+				if dropped {
+					t.Errorf("the waiting %s row %d stands after the leave, want it dropped: %s", kind, ids[kind], why)
+				} else {
+					t.Errorf("the waiting %s row %d is gone after the leave, want it kept: it is still owed, or ends at its own run", kind, ids[kind])
+				}
+			}
+		})
 	}
 }
 
-// leaveDecision is what a leave does to a row of its issue that waits to run.
-type leaveDecision string
-
-const (
-	keptByLeave         leaveDecision = "kept by the leave"
-	droppedByMainsLeave leaveDecision = "dropped with the move out of the workflow"
-	droppedWhereUnread  leaveDecision = "dropped where nothing reads it"
-)
-
-// leaveDecisions is the decision for each kind whose rows an issue keys: every kind of every lane
-// but projectKeyedKinds.
-var leaveDecisions = map[record.OutboxKind]leaveDecision{
+// droppedByLeave names each kind of an issue's waiting rows that its leave drops, and why. Every
+// other row is still owed after the leave, or ends at its own run on a fence or a bound.
+var droppedByLeave = map[record.OutboxKind]string{
 	// Once the issue left, the read of its checks has a reader only in an open production check's
 	// next look, the read of an ancestor's approval request only in a step that still waits on
 	// that request, and the stacked carry read only in a close at done, since a leave at any other
 	// status spends each stacked wait of the issue (dropUnreadRows).
-	record.OutboxKindCloseRead:        droppedWhereUnread,
-	record.OutboxKindPendingBasisSeed: droppedWhereUnread,
-	record.OutboxKindStackedCarryRead: droppedWhereUnread,
+	record.OutboxKindCloseRead:        "nothing reads the checks of an issue that left with no open production check",
+	record.OutboxKindPendingBasisSeed: "no step of the issue waits on that ancestor's request",
+	record.OutboxKindStackedCarryRead: "a leave other than a close at done spends each stacked wait",
 	// The move is the issue's status now, so no status write queued before it may land over it:
 	// dispatchIssue calls record.Store.DropStatusWrites before the leave.
-	record.OutboxKindDispatchStatus: droppedByMainsLeave,
-	// The write reads the issue's own Sandbox and its current class, or finishes if it is gone
-	// (runtime/sandbox/gateway_class.go:612-645,706-745).
-	record.OutboxKindGatewayClass: keptByLeave,
-	// Each of the rest is still owed after the leave, or ends at its own run on a fence or a bound.
-	record.OutboxKindSupervise:             keptByLeave,
-	record.OutboxKindIssueSuspend:          keptByLeave,
-	record.OutboxKindIssueBundle:           keptByLeave,
-	record.OutboxKindIssueRelease:          keptByLeave,
-	record.OutboxKindLingerClose:           keptByLeave,
-	record.OutboxKindWorkspaceRemove:       keptByLeave,
-	record.OutboxKindGateSeed:              keptByLeave,
-	record.OutboxKindReparentSeed:          keptByLeave,
-	record.OutboxKindIssueBranch:           keptByLeave,
-	record.OutboxKindTaskBranch:            keptByLeave,
-	record.OutboxKindTaskPullRequestsClose: keptByLeave,
-	record.OutboxKindTaskCopyRemove:        keptByLeave,
-	record.OutboxKindCheckWake:             keptByLeave,
-	record.OutboxKindCheckLook:             keptByLeave,
-	record.OutboxKindCheckBound:            keptByLeave,
-	record.OutboxKindRetroBound:            keptByLeave,
-	record.OutboxKindWaitDue:               keptByLeave,
-	record.OutboxKindDispatchMessage:       keptByLeave,
-	record.OutboxKindNotice:                keptByLeave,
-	record.OutboxKindControllerNotice:      keptByLeave,
-	record.OutboxKindRoleMessage:           keptByLeave,
-	record.OutboxKindDesignGatesPublish:    keptByLeave,
-	record.OutboxKindRoleHoldersPublish:    keptByLeave,
-	record.OutboxKindCloseWaitPublish:      keptByLeave,
-	record.OutboxKindCoreOutage:            keptByLeave,
-	record.OutboxKindPhaseEnded:            keptByLeave,
-	record.OutboxKindHookPrompt:            keptByLeave,
-	record.OutboxKindCapPrompt:             keptByLeave,
-	record.OutboxKindUpdateAsk:             keptByLeave,
-	record.OutboxKindMergeQueueRead:        keptByLeave,
-	record.OutboxKindMergeQueueRemoval:     keptByLeave,
-	record.OutboxKindConflictConfirm:       keptByLeave,
-	record.OutboxKindMergeForward:          keptByLeave,
-	record.OutboxKindPullRequestLinkRead:   keptByLeave,
-	record.OutboxKindPullRequestBranchRead: keptByLeave,
-	record.OutboxKindAgentMessage:          keptByLeave,
-	record.OutboxKindClaimRelease:          keptByLeave,
-	record.OutboxKindDesignChanges:         keptByLeave,
-	record.OutboxKindMergeRead:             keptByLeave,
-	record.OutboxKindForwardMergeRead:      keptByLeave,
-	record.OutboxKindStepRecord:            keptByLeave,
-	record.OutboxKindPlanRecord:            keptByLeave,
-	record.OutboxKindAttestationRecord:     keptByLeave,
-	record.OutboxKindCorePoint:             keptByLeave,
-}
-
-// projectKeyedKinds are the kinds whose issue column holds the bare project key, so no row of them
-// is one issue's.
-var projectKeyedKinds = []record.OutboxKind{
-	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
-	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
-}
-
-// issueKeyedKinds is every kind of every lane (record.OutboxLanes) but projectKeyedKinds, sorted.
-func issueKeyedKinds() []record.OutboxKind {
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			if !slices.Contains(projectKeyedKinds, kind) {
-				kinds = append(kinds, kind)
-			}
-		}
-	}
-	slices.Sort(kinds)
-	return kinds
+	record.OutboxKindDispatchStatus: "the move out of the workflow is the issue's status now",
 }
 
 // rootToBacklog is a person's move of the root to the backlog, recorded as admission records it

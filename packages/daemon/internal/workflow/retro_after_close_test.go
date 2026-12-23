@@ -717,25 +717,6 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 	return start
 }
 
-// The start of the retro after a close carries the agent of the run's last implementation step
-// (retro.go, retroAgentID): the identity a workflow start names its step's worker by. A run with an
-// implementation step of its own, a root run to implementing then a person's done, names it; a
-// parent that never ran a phase of its own names none, which is why the agent is not asserted in
-// the shared assertOneRetroStart. The fault, the control: the enqueue naming no agent.
-func TestTheRetrosStartRowNamesItsStepsAgent(t *testing.T) {
-	t.Parallel()
-	r := newRetroRig(t)
-	r.root(t, phase.Admitted)
-	r.runTo(t, "LEGION-208", phase.Implementing)
-	mark := r.mark(t)
-	r.person(t, "LEGION-208", "done")
-	lingering(t, r.pool, "LEGION-208")
-	start := assertOneRetroStart(t, r.pool, "LEGION-208", 1, mark)
-	if start.Agent == "" {
-		t.Fatalf("the retro's start row names no agent, want the run's last implementation step's agent: %+v", start)
-	}
-}
-
 // assertNoRetroQueued fails unless nothing since mark starts a retro of key: no start of a retro
 // after a close, no start of the retro phase, no start of a retro step row and no bound row.
 func assertNoRetroQueued(t *testing.T, pool *pgxpool.Pool, key string, mark int64) {
@@ -879,10 +860,16 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)
 			r.runTo(t, "LEGION-208", phase.Implementing)
+			implementing := phaseStartsOf(supervisesSince(t, r.pool, "LEGION-208", 0), phase.Implementing)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-208", "done")
 			lingering(t, r.pool, "LEGION-208")
-			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
+			start := assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
+			// The retro's start names the agent of the run's last implementation step (retroAgentID),
+			// the agent that step's own start named.
+			if len(implementing) == 0 || implementing[len(implementing)-1].Agent == "" || start.Agent != implementing[len(implementing)-1].Agent {
+				t.Fatalf("the retro's start names the agent %q, want the agent the implementer's start of the run named: starts %+v", start.Agent, implementing)
+			}
 		}},
 	}
 	for _, park := range parks {

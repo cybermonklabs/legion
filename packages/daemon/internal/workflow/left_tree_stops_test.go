@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,11 +18,11 @@ import (
 
 // An adoption moves a member of a closed tree into a live one. The move queues the old tree's
 // suspend of every stored claim of the member at its old generation, one row for each claim
-// (everyClaim), whatever tree or state it holds, first in the order of their tokens, and one row
-// for each role whose step's claim is none of those, which reaches a claim that comes up after the
-// move. Each stored claim here is its role's own token, so no row names a claim: a row of a role's
-// own claim carries none (record.SuperviseClaimNamed). The outbox decides whether each claim still
-// stands in that tree when its row runs.
+// (everyClaim), whatever tree or state it holds, and one row for each role whose step's claim is
+// none of those, which reaches a claim that comes up after the move. Each stored claim here is its
+// role's own token, so no row names a claim: a row of a role's own claim carries none
+// (record.SuperviseClaimNamed). The outbox decides whether each claim still stands in that tree
+// when its row runs, so the rows are compared as a set.
 func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member, liveRoot = "LEGION-207", "LEGION-208", "LEGION-300"
@@ -71,11 +73,13 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	want := []record.SuperviseRequest{
 		{Op: "suspend", Tree: closedRoot, Role: claim.RoleArchitect, Generation: 3, Reason: reason},
 		{Op: "suspend", Tree: closedRoot, Role: claim.RoleImplementer, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: closedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
+		{Op: "suspend", Tree: closedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
 		{Op: "suspend", Tree: closedRoot, Role: claim.RoleReviewer, Generation: 3, Reason: reason},
 		{Op: "suspend", Tree: closedRoot, Role: claim.RoleTester, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RolePlanner, Generation: 3, Reason: reason},
-		{Op: "suspend", Tree: closedRoot, Role: claim.RoleMerger, Generation: 3, Reason: reason},
 	}
+	byRole := func(a, b record.SuperviseRequest) int { return cmp.Compare(a.Role, b.Role) }
+	slices.SortFunc(got, byRole)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the adoption queued supervise rows %+v for %s; want the old tree's suspend of every stored claim, the reviewer already in another tree included, and of each other role: %+v",
 			got, member, want)

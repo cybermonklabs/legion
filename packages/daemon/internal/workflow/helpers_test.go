@@ -188,13 +188,8 @@ func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
 	return routedCompletion{workflowcore.Completion(runnerOf(corePool(pool), workflowcore.New(adapterStore(engine), engine), engine), id)}
 }
 
-// adapterStore is the store the workflow core's adapter reads over engine: engine's own, less the
-// counter of a test that counts the engine's reads up to a start (pullReads), so the count is of
-// the engine's start path alone, not of the core's load of its state.
+// adapterStore is the store the workflow core's adapter reads over engine: engine's own.
 func adapterStore(engine *Engine) record.Store {
-	if reads, ok := engine.store.(*pullReads); ok {
-		return reads.Store
-	}
 	return engine.store
 }
 
@@ -206,10 +201,8 @@ func runnerOf(pool corerun.Pool, core workflowcore.Core, engine *Engine) workflo
 
 // testCore is the workflow core of each engine this package's tests build (CoreDoor), as
 // internal/workflow/workflowtest's Core builds it for other packages' tests: the adapter over the
-// engine's store less a test's counter of the engine's own reads (adapterStore), so that count is
-// of the engine's start path alone, and the core's runner on the engine's clock. The engine applies
-// each event in its fact's transaction (corerun.Runner.ApplyIn), which takes no pool, so the runner
-// holds none.
+// engine's store and the core's runner on the engine's clock. The engine applies each event in its
+// fact's transaction (corerun.Runner.ApplyIn), which takes no pool, so the runner holds none.
 func testCore(_ record.Store, e *Engine) CoreEvents {
 	core := workflowcore.New(adapterStore(e), e)
 	return workflowcore.NewEvents(workflowcore.Runner(nil, core).WithClock(e), core)

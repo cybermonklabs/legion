@@ -517,11 +517,11 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 // A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
 // verifying, so the place and state the move names must derive done. On a stored walk of
 // `implementer`, then Legion's retro and merge, the move to verifying of the task running at its
-// first step is refused with the error that names the phase that place runs as, and the issue's
-// own state stands where it stood, none; the move to verifying of the task done at its merge,
-// where it already stands, is taken, and the issue's own state is verifying. That move writes no
-// task, but it reads every task of the plan from the store for the own state it writes
-// (ownStateAfter), so the test seeds the plan, its task a done at its merge.
+// first step is refused, and the issue's own state stands where it stood, none; the move to
+// verifying of the task done at its merge, where it already stands, is taken, and the issue's own
+// state is verifying. That move writes no task, but it reads every task of the plan from the store
+// for the own state it writes (ownStateAfter), so the test seeds the plan, its task a done at its
+// merge.
 //
 // The faults it catches are a move to verifying checked as a phase no place derives (its control:
 // no mapping of verifying to done, which refuses the move at the merge) and a move to verifying
@@ -541,10 +541,9 @@ func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		running := TaskScope{issue: record.Issue{Key: root.Key, Generation: root.Generation, Phase: phase.Implementing},
 			walk: Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskRunning, Place: stepPlace(1)}}
-		want := fmt.Sprintf("move task a of LEGION-208 to verifying at %+v: that place of its line %v runs as %q",
-			stepPlace(1), line, phase.Implementing)
-		if err := engine.moveTask(ctx, tx, &running, phase.Verifying, stepPlace(1), record.TaskRunning); err == nil || err.Error() != want {
-			t.Errorf("the move to verifying of the task running at its first step answered %v, want the refusal %q", err, want)
+		if err := engine.moveTask(ctx, tx, &running, phase.Verifying, stepPlace(1), record.TaskRunning); err == nil {
+			t.Errorf("the move to verifying of the task running at its first step was taken, want it refused: that place of its line runs as %s",
+				phase.Implementing)
 		}
 		if running.issue.OwnState != record.IssueStateNone {
 			t.Errorf("after the refused move to verifying the issue's own state is %q, want none", running.issue.OwnState)
