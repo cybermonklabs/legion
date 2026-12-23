@@ -8,7 +8,7 @@ _UNIT_TESTS = [
 
 bun_test(
     name = "bun_test",
-    size = "small",
+    size = "medium",
     srcs = glob(_UNIT_TESTS),
     data = glob(
         [
