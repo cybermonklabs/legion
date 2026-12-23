@@ -15,7 +15,9 @@ private def repeatRules : Rules := { fleet := .renudgesAfterRetention }
 private def source (merge : OpaqueMerge.State) : State := {
   merge
   mode := OpaqueModeDrain.initial .a2
-  native := { limits := some limits, workerSources := ({} : WorkerDueSource.State).record (7, 0) key 9 }
+  native := { limits := some limits, workerSources := ({} : WorkerDueSource.State).record (7, 0) key 9
+    drain := ({} : NativeDrain.State).setRows 0 {
+      effects := put (fun _ => none) (.start, 4) (some ⟨4, .start, .a2, 0⟩) } }
   fleet := {
     now := 1
     fleet := { engine := { world := {
@@ -64,8 +66,11 @@ private theorem firstStep (merge : OpaqueMerge.State) :
     refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  have owner : s.nativeStampedArchitect key 4 := ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+  have gate : ({} : Rules).permitsNativeFleet s nudge (recordNudge s.fleet) :=
+    ⟨trivial, ⟨owed, 4, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, trivial⟩
   exact .fleet _ (.native (timedNudge rfl rfl (Nat.le_refl 1) rfl rfl))
-    (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+    (by intro i h; cases h) rfl trivial (Or.inl rfl) gate drain
 
 private theorem keepStep (merge : OpaqueMerge.State) :
     Step {} (first merge) .dispatch (.workerClock (.retain 9 retention)) (kept merge) :=
@@ -93,9 +98,11 @@ private theorem repeats (merge : OpaqueMerge.State) :
     refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  have owner : s.nativeStampedArchitect key 4 := ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+  have current : s.fleet.current key := ⟨row, rfl, rfl, Or.inl rfl⟩
   have mode : repeatRules.permitsNativeFleet s nudge next :=
-    ⟨trivial, Or.inr ⟨owed, retention, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩,
-      ⟨row, rfl, rfl, Or.inl rfl⟩, rfl, (by decide : 1 < 4)⟩⟩
+    ⟨trivial, ⟨owed, 4, rfl, rfl, current, ⟨rfl, rfl⟩, owner⟩,
+      Or.inr ⟨owed, retention, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩, current, rfl, (by decide : 1 < 4)⟩⟩
   exact .fleet _ (.renudgesAfterRetention _ _ 9 1 rfl rfl (Nat.lt_succ_self 1) move rfl)
     (by intro i h; cases h) rfl trivial (Or.inl rfl) mode drain
 
