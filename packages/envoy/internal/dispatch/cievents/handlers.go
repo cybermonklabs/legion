@@ -297,7 +297,7 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, durable string, 
 	if len(kinds) == 0 {
 		return outcome, nil
 	}
-	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{BeginQuery: BatchBegin}, store.HoldKeys(DurableKey(durable)))
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(DurableKey(durable)))
 	if err != nil {
 		return outcome, err
 	}
