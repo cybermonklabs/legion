@@ -53,13 +53,13 @@ private theorem attachedActiveEntersDrain {s t : RuleRunner.State} {p e limits}
     · have agrees := actual.attachedControlAgreesAtPhaseEdge configured attachment mirror
       have beforeMode := agrees.1.symm.trans active
       cases actual
-      rename_i next issue_1 move bound observes drain duties finalPhase
+      expose_names
       have same := Option.some.inj (bound.symm.trans attachment)
       subst issue
-      have newMode : next.phase = .draining old target := by
+      have newMode : t.phase = .draining old target := by
         simpa [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached,
           NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrantsKeepsControl,
-          NativeDrain.State.ledger, mirror, configured, put] using finalPhase
+          NativeDrain.State.ledger, mirror, configured, put] using draining
       cases move <;> try cases mirror <;> try solve | cases newMode | cases beforeMode.symm.trans newMode
       case fence =>
         expose_names

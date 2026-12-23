@@ -662,7 +662,9 @@ theorem acceptedFreshDeliveryOrSwitch (r : Runner Original) (input : InputTrace)
     rw [same] at next
     refine Or.inr (Or.inr ⟨_, fence, target, future, actual, next, execution, ?_⟩)
     exact noExecutionDispositionInActiveInterval r (accepted + 1) (fence + 1) ticket.key.issue id
-      (by omega) undisposed (fun j lower upper => (nativeAt j lower (by omega)).2.2.2.2.1)
+      (by omega) undisposed (fun j lower upper => by
+        obtain ⟨_, _, _, _, phase, _⟩ := nativeAt j lower (by omega)
+        exact phase)
 
 #print axioms acceptedFreshDeliveryOrSwitch
 
@@ -700,10 +702,10 @@ theorem freshDeliveryOrSettledExecutionAtFence (r : Runner Original) (input : In
     · exact Or.inr (Or.inl ⟨accepted, later, received, departed⟩)
     · exact Or.inr (Or.inr ⟨old, fence, closeExecution (by omega) fenced epoch stamp fresh⟩)
   · obtain ⟨epoch, _, _, written⟩ := sentAttemptUsesOwnedMode r input boot causal send id ticket available.1 available.2.1
-    have matches := R9.queuedEffectPersists r (send + 1) ticket.key.issue (.executionGrant, id)
+    have persistent := R9.queuedEffectPersists r (send + 1) ticket.key.issue (.executionGrant, id)
       ⟨id, .executionGrant, .a2, epoch⟩ written fence later
     have epochEq : epoch = old := by
-      exact congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj (matches.symm.trans exactEffect))
+      exact congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj (persistent.symm.trans exactEffect))
     subst epoch
     exact Or.inr (Or.inr ⟨old, fence, closeExecution later fenced next written fresh⟩)
 

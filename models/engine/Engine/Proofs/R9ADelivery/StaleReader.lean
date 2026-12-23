@@ -18,7 +18,8 @@ private theorem noStaleReader {s : RuleRunner.State} {key : EscalationKey} {id o
   · have equal := congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj (stamped.symm.trans newest))
     exact (Nat.ne_of_lt older) equal
   · cases stamped.symm.trans untracked
-  · cases native.2.2.2.2.1.symm.trans draining
+  · obtain ⟨_, _, _, _, phase, _⟩ := native
+    cases phase.symm.trans draining
 
 /-- A live stale reader in an active native generation cannot block the
 same debt forever. The first interruption is either an actual new fence
@@ -91,7 +92,8 @@ theorem staleReaderLeavesOrFence (r : Runner Original) (input : InputTrace) (boo
       let next := {r.state j with fleet := NativeTiming.retireOlder (timed (r.state j)) id ⟨key, .architect, .running⟩}
       refine ⟨j, later, next, ?_, ?_⟩
       · rw [original]
-        exact .retireOlder _ _ _ row live.2 found (Or.inr staleAt) (by decide)
+        exact .retireOlder _ id ⟨key, .architect, .running⟩ row live.2 found (Or.inr staleAt)
+          (by decide : AttemptPhase.running ≠ .ended)
       · rw [original]
         exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])))
     obtain ⟨j, later, _, a, found, ended⟩ := service
@@ -204,7 +206,7 @@ theorem staleInstalledDutySettlesOrFences (r : Runner Original) (input : InputTr
   · exact Or.inl settled
   rcases interrupt with ⟨target, fence⟩ | ⟨before, ended, _, owns, stamp, _⟩
   · have actual : DutyFenceAt r key.issue epoch m := ⟨fence.1, fence.2.1.trans generation, target, fence.2.2⟩
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, config⟩ := causal.1
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, config⟩ := causal.1
     obtain ⟨snapshot, same, sameClock, saved⟩ :=
       nativeFenceSnapshotsExactDuty r ((r.configurationIsImmutable m).trans config) actual (stays m later) (openAt m later)
     have epochs := (dutyClockPersists r boot n m key duty opened later).trans clock
