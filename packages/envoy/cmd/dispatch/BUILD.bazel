@@ -1,5 +1,4 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
@@ -306,16 +305,6 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
-# keep
-tree_files(
-    name = "native_receipt_fixtures",
-    srcs = ["//packages/envoy/githubrate:all_files"],
-    paths = [
-        "packages/envoy/githubrate/testdata/native/membership.json",
-        "packages/envoy/githubrate/testdata/native/pass.json",
-    ],
-)
-
 _DISPATCH_TEST_DATA = [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
@@ -325,9 +314,10 @@ _DISPATCH_TEST_DATA = [
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_plain",
-    ":native_receipt_fixtures",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/going:decision_models.json",
+    "//packages/envoy/githubrate:testdata/native/membership.json",
+    "//packages/envoy/githubrate:testdata/native/pass.json",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",

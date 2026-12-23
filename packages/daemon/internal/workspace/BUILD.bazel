@@ -1,4 +1,3 @@
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
@@ -71,13 +70,6 @@ go_library(
     ],
 )
 
-# keep
-tree_files(
-    name = "task_dirs_fixture",
-    srcs = ["//packages/contracts:daemon_api_fixtures"],
-    paths = ["packages/contracts/fixtures/daemon-api/task-dirs.json"],
-)
-
 go_test(
     name = "workspace_test",
     size = "medium",  # keep
@@ -142,7 +134,7 @@ go_test(
         "workspace_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        ":task_dirs_fixture",  # keep
+        "//packages/contracts:fixtures/daemon-api/task-dirs.json",  # keep
         "//packages/daemon:docker/git",  # keep
     ],
     embed = [":workspace"],

@@ -17,6 +17,15 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
+# keep
+exports_files(
+    [
+        "testdata/native/membership.json",
+        "testdata/native/pass.json",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 go_test(
     name = "githubrate_test",
     size = "small",

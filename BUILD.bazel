@@ -34,10 +34,8 @@ exports_files(
 )
 
 filegroup(
-    name = "bun_install_inputs",
+    name = "bun_workspace_manifests",
     srcs = [
-        ".bun-version",
-        "bun.lock",
         "package.json",
         "//docs/site:package.json",
         "//packages/cipher-client:package.json",
@@ -52,10 +50,20 @@ filegroup(
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
         "//packages/proof-editor:package.json",
-        "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
-        "//patches:tree",
         "//scripts:package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "bun_install_inputs",
+    srcs = [
+        ".bun-version",
+        "bun.lock",
+        ":bun_workspace_manifests",
+        "//packages/proof-editor:sdk_tarballs",
+        "//patches:tree",
     ],
     visibility = ["//visibility:public"],
 )
