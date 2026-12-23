@@ -181,8 +181,6 @@ for tool in bun go jq curl psql python3 tar sha256sum od; do
 done
 [[ $pin == 2.1.310 || $pin == 2.1.311 ]] || fail "UPGRADE_ROW_PIN is '$pin'; it is 2.1.310 or 2.1.311"
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || fail "LEGION_TEST_PG_DSN is required"
-# The keys are quoted: shfmt, which lib/source-scan.ts parses every e2e script with, reads an
-# unquoted [7.3.0] as arithmetic and refuses the file.
 declare -A package_sha256=(
   ["7.3.0"]=9dc441313fbbcf606536b56df3ac1b16695c38e01dbdea9ea0c726fc3428a127
   ["8.3.3"]=cb57e9742fe6cdfdd96577487bcc87626e81c86b4d589a8a2c8bff2437e90b8c

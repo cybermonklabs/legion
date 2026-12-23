@@ -797,20 +797,21 @@ tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs
 the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
-Actions they never skip. The two package scripts run them as CI does, each in a process of its
-own, under the one `--timeout 266000` and the row-deadline preload:
+Actions they never skip. `bun run test:omp` runs them in one process, under the one
+`--timeout 266000` and the row-deadline preload:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:answers-omp
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:delivery-omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
 ```
 
-`bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
-needs none of the three variables: each lane runs the pinned Oh My Pi as the declared `omp` tool,
-and the delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. Bazel declares the `omp` tool
-for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
-lanes on another machine.
+Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for example
+`//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
+target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
+starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Bazel declares the `omp` tool for linux x86_64
+alone (the pinned release's only Linux archive is linux-x64), so Bazel skips these targets on
+another machine. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
+`bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
 

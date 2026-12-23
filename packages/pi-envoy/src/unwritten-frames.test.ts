@@ -7,14 +7,12 @@ import {
 } from "@legion/envoy-client/delivery";
 import { type CardDelivery, UnwrittenFrames, unwrittenCardKeys } from "./unwritten-frames";
 
-/** A Dispatch frame: its dedupe key names its event, so the ledger knows it by both. */
 const dispatchFrame = (n: number): DedupeIdentity => ({
   event_id: `event-${n}`,
   dedupe_key: `dispatch-${n}`,
   source: "dispatch",
 });
 
-/** The message the host writes for a card that names `details`. */
 const writtenCard = (details: Record<string, string>) => ({
   role: "custom",
   customType: "envoy-message",
@@ -29,10 +27,6 @@ interface Handed {
   readonly dispatchMessageId?: string;
 }
 
-/**
- * A claim that notes what became of it: a frame the dedupe keeps nothing of (no event id, a key
- * that does not name its event) has no record a real claim's state could be read from.
- */
 function notingClaim() {
   const became: ("settled" | "released")[] = [];
   const claim: DeliveryClaim = {
@@ -46,32 +40,23 @@ function notingClaim() {
   return { claim, became };
 }
 
-/** The module beside a fake host, with real claims from a delivery dedupe. */
 function harness() {
   const dedupe: DeliveryDedupe = createDeliveryDedupe();
   const state = {
     session: "s1",
-    // The host's live id while the host has moved and no session event has told the instance of
-    // it: `session`, the id the instance serves, lags behind until that event. Undefined while
-    // the two are the same.
     hostSession: undefined as string | undefined,
     settled: true,
     refuseHand: false,
     refuseRecord: false,
     matched: undefined as string | undefined,
   };
-  // Each frame the host was asked to record, with the session whose ledger it names. The real
-  // host binds the write to that session (`DeliveryLedger.recordDeliveredFor`) and records nothing
-  // once it is not the one this process writes its transcript to.
   const recorded: { session: string; identity: DedupeIdentity }[] = [];
-  // The cards handed to nobody, each with the session it was for.
   const notShown: { session: string; identity: DedupeIdentity | undefined }[] = [];
   const handed: Handed[] = [];
   const withdrawn: [string, string][] = [];
   const handBackFailures: string[] = [];
   const notices: string[] = [];
   const noticeFailures: string[] = [];
-  // The notice records the transcript of the session they were made on got, in order.
   const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
   const recordFailures: string[] = [];
   const frames = new UnwrittenFrames({
@@ -110,13 +95,11 @@ function harness() {
     },
     recordNoticeFailed: (error) => recordFailures.push((error as Error).message),
   });
-  /** A claim of `identity`, as the live path takes one before it hands a frame on. */
   const claim = (identity: DedupeIdentity) => {
     const taken = dedupe.claim(identity);
     if (taken === undefined) throw new Error("the frame was claimed already");
     return taken;
   };
-  /** `settled`: done with, so a copy is a repeat. `released`: claimable again. */
   const claimState = (identity: DedupeIdentity): "pending" | "settled" | "released" => {
     if (dedupe.pending(identity)) return "pending";
     const again = dedupe.claim(identity);
@@ -156,14 +139,12 @@ describe("a card handed to the host", () => {
     expect(recorded).toEqual([{ session: "s1", identity: frame }]);
     expect(claimState(frame)).toBe("settled");
     expect(frames.waitsOnCard(frame)).toBe(false);
-    // A second write of the same card finds nothing waiting.
     await frames.written(writtenCard({ event_id: "event-1" }));
     expect(recorded).toEqual([{ session: "s1", identity: frame }]);
   });
 
   test("does not wait when the ledger keeps nothing of its frame, and settles its claim at once", () => {
     const { frames, recorded, handed } = harness();
-    // No event id, and a key that does not name its event.
     const frame: DedupeIdentity = { dedupe_key: "content-hash", source: "mcp" };
     const { claim, became } = notingClaim();
 
@@ -189,7 +170,6 @@ describe("a card handed to the host", () => {
       frames.sendCard("s1", "card", "card", { dedupe_key: "content-hash" }, unkept.claim)
     ).toThrow("the host refused the card");
     expect(frames.waitsOnCard(frame)).toBe(false);
-    // Claimable again: a re-send, or a sweep, shows the frame.
     expect(claimState(frame)).toBe("released");
     expect(unkept.became).toEqual(["released"]);
   });
@@ -202,9 +182,6 @@ describe("a card handed to the host", () => {
     state.session = "s2";
     await frames.written(writtenCard({ event_id: "event-1" }));
 
-    // The card was shown in s1, so s1 is the session its record names. The write binds to that
-    // session (`DeliveryLedger.recordDeliveredFor`) and records nothing once the process writes
-    // another session's transcript, which is not read here.
     expect(recorded).toEqual([{ session: "s1", identity: frame }]);
     expect(claimState(frame)).toBe("settled");
   });
@@ -215,27 +192,16 @@ describe("a card handed to the host", () => {
 
     expect(frames.sendCard("s2", "card", "card", frame, claim(frame))).toBe("closed");
 
-    // The host writes what it is handed in the conversation it has open, so nothing is handed
-    // and nothing waits: the claim goes back, and a sweep of s2 shows the frame there.
     expect(handed).toEqual([]);
     expect(notShown).toEqual([{ session: "s2", identity: frame }]);
     expect(frames.waitsOnCard(frame)).toBe(false);
     expect(claimState(frame)).toBe("released");
 
-    // Nothing is held for s2 either: the settled moment after the host moves hands nothing.
     state.session = "s2";
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
   });
 
-  // The window `hostIsOn` admits a card in: the host moved to s2 and the switch event has not
-  // reached this instance, whose own id still reads s1. A frame that is no Dispatch delivery
-  // names no session, so its card goes to the conversation the host has (`cardSession` in
-  // `../extensions/envoy.ts`) - s2, the session it was shown in. What this module decides is the
-  // session it asks the record under, which is that one. The engine refuses that record until
-  // the switch event: `recordDeliveredFor` binds to `transcriptSessionID`, which answers
-  // undefined while the host and this instance disagree, and the card the host wrote is what the
-  // moved-to conversation's restore reads.
   test("carded into the session the host moved to asks for its record under that session", async () => {
     const { frames, state, recorded, handed, claim, claimState } = harness();
     const frame: DedupeIdentity = { event_id: "event-1", dedupe_key: "relay-1", source: "github" };
@@ -257,10 +223,8 @@ describe("a card the host withdrew unwritten", () => {
     const frame = dispatchFrame(1);
     frames.sendCard("s1", "card", "aside", frame, claim(frame));
 
-    // Handed since the last moment: it may still be on its way into the host's queue.
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(1);
-    // The host is busy, or on another session: nothing is handed back, but the moment counts.
     state.settled = false;
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(1);
@@ -273,7 +237,6 @@ describe("a card the host withdrew unwritten", () => {
     ]);
     expect(claimState(frame)).toBe("pending");
     expect(frames.waitsOnCard(frame)).toBe(true);
-    // Just handed again, so the next settled moment leaves it alone.
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(2);
   });
@@ -338,7 +301,6 @@ describe("an inert card", () => {
     expect(handed).toEqual([{ content: "card", deliverAs: "inert", identity: frame }]);
     expect(claimState(frame)).toBe("pending");
 
-    // Just handed, so the next settled moment leaves it alone.
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(1);
   });
@@ -391,7 +353,6 @@ describe("an inert card", () => {
 
   test("whose frame the ledger keeps nothing of, sent while the host is busy, is not handed and its claim is released", () => {
     const { frames, state, handed } = harness();
-    // No event id, and a key that does not name its event.
     const frame: DedupeIdentity = { dedupe_key: "content-hash", source: "mcp" };
     const { claim, became } = notingClaim();
     state.settled = false;
@@ -403,9 +364,6 @@ describe("an inert card", () => {
     expect(became).toEqual(["released"]);
   });
 
-  // The live view draws a Dispatch message from Dispatch's store, so the agent stream leaves out
-  // the card that delivers it, which its `details` name (dispatch://INFRA-5271): a card held for a
-  // settled host still names it when it is handed.
   test("held, is handed naming the Dispatch message it delivers, as one handed at once is", () => {
     const { frames, state, handed, claim } = harness();
     const held = dispatchFrame(1);
@@ -442,7 +400,6 @@ describe("a replay notice", () => {
 
     frames.handBackWithdrawn();
     expect(notices).toEqual(["stream recreated", "retention gap"]);
-    // A notice is no card: nothing of it is handed as one, or waited on.
     expect(handed).toEqual([]);
   });
 
@@ -556,7 +513,6 @@ describe("a replay notice", () => {
     frames.handBackWithdrawn();
 
     expect(notices).toEqual(["retention gap"]);
-    // Recorded nowhere as held, so nothing is marked handed.
     expect(noticeRecords).toEqual([]);
     expect(recordFailures).toHaveLength(1);
   });
@@ -570,11 +526,9 @@ describe("a replay notice", () => {
 
     frames.requeueNotices(held);
     frames.requeueNotices(held);
-    // Recorded held already: requeuing records nothing.
     expect(noticeRecords).toHaveLength(recordedHeld);
     state.settled = true;
     frames.handBackWithdrawn();
-    // A restore that reads the transcript again, its handed mark unread, holds nothing again.
     frames.requeueNotices(held);
     frames.handBackWithdrawn();
 
@@ -590,7 +544,6 @@ describe("a replay notice", () => {
     state.settled = false;
     frames.sendNotice("retention gap");
     const id = noticeRecords[0]?.id ?? "";
-    // The fork's transcript copies the entry, id included.
     const held = [{ id, content: "retention gap" }];
 
     state.session = "s2";
@@ -600,7 +553,6 @@ describe("a replay notice", () => {
     state.settled = true;
     frames.handBackWithdrawn();
     expect(notices).toEqual(["retention gap"]);
-    // A restore that reads the fork's transcript again, its handed mark unread, holds nothing.
     frames.requeueNotices(held);
     frames.handBackWithdrawn();
 
@@ -687,10 +639,6 @@ describe("a person's turn handed to the host", () => {
     expect(claimState(elsewhere)).toBe("pending");
   });
 
-  // In order as production runs it: the aborted run's `agent_end` calls `runAborted`, then
-  // `textTurnsEnded` (extensions/envoy.ts), before any heartbeat's `handBackWithdrawn`. So only a
-  // typed input is released; a `pi.sendUserMessage` turn the interrupt withdrew is recorded as
-  // shown at the run's end, as the host keeps no mark that tells it from one it wrote.
   test("an interrupt withdrew is released, not handed again, once it was in the host's queue, unless sent as text", async () => {
     const { frames, recorded, withdrawn, handed, claim, claimState } = harness();
     const typed = dispatchFrame(1);
@@ -714,7 +662,6 @@ describe("a person's turn handed to the host", () => {
     expect(recorded).toEqual([{ session: "s1", identity: text }]);
     expect(claimState(text)).toBe("settled");
 
-    // The typed input is not in the host's queue until the host answers that it submitted one.
     frames.handBackWithdrawn();
     expect(withdrawn).toEqual([]);
     expect(claimState(typed)).toBe("pending");
@@ -752,7 +699,6 @@ describe("a person's turn handed to the host", () => {
     expect(text.became).toEqual(["settled"]);
     expect(typed.became).toEqual(["settled"]);
 
-    // Nothing waits: no write, run end, interrupt or session change finds either turn.
     state.matched = "m-1";
     await frames.written({ role: "user", content: "hello" });
     await frames.textTurnsEnded();
@@ -844,7 +790,6 @@ describe("a person's turn withdrawn by Stop", () => {
       attempt: 1,
     });
 
-    // Stop also covers a host call that has not answered `prompt` yet.
     await frames.turnWithdrawn("m-1");
     frames.turnSubmitted("m-1");
     state.matched = "m-1";
@@ -888,7 +833,6 @@ describe("a person's turn withdrawn by Stop", () => {
     ]);
     expect(frames.typedTurns("s2")).toEqual([{ messageID: "m-2", attempt: 2 }]);
     expect(frames.typedTurns("unknown")).toEqual([]);
-    // Reading the list neither consumes it nor includes a text fallback or a queued card.
     expect(frames.typedTurns("s1")).toEqual([
       { messageID: "m-1", attempt: 1 },
       { messageID: "m-4", attempt: 4 },
@@ -920,7 +864,6 @@ describe("a session change", () => {
     expect(claimState(leftTurn)).toBe("released");
     expect(claimState(keptCard)).toBe("pending");
     expect(frames.waitsOnCard(leftCard)).toBe(false);
-    // The released card's write, should the host still make it, records nothing.
     await frames.written(writtenCard({ event_id: "event-1" }));
     await frames.written(writtenCard({ event_id: "event-3" }));
     expect(recorded).toEqual([{ session: "s2", identity: keptCard }]);

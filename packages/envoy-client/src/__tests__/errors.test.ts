@@ -22,8 +22,6 @@ describe("messageFor", () => {
     expect(messageFor(null)).toBe("null");
   });
 
-  // Node errno errors carry their own `code`; only a Dispatch refusal gives callers a reason
-  // to branch on a Dispatch code.
   test("a refusal Dispatch decided prints its code before its message", () => {
     expect(
       messageFor(new DispatchServiceError("NOT_AUTHOR", 403, "only the author may edit"))
@@ -48,10 +46,6 @@ describe("messageFor", () => {
   });
 });
 
-// What fetch rejects with, as each runtime a session may run under answers it: Bun 1.4 a TypeError
-// (measured on Bun 1.4.4), Bun 1.3 a plain Error, whose code for a refused connection is
-// `ConnectionRefused`, and for a name that does not resolve `ConnectionRefused` and
-// `FailedToOpenSocket` on alternate lookups of one process (measured on Bun 1.3.14).
 const bun14 = (code: string) => Object.assign(new TypeError("Unable to connect"), { code });
 const bun13 = (code: string) => Object.assign(new Error("Unable to connect"), { code });
 
@@ -71,8 +65,6 @@ describe("fetchFailed", () => {
   });
 });
 
-// A refused connection, or a name that did not resolve, sent nothing, so a write it carried cannot
-// have landed.
 describe("reachedNothing", () => {
   test.each([
     ["Bun 1.4, refused", bun14("ECONNREFUSED")],
@@ -93,8 +85,6 @@ describe("reachedNothing", () => {
   );
 });
 
-// A caller's stop rejects the fetch with the caller's own reason, which can carry a string code as
-// Bun 1.3's network errors do; it is the caller's, never Dispatch being unreachable.
 test("a read its caller stopped with a coded reason is not told Dispatch is unreachable", async () => {
   const stop = new AbortController();
   const reason = Object.assign(new Error("the session is ending"), { code: "SESSION_ENDING" });
@@ -110,10 +100,6 @@ test("a read its caller stopped with a coded reason is not told Dispatch is unre
   expect(String((error as Error).message)).not.toContain("unreachable");
 });
 
-// Oh My Pi's extension loader loads a package module that an extension imports with a `?mtime=`
-// query, and the same file without it where another package imports it, so a process can hold two
-// copies of `dispatch-http.ts` (`moduleCopy`). An error one copy made is an instance of the other
-// copy's class.
 test("an error that another copy of dispatch-http.ts made is an instance of this copy's class, and of no other", async () => {
   const other = await moduleCopy<typeof DispatchHttp>(
     path.join(import.meta.dir, "..", "dispatch-http.ts"),
@@ -127,7 +113,6 @@ test("an error that another copy of dispatch-http.ts made is an instance of this
   expect(gateway instanceof DispatchGatewayError).toBe(true);
   expect(refused instanceof DispatchGatewayError).toBe(false);
   expect(new Error("plain") instanceof DispatchServiceError).toBe(false);
-  // A subclass that is not marked keeps the ordinary check.
   class Unmarked extends DispatchServiceError {}
   expect(new Unmarked("X", 400, "x") instanceof DispatchServiceError).toBe(true);
   expect(refused instanceof Unmarked).toBe(false);

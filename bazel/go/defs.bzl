@@ -118,6 +118,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//tools:source_checks.bzl", "tools_source_checks")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -217,10 +218,11 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 # fixture of the package's tests.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
-def all_files():
+def all_files(include_sleep_rule = True):
     """The package's filegroups and their recursive aggregates, once.
 
-    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope.
+    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope,
+    unless include_sleep_rule is False.
     """
     if not native.existing_rule("all_files"):
         native.filegroup(
@@ -256,10 +258,12 @@ def all_files():
         )
     if not native.existing_rule("tree"):
         _aggregates()
-    if not native.existing_rule("sleep_rule"):
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
         envoy_source_checks()
+    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
+        tools_source_checks()
 
 def _aggregates():
     """The package's aggregates. Each holds the package's own filegroup and the aggregate of the

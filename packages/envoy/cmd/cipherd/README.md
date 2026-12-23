@@ -52,8 +52,9 @@ Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' i
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
 `envoy-broker` with no argument serves.
-It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file".
+It takes eight subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` is
+with the policy head below.
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -245,6 +246,72 @@ The head binds each profile generation to the exact profile-file and configurati
 a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
 Only a successful complete full load may activate a greater generation, including a rollback.
 Three first loads whose starting head moves all refuse startup with the moved-head reason.
+A greater generation activates only once every address the database records has a process ready
+to serve the very snapshot that activates it.
+`policy_addresses` records each address a process has served the database at: the scheme and host
+of its `BROKER_PUBLIC_URL`, lowercased, the scheme's own port left out, and nothing else.
+An address stays until `envoy-broker policy-addresses --retire <address>` takes it off; a process
+that stops, or whose row ages out, takes no address off.
+Each process records its row in `policy_replicas` (its address, generation, profile-file digest,
+configuration digest and the snapshot digest of the load it holds or serves) as the last step
+before it serves, once everything of its start that can fail has succeeded: its listeners bound,
+the NATS auth service started, its proxy holding an intermediate.
+It beats the row every five seconds; the row is live for fifteen seconds after its last beat, and a
+process that stops deletes it.
+A commit of a greater generation waits while a recorded address has no live row of the candidate's
+generation, both digests and snapshot.
+A process whose first load would commit such a generation is staged instead: it keeps that load,
+its values and groups read, as its prepared candidate, publishes nothing of it (its catch-up after
+the LISTEN prepares it again), records its row, and logs `broker: waiting to activate this
+process's profile generation until every serving address has a process of it` with `generation`,
+`snapshot`, `addresses` and, for each address, the identities of its live processes (`running`),
+again whenever those change.
+It serves nobody and answers no health check on its API port; its metrics port answers, so its
+liveness and startup probes pass.
+It asks again every five seconds.
+Once no address waits, one staged process commits its prepared snapshot and every other adopts
+it, each publishing the load it holds with no read of the secret store, and serves.
+The exception: when a serving process of the new generation commits another revision (a reread,
+or its five-minute reload) before a staged process has adopted, that process holds a snapshot that
+is no longer the head and reloads from the secret store before it serves, as any serving process
+does when a peer moves the head; its address's old processes answer the retried `POLICY_STALE`
+until that reload succeeds.
+A staged process prepares a new candidate when its own is two minutes old (it offers and commits
+none older; a commit still waiting for the head's lock at that age is rolled back), when its own is
+no full load (the store answered from its last result), when the addresses offer different
+snapshots of one generation (the store moved between their loads; at most once a beat, until they
+meet), and when the head moves at the old generation.
+The two minutes are each process's own bound on what it offers and commits: the commit's gate
+checks that a peer's row is live and offers the snapshot, not how old the peer's load is, so a
+counted offer is bounded by the peer's own deadline and the moment its withdrawal takes.
+The head a commit validates carries the committer's own observation time.
+Before it loads, it withdraws its offer under the head's lock, so no commit counts a snapshot it is
+replacing, and it adopts the head with no load where that snapshot has already won; while a load
+fails its offer stays withdrawn.
+A withdrawal that fails leaves the offer and the candidate as they are: the process adopts the
+head where its snapshot won, and tries the withdrawal again after five seconds.
+Its first signal ends the wait, and it exits having served nobody, its row deleted.
+Until then the old processes go on deciding under the head they reach.
+Once the head moves, an old process answers each decision `503 POLICY_STALE`, which clients retry.
+Its `GET /healthz` answers `503 POLICY_STALE` too once a beat reads, at its own address, a process
+of the new head marked `serving`: one whose API has answered its own `GET /healthz` 200, and that
+has not begun to drain.
+Readiness then moves its address's traffic to that process; a database row does not say when
+Kubernetes has added the new pod's endpoint, but the old pod leaves only after its own readiness
+probe has failed, which takes longer than the new pod's first probe.
+A Deployment rolled alone, with the other still at the lower generation, completes only once the
+other rolls too.
+This holds once every serving process runs a release that records its row: a process of an earlier
+release records no address, so roll such a release with the profiles file and the configuration
+unchanged before a change that takes a greater generation.
+`envoy-broker policy-addresses` prints each recorded address, `live=<n>` beside it, and an indented
+line for each of its live processes (`generation`, `profile_file`, `configuration`, `snapshot`,
+`serving`).
+With `--retire <address>` it takes that address and its rows off and exits 0; it exits 1 when the
+database holds no such address, or when the address has a live process, unless `--force` is also
+given, since that process records the address again at its next beat.
+It reads `BROKER_DATABASE_URL` alone, binds nothing and migrates nothing; a usage error exits 2
+and a database error 3.
 Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.

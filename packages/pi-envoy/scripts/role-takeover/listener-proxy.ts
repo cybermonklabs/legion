@@ -1,22 +1,4 @@
 #!/usr/bin/env bun
-/**
- * listener-proxy.ts — one client instance's HTTP path to the Envoy listener, for
- * `scripts/smoke-role-takeover.sh` only.
- *
- * Every client process in that smoke reaches the listener through a proxy of its own, so the
- * smoke reads what each client sent and what the listener answered it without instrumenting any
- * client code: the Oh My Pi extension and the Claude Code channel server run exactly as they
- * ship. Each request and its answer is appended to `--log` as one JSON line:
- *
- *   {"seq":1,"label":"omp-a","at":1761,"method":"POST","path":"/v1/roles/set","status":409,
- *    "request":{...},"response":{...},"ms":3}
- *
- * It listens on a port of 127.0.0.1 the kernel chooses and prints
- * `listener-proxy <label> ready on <port>` once it does, which is how the smoke learns the port:
- * a port the smoke picked and handed in would be any other process's to take first.
- *
- * Usage: bun listener-proxy.ts --upstream <url> --log <file> --label <name>
- */
 import { appendFileSync } from "node:fs";
 
 interface Options {
@@ -48,7 +30,6 @@ const options = parseOptions(process.argv.slice(2));
 
 let seq = 0;
 
-/** The body as the log should carry it: parsed JSON where it is JSON, else the text, else null. */
 function logBody(text: string): unknown {
   if (text === "") return null;
   try {
@@ -77,7 +58,6 @@ const server = Bun.serve({
     const entry = {
       seq,
       label: options.label,
-      // The wall clock the smoke orders one client's requests against another's by.
       at: started,
       method: request.method,
       path: url.pathname,

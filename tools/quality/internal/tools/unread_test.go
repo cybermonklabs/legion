@@ -38,8 +38,6 @@ func TestTscListParseRefusesACutCapture(t *testing.T) {
 	}
 }
 
-// emptySide is a side whose tree holds nothing: the base of a report against the empty tree.
-// PATH holds no program, so a run that tried to install or run a tool would fail.
 func emptySide(t *testing.T) run.Side {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
