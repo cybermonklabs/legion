@@ -358,13 +358,14 @@ func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount)
 	return did
 }
 
-// productionStores are the streams production's hub held on 2026-12-21, the state the first hub
-// keeps each probed store in.
+// productionStores are the streams production's hub holds once the topology Job applied the
+// table: those it held on 2026-12-21, and KV_envoy_private_projects, a row the table added after
+// that. The first hub keeps each probed store in that state.
 var productionStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS", "ENVOY_CI_REVISIONS", "ENVOY_MEASURE",
 	"KV_envoy_ci_state", "KV_envoy_dpop_proofs", "KV_envoy_interests", "KV_envoy_known_sessions",
-	"KV_envoy_listener", "KV_envoy_roles", "KV_envoy_sessions", "KV_envoy_webhook_redelivery",
-	"KV_legion_agents", "KV_legion_tasks",
+	"KV_envoy_listener", "KV_envoy_private_projects", "KV_envoy_roles", "KV_envoy_sessions",
+	"KV_envoy_webhook_redelivery", "KV_legion_agents", "KV_legion_tasks",
 }
 
 // probedStores are the stores a switched process probes under its production settings with the

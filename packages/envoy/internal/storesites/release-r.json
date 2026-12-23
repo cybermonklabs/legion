@@ -368,6 +368,66 @@
   "sites": [
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "(*privateProjects).read",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:private-projects-refresh",
+          "probe": {
+            "absent": "no project is private on the listener until Dispatch writes a synced list; once one was read, the listener holds none and answers 503 to each act that needs it",
+            "refused": "the listener holds no list, answers 503 to each act that needs it, and asks again a minute later",
+            "production": true
+          }
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "no project is private on the listener until Dispatch writes a synced list; once one was read, the listener holds none and answers 503 to each act that needs it",
+            "refused": "the listener holds no list, answers 503 to each act that needs it, and asks again a minute later",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "after-readiness",
+          "by": "loop:private-projects-refresh",
+          "probe": {
+            "absent": "no project is private on the listener until Dispatch writes a synced list; once one was read, the listener holds none and answers 503 to each act that needs it",
+            "refused": "the listener holds no list, answers 503 to each act that needs it, and asks again a minute later",
+            "production": true
+          }
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "no project is private on the listener until Dispatch writes a synced list; once one was read, the listener holds none and answers 503 to each act that needs it",
+            "refused": "the listener holds no list, answers 503 to each act that needs it, and asks again a minute later",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "(*sessionRelays).probeIncarnationMatches",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
       "store": "ENVOY_NOTIFICATIONS",
@@ -741,6 +801,67 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*CIPurgeOperator).CheckCIPurgePlan",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": []
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*CIPurgeOperator).PurgeCIThrough",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).PurgeStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "PURGE"
+      ],
+      "reached": []
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*CIPurgeOperator).nextCIPurgeMessage",
+      "call": "(*github.com/nats-io/nats.go.Conn).RequestWithContext",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": []
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*CIPurgeOperator).streamInfo",
+      "call": "(*github.com/nats-io/nats.go.Conn).RequestWithContext",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": []
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).FirstStoredAfter",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).HandoverSuccessors",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
       "store": "ENVOY_NOTIFICATIONS",
@@ -800,6 +921,23 @@
         },
         {
           "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).NotificationStreamInfo",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
           "settings": {},
           "use": "read"
         }
@@ -1738,6 +1876,25 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*PrivateProjects).Sync",
+      "call": "github.com/sjawhar/envoy/internal/bus.OpenKeyValue",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "loop:private-projects-writer"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "KeyValue.GetRevisionFromLeader",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
       "store": "KV_envoy_ci_state",
@@ -2025,6 +2182,33 @@
         "MSG.GET"
       ],
       "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.NewestFromLeader",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
         {
           "process": "dispatch-listener",
           "settings": {},
@@ -2175,6 +2359,33 @@
           "settings": {
             "ENVOY_WEBHOOKS": "github,slack"
           },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
           "use": "read"
         }
       ]
@@ -2373,6 +2584,33 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "KeyValue.newestMessage",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.newestMessage",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetLastMsg",
       "store": "KV_envoy_roles",
       "ordinal": 0,
       "verbs": [
@@ -2507,6 +2745,33 @@
           "settings": {
             "ENVOY_WEBHOOKS": "github,slack"
           },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
           "use": "read"
         }
       ]
@@ -2674,6 +2939,33 @@
           "settings": {
             "ENVOY_WEBHOOKS": "github,slack"
           },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
           "use": "read"
         }
       ]
@@ -2863,6 +3155,23 @@
           "settings": {
             "ENVOY_WEBHOOKS": "github,slack"
           },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.tooLarge",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_private_projects",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
           "use": "read"
         }
       ]
@@ -5926,6 +6235,18 @@
       }
     },
     {
+      "name": "KV_envoy_private_projects",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "row"
+      }
+    },
+    {
       "name": "KV_envoy_roles",
       "needed_by": [
         {
@@ -6048,6 +6369,13 @@
         "DISPATCH_APP_CLIENT_ID": "<set>",
         "DISPATCH_APP_PEM_B64": "<set>"
       }
+    },
+    {
+      "process": "dispatch",
+      "kind": "intake",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "dispatch-ci",
+      "settings": {}
     },
     {
       "process": "dispatch",

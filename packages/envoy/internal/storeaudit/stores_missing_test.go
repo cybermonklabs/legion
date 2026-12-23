@@ -143,9 +143,10 @@ var loopRetry = map[string]time.Duration{
 	// two retries come 1 s and 2 s apart (cmd/listener's mergeStateReadiness, Dispatch's recordWatch).
 	"merge-state-open": 2 * time.Second,
 	"intake-takeover":  2 * time.Second,
-	// mergestate.PassInterval and cireconcile.VerifyInterval.
-	"merge-state-reader": 5 * time.Second,
-	"ci-verify":          5 * time.Second,
+	// mergestate.PassInterval, cireconcile.VerifyInterval and privateprojects.Interval.
+	"merge-state-reader":      5 * time.Second,
+	"ci-verify":               5 * time.Second,
+	"private-projects-writer": 5 * time.Second,
 	// The rig's DISPATCH_TEST_REDELIVERY_INTERVAL.
 	"redelivery-sweep": 10 * time.Second,
 }
