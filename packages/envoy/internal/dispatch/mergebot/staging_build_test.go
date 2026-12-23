@@ -104,6 +104,12 @@ func (r *stagingBuildRig) gitInput(t *testing.T, dir string, input []byte, args 
 	return out
 }
 
+// Each member lands on the staging as one commit, on the one before it, at the oracle's tree, with
+// the subject `merge bot staging: <head> (#<number>)`. The head is the member's whole 40-hex head,
+// not a prefix: the staging chain has one parent per commit, so its subjects are where a reader of
+// the chain, the workflow main-bypass-check.yaml under legion#12457, finds which head each commit
+// staged, and only the whole id names it exactly. The subject still ends with ` (#<number>)`,
+// which merge-group-entries.sh reads.
 func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 	r := newStagingBuildRig(t)
 	trees := r.oracleTrees(t)
@@ -119,7 +125,10 @@ func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 		if got := r.o.Git(t, r.clone, "show", "-s", "--format=%P", commit); got != parent {
 			t.Fatalf("parent(C%d) = %s, want %s", i+1, got, parent)
 		}
-		want := fmt.Sprintf("merge bot staging: %s (#%d)", r.req.Members[i].Head[:12], r.req.Members[i].Number)
+		if len(r.req.Members[i].Head) != 40 {
+			t.Fatalf("control: member %d's head %q is no 40-hex commit id", i+1, r.req.Members[i].Head)
+		}
+		want := fmt.Sprintf("merge bot staging: %s (#%d)", r.req.Members[i].Head, r.req.Members[i].Number)
 		if got := r.o.Git(t, r.clone, "show", "-s", "--format=%s", commit); got != want {
 			t.Fatalf("subject(C%d) = %q, want %q", i+1, got, want)
 		}
