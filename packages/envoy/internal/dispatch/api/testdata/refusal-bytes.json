@@ -301,6 +301,20 @@
       "pull_request": 11667
     }
   },
+  "v1/broker-fixed/CREDENTIAL_GRANT_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-grants/3f2504e0-4f89-41d3-9a0c-0305e82c3301\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/broker-fixed/CREDENTIAL_ID_INPUT": {
     "status": 400,
     "content_type": "application/json",
@@ -310,6 +324,20 @@
       ]
     },
     "body": "{\"code\":\"CREDENTIAL_ID_INPUT\",\"error\":\"the credential id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/CREDENTIAL_REQUEST_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
@@ -496,6 +524,20 @@
     },
     "body": "{\"code\":\"KEY_HOLDS_LIVE_CREDENTIAL\",\"error\":\"this machine login's key already holds a live launcher credential\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
   },
+  "v1/broker-fixed/MACHINE_LOGIN_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/machine-logins/8c1d5a52-1d6e-4c55-9a43-2f0a7f7b6a10\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/broker-fixed/MEMBER_KIND_UNCHECKABLE": {
     "status": 503,
     "content_type": "application/json",
@@ -670,6 +712,20 @@
     },
     "body": "{\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
   },
+  "v1/broker-fixed/SCOPES_REQUIRED/box-approve": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/broker-fixed/SCOPE_NOT_ASKED": {
     "status": 400,
     "content_type": "application/json",
@@ -679,6 +735,20 @@
       ]
     },
     "body": "{\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v1/broker-fixed/SCOPE_NOT_ASKED/machine-login": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/broker-fixed/SCOPE_NOT_CONSENTABLE": {
     "status": 400,
@@ -717,6 +787,20 @@
       ]
     },
     "body": "{\"code\":\"SIGNIN_ID_INPUT\",\"error\":\"the sign-in id is not one the secrets broker accepts\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/broker-fixed/SIGNIN_NOT_FOUND": {
+    "status": 404,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/me/signins/b9f2a6e4-07c3-4d7e-8e51-6d2f1c4a9e83\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"the secrets broker holds no record with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
@@ -1811,11 +1895,31 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scopes_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a Dispatch sign-in approval requires scopes\",\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
   },
+  "v2/broker-fixed/SCOPES_REQUIRED/box-approve": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scopes_required\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"a Dispatch sign-in approval requires scopes\",\"code\":\"SCOPES_REQUIRED\",\"error\":\"a Dispatch sign-in approval requires scopes\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v2/broker-fixed/SCOPE_NOT_ASKED": {
     "status": 400,
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_asked\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision names a scope the sign-in did not ask for\",\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n"
+  },
+  "v2/broker-fixed/SCOPE_NOT_ASKED/machine-login": {
+    "status": 400,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scope_not_asked\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"the decision names a scope the sign-in did not ask for\",\"code\":\"SCOPE_NOT_ASKED\",\"error\":\"the decision names a scope the sign-in did not ask for\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v2/broker-fixed/SCOPE_NOT_CONSENTABLE": {
     "status": 400,
