@@ -280,6 +280,9 @@ func checkRunsByApp(s State, runs []CheckRunRef) []CheckRunRef {
 	}
 	for name, byApp := range s.ChecksByApp {
 		for app, run := range byApp {
+			if name == checknames.DispatchVerificationCheck {
+				run = s.verificationRead(run)
+			}
 			keep(CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, AppID: appIDNumber(app)})
 		}
 	}
@@ -326,7 +329,7 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 			name = key
 		}
 		if name == checknames.DispatchVerificationCheck {
-			check.Conclusion = s.verificationConclusion(check.CheckRunID, check.Conclusion)
+			check = s.verificationCheckRead(check)
 		}
 		if check.CheckRunID > 0 {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
@@ -381,16 +384,9 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		ConcludedRuns:     concludedRuns,
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
-	if len(s.PendingVerificationPasses) > 0 {
-		for i := range sum.CheckRunsByApp {
-			ref := &sum.CheckRunsByApp[i]
-			if ref.Name == checknames.DispatchVerificationCheck {
-				ref.Conclusion = s.verificationConclusion(checkRunID(ref.ID), ref.Conclusion)
-			}
-		}
-	}
 	const verification = checknames.DispatchVerificationCheck
 	addVerificationUpdate := func(run AppRun) {
+		run = s.verificationRead(run)
 		if run.CheckRunID == 0 || !verificationOrderApplies(run) {
 			return
 		}

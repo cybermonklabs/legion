@@ -718,10 +718,12 @@ func TestAMarkedPassWaitsForTheClaimGenerationToAdvance(t *testing.T) {
 	}
 	for _, readMarks := range []bool{false, true} {
 		summary := SummaryOf(pending, readMarks)
-		ref := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305}
+		ref := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305, Conclusion: "failure"}
 		if !slices.Contains(summary.CheckRuns, ref) || slices.Contains(summary.Passed.Checks, verificationName) ||
-			slices.Contains(summary.Running.Checks, verificationName) {
-			t.Fatalf("pending App result leaked into an ordinary group or exposed its pass: %+v", summary)
+			slices.Contains(summary.Failed.Checks, verificationName) == readMarks ||
+			summary.VerificationUpdates[3].ObservedAt != before.Checks[verificationName].ObservedAt ||
+			summary.VerificationUpdates[3].UpdatedAt != before.Checks[verificationName].VerificationUpdatedAt {
+			t.Fatalf("pending pass did not keep the prior failure and its ordering: %+v", summary)
 		}
 	}
 	h.observe(t, other)
@@ -733,11 +735,20 @@ func TestAMarkedPassWaitsForTheClaimGenerationToAdvance(t *testing.T) {
 			t.Fatalf("App results = %+v, want %+v", summary.CheckRunsByApp, ref)
 		}
 	}
-	checkConclusion(SummaryOf(pending, true), "")
-	checkConclusion(SummaryOf(pending, false), "")
+	checkConclusion(SummaryOf(pending, true), "failure")
+	checkConclusion(SummaryOf(pending, false), "failure")
 	h.answer(t, h.request, h.ciOK, h.window, run, other)
+	h.pub.onPublish = func(contracts.Envelope) {
+		h.pub.onPublish = nil
+		during, _ := recordRunsStored(t, h.s)
+		if during.Claim == nil || during.Generation != before.Generation {
+			t.Fatalf("publisher no longer holds the original generation: %+v", during)
+		}
+		checkConclusion(h.settlement(t), "failure")
+		checkConclusion(SummaryOf(during, true), "failure")
+	}
 	h.pass()
-	checkConclusion(h.settlement(t), "")
+	checkConclusion(h.settlement(t), "failure")
 	next, _ := recordRunsStored(t, h.s)
 	waitHeadCached(t, func(st State) bool { return st.Generation == next.Generation }, h.s)
 	h.pass()

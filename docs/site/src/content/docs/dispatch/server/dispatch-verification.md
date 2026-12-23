@@ -36,7 +36,7 @@ An unfinished run with a stored mark stays outside the CI groups and does not ho
 When a stored marked run finishes, changes its terminal conclusion, or receives a later GitHub completion time, its record can move to a newer generation without changing the snapshot.
 This lets the window use the updated result even if it already read an earlier result for that run.
 If a settlement claim already stands, the listener lets it publish first and then publishes again at the newer generation without another verification request.
-A marked run that changes from a non-pass to a pass during that claim has no usable pass until the record advances.
+If a marked run changes from a non-pass to a pass during that claim, readers keep its previous result and ordering time until the record advances.
 An update that only adds a GitHub time to the same conclusion is still visible.
 
 With the list set, a marked run stays in `check_runs` with its conclusion but does not appear in any CI group.

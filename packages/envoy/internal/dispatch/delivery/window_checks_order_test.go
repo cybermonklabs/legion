@@ -334,7 +334,11 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 	t.Run("same_generation_pass_does_not_clear_failure", func(t *testing.T) {
 		failed := record("R", "failure", "", 1, 30)
 		passed := record("R", "success", "2026-11-22T00:20:00Z", 1, 32)
-		passed.PendingVerificationPasses = append(passed.PendingVerificationPasses, passed.Checks[name].CheckRunID)
+		prior := failed.Checks[name]
+		passed.HeldVerificationRuns = []cistore.AppRun{{
+			CheckRunID: prior.CheckRunID, Status: prior.Status, Conclusion: prior.Conclusion, ObservedAt: prior.ObservedAt,
+			Verification: prior.Verification, VerificationUpdatedAt: prior.VerificationUpdatedAt,
+		}}
 		for _, pair := range [][2]cistore.State{{failed, passed}, {passed, failed}} {
 			view := reduceWindowChecks(nil, cistore.SummaryOf(pair[0], true))
 			view = reduceWindowChecks(&view, cistore.SummaryOf(pair[1], true))
@@ -352,6 +356,48 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 			{other, failed, passed}, {other, passed, failed},
 		} {
 			check(t, "failure", "o/R", states[:]...)
+		}
+		tied := record("r", "success", "2026-11-22T00:20:00Z", 1, 33)
+		check(t, "failure", "o/R", failed, tied, passed)
+	})
+	t.Run("held_pass_in_window_row", func(t *testing.T) {
+		const at = "2026-11-22T00:20:00Z"
+		for _, bAt := range []string{"2026-11-22T00:30:00Z", at} {
+			r, ci := seedWindowChecksOrder(t, "")
+			r.WithVerificationApps([]string{"5341305"})
+			a := record("widgets", "failure", "", 1, 30)
+			b := record("Widgets", "success", bAt, 1, 33)
+			pending := record("widgets", "success", at, 1, 32)
+			for _, state := range []*cistore.State{&a, &b, &pending} {
+				state.Owner, state.Number, state.SHA = "acme", "7", "head-7"
+			}
+			prior := a.Checks[name]
+			pending.HeldVerificationRuns = []cistore.AppRun{{CheckRunID: prior.CheckRunID, Status: prior.Status,
+				Conclusion: prior.Conclusion, Verification: prior.Verification, VerificationUpdatedAt: prior.VerificationUpdatedAt}}
+			deliver := func(state cistore.State) {
+				t.Helper()
+				payload, err := json.Marshal(cistore.SummaryOf(state, true))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, string(payload)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertFailure := func(path string) {
+				t.Helper()
+				view := windowStoredChecks(t, r)
+				if got := windowPullRequestCheckRuns(view.view); len(got) != 1 || got[0].Conclusion != "failure" {
+					t.Fatalf("%s after the alias at %s: got %+v, want the held failure", path, bAt, got)
+				}
+			}
+			deliver(a)
+			deliver(b)
+			deliver(pending)
+			assertFailure("settlement")
+			ci.set(pending, true, nil)
+			runWindowChecksRead(t, r)
+			assertFailure("direct read")
 		}
 	})
 	t.Run("earlier_spelling", func(t *testing.T) {

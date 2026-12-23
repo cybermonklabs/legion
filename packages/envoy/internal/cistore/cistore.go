@@ -321,8 +321,8 @@ type State struct {
 	// SettledReadMarks records the interpretation used by the last settlement.
 	SettledReadMarks bool             `json:"settled_read_marks,omitempty"`
 	Claim            *SettlementClaim `json:"claim,omitempty"`
-	// PendingVerificationPasses cannot clear a failed result while a claim still holds its generation.
-	PendingVerificationPasses []checkRunID `json:"pending_verification_passes,omitempty"`
+	// HeldVerificationRuns preserve the prior observation when a claim delays a pass.
+	HeldVerificationRuns []AppRun `json:"held_verification_runs,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -2490,9 +2490,15 @@ func (s *Store) wakeForVerificationRun(st *State, next, previous AppRun) {
 		// then supersede its settlement.
 		if st.Claim != nil && st.Claim.Generation == st.Generation {
 			st.Claim.VerificationChanged = true
-			if !verificationMayPass(previous.Conclusion) && verificationMayPass(next.Conclusion) &&
-				!slices.Contains(st.PendingVerificationPasses, next.CheckRunID) {
-				st.PendingVerificationPasses = append(st.PendingVerificationPasses, next.CheckRunID)
+			if !verificationMayPass(previous.Conclusion) && verificationMayPass(next.Conclusion) {
+				i := slices.IndexFunc(st.HeldVerificationRuns, func(run AppRun) bool {
+					return run.CheckRunID == previous.CheckRunID
+				})
+				if i < 0 {
+					st.HeldVerificationRuns = append(st.HeldVerificationRuns, previous)
+				} else {
+					st.HeldVerificationRuns[i] = previous
+				}
 			}
 		} else {
 			bumpGeneration(st)
@@ -2500,11 +2506,22 @@ func (s *Store) wakeForVerificationRun(st *State, next, previous AppRun) {
 	}
 }
 
-func (s State) verificationConclusion(id checkRunID, conclusion string) string {
-	if slices.Contains(s.PendingVerificationPasses, id) && verificationMayPass(conclusion) {
-		return ""
+func (s State) verificationRead(run AppRun) AppRun {
+	if verificationMayPass(run.Conclusion) {
+		for _, held := range s.HeldVerificationRuns {
+			if held.CheckRunID == run.CheckRunID {
+				return held
+			}
+		}
 	}
-	return conclusion
+	return run
+}
+
+func (s State) verificationCheckRead(check Check) Check {
+	run := s.verificationRead(check.appRun())
+	check.Status, check.Conclusion = run.Status, run.Conclusion
+	check.ObservedAt, check.VerificationUpdatedAt = run.ObservedAt, run.VerificationUpdatedAt
+	return check
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
@@ -2646,7 +2663,7 @@ func rearm(st *State) {
 // identity of the snapshot that was published.
 func bumpGeneration(st *State) {
 	st.Generation++
-	st.PendingVerificationPasses = nil
+	st.HeldVerificationRuns = nil
 }
 
 func observationMayReplace(incomingAt, storedAt, incomingStatus, storedStatus string) bool {
@@ -2745,7 +2762,7 @@ func MergeStates(states ...State) State {
 					key = Key(st.Owner, st.Repo, st.Number, st.SHA)
 				}
 				ref := source{key, run.CheckRunID}
-				run.Conclusion = st.verificationConclusion(run.CheckRunID, run.Conclusion)
+				run = st.verificationRead(run)
 				next := orderOf(st.Generation, run)
 				if prior, found := current[ref]; !found || next.CompareInRecord(prior.order, run.Conclusion, prior.conclusion) > 0 {
 					current[ref] = recordResult{next, run.Conclusion}
@@ -2780,7 +2797,7 @@ func MergeStates(states ...State) State {
 		}
 		for name, check := range st.Checks {
 			if name == verification {
-				check.Conclusion = st.verificationConclusion(check.CheckRunID, check.Conclusion)
+				check = st.verificationCheckRead(check)
 				if olderVerification(check.appRun()) {
 					continue
 				}
@@ -2804,7 +2821,7 @@ func MergeStates(states ...State) State {
 			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
 				if name == verification {
-					run.Conclusion = st.verificationConclusion(run.CheckRunID, run.Conclusion)
+					run = st.verificationRead(run)
 					if olderVerification(run) {
 						continue
 					}
