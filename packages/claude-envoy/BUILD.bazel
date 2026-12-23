@@ -107,14 +107,17 @@ bun_script_test(
     script = "verify-build",
 )
 
-_ALONE = [
-    "tests/open-asks-hook.test.ts",
+_CLAUDE_HOST_TESTS = [
     "tests/answers-claude.test.ts",
     "tests/legion-phase-hook-claude.test.ts",
     "tests/stop-open-asks-claude.test.ts",
-    "tests/codex-real.test.ts",
-    "tests/codex-real-terminal.test.ts",
 ]
+
+_CODEX_EXEC_TESTS = ["tests/codex-real.test.ts"]
+
+_CODEX_TERMINAL_TESTS = ["tests/codex-real-terminal.test.ts"]
+
+_OPEN_ASKS_TESTS = ["tests/open-asks-hook.test.ts"]
 
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
@@ -136,7 +139,9 @@ _REPLY_GRANT_TESTS = ["tests/agent-stream-reply-grant.test.ts"]
 
 _SHELL_TESTS = ["tests/send-arguments.test.ts"]
 
-_SPECIAL_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _STALL_TESTS + _TRANSCRIPT_TESTS + _REPLY_GRANT_TESTS + _SHELL_TESTS + [
+_HOST_TESTS = _CLAUDE_HOST_TESTS + _CODEX_EXEC_TESTS + _CODEX_TERMINAL_TESTS + _OPEN_ASKS_TESTS
+
+_SPECIAL_TESTS = _HOST_TESTS + _ANSWERS_TESTS + _ARTIFACT_TESTS + _STALL_TESTS + _TRANSCRIPT_TESTS + _REPLY_GRANT_TESTS + _SHELL_TESTS + [
     "tests/codex-shared-real.test.ts",
 ]
 
@@ -248,7 +253,7 @@ bun_test(
 bun_test(
     name = "bun_test_alone",
     size = "small",
-    srcs = _ALONE,
+    srcs = _CLAUDE_HOST_TESTS,
     data = _TEST_DATA + _BUILD_SOURCES,
     script = "test:alone",
     services = ["nats"],
@@ -258,8 +263,41 @@ bun_test(
     tmpdir_left_empty = True,
     tools = [
         "claude",
-        "codex",
     ],
+)
+
+bun_test(
+    name = "bun_test_codex_exec",
+    size = "small",
+    srcs = _CODEX_EXEC_TESTS,
+    data = _TEST_DATA + _BUILD_SOURCES,
+    script = "test:alone",
+    services = ["nats"],
+    tags = ["cpu:2"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_codex_terminal",
+    size = "small",
+    srcs = _CODEX_TERMINAL_TESTS,
+    data = _TEST_DATA + _BUILD_SOURCES,
+    script = "test:alone",
+    services = ["nats"],
+    tags = ["cpu:2"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_open_asks",
+    size = "small",
+    srcs = _OPEN_ASKS_TESTS,
+    data = _TEST_DATA,
+    script = "test:alone",
+    tags = ["cpu:2"],
+    tmpdir_left_empty = True,
 )
 
 bun_script_test(
