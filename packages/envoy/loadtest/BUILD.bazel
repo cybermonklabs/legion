@@ -151,6 +151,21 @@ go_library(
     ],
 )
 
+# Drive the polling workload and its seed with synthetic inputs.
+# gazelle:exclude polls_mix_test.go
+# gazelle:exclude seed_polls_test.go
+# keep
+go_test(
+    name = "loadtest_poll_workload_test",
+    size = "medium",
+    srcs = [
+        "polls_mix_test.go",
+        "seed_polls_test.go",
+    ],
+    data = ["routes-polls.txt"],  # keep
+    embed = [":loadtest_lib"],
+)
+
 # gazelle:exclude main_test.go
 # gazelle:exclude sse_test.go
 # keep
@@ -160,6 +175,22 @@ go_test(
     srcs = [
         "main_test.go",
         "sse_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# Metrics, mention distribution, and generated schedules use synthetic samples.
+# gazelle:exclude mentions_test.go
+# gazelle:exclude metrics_test.go
+# gazelle:exclude schedule_test.go
+# keep
+go_test(
+    name = "loadtest_measurements_test",
+    size = "medium",
+    srcs = [
+        "mentions_test.go",
+        "metrics_test.go",
+        "schedule_test.go",
     ],
     embed = [":loadtest_lib"],
 )
@@ -262,6 +293,24 @@ go_test(
     ],
 )
 
+# Test PostgreSQL wire accounting and clock readings on fixed inputs.
+# gazelle:exclude pgclock_test.go
+# gazelle:exclude pgwire_test.go
+# keep
+go_test(
+    name = "loadtest_pg_wire_test",
+    size = "medium",
+    srcs = [
+        "pgclock_test.go",
+        "pgwire_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "@com_github_jackc_pgx_v5//pgproto3",
+    ],
+)
+
 # gazelle:exclude codepaths_test.go
 # gazelle:exclude delivery_test.go
 # keep
@@ -274,6 +323,30 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = ["@com_github_google_pprof//profile"],
+)
+
+# Exercise reference seed planning and idempotent writes against a local HTTP server.
+# gazelle:exclude ref_seed_cases_test.go
+# keep
+go_test(
+    name = "loadtest_ref_seed_test",
+    size = "medium",
+    srcs = ["ref_seed_cases_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# Exercise the dashboard's live and SSE streams on a loopback server.
+# gazelle:exclude dashboard_test.go
+# keep
+go_test(
+    name = "loadtest_dashboard_stream_test",
+    size = "medium",
+    srcs = ["dashboard_test.go"],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+    ],
 )
 
 # gazelle:exclude replay_anchor_test.go
@@ -291,6 +364,23 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
     ],
+)
+
+# Exercise recorded replay bundles without a live capture or object store.
+# gazelle:exclude replay_bundle_test.go
+# gazelle:exclude replay_get_test.go
+# gazelle:exclude replay_pack_test.go
+# keep
+go_test(
+    name = "loadtest_replay_archive_test",
+    size = "medium",
+    srcs = [
+        "replay_bundle_test.go",
+        "replay_get_test.go",
+        "replay_pack_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_klauspost_compress//zstd"],
 )
 
 # keep
@@ -347,6 +437,16 @@ harness_test(
         "testdata/build-record-migrate-step.json",
         ":common_scripts",
     ],
+)
+
+# Exercise validation and serialization of a run's copy metadata.
+# gazelle:exclude copymeta_test.go
+# keep
+go_test(
+    name = "loadtest_copy_metadata_test",
+    size = "medium",
+    srcs = ["copymeta_test.go"],
+    embed = [":loadtest_lib"],
 )
 
 # gazelle:exclude marker_test.go
@@ -423,6 +523,16 @@ tool_harness_test(
     tools = ["tar"],
 )
 
+# Test generator timing with controlled time and recorded HTTP requests.
+# gazelle:exclude pacing_test.go
+# keep
+go_test(
+    name = "loadtest_pacing_test",
+    size = "medium",
+    srcs = ["pacing_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # gazelle:exclude fence_cases_test.go
 # gazelle:exclude key_cases_test.go
 # keep
@@ -447,6 +557,8 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# gazelle:exclude cgroup_test.go
+# gazelle:exclude cgroup_report_cases_test.go
 # gazelle:exclude cgroup_fixture_test.go
 # gazelle:exclude curves_test.go
 # keep
@@ -455,7 +567,23 @@ go_test(
     size = "small",
     srcs = [
         "cgroup_fixture_test.go",
+        "cgroup_report_cases_test.go",
+        "cgroup_test.go",
         "curves_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# The restart report and backlog publisher use fixed CPU samples and synthetic frames.
+# gazelle:exclude restart_test.go
+# gazelle:exclude restartreport_test.go
+# keep
+go_test(
+    name = "loadtest_restart_test",
+    size = "medium",
+    srcs = [
+        "restart_test.go",
+        "restartreport_test.go",
     ],
     embed = [":loadtest_lib"],
 )
