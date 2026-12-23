@@ -126,8 +126,6 @@ func TestRecoveryReferenceRequiresAScheduleDrop(t *testing.T) {
 	}
 }
 
-// constantRateArrivals draws a single-rate schedule directly, without using
-// the production rate-plan or window helpers.
 func constantRateArrivals(rngSeed, stream uint64, rate float64, start, winStart, winEnd time.Time, fire func(r *rand.Rand, at time.Time, in bool)) {
 	if rate <= 0 {
 		return
@@ -180,7 +178,7 @@ func TestOpenLoopFollowsTheSchedule(t *testing.T) {
 	s := schedule{{Factor: 1, DurationS: 100}, {Factor: 5, DurationS: 100}, {Factor: 0.5, DurationS: 200}}
 	winEnd := winStart.Add(400 * time.Second)
 	const rate = 20.0
-	counts := make([]int, 4) // warm-up, then the three segments
+	counts := make([]int, 4)
 	bounds := []time.Time{winStart, winStart.Add(100 * time.Second), winStart.Add(200 * time.Second), winEnd}
 	inCount := 0
 	openLoopPlan(5, 1, ratePlan(rate, start, winStart, s), winStart, winEnd, func(_ *rand.Rand, at time.Time, in bool) bool {
