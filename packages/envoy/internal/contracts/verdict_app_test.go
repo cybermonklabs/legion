@@ -39,21 +39,3 @@ func TestLegionVerdictRunsCountOnlyFromTheVerdictApp(t *testing.T) {
 		}
 	}
 }
-
-func TestMergeBotRunIsNoCIProof(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name string
-		want bool
-	}{
-		{name: checknames.MergeBotCheck, want: true},
-		{name: checknames.MergeWindowCheck, want: true},
-		{name: "ci-ok", want: false},
-		{name: "merge-bot-check", want: false},
-		{name: "", want: false},
-	} {
-		if got := SelfDependentCheck(c.name); got != c.want {
-			t.Errorf("SelfDependentCheck(%q) = %t, want %t", c.name, got, c.want)
-		}
-	}
-}

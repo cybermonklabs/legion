@@ -1,11 +1,9 @@
 kind: Changed
 body: |-
   Dispatch validates `DISPATCH_VERIFICATION_REPOS`, rendered from the `verificationRepos` component
-  input, and refuses Dispatch and Legion checks as CI proof. `required-set` accepts zero approving
-  reviews only with `Dispatch verification` from Dispatch's App and retains the code-owner review
-  requirement. `--record` keeps `require_code_owner_review`, which fails when false and reads UNKNOWN
-  when unrecorded in a present pull request rule. The merge window keeps its configured queue cap
-  and refuses to take approval from its own check under either of its names.
+  input, and refuses six Dispatch and Legion check names as CI proof. The merge window keeps its
+  configured queue cap and refuses to take approval from its own check under either name.
+  `required-set` names the missing `Dispatch verification` check when no approving review is required.
 time: 2026-12-21T03:18:12.06106359Z
 custom:
     Issue: pr11410

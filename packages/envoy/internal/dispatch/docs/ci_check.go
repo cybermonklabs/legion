@@ -20,9 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
-// Such a check is proved by the GitHub check run its `ci_check` names, so no role runs it.
-var ciCheckRuleSelfDependent = "ci_check names a check that Dispatch's or Legion's own processes post (" + checknames.DispatchWrittenList() + "), which is no CI evidence of a check"
+var selfPostedCICheckDescription = "a check that Dispatch's or Legion's own processes post (" + checknames.DispatchWrittenList() + ")"
+var ciCheckRuleSelfDependent = "ci_check names " + selfPostedCICheckDescription + ", which is no CI evidence of a check"
+
+// SelfPostedCICheckDescription gives the same producer and check names to the refusal and API descriptions.
+func SelfPostedCICheckDescription() string {
+	return selfPostedCICheckDescription
+}
 
 const (
 	ciCheckRuleRun             = "a check proved by CI carries no run"

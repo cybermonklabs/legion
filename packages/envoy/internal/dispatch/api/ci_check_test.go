@@ -49,7 +49,8 @@ func ciCheckRefusalOf(id, value, rule string) string {
 
 const ciCheckSelfDependentNamesText = "Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot"
 
-const ciCheckSelfDependentRule = "ci_check names a check that Dispatch's or Legion's own processes post (" + ciCheckSelfDependentNamesText + "), which is no CI evidence of a check"
+const ciCheckSelfPostedDescription = "a check that Dispatch's or Legion's own processes post (" + ciCheckSelfDependentNamesText + ")"
+const ciCheckSelfDependentRule = "ci_check names " + ciCheckSelfPostedDescription + ", which is no CI evidence of a check"
 
 // ciCheckSelfDependentNames are the literal names a Verification check cannot take as CI evidence.
 var ciCheckSelfDependentNames = []string{
@@ -97,6 +98,9 @@ func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	} {
 		description, _ := openAPIAt(route.document.(map[string]any), "paths", route.path, route.method)["description"].(string)
 		requireNames(route.method+" "+route.path, description)
+		if strings.Contains(route.path, "markdown") && !strings.Contains(description, ciCheckSelfPostedDescription) {
+			t.Errorf("%s description must identify who posts the rejected checks: %q", route.path, ciCheckSelfPostedDescription)
+		}
 	}
 }
 
