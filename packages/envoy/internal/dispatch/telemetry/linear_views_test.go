@@ -1,10 +1,12 @@
 package telemetry_test
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -192,8 +194,11 @@ func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string
 	if err := schema.Exec(t.Context(), statement); err != nil {
 		t.Fatalf("make %s: %v", name, err)
 	}
+	// t.Context() is canceled before the test's cleanups run, so the drop takes its own context.
 	t.Cleanup(func() {
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "DROP VIEW IF EXISTS "+name+" SYNC"); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := store.Client(telemetrytest.Admin).Exec(ctx, "DROP VIEW IF EXISTS "+name+" SYNC"); err != nil {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})
