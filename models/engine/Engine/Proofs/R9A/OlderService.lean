@@ -13,8 +13,7 @@ private theorem receiveKeepsKey {s t : World} {selected id : SessionId} {a : Att
   by_cases same : id = selected
   · subst id
     have found := Option.some.inj (intent.symm.trans known)
-    subst a
-    exact ⟨_, by simp [put], rfl⟩
+    exact ⟨{ a with phase := .running }, by simp [put, found], rfl⟩
   · exact ⟨a, by simpa [put, same] using known, rfl⟩
 
 private theorem urgentKeepsAttempt {s t : RuleRunner.State} {p e buffer id} {a : Attempt}
