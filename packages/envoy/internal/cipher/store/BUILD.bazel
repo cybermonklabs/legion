@@ -62,6 +62,7 @@ go_test(
         "store_test.go",
         "token_issuer_test.go",
     ],
+    data = [":files_migrations_any"],  # keep
     embed = [":store"],
     services = ["postgres"],
     deps = [

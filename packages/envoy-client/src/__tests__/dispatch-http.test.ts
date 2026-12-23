@@ -1094,22 +1094,32 @@ describe("DispatchClient", () => {
     );
     const path = "/api/v1/artifacts/a1/versions/1";
 
-    expect(await client.readRoute(path)).toEqual({ body: png, type: "image/png" });
+    expect(await client.readRoute(path)).toEqual({ status: 200, body: png, type: "image/png" });
     const accepted = await client.sendRoute("POST", "/api/v1/accepted", "{}");
-    expect(accepted).toEqual({ body: new TextEncoder().encode("accepted"), type: undefined });
+    expect(accepted).toEqual({
+      status: 201,
+      body: new TextEncoder().encode("accepted"),
+      type: undefined,
+    });
     expect(await client.sendRoute("PATCH", path, "{}")).toEqual({
+      status: 200,
       body: new TextEncoder().encode('{"cut'),
       type: "application/json",
     });
-    expect(await client.readRoute(path)).toEqual({ payload: { id: 7 } });
-    expect(await client.readRoute(path)).toEqual({ body: new Uint8Array(), type: undefined });
+    expect(await client.readRoute(path)).toEqual({ status: 200, payload: { id: 7 } });
+    expect(await client.readRoute(path)).toEqual({
+      status: 204,
+      body: new Uint8Array(),
+      type: undefined,
+    });
     for (let attachment = 0; attachment < 3; attachment++) {
       expect(await client.readRoute(`${path}?download=true`)).toEqual({
+        status: 200,
         body: new TextEncoder().encode(stored),
         type: "application/json; charset=utf-8",
       });
     }
-    expect(await client.readRoute(path)).toEqual({ payload: JSON.parse(stored) });
+    expect(await client.readRoute(path)).toEqual({ status: 200, payload: JSON.parse(stored) });
     const page = await client.readRoute(path).then(
       () => {
         throw new Error("expected a refusal");
@@ -1153,7 +1163,7 @@ describe("DispatchClient", () => {
       ),
     ]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
-    expect(await client.readRoute("/api/v1/whoami")).toEqual({ payload: {} });
+    expect(await client.readRoute("/api/v1/whoami")).toEqual({ status: 200, payload: {} });
     const refusals = [
       await client.readRoute("/api/v1/echo").catch((error: unknown) => error),
       await client.sendRoute("POST", "/api/v1/echo", "{}").catch((error: unknown) => error),
@@ -2480,6 +2490,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const client = retryClient(fetchImpl, writeRetry);
 
       await expect(client.sendRoute(method, "/api/v1/comments/comment-1", body)).resolves.toEqual({
+        status: 201,
         payload: written,
       });
 
