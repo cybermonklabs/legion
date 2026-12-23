@@ -598,6 +598,11 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "slice-of-module-writers", check: ckWrites, tree: "writesslice"},
 	{kind: "writes", form: "bufio-writer-made-earlier", check: ckWrites, tree: "writeskept"},
 	{kind: "writes", form: "map-of-any-module-value", check: ckWrites, tree: "writesboxed"},
+	// A method expression's first argument is its receiver, so the second is what its first
+	// parameter is handed: a module reader given bufio.Writer.ReadFrom's reader runs its Read, and a
+	// module buffer given as the receiver of the ReadFrom it takes from bufio.Writer is no reader.
+	{kind: "writes", form: "method-expression-module-reader", check: ckWrites, tree: "writesmethodexpr"},
+	{kind: "writes", form: "admitted-method-expression-receiver", check: ckAdmitted, tree: "writesmethodexpr"},
 	{kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
 	{kind: "writes", form: "value-method-called-directly", check: ckWrites},
 	{kind: "writes", form: "admitted-value-method", check: ckAdmitted},
