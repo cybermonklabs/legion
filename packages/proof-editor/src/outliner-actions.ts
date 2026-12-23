@@ -61,19 +61,20 @@ function selectedText(view: EditorView): LinkRange | undefined {
 export function taskFromBox(state: EditorState, at: number): Transaction | null {
   if (!mayMakeTask(state)) return null;
   const $at = state.doc.resolve(at);
-  const item = itemAt($at);
+  const item = $at.depth > 1 ? $at.node(-1) : undefined;
   if (
-    !item ||
-    item.node.attrs.checked != null ||
+    item?.type.name !== "list_item" ||
+    item.attrs.checked != null ||
     $at.parent.type.name !== "paragraph" ||
-    $at.before() !== item.pos + 1 ||
-    $at.parentOffset !== 3
+    $at.index(-1) !== 0 ||
+    $at.parentOffset !== 3 ||
+    ($at.depth > 2 && $at.node(-3).type.name === "ask")
   )
     return null;
   const marker = $at.parent.textBetween(0, 3);
   if (marker !== "[ ]" && marker !== "[x]") return null;
-  return state.tr.delete(at - 3, at).setNodeMarkup(item.pos, undefined, {
-    ...item.node.attrs,
+  return state.tr.delete(at - 3, at).setNodeMarkup($at.before(-1), undefined, {
+    ...item.attrs,
     checked: marker === "[x]",
   });
 }
