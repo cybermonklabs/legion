@@ -523,8 +523,6 @@ func RoleClause(roleExpr, viewerParam string) string {
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
 // server's once one is, as a node naming neither a project nor parties does (refs' unscoped rule).
-// The switch to private refuses while a direct message is one of them (api's
-// privateProjectIncomplete).
 func PartyClause(partiesExpr, viewerParam string) string {
 	return clause("PartyClause", fmt.Sprintf(`(%[2]s
 		or ((('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s)
