@@ -1602,7 +1602,7 @@ def ReportCurrent {rules : Rules} (r : Runner rules) : Prop :=
       a.key = x.key a.key.issue ∧ (world (r.state n)).reportMayCommit id a x
 
 inductive ActionDisposition where
-  | committed | refused | failed | cancelled | obsolete
+  | committed | refused | failed | cancelled | obsolete | drained
 
 def ActionScope (s : RuleRunner.State) (issue : IssueId) (key : EscalationKey) : ActionId → Prop
   | .worker req => key = ⟨issue, req.runEpoch⟩
@@ -1621,23 +1621,177 @@ def WorkerFailureAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n 
       ((Seen r n (.timeout attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .firstTurnTimedOut) ∨
        (Seen r n (.runtimeRefused attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .runtimeRefused))))
 
+/-- The authoritative write at the same typed address and fence, not a
+proposal or a different effect with the same numeric ID. -/
+def NativeRecoveryDrainRecord (before after : RuleRunner.State) (key : EscalationKey)
+    (stamp : OpaqueModeDrain.Effect) (result : OpaqueModeDrain.Disposition) : Prop :=
+  let address := NativeDrain.address stamp
+  let drain := before.native.drain.ledger before.fleet key.issue
+  let next := after.native.drain.ledger after.fleet key.issue
+  ∃ row old target,
+    (world before).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+    row.modeEpoch = drain.epoch ∧ drain.phase = .draining old target ∧ stamp.epoch < drain.epoch ∧
+    drain.effects address = some stamp ∧ drain.dispositions address = none ∧
+    next.epoch = drain.epoch ∧ next.phase = drain.phase ∧
+    next.effects address = some stamp ∧ next.dispositions address = some result ∧
+    match result with
+    | .completed => ∃ received, drain.receipts address = some received ∧ received < drain.epoch
+    | .cancelled => drain.receipts address = none
+    | .transferred deadline =>
+      let clock := before.native.drain.transferTime before.fleet key stamp
+      drain.receipts address = none ∧ deadline = clock.clock ∧
+      ∃ owedId owed, owedId ≠ stamp.id ∧
+        (before.native.drain.rows key.issue).transfers address = none ∧
+        (after.native.drain.rows key.issue).transfers address = some owedId ∧
+        (world before).dispatch.obligations owedId = none ∧
+        (world after).dispatch.obligations owedId = some owed ∧ owed.key = key ∧
+        owed.since = clock.since before.fleet.now ∧ clock.permits owed.deadline
+    | .grantHandedOver _ => False
+
+def NativeRecoveryDrainSelected (owner : Part) (event : RuleRunner.Event) (issue : IssueId)
+    (stamp : OpaqueModeDrain.Effect) (result : OpaqueModeDrain.Disposition) (after : RuleRunner.State) : Prop :=
+  let address := NativeDrain.address stamp
+  match result with
+  | .completed => owner = .dispatch ∧ event = .drain (.complete issue address)
+  | .cancelled =>
+    (owner = .dispatch ∧ event = .drain (.cancel issue address)) ∨
+    (stamp.kind = .start ∧ owner = .daemon ∧ event = .drain (.cancelStart issue stamp.id))
+  | .transferred _ =>
+    owner = .dispatch ∧ ∃ owed,
+      event = .drain (.transfer issue address owed) ∧
+      (after.native.drain.rows issue).transfers address = some owed
+  | .grantHandedOver _ => False
+
+def NativeRecoveryDrainAt {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) (result : OpaqueModeDrain.Disposition) : Prop :=
+  NativeRecoveryDrainSelected (r.owner n) (r.event n) key.issue stamp result (r.state (n+1)) ∧
+    NativeRecoveryDrainRecord (r.state n) (r.state (n+1)) key stamp result
+
+/-- A transfer record is final only when that exact fence installs the
+successor obligation, with its recorded lineage, in the installed mode. -/
+def NativeRecoveryTransferInstallAt {rules : Rules} (r : Runner rules) (write install : Nat)
+    (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) : Prop :=
+  let address := NativeDrain.address stamp
+  let fence := ((r.state write).native.drain.ledger (r.state write).fleet key.issue).epoch
+  ∃ owed record old target abort, write < install ∧
+    CutoverConclusion r install key.issue fence old target abort ∧
+    ((r.state (write+1)).native.drain.rows key.issue).transfers address = some owed ∧
+    ((r.state install).native.drain.rows key.issue).transfers address = some owed ∧
+    ((r.state (install+1)).native.drain.rows key.issue).transfers address = some owed ∧
+    (world (r.state (write+1))).dispatch.obligations owed = some record ∧
+    (world (r.state (install+1))).dispatch.obligations owed = some record ∧
+    (r.state (install+1)).native.dutyDrain.inherited (key.issue, fence - 1, .work owed) =
+      some (address, ⟨key, record.since, record.deadline, (world (r.state (write+1))).daemon.nudged owed⟩) ∧
+    ∃ row, (world (r.state (install+1))).dispatch.issues key.issue = some row ∧
+      row.key key.issue = key ∧ row.modeEpoch = (if abort then fence + 1 else fence) ∧
+      NativeDrain.issueMode row = (if abort then old else target)
+
+def NativeRecoverySettledBy {rules : Rules} (r : Runner rules) (write observed : Nat)
+    (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) (result : OpaqueModeDrain.Disposition) : Prop :=
+  match result with
+  | .transferred _ => ∃ install < observed, NativeRecoveryTransferInstallAt r write install key stamp
+  | _ => write < observed
+
+def WorkDecisionDrainAt {rules : Rules} (r : Runner rules) (origin n id : Nat)
+    (d : AuthoredDecision) (stamp : OpaqueModeDrain.Effect) (result : OpaqueModeDrain.Disposition) : Prop :=
+  origin ≤ n ∧ (world (r.state origin)).agents.decisions id = some d ∧
+    (world (r.state n)).agents.decisions id = some d ∧
+    NativeDrain.address stamp = (.workDecision, id) ∧ stamp.epoch = d.modeEpoch ∧
+    ((r.state origin).native.drain.rows d.key.issue).effects (.workDecision, id) = some stamp ∧
+    NativeRecoveryDrainAt r n d.key stamp result ∧
+    (result = .completed → (world (r.state n)).dispatch.decided id = some d.work)
+
+def RetainsWorkDecisionDisposition (written observed : RuleRunner.State) (id : Nat)
+    (d : AuthoredDecision) (stamp : OpaqueModeDrain.Effect) (result : OpaqueModeDrain.Disposition) : Prop :=
+  let old := written.native.drain.rows d.key.issue
+  let current := observed.native.drain.rows d.key.issue
+  (world observed).agents.decisions id = some d ∧
+  current.effects (.workDecision, id) = some stamp ∧
+  current.dispositions (.workDecision, id) = some result ∧
+  current.transfers (.workDecision, id) = old.transfers (.workDecision, id)
+
+def WorkDecisionDrainedBy {rules : Rules} (r : Runner rules) (m id : Nat)
+    (d : AuthoredDecision) : Prop :=
+  ∃ origin k stamp result, k < m ∧ WorkDecisionDrainAt r origin k id d stamp result ∧
+    NativeRecoverySettledBy r k m d.key stamp result ∧
+    RetainsWorkDecisionDisposition (r.state (k+1)) (r.state m) id d stamp result
+
+def RecoveryActionStamp (origin before : RuleRunner.State) (issue : IssueId) (action : ActionId)
+    (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) : Prop :=
+  key.issue = issue ∧
+  match action with
+  | .ask id =>
+    ∃ ask row, (world origin).agents.personAskIntents id = some ask ∧
+      (world before).agents.personAskIntents id = some ask ∧ ask.key = key ∧
+      (world origin).dispatch.issues issue = some row ∧ row.key issue = key ∧
+      stamp = ⟨id, .personAsk, NativeDrain.issueMode row, row.modeEpoch⟩ ∧
+      (origin.native.drain.rows issue).effects (.personAsk, id) = some stamp
+  | .terminal id =>
+    ∃ req, (fleet origin).finalRequests id = some req ∧ (fleet before).finalRequests id = some req ∧
+      req.key = key ∧ NativeDrain.address stamp = (.terminalRequest, id) ∧
+      stamp.epoch = (match req with | .close _ _ epoch _ | .stop _ _ epoch _ => epoch) ∧
+      (origin.native.drain.rows issue).effects (.terminalRequest, id) = some stamp
+  | .worker req =>
+    ∃ work ticket, (world origin).dispatch.work issue req = some work ∧
+      (world before).dispatch.work issue req = some work ∧ key.epoch = req.runEpoch ∧
+      before.fleet.starts work.worker = some ticket ∧ ticket.key = key ∧ ticket.role = .worker ∧
+      stamp.id = work.worker ∧ (stamp.kind = .start ∨ stamp.kind = .executionGrant)
+  | .cancel _ => False
+
+/-- The typed worker stamp comes from this request's actual worker ticket.
+The distinct first-turn grant comes from a later send of that very ticket. -/
+def RecoveryWorkerIssuance {rules : Rules} (r : Runner rules) (origin before issue : Nat)
+    (action : ActionId) (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) : Prop :=
+  match action with
+  | .worker req =>
+    ∃ work ticket authored row,
+      origin ≤ authored ∧ authored < before ∧
+      (world (r.state origin)).dispatch.work issue req = some work ∧
+      (world (r.state authored)).dispatch.work issue req = some work ∧
+      (world (r.state authored)).dispatch.issues issue = some row ∧ row.key issue = key ∧
+      Seen r authored (.worker key work.worker) ∧
+      (timed (r.state authored)).starts work.worker = none ∧
+      (timed (r.state (authored+1))).starts work.worker = some ticket ∧
+      (timed (r.state before)).starts work.worker = some ticket ∧
+      ticket.key = key ∧ ticket.role = .worker ∧
+      (world (r.state (authored+1))).daemon.workerTickets work.worker =
+        some ⟨key, req, work, work.worker, row.modeEpoch⟩ ∧
+      let start : OpaqueModeDrain.Effect := ⟨work.worker, .start, NativeDrain.issueMode row, row.modeEpoch⟩
+      ((r.state (authored+1)).native.drain.rows issue).effects (.start, work.worker) = some start ∧
+      (stamp = start ∨
+        ∃ send, authored < send ∧ send < before ∧ Seen r send (.send work.worker) ∧
+          (timed (r.state send)).starts work.worker = some ticket ∧
+          ((r.state send).native.drain.rows issue).effects (.start, work.worker) = some start ∧
+          stamp = { start with kind := .executionGrant } ∧
+          NativeDrain.captureQueue (r.state send).native.drain (timed (r.state send))
+            (timed (r.state (send+1))) (.send work.worker) issue (.executionGrant, work.worker) = some stamp)
+  | _ => True
+
+def RecoveryActionDrainAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n issue : Nat)
+    (action : ActionId) : Prop :=
+  ∃ write key stamp result, origin ≤ write ∧ write ≤ n ∧
+    RecoveryActionStamp (r.state origin) (r.state write) issue action key stamp ∧
+    RecoveryWorkerIssuance r origin write issue action key stamp ∧
+    NativeRecoveryDrainAt r write key stamp result ∧
+    (match result with
+      | .transferred _ => NativeRecoveryTransferInstallAt r write n key stamp
+      | _ => write = n) ∧
+    (result = .completed → ∃ k, origin ≤ k + 1 ∧ k < write ∧ b.actionReceipt k issue action) ∧
+    (result ≠ .completed → match action with
+      | .ask id => (world (r.state write)).dispatch.personAsks id = none
+      | .terminal id => (fleet (r.state write)).finalReplies id ≠ some .committed
+      | .worker _ =>
+        r.event write = .drain (.cancelStart issue stamp.id) ∨
+          NativeDrain.NoLiveStart (timed (r.state write)) issue (.start, stamp.id)
+      | _ => True)
+
 /-- Cancelling an authored ask settles that action without publishing the ask.
 The source stamp and the later drain address must name the very same ask. -/
 def AskDrainCancellation (origin before after : RuleRunner.State) (issue : IssueId) (id : Nat) : Prop :=
-  let address : NativeDrain.Addr := (.personAsk, id)
-  let source := origin.native.drain.ledger origin.fleet issue
-  let drain := before.native.drain.ledger before.fleet issue
-  let disposition := after.native.drain.ledger after.fleet issue
-  ∃ ask row old target,
-    let stamp : OpaqueModeDrain.Effect := ⟨id, .personAsk, NativeDrain.issueMode row, row.modeEpoch⟩
-    (world origin).agents.personAskIntents id = some ask ∧
-    (world before).agents.personAskIntents id = some ask ∧ ask.key.issue = issue ∧
-    (world origin).dispatch.issues issue = some row ∧ ask.key = row.key issue ∧
-    source.effects address = some stamp ∧ drain.effects address = some stamp ∧
-    drain.receipts address = none ∧ (world before).dispatch.personAsks id = none ∧
-    drain.phase = .draining old target ∧ stamp.epoch < drain.epoch ∧
-    drain.dispositions address = none ∧ disposition.epoch = drain.epoch ∧
-    disposition.phase = drain.phase ∧ disposition.dispositions address = some .cancelled
+  ∃ ask stamp, (world origin).agents.personAskIntents id = some ask ∧
+    RecoveryActionStamp origin before issue (.ask id) ask.key stamp ∧
+    (world before).dispatch.personAsks id = none ∧
+    NativeRecoveryDrainRecord before after ask.key stamp .cancelled
 
 def AskCancellationAt {rules : Rules} (r : Runner rules) (origin n : Nat) (issue : IssueId) (id : Nat) : Prop :=
   r.owner n = .dispatch ∧ r.event n = .drain (.cancel issue (.personAsk, id)) ∧
@@ -1680,17 +1834,19 @@ def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : 
       (∃ id, action = .ask id ∧ AskCancellationAt r origin n issue id) ∨
       ∃ req, action = .worker req ∧ PreTicketWorkerCancelledAt r origin n issue req
   | .obsolete => ∃ key, ActionScope (r.state origin) issue key action ∧ IssueReplaced r n key
+  | .drained => RecoveryActionDrainAt r b origin n issue action
 
 def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   SourceAtomic r b ∧ ReportAtomic r ∧
   (∀ n id key d, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
     (∃ m ≥ n, (world (r.state m)).agents.decisions id ≠ none) →
     ∃ m ≥ n, (world (r.state m)).dispatch.decided id ≠ none ∨ IssueReplaced r m key ∨
-      ∃ decision, (world (r.state m)).agents.decisions id = some decision ∧
+      (∃ decision, (world (r.state m)).agents.decisions id = some decision ∧
         ∃ req, ((fleet (r.state m)).workRequests req = some (.commit id decision) ∨
           (world (r.state m)).dispatch.workRejections id = some ⟨req, decision⟩) ∧
         (fleet (r.state m)).workReplies req = some .preconditionFailed ∧
-        ∃ refusal, (timed (r.state m)).refusalDuties (.work req) = some refusal ∧ refusal.key = key) ∧
+        ∃ refusal, (timed (r.state m)).refusalDuties (.work req) = some refusal ∧ refusal.key = key) ∨
+      ∃ decision, decision.key = key ∧ WorkDecisionDrainedBy r m id decision) ∧
   (∀ n i id d action, (world (r.state n)).dispatch.obligations id = some d → d.key.issue = i →
     (world (r.state n)).dispatch.decided id ≠ none → b.actionOf i id action →
     (∃ m < n, b.actionIntent m i action) ∨ ∃ m ≥ n, b.actionIntent m i action ∨ IssueReplaced r m d.key) ∧
