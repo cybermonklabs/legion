@@ -1,5 +1,6 @@
 import Engine.DeparturePrefix
 import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.FairContinuation.Script
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -660,11 +661,14 @@ private theorem nudgeEdge (merge : OpaqueMerge.State) :
   exact .fleet s (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
 
 private abbrev grantRef : RuleRunner.RequestRef := .grant 3
+private theorem grantIsNotWork (id : Nat) : grantRef ≠ .work id := by intro h; cases h
 private def offeredGrant : RuleRunner.SenderState := {offered := put (fun _ => none) grantRef (some ())}
 private def arrivedGrant : RuleRunner.SenderState := {offeredGrant with arrived := put (fun _ => none) grantRef (some ())}
 private def receivedGrant : RuleRunner.SenderState := {
-  arrivedGrant with reply := put arrivedGrant.reply grantRef (some (.grant (.committed ⟨0, 2⟩))),
-    offered := put arrivedGrant.offered grantRef none, arrived := put arrivedGrant.arrived grantRef none,
+  arrivedGrant with
+    reply := put arrivedGrant.reply grantRef (some (.grant (.committed ⟨0, 2⟩)))
+    offered := put arrivedGrant.offered grantRef none
+    arrived := put arrivedGrant.arrived grantRef none
     expired := put arrivedGrant.expired grantRef none }
 
 private def abortPrefixState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
@@ -724,11 +728,12 @@ private theorem abortPrefixEdges (merge : OpaqueMerge.State) (n : Nat) (within :
   · exact ⟨abortLiveEdge merge, rfl, Or.inr (Or.inl trivial)⟩
   · exact ⟨clockEdge (abortLive merge) (limits := {}) rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩
   · exact ⟨nudgeEdge merge, rfl, Or.inr (Or.inl trivial)⟩
-  · refine ⟨rfl, ⟨rfl, .offer _ _ (by intro a h; cases h) ?_ ?_ rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+  · refine ⟨rfl, ⟨rfl, .offer {} grantRef grantIsNotWork ?_ ?_ rfl rfl⟩, Or.inr (Or.inl trivial)⟩
     · intro h; cases h
     · intro h; cases h
-  · exact ⟨rfl, ⟨rfl, .arrive _ _ (by intro a h; cases h) rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
-  · refine ⟨rfl, ⟨rfl, .receive _ _ _ (by intro a h; cases h) ?_ rfl rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+  · exact ⟨rfl, ⟨rfl, .arrive offeredGrant grantRef grantIsNotWork rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+  · refine ⟨rfl, ⟨rfl, .receive arrivedGrant grantRef (.grant (.committed ⟨0, 2⟩))
+      grantIsNotWork ?_ rfl rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
     intro h; cases h
   · omega
 
@@ -772,40 +777,53 @@ private theorem tickNativeStable (s : RuleRunner.State)
     funext id
     unfold NativeTiming.meters
     cases found : (world s).daemon.attempts id with
-    | none => simp [world, fleet, timed] at found; simp [found]
+    | none => change s.fleet.fleet.engine.world.daemon.attempts id = none at found; simp [found]
     | some a =>
       obtain ⟨key, role, phase⟩ := a
       cases role <;> cases phase <;> first
       | exact (noWorker id key found).elim
-      | simp [world, fleet, timed] at found; simp [found]
+      | change s.fleet.fleet.engine.world.daemon.attempts id = some _ at found; simp [found]
   simp [tick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
     tickDrainKeepsRows, NativeDuties.State.captureFleet, NativeChoice.observesFleet, noRelease, meters]
+  generalize s.native = native at noRelease ⊢
+  cases native
+  simp_all
 
-private def staleAbortSample (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
-  let s := nudged merge
+private def clockSample (s : RuleRunner.State) (n : Nat) : RuleRunner.State :=
   {s with fleet := {s.fleet with now := n + 1}}
 
-private theorem tailStep (merge : OpaqueMerge.State) (n : Nat) :
-    RuleRunner.Step Original (staleAbortSample merge n) .daemon (.fleet .tick) (staleAbortSample merge (n + 1)) := by
-  let s := staleAbortSample merge n
-  have noWorker (id : Nat) (other : EscalationKey) :
-      (world s).daemon.attempts id ≠ some ⟨other, .worker, .running⟩ := by
-    intro found
-    by_cases same : id = 3
-    · subst id
-      change some (⟨key, .architect, .running⟩ : Attempt) = some ⟨other, .worker, .running⟩ at found
-      cases found
-    · change put (put (fun _ => none) 3 (some (⟨key, .architect, .pending⟩ : Attempt)))
-        3 (some ⟨key, .architect, .running⟩) id = some ⟨other, .worker, .running⟩ at found
-      simp [put, same] at found
-  have step := clockEdge s (limits := {}) rfl rfl rfl rfl
-  have same : tick s = staleAbortSample merge (n + 1) := by
-    have nEq := tickNativeStable s noWorker rfl
+private theorem idleClockEdge (base : RuleRunner.State) (n : Nat) {limits : Limits}
+    (configured : base.native.limits = some limits)
+    (noWorker : ∀ id key, (world base).daemon.attempts id ≠ some ⟨key, .worker, .running⟩)
+    (noRelease : base.native.pendingRelease = none) (quiet : base.native.pendingInput = none)
+    (gap : base.gap = none) (mode : base.modeIssue = none) :
+    RuleRunner.Step Original (clockSample base n) .daemon (.fleet .tick) (clockSample base (n + 1)) := by
+  let s := clockSample base n
+  have step := clockEdge s configured quiet gap mode
+  have nEq := tickNativeStable s noWorker noRelease
+  have same : tick s = clockSample base (n + 1) := by
     change ({s with fleet := {s.fleet with now := s.fleet.now + 1}, native := (tick s).native} :
-      RuleRunner.State) = staleAbortSample merge (n + 1)
+      RuleRunner.State) = clockSample base (n + 1)
     rw [nEq]
     rfl
   rwa [same] at step
+
+private def staleAbortSample (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State := clockSample (nudged merge) n
+
+private theorem nudgedHasNoWorker (merge : OpaqueMerge.State) (id : Nat) (other : EscalationKey) :
+    (world (nudged merge)).daemon.attempts id ≠ some ⟨other, .worker, .running⟩ := by
+  intro found
+  by_cases same : id = 3
+  · subst id
+    change some (⟨key, .architect, .running⟩ : Attempt) = some ⟨other, .worker, .running⟩ at found
+    cases found
+  · change put (put (fun _ => none) 3 (some (⟨key, .architect, .pending⟩ : Attempt)))
+      3 (some ⟨key, .architect, .running⟩) id = some ⟨other, .worker, .running⟩ at found
+    simp [put, same] at found
+
+private theorem tailStep (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step Original (staleAbortSample merge n) .daemon (.fleet .tick) (staleAbortSample merge (n + 1)) :=
+  idleClockEdge (nudged merge) n (limits := {}) rfl (nudgedHasNoWorker merge) rfl rfl rfl rfl
 
 /-- After all the genuinely enabled one-shot services, the clock keeps
 running without changing the issue, duty, incumbent, or transport state. -/
@@ -819,8 +837,17 @@ def staleAbortTail (merge : OpaqueMerge.State) : Runner Original where
     simp only [Nat.not_lt_zero, ite_false]
     exact ⟨tailStep merge n, rfl, Or.inr (Or.inl trivial)⟩
 
+theorem staleAbortJoinState (merge : OpaqueMerge.State) :
+    (staleAbortTail merge).state 0 = (staleAbortPrefix merge).state 20 := by
+  change clockSample (nudged merge) 0 = nudged merge
+  have ticked : (nudged merge).fleet.now = 1 := rfl
+  generalize nudged merge = s at ticked ⊢
+  change {s with fleet := {s.fleet with now := 1}} = s
+  rw [← ticked]
+  rfl
+
 def staleAbortRun (merge : OpaqueMerge.State) : Runner Original :=
-  (staleAbortPrefix merge).join (staleAbortTail merge) rfl rfl rfl
+  (staleAbortPrefix merge).join (staleAbortTail merge) rfl (staleAbortJoinState merge) rfl
 
 theorem abortTailOldStartStamp (merge : OpaqueMerge.State) (n : Nat) :
     (((staleAbortTail merge).state n).native.drain.rows 0).effects (.start, 3) = some ⟨3, .start, .a2, 0⟩ :=
@@ -829,6 +856,333 @@ theorem abortTailOldStartStamp (merge : OpaqueMerge.State) (n : Nat) :
 #print axioms staleAbortTail
 #print axioms staleAbortRun
 #print axioms abortTailOldStartStamp
+
+private theorem abortAtPrefix (merge : OpaqueMerge.State) (n : Nat) (early : n ≤ 20) :
+    (staleAbortRun merge).state n = abortPrefixState merge n :=
+  ((staleAbortPrefix merge).joinBefore (staleAbortTail merge) rfl (staleAbortJoinState merge) rfl).1 n early |>.1
+
+private theorem abortLabelBefore (merge : OpaqueMerge.State) (n : Nat) (early : n < 20) :
+    (staleAbortRun merge).event n = abortPrefixEvent n :=
+  ((staleAbortPrefix merge).joinBefore (staleAbortTail merge) rfl (staleAbortJoinState merge) rfl).2 n early |>.2.1
+
+private theorem abortEventAfter (merge : OpaqueMerge.State) (n : Nat) (late : 20 ≤ n) :
+    (staleAbortRun merge).event n = .fleet .tick := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le late
+  exact (staleAbortPrefix merge).joinEventAtTail (staleAbortTail merge) rfl (staleAbortJoinState merge) rfl k
+
+private theorem abortStateAfter (merge : OpaqueMerge.State) (n : Nat) (late : 20 ≤ n) :
+    (staleAbortRun merge).state n = staleAbortSample merge (n - 20) := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le late
+  have same : 20 + k - 20 = k := by omega
+  rw [same]
+  exact (staleAbortPrefix merge).joinStateAtTail (staleAbortTail merge) rfl (staleAbortJoinState merge) rfl k
+
+private theorem firstAtAbortCheck (merge : OpaqueMerge.State) :
+    FirstExecutable (staleAbortRun merge) 11 key duty := by
+  have same (n : Nat) (early : n ≤ 11) :
+      (staleAbortRun merge).state n = (execution merge).state n := by
+    rw [abortAtPrefix merge n (by omega)]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+  obtain ⟨ready, first⟩ := firstAtLateCheck merge
+  refine ⟨?_, ?_⟩
+  · rwa [same 11 (by decide)]
+  · intro m earlier
+    rw [same m (by omega)]
+    exact first m earlier
+
+private theorem disableAtAbort (merge : OpaqueMerge.State) :
+    ¬ ActiveDeliveryReader ((staleAbortRun merge).state 15) key 3 := by
+  rw [abortAtPrefix merge 15 (by decide)]
+  rintro (unconfigured | ⟨_, stamped | absent⟩)
+  · cases unconfigured
+  · change (((abortLive merge).native.drain.rows 0).effects start) = some ⟨3, .start, .a2, 2⟩ at stamped
+    cases (abortKeepsStartStamp merge).symm.trans stamped
+  · cases absent.1
+
+private theorem noAbortReadLabel (merge : OpaqueMerge.State) (n attempt : Nat) :
+    (staleAbortRun merge).event n ≠ .dutyInput duty.native attempt := by
+  by_cases early : n < 20
+  · rw [abortLabelBefore merge n early]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (intro h; cases h) | omega
+  · rw [abortEventAfter merge n (by omega)]
+    intro h
+    cases h
+
+private theorem noAbortRecordLabel (merge : OpaqueMerge.State) (n old : Nat)
+    (record : NativeDutyDrain.Disposition) : (staleAbortRun merge).event n ≠ .dutyDrain key.issue old duty.native record := by
+  by_cases early : n < 20
+  · rw [abortLabelBefore merge n early]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (intro h; cases h) | omega
+  · rw [abortEventAfter merge n (by omega)]
+    intro h
+    cases h
+
+private theorem onlyAbortConclusion (merge : OpaqueMerge.State) {n old : Nat} {aborted : Bool}
+    (concludes : CutoverConclusion (staleAbortRun merge) n key.issue (old + 1) .a2 .a1 aborted) :
+    aborted = true ∧ n = 14 := by
+  obtain ⟨_, taken, _⟩ := concludes
+  cases aborted <;> by_cases early : n < 20
+  all_goals
+    rcases taken with taken | ⟨_, taken⟩
+    all_goals try (rw [abortLabelBefore merge n early] at taken)
+    all_goals try (rw [abortEventAfter merge n (by omega)] at taken; cases taken)
+    all_goals
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        first | exact ⟨rfl, rfl⟩ | cases taken | omega
+
+private theorem abortKeepsOpenReader (merge : OpaqueMerge.State) (n : Nat) (later : 11 ≤ n) :
+    DutyOpen ((staleAbortRun merge).state n) key duty ∧
+      (world ((staleAbortRun merge).state n)).currentArchitect key 3 ∧
+      ¬ IssueReplaced (staleAbortRun merge) n key := by
+  suffices h : DutyOpen ((staleAbortRun merge).state n) key duty ∧
+      (world ((staleAbortRun merge).state n)).currentArchitect key 3 ∧
+      ∃ row, (world ((staleAbortRun merge).state n)).dispatch.issues 0 = some row ∧
+        row.key 0 = key ∧ row.closed = none ∧ row.stopped = none by
+    obtain ⟨openDuty, reader, row, found, same, closed, stopped⟩ := h
+    refine ⟨openDuty, reader, ?_⟩
+    rintro ⟨other, stored, exit⟩
+    have eq := Option.some.inj (stored.symm.trans found)
+    subst other
+    rcases exit with close | ⟨_, stop, _⟩ | replaced
+    · cases closed.symm.trans close
+    · cases stopped.symm.trans stop
+    · exact replaced same.symm
+  by_cases early : n < 20
+  · rw [abortAtPrefix merge n (by omega)]
+    have cut : n = 11 ∨ n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 := by omega
+    rcases cut with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact ⟨⟨_, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩, _, rfl, rfl, rfl, rfl⟩
+  · rw [abortStateAfter merge n (by omega)]
+    exact ⟨⟨_, rfl, rfl, rfl⟩, ⟨rfl, rfl⟩, _, rfl, rfl, rfl, rfl⟩
+
+private theorem abortNoOutcome (merge : OpaqueMerge.State) (input : InputTrace) {first : Nat} (later : 11 ≤ first) :
+    ¬ DeliveryOutcome (staleAbortRun merge) (project (staleAbortRun merge) input) first key duty := by
+  let r := staleAbortRun merge
+  have noRead (m attempt : Nat) : ¬ ReadDuty r (project r input) m duty key attempt :=
+    fun read => noAbortReadLabel merge m attempt read.2.2.1
+  rintro (⟨h, _, a, read, _⟩ | ⟨m, after, receipt | replaced | closed⟩)
+  · exact noRead h a read.1
+  · obtain ⟨attempt, _, read⟩ := receipt
+    exact noRead m attempt read.1
+  · exact (abortKeepsOpenReader merge m (Nat.le_trans later after)).2.2 replaced
+  · exact closed (abortKeepsOpenReader merge m (Nat.le_trans later after)).1
+
+private theorem abortNoDisposition (merge : OpaqueMerge.State) (n : Nat) :
+    ¬ DutyModeDisposition (staleAbortRun merge) n key duty := by
+  rintro ⟨old, _, _, m, _, _, _, record, taken, _⟩
+  exact noAbortRecordLabel merge m old record taken
+
+private theorem abortNoResume (merge : OpaqueMerge.State) (input : InputTrace) :
+    ¬ ResumedNativeDelivery (staleAbortRun merge) (project (staleAbortRun merge) input) 15 key duty := by
+  rintro ⟨_, outcome | ⟨id, reader, active, _⟩ | ⟨old, fence, _, disposed⟩ | owed | ⟨ask, waiting, _⟩⟩
+  · exact abortNoOutcome merge input (by decide) outcome
+  · have same : 3 = id := Option.some.inj reader.1
+    subst id
+    exact disableAtAbort merge active
+  · exact abortNoDisposition merge 15 ⟨old, fence, disposed⟩
+  · exact owed.2.1 ⟨3, ⟨key, .architect, .running⟩, rfl, rfl, rfl, Or.inl rfl⟩
+  · obtain ⟨_, _, _, absent, _⟩ := waiting
+    cases absent
+
+/-- On this composed abort tape the new cutover arm cannot use the abort as
+delivery: its installed A2 execution never regains a responsible reader. -/
+theorem staleAbortRefutesLiveDelivery (merge : OpaqueMerge.State) (input : InputTrace) :
+    ¬ LiveDelivery (staleAbortRun merge) (project (staleAbortRun merge) input) := by
+  intro guaranteed
+  have current : (world ((staleAbortRun merge).state 11)).currentArchitect key 3 := ⟨rfl, rfl⟩
+  rcases guaranteed 11 key duty 3 (firstAtAbortCheck merge) current with outcome | departed | disposed | late
+  · exact abortNoOutcome merge input (by decide) outcome
+  · obtain ⟨m, after, _, gone, _⟩ := departed
+    exact gone (abortKeepsOpenReader merge (m + 1) (by omega)).2.1
+  · exact abortNoDisposition merge 11 disposed
+  · obtain ⟨old, fence, source, settled, res, debt, aborted, _, _, _, _, _, _, _, _, _, _, _, concludes, _, _, _, exit⟩ := late
+    obtain ⟨rfl, rfl⟩ := onlyAbortConclusion merge concludes
+    exact abortNoResume merge input exit
+
+#print axioms staleAbortRefutesLiveDelivery
+
+private inductive AbortFixtureLabel : Part → RuleRunner.Event → Option RuleRunner.SenderAction → Prop where
+  | create : AbortFixtureLabel .dispatch (.fleet (.base (.engine (.engine (.create 0))))) none
+  | eligible verdict : AbortFixtureLabel .dispatch (.eligibility verdict) none
+  | reserve : AbortFixtureLabel .daemon (.fleet (.base (.admission (.reserve 3)))) none
+  | grant : AbortFixtureLabel .dispatch (.fleet (.base (.admission (.reply 3)))) none
+  | start : AbortFixtureLabel .daemon (.fleet (.start key 3)) none
+  | send : AbortFixtureLabel .daemon (.fleet (.send 3)) none
+  | ready : AbortFixtureLabel .daemon (.ingress (.ready 3)) none
+  | connect : AbortFixtureLabel .daemon (.acceptReady 3) none
+  | basis : AbortFixtureLabel .dispatch (.fleet (.base (.engine (.engine (.basisRecorded 0))))) none
+  | fence : AbortFixtureLabel .dispatch (.drain (.fence 0 .a1)) none
+  | check : AbortFixtureLabel .dispatch (.duties (.check key subject (some .holds) 4)) none
+  | complete addr : AbortFixtureLabel .dispatch (.drain (.complete 0 addr)) none
+  | abort : AbortFixtureLabel .dispatch (.drain (.abortSwitch 0 1)) none
+  | tick : AbortFixtureLabel .daemon (.fleet .tick) none
+  | nudge : AbortFixtureLabel .daemon (.fleet nudgeLabel) none
+  | offer : AbortFixtureLabel .dispatch (.sender (.offer grantRef)) (some (.offer grantRef))
+  | arrive : AbortFixtureLabel .daemon (.sender (.arrive grantRef)) (some (.arrive grantRef))
+  | receive : AbortFixtureLabel .daemon (.sender (.receive grantRef)) (some (.receive grantRef))
+
+private theorem abortFixtureLabel (merge : OpaqueMerge.State) (n : Nat) :
+    let r := staleAbortRun merge
+    AbortFixtureLabel (r.owner n) (r.event n) (r.senderEvent n) := by
+  let p := staleAbortPrefix merge
+  let t := staleAbortTail merge
+  let agrees := staleAbortJoinState merge
+  change AbortFixtureLabel ((p.join t rfl agrees rfl).owner n) ((p.join t rfl agrees rfl).event n)
+    ((p.join t rfl agrees rfl).senderEvent n)
+  by_cases early : n < 20
+  · obtain ⟨owner, event, sender⟩ := (p.joinBefore t rfl agrees rfl).2 n early
+    rw [owner, event, sender]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    · exact .create
+    · exact .eligible _
+    · exact .reserve
+    · exact .grant
+    · exact .start
+    · exact .send
+    · exact .ready
+    · exact .connect
+    · exact .basis
+    · exact .fence
+    · exact .check
+    · exact .complete _
+    · exact .complete _
+    · exact .complete _
+    · exact .abort
+    · exact .tick
+    · exact .nudge
+    · exact .offer
+    · exact .arrive
+    · exact .receive
+    · omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinOwnerAtTail t rfl agrees rfl k, p.joinEventAtTail t rfl agrees rfl k, p.joinSenderEventAtTail t rfl agrees rfl k]
+    exact .tick
+
+private def entryForAbort : RuleRunner.Event → Option Input
+  | .fleet (.base (.engine (.engine (.create id)))) => some (.dispatch (.base (.engine (.engine (.create id)))))
+  | .ingress (.ready id) => some (.ready id)
+  | .sender (.arrive req) => some (.senderAccepted req)
+  | e => nativeInputAt e
+
+private structure AbortBoundaryFacts (p : Part) (event : RuleRunner.Event)
+    (tag : Option RuleRunner.SenderAction) : Prop where
+  nativeRead : ∀ i, nativeInputAt event = some i → entryForAbort event = some i
+  nativeWrite : ∀ i, i.isNativeIntake → entryForAbort event = some i → nativeInputAt event = some i
+  ready : ∀ id, entryForAbort event = some (.ready id) ↔ event = .ingress (.ready id)
+  noStop : ∀ stop, entryForAbort event ≠ some (.stopFeed stop) ∧ event ≠ .ingress (.stopFeed stop)
+  connects : ∀ id, timedEvent event = some (.connected id) → event = .acceptReady id
+  noAsk : ∀ id, timedEvent event ≠ some (.base (.engine (.engine (.answerAsk id))))
+  noBegin : ∀ id, timedEvent event ≠ some (.beginRelease id)
+  noEnd : ∀ id, entryForAbort event ≠ some (.releaseEnd id) ∧ event ≠ .releaseEndInput id
+  noLoss : ∀ id, event ≠ .request (.lose id)
+  noDisconnect : event ≠ .gap .disconnect
+  notAgent : p ≠ .agent
+  arrive : ∀ ref, tag = some (.arrive ref) → entryForAbort event = some (.senderAccepted ref)
+  arriveOnly : ∀ ref, entryForAbort event = some (.senderAccepted ref) → tag = some (.arrive ref)
+  noReplyLoss : ∀ ref, tag ≠ some (.lose ref)
+  noSilence : ∀ ref, tag ≠ some (.silence ref)
+  notController : p ≠ .controller
+  dispatchRecorded : ∀ e, p = .dispatch → timedEvent event = some e → DispatchCommand e →
+    entryForAbort event = some (.dispatch e)
+
+private theorem abortFixtureBoundary {p event tag} (label : AbortFixtureLabel p event tag) :
+    AbortBoundaryFacts p event tag := by
+  cases label <;> constructor <;>
+    simp [entryForAbort, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+      RuleRunner.EligibilityVerdict.event, DispatchCommand, NativeDuties.Event.timedEvent]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem abortReadyAtSix (merge : OpaqueMerge.State) {n id : Nat}
+    (label : (staleAbortRun merge).event n = .ingress (.ready id)) : n = 6 ∧ id = 3 := by
+  by_cases early : n < 20
+  · rw [abortLabelBefore merge n early] at label
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (cases label; exact ⟨rfl, rfl⟩) | omega
+  · rw [abortEventAfter merge n (by omega)] at label
+    cases label
+
+private theorem abortConnectAtSeven (merge : OpaqueMerge.State) {n id : Nat}
+    (label : (staleAbortRun merge).event n = .acceptReady id) : n = 7 ∧ id = 3 := by
+  by_cases early : n < 20
+  · rw [abortLabelBefore merge n early] at label
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (cases label; exact ⟨rfl, rfl⟩) | omega
+  · rw [abortEventAfter merge n (by omega)] at label
+    cases label
+
+private theorem abortArriveAtEighteen (merge : OpaqueMerge.State) {n : Nat} {req : RuleRunner.RequestRef}
+    (label : (staleAbortRun merge).senderEvent n = some (.arrive req)) : n = 18 ∧ req = grantRef := by
+  let p := staleAbortPrefix merge
+  let t := staleAbortTail merge
+  let agrees := staleAbortJoinState merge
+  change (p.join t rfl agrees rfl).senderEvent n = _ at label
+  by_cases early : n < 20
+  · rw [((p.joinBefore t rfl agrees rfl).2 n early).2.2] at label
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (cases label; exact ⟨rfl, rfl⟩) | omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinSenderEventAtTail t rfl agrees rfl k] at label
+    cases label
+
+def staleAbortInputs (merge : OpaqueMerge.State) : InputTrace :=
+  FairContinuation.sampleScript (fun n => entryForAbort ((staleAbortRun merge).event n)) (fun _ => true) {}
+
+theorem staleAbortBoots (merge : OpaqueMerge.State) : Boots (staleAbortRun merge) := by
+  refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro c h; cases h
+  · intro c h; cases h
+
+theorem staleAbortInputFits (merge : OpaqueMerge.State) :
+    CausalInputs (staleAbortRun merge) (staleAbortInputs merge) := by
+  let r := staleAbortRun merge
+  let input := staleAbortInputs merge
+  have atEntry (n : Nat) : input.at n = entryForAbort (r.event n) := by simp [input, staleAbortInputs, r]
+  have fact (n : Nat) := abortFixtureBoundary (abortFixtureLabel merge n)
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (by intro _ _ _ _; rfl),
+    FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered, rfl⟩, ?_, ?_, ?_⟩
+  · intro n entry seen; rw [atEntry]; exact (fact n).nativeRead entry seen
+  · intro n entry typed seen; rw [atEntry] at seen; exact (fact n).nativeWrite entry typed seen
+  · intro n id; rw [atEntry]; exact (fact n).ready id
+  · intro n stop; rw [atEntry]; exact ⟨fun h => ((fact n).noStop stop).1 h |>.elim,
+      fun h => ((fact n).noStop stop).2 h |>.elim⟩
+  · intro n id seen
+    obtain ⟨rfl, rfl⟩ := abortConnectAtSeven merge ((fact n).connects id seen)
+    exact ⟨6, by decide, rfl⟩
+  · intro n ask seen; exact ((fact n).noAsk ask seen).elim
+  · intro n id taken; exact ((fact n).noBegin id taken).elim
+  · intro n id; rw [atEntry]; exact ⟨fun h => ((fact n).noEnd id).1 h |>.elim,
+      fun h => ((fact n).noEnd id).2 h |>.elim⟩
+  · intro n id lost; exact ((fact n).noLoss id lost).elim
+  · intro n disconnect; exact ((fact n).noDisconnect disconnect).elim
+  · intro n _ _ byAgent _; exact ((fact n).notAgent byAgent).elim
+  · intro n req seen; rw [atEntry]; exact (fact n).arrive req seen
+  · intro n req seen; exact ((fact n).noReplyLoss req seen).elim
+  · intro n req seen; exact ((fact n).noSilence req seen).elim
+  · intro n _ byController _; exact ((fact n).notController byController).elim
+  · intro n e owner seen tagged; rw [atEntry]; exact (fact n).dispatchRecorded e owner seen tagged
+  · intro n id seen
+    obtain ⟨rfl, rfl⟩ := abortReadyAtSix merge seen
+    exact ⟨5, by decide, key, rfl, rfl, rfl⟩
+  · intro n stop seen; exact ((fact n).noStop stop).2 seen |>.elim
+  · intro n req seen
+    rw [atEntry] at seen
+    obtain ⟨rfl, rfl⟩ := abortArriveAtEighteen merge ((fact n).arriveOnly req seen)
+    refine ⟨18, Nat.le_refl _, ?_⟩
+    intro h
+    cases h
+
+theorem staleAbortPrefixCarriesRelease (merge : OpaqueMerge.State) : (staleAbortPrefix merge).ReleaseCarry := by
+  intro n early episode active _
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    first | cases active | omega
+
+#print axioms staleAbortInputs
+#print axioms staleAbortBoots
+#print axioms staleAbortInputFits
+#print axioms staleAbortPrefixCarriesRelease
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery

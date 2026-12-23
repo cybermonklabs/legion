@@ -17,7 +17,7 @@ private theorem noCancelSentTicket (r : Runner Original) (input : InputTrace) {s
   have step := r.nativeStepAt m _ taken (by intro _ h; cases h)
   have unsent := step.drainEffect.cancelledStartUnsent
   have persists := R9A.sentBitPersists r (send + 1) id sent.2.1 m (Nat.succ_le_of_lt before)
-  exact Option.noConfusion (unsent.symm.trans persists)
+  cases unsent.symm.trans persists
 
 /-- An available ready frame either establishes authority on its own sent architect
 or resolves on a real invalidation of that ticket. An unsent-start cancellation
