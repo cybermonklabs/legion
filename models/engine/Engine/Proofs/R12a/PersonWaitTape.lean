@@ -550,4 +550,73 @@ def settledUnansweredPrefix (choice : UnansweredChoice) (merge : OpaqueMerge.Sta
 
 #print axioms settledUnansweredPrefix
 
+private def waitingAttempts : Table SessionId Attempt :=
+  put (put (put (fun _ => none) 3 (some ⟨key, .architect, .pending⟩))
+    3 (some ⟨key, .architect, .running⟩)) 3 (some ⟨key, .architect, .ended⟩)
+
+private theorem baseWaitNoWorker {choice : UnansweredChoice} {merge : OpaqueMerge.State} {id : SessionId}
+    {a : Attempt} (found : (world (choice.after merge)).daemon.attempts id = some a) : a.role ≠ .worker := by
+  have fromWaiting (stored : waitingAttempts id = some a) : a.role ≠ .worker := by
+    by_cases old : id = 3
+    · subst id
+      have equal : (⟨key, .architect, .ended⟩ : Attempt) = a := Option.some.inj stored
+      subst a
+      decide
+    · simp [waitingAttempts, put, old] at stored
+  cases choice
+  · exact fromWaiting found
+  · change put waitingAttempts 4 (some ⟨key, .architect, .pending⟩) id = some a at found
+    by_cases new : id = 4
+    · subst id
+      have equal : (⟨key, .architect, .pending⟩ : Attempt) = a := Option.some.inj found
+      subst a
+      decide
+    · exact fromWaiting (by simpa only [put, ite_eq_right new] using found)
+  · exact fromWaiting found
+
+private def sentGrantReceipt : SenderState := settleOne {} (.grant 3) waitGrantReply 3
+
+private def postGrantClock (choice : UnansweredChoice) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  StopContinuation.clockSample (choice.after merge) ((choice.after merge).fleet.now + 1)
+
+private theorem stepPostGrantClock (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
+    ComposedStep choice.profile.rules (choice.after merge) sentGrantReceipt .daemon (.fleet .tick) none
+      (postGrantClock choice merge) sentGrantReceipt := by
+  exact StopContinuation.unstampedClockTick choice.profile.rules (choice.after merge)
+    (choice.after merge).fleet.now (by cases choice <;> rfl) (by cases choice <;> rfl) rfl {}
+    (by cases choice <;> rfl) (by cases choice <;> rfl) (by cases choice <;> rfl)
+    (fun _ _ stored worker _ => baseWaitNoWorker (choice := choice) (merge := merge) stored worker) sentGrantReceipt
+
+private def replacementTicket : StartClock := ⟨key, .architect, 1⟩
+
+private def replacementExpired (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := postGrantClock .forcesReplacement merge
+  let next := NativeTiming.expireQueue s.fleet 4 replacementTicket
+  { s with fleet := next, native := {
+    s.native with duties := s.native.duties.captureFailedWorker s.fleet next .queueExpiry 4 } }
+
+private theorem replacementTimesOut (merge : OpaqueMerge.State) :
+    ComposedStep LaunchProfile.replacedWait.rules (postGrantClock .forcesReplacement merge)
+      sentGrantReceipt .daemon (.queueExpired 4) none (replacementExpired merge) sentGrantReceipt := by
+  let s := postGrantClock .forcesReplacement merge
+  have notReserved : ¬ s.native.releaseDebt.issued 4 := by
+    rintro (absent | ⟨_, _, _, absent⟩)
+    · cases absent
+    · cases absent
+  have step : RuleRunner.Step LaunchProfile.replacedWait.rules s .daemon (.queueExpired 4)
+      (replacementExpired merge) :=
+    .expireQueue _ 4 replacementTicket trivial ⟨0, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl
+      ⟨rfl, notReserved⟩ ⟨row, rfl, rfl, Or.inl rfl⟩ (by decide)
+  exact ⟨step, rfl, Or.inr (Or.inl trivial)⟩
+
+theorem replacementSettledAfterGrant (merge : OpaqueMerge.State) :
+    (world (replacementExpired merge)).daemon.attempts 4 = some ⟨key, .architect, .ended⟩ ∧
+    (timed (replacementExpired merge)).results 4 = some (.queueExpired 1) ∧
+    CurrentWait (replacementExpired merge) key 3 :=
+  ⟨rfl, rfl, (nativeRegisteredWait merge).2.2.2.2.2.1⟩
+
+#print axioms stepPostGrantClock
+#print axioms replacementTimesOut
+#print axioms replacementSettledAfterGrant
+
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
