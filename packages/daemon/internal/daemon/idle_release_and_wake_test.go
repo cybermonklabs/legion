@@ -104,9 +104,10 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	//
 	// The rig's daemon ticks once a second (newIdlePassRig): each idle pass decides every live pod
 	// of the rig's twenty-three, and at idleRigTick's four passes a second those decisions take a
-	// fifth of the test's CPU. Each wait below waits for one pass and none counts passes, and the
-	// held-stop subtest that sets the test's length waits on the intake's 30-second retries. The
-	// restart subtest boots the daemon again through ticking, so it ticks once a second as well.
+	// fifth of the test's CPU. Each wait below waits for one pass, but for the stuck resume's count of
+	// its warnings, which waits for two wake passes, and the held-stop subtest that sets the test's
+	// length waits on the intake's 30-second retries. The restart subtest boots the daemon again
+	// through ticking, so it ticks once a second as well.
 	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
 	ticking := newIdlePassRig(t, time.Second, map[string]idleRigPlan{
 		idleRigSubscribed:         {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
@@ -360,6 +361,10 @@ func TestIdleReleaseAndWake(t *testing.T) {
 				t.Errorf("the resume of %s records a first turn at %s, want none: its role took no turn", issue.key, resume.FirstTurnAt)
 			}
 		}
+		// warnStuckResumes warns about a resume and marks it stuck in the same pass, so a warning
+		// that every pass repeats shows only once another wake pass has run.
+		ticking.settle("two wake passes after the stuck mark of "+issue.key, 2,
+			[]*atomic.Int64{&ticking.passes.wake}, func() {})
 		if warned := rig.logged("wake: a released pod's resume has had no first turn since its wake",
 			map[string]string{"issue": issue.key}); warned != 1 {
 			t.Errorf("the stuck resume of %s was warned about %d times, want once", issue.key, warned)

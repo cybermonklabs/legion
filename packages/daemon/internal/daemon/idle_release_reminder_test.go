@@ -283,9 +283,9 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	// No false wake: forty passes of the rig's idle tick, each of its idle and its wake pass, and
-	// the claim stays released.
-	rig.settle("forty passes of the rig's idle tick with "+issue.key+" released", 40,
+	// No false wake: forty-one passes of the rig's idle tick, each of its idle and its wake pass,
+	// which at idleRigTick span more than ten seconds, and the claim stays released.
+	rig.settle("forty-one passes of the rig's idle tick with "+issue.key+" released", 41,
 		[]*atomic.Int64{&rig.passes.idle, &rig.passes.wake}, func() {
 			if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
 				t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
