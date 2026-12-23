@@ -380,7 +380,10 @@ go_test_part(
         "-test.run",
         "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
     ],
-    data = glob(["testdata/corpus-display/*.md"], allow_empty = False) + [
+    data = glob(
+        ["testdata/corpus-display/*.md"],
+        allow_empty = False,
+    ) + [
         "testdata/corpus/byte-order-mark-before-a-checked-task.md",
         "testdata/corpus/byte-order-mark-before-a-nul-and-crlf-line-endings.md",
         "testdata/corpus/byte-order-mark-before-front-matter.md",
