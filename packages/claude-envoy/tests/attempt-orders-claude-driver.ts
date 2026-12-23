@@ -117,6 +117,7 @@ import {
   type InboxRows,
   InboxUnansweredError,
   inboxLineRows,
+  refusal,
 } from "../src/legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
@@ -163,6 +164,8 @@ export const fixtureToken = fixtureSecret("ord")
 const TURN = "turn-running"
 /** The reason the bridge gives for a line its Stop withdrew. */
 const BRIDGE_WITHDREW = `withdrawn by a stop of turn ${TURN}`
+/** The released bridge's answer to a line Claude Code did not take (v30 `bridge.go:76`). */
+const RELEASED_BRIDGE_NOT_TAKEN = "Claude Code ended the step without taking the delivery"
 /** The notice Claude Code is still taking while a slash Send waits behind it in the queue. */
 const QUEUE_NOTICE = "Envoy: an earlier notice this session is still taking"
 
@@ -1033,6 +1036,18 @@ export class ClaudeOrderDriver implements HostDriver {
       prompt.lost = true
       prompt.call.fail(new ModRequestUnansweredError("the mod did not answer session.message"))
     }
+    return Promise.resolve()
+  }
+
+  /** The released bridge writes the Send's line, and the step ends before Claude Code takes it:
+   *  the bridge answers with its own text that Claude Code did not take the delivery, and writes
+   *  no row of it. The inbox reads that answer as the plugin does, by the text alone. */
+  writeNotTaken(): Promise<void> {
+    const line = this.#live.lines.find((held) => !held.call.answered)
+    if (line === undefined) throw new Error("The bridge holds no line to answer not taken")
+    line.call.fail(
+      refusal(line.messageId, { ok: false, error: RELEASED_BRIDGE_NOT_TAKEN }, "the line"),
+    )
     return Promise.resolve()
   }
 
