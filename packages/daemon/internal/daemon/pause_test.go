@@ -821,14 +821,6 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 				c := r.claim(token)
 				t.Fatalf("after the resume the spawn owed a launch is %s by %s; want it launched once through the pacing", c.State, c.SuspendedBy)
 			}
-			// Neither launch of the owner on the other project's issue read that project's plan rows:
-			// the issue stands on the default plan with a planner step (seedOtherProjectIssue), on
-			// which a launch of this daemon's own owner lists the issue's documents for the old
-			// planner-block hint (workflowRuntime.oldPlannerBlocks).
-			if listed := r.board.documentListings(issue); listed != 0 {
-				t.Errorf("the owner's launches listed %s's documents %d times, want none: the plan rows of another project's issue are that daemon's, and this one reads none of them",
-					issue, listed)
-			}
 
 			// The other project's daemon has a catch-up of its own queued for the issue.
 			theirs := r.enqueue(issue, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "OTHERPROJECT's own catch-up of its root",

@@ -285,18 +285,15 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 }
 
-// runOutDispatch is workflowDispatch's board with two reads more, for the run-out test alone, of
-// the issue whose tree architect that test fails (<project>-2, its failed). One is its row, GET
+// runOutDispatch is workflowDispatch's board with one read more, for the run-out test alone: the
+// row of the issue whose tree architect that test fails (<project>-2, its failed), GET
 // /api/v2/issues/<key>?exclude=artifacts, which it answers as Dispatch's row of an issue no claim
 // names, in the shape dispatch.Client.IssueRow decodes (dispatch's issueResponse). The test runs
 // no admission pass over that tree, but a release of its claim that a pass queued anyway reads
 // this row first (the outbox's releaseClaim) and finds no claim to release (judgeClaim), so the
 // row ends. workflowDispatch's answer to the read has no body, which the client cannot decode, a
 // failure that is not permanent, so the row would retry until the test's wait for the tree's
-// rows ran out. The other is its document listing, GET /api/v1/issues/<key>/artifacts, which the
-// architect's launch on the default plan with a planner step reads for plan.md
-// (workflowRuntime.oldPlannerBlocks), answered as an issue that holds no document. Every other
-// call of the daemon's fails the test, as workflowDispatch's do.
+// rows ran out. Every other call of the daemon's fails the test, as workflowDispatch's do.
 func runOutDispatch(t *testing.T, project string) string {
 	t.Helper()
 	failed := project + "-2"
@@ -315,11 +312,6 @@ func runOutDispatch(t *testing.T, project string) string {
 				"last_seq": 1, "resolved_repo": "acme/widgets", "claim": nil,
 			}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", failed, err)
-			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+failed+"/artifacts":
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
-				t.Errorf("write Dispatch documents of %s: %v", failed, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
