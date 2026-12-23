@@ -10,6 +10,8 @@ import type {
   TranscriptPage,
 } from "../../shared/timeline";
 import type { SessionTie, TimeWindow, Tree } from "../../shared/types";
+import { wireJson } from "../../shared/wire-time";
+import { resolveWindow } from "../api-input";
 import { RequestError, type Route, type RouteContext } from "../routes";
 import type { QueryParams } from "../store";
 import { observedSpans } from "../timeline";
@@ -19,7 +21,6 @@ const [sessionsSql, activitySql, markersSql, leadsSql, transcriptSql] = (await P
     Bun.file(new URL(`../sql/timeline/${name}.sql`, import.meta.url)).text()
   )
 )) as [string, string, string, string, string];
-const instant = z.iso.datetime({ offset: true });
 const identifier = z.string().regex(/^[\w.-]{1,128}$/);
 const pageOffset = z.coerce.number().int().min(0).max(100_000);
 const NO_DATA_LIMIT = 2000;
@@ -64,12 +65,13 @@ interface MarkerRow extends Omit<TimelineMarker, "label" | "link"> {
 }
 
 function windowFrom(url: URL): TimeWindow {
-  const to = instant.parse(url.searchParams.get("to"));
-  const from = instant.parse(url.searchParams.get("from"));
-  const duration = Date.parse(to) - Date.parse(from);
-  if (duration <= 0 || duration > 7 * 86_400_000)
-    throw new RequestError(400, "Choose a period of up to one week, ending after it starts.");
-  return { from, to };
+  return resolveWindow(
+    {
+      from: url.searchParams.get("from") ?? undefined,
+      to: url.searchParams.get("to") ?? undefined,
+    },
+    7
+  );
 }
 
 function scope(tree: Tree, window: TimeWindow): QueryParams {
@@ -199,7 +201,7 @@ async function timeline(context: RouteContext): Promise<Response> {
       (source === "legion" ? `${rest.kind.replaceAll("_", " ")} started` : rest.kind),
     link: eventLink({ id, at, issueKey, source, detail, ...rest }),
   }));
-  return Response.json({
+  return wireJson("/api/timeline", {
     tree: selected,
     window,
     readAt: new Date().toISOString(),
@@ -225,7 +227,7 @@ async function leads(context: RouteContext) {
       signal: request.signal,
     }
   );
-  return Response.json({
+  return wireJson("/api/timeline/leads", {
     leads: rows.slice(0, 100).map((row) => ({ ...row, link: sessionLink(row.id) })),
     next: rows.length > 100 ? offset + 100 : null,
   } satisfies TimelineLeadPage);
@@ -245,7 +247,7 @@ async function transcript({ request, url, store }: RouteContext) {
   const link = sessionLink(session);
   const next = rows.length > 100 ? offset + 100 : null;
   const entries = rows.slice(0, 100).map((row) => ({ ...row, link }));
-  return Response.json({ entries, next } satisfies TranscriptPage);
+  return wireJson("/api/timeline/transcript", { entries, next } satisfies TranscriptPage);
 }
 
 export const timelineRoutes: Route[] = [

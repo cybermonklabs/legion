@@ -1,3 +1,4 @@
+import { wireJson } from "../../shared/wire-time";
 import type { Route } from "../routes";
 import type { Store } from "../store";
 import {
@@ -83,7 +84,7 @@ export const whenDoneRoute: Route = {
       throughput.scopeCount === keys.length &&
       throughput.unobservedCount === 0 &&
       throughput.openCount === open.length;
-    return Response.json({
+    return wireJson("/api/when-done", {
       readAt: Date.now(),
       minimumSamples,
       ...estimate(open, at),

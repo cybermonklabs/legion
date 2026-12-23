@@ -1,6 +1,9 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ZodError } from "zod";
+import { ApiValidationError, apiContracts, bindQuery } from "./api-input";
+import { apiProblem } from "./api-problem";
+import { openApi, referencePage } from "./api-reference";
 import { RequestError, type Route } from "./routes";
 import { createStore, type Store, StoreReadError } from "./store";
 import { askRoute } from "./views/ask";
@@ -30,10 +33,32 @@ const dist = process.env.ACTIVITY_WEB_DIR
 export function createHandler(store: Store) {
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
+    if (url.pathname === "/api" || url.pathname === "/api/") {
+      if (request.method !== "GET" && request.method !== "HEAD")
+        return apiProblem(405, "routing", "Use GET to read the API reference.");
+      return new Response(request.method === "HEAD" ? null : referencePage(), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    if (url.pathname === "/api/openapi.json") {
+      if (request.method !== "GET")
+        return apiProblem(405, "routing", "Use GET to read the OpenAPI description.");
+      return Response.json(openApi, { headers: { "Cache-Control": "no-store" } });
+    }
     if (url.pathname.startsWith("/api/")) {
       const route = registered.get(`${request.method} ${url.pathname}`);
+      const contract = apiContracts[url.pathname];
       try {
-        if (!route) throw new RequestError(404, "No such endpoint.");
+        if (!route)
+          throw new RequestError(
+            contract ? 405 : 404,
+            contract
+              ? `Use ${contract.method} for this endpoint.`
+              : "No such endpoint. See /api for available reads."
+          );
+        if (!contract)
+          throw new RequestError(500, "No API contract is registered for this endpoint.");
+        bindQuery(contract, url);
         if (
           request.method === "POST" &&
           request.headers.has("origin") &&
@@ -46,21 +71,24 @@ export function createHandler(store: Store) {
         headers.set("Cache-Control", "no-store");
         return new Response(result.body, { status: result.status, headers });
       } catch (error) {
-        const headers = { "Cache-Control": "no-store" };
+        if (error instanceof ApiValidationError)
+          return apiProblem(error.status, error.stage, error.message, { issues: error.issues });
         if (error instanceof RequestError)
-          return Response.json({ error: error.message }, { status: error.status, headers });
+          return apiProblem(error.status, error.stage, error.message);
         if (error instanceof ZodError)
-          return Response.json(
-            { error: "Invalid issue key or request." },
-            { status: 400, headers }
+          return apiProblem(
+            400,
+            "validation",
+            error.issues
+              .map(({ path, message }) => `${path.join(".") || "request"}: ${message}`)
+              .join(" ")
           );
         if (error instanceof StoreReadError)
-          return Response.json({ error: error.message }, { status: 502, headers });
+          return apiProblem(502, "store", error.message, { operation: error.operation });
         console.error(
-          `${route?.path}: unexpected failure`,
-          error instanceof Error ? error.name : "UnknownError"
+          `${request.method} ${url.pathname}: ${error instanceof Error ? error.name : "unexpected failure"}`
         );
-        return Response.json({ error: "Could not load this view." }, { status: 500, headers });
+        return apiProblem(500, "server", "Activity could not load this view.");
       }
     }
     if (request.method !== "GET" && request.method !== "HEAD")
@@ -86,11 +114,8 @@ if (import.meta.main) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: Number(process.env.ACTIVITY_PORT ?? 8788),
-    idleTimeout: 45,
-    fetch(request, serving) {
-      if (new URL(request.url).pathname === "/api/ask") serving.timeout(request, 300);
-      return handle(request);
-    },
+    idleTimeout: 0,
+    fetch: handle,
   });
   console.log(`Activity listening on ${server.url}`);
 }

@@ -1,3 +1,5 @@
+import { compactRows } from "./store-formats";
+
 const MAX_ROWS = 50_000;
 const MAX_BYTES = 12_000_000;
 const METADATA_URL =
@@ -7,6 +9,7 @@ type Parameter = string | number | boolean | readonly (string | number)[];
 export type QueryParams = Readonly<Record<string, Parameter>>;
 export interface QueryOptions {
   limit?: number;
+  utcDates?: boolean;
   signal?: AbortSignal;
 }
 
@@ -22,7 +25,8 @@ export interface Store {
 export class StoreReadError extends Error {
   constructor(
     message: string,
-    readonly detail?: string
+    readonly detail?: string,
+    readonly operation?: string
   ) {
     super(message);
   }
@@ -102,7 +106,7 @@ export function createStore(env = process.env, request = fetch): Store {
         readonly: "1",
         max_execution_time: "30",
         max_memory_usage: "1500000000",
-        default_format: "JSONEachRow",
+        default_format: options.utcDates ? "JSONCompactEachRowWithNamesAndTypes" : "JSONEachRow",
       }).toString();
       const body = new FormData();
       body.set("query", sql);
@@ -122,9 +126,14 @@ export function createStore(env = process.env, request = fetch): Store {
         if (!response.ok || code !== null) {
           await response.body?.cancel();
           const detail = code && /^\d{1,6}$/.test(code) ? `ClickHouse error ${code}` : undefined;
-          throw new StoreReadError("The activity store did not complete this read.", detail);
+          throw new StoreReadError("The activity store did not complete this read.", detail, name);
         }
         const rows: Row[] = [];
+        const parse = options.utcDates ? compactRows() : JSON.parse;
+        function append(line: string) {
+          const row = parse(line) as Row | undefined;
+          if (row !== undefined) rows.push(row);
+        }
         const reader = response.body?.getReader();
         if (!reader) throw new Error("Store returned no body.");
         const decoder = new TextDecoder();
@@ -139,14 +148,14 @@ export function createStore(env = process.env, request = fetch): Store {
             line += decoder.decode(value, { stream: true });
             let start = 0;
             for (let end = line.indexOf("\n"); end !== -1; end = line.indexOf("\n", start)) {
-              if (end > start) rows.push(JSON.parse(line.slice(start, end)));
+              if (end > start) append(line.slice(start, end));
               if (rows.length > limit) throw new Error("Store exceeded its row limit.");
               start = end + 1;
             }
             line = line.slice(start);
           }
           line += decoder.decode();
-          if (line.trim()) rows.push(JSON.parse(line));
+          if (line.trim()) append(line);
           if (rows.length > limit) throw new Error("Store exceeded its row limit.");
         } finally {
           await reader.cancel().catch(() => undefined);
@@ -157,7 +166,7 @@ export function createStore(env = process.env, request = fetch): Store {
           `${name}: ${error instanceof SyntaxError ? "invalid store response" : error instanceof Error ? error.name : "request failed"}`
         );
         if (error instanceof StoreReadError) throw error;
-        throw new StoreReadError("The activity store did not complete this read.");
+        throw new StoreReadError("The activity store did not complete this read.", undefined, name);
       }
     },
   };

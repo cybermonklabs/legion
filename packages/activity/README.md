@@ -25,12 +25,24 @@ The server listens on loopback at port 8788 unless `ACTIVITY_PORT` is set.
 Set `ACTIVITY_ORIGIN` to the public HTTPS origin if a reverse proxy terminates HTTPS; the server checks that browser POSTs come from this origin.
 To build without changing the running app's files, use `bun run build --outDir /absolute/path` from this package and set `ACTIVITY_WEB_DIR` to that path when starting the new process.
 
+For a hosted deployment, keep `bun server/gateway.ts` running separately from the app and point the reverse proxy at it.
+It defaults to loopback port 8789 and forwards to loopback port 8788.
+Set `ACTIVITY_GATEWAY_PORT` and `ACTIVITY_UPSTREAM_URL` only if those ports differ.
+The gateway returns a JSON error if the app disconnects during a restart.
+
+## API reference
+
+Open `/api` for runnable examples or `/api/openapi.json` for the OpenAPI document.
+Errors include a stage and message, with field details for invalid input.
+Absolute timestamps are UTC ISO 8601 strings; durations marked `Ms` are milliseconds.
+
 ## Read the timeline
 
 `GET /api/tree` accepts `root` and optional comma-separated `related` keys.
 Use `related=` to select the named root alone.
-`GET /api/timeline` takes the same scope and requires `from` and `to` as ISO timestamps with offsets.
+`GET /api/timeline` takes the same scope and optional `from` and `to` as ISO timestamps with offsets.
 The maximum window is seven days.
+Without either timestamp, it reads the last 24 hours.
 
 ```sh
 curl --get "$ACTIVITY_URL/api/timeline" \

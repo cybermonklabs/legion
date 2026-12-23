@@ -4,6 +4,7 @@ import { basename, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { FleetActivity, FleetReading, FleetUsage } from "../../shared/fleet";
 import type { SessionTie } from "../../shared/types";
+import { wireJson } from "../../shared/wire-time";
 import { RequestError, type Route } from "../routes";
 import type { QueryParams } from "../store";
 import { buildFleet, type FleetSession } from "./fleet-model";
@@ -289,6 +290,6 @@ export const fleetRoute: Route = {
         usage,
       }),
     };
-    return Response.json(response);
+    return wireJson("/api/fleet", response);
   },
 };

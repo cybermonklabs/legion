@@ -17,7 +17,12 @@ export interface Route {
 export class RequestError extends Error {
   constructor(
     readonly status: number,
-    message: string
+    message: string,
+    readonly stage = status === 404 || status === 405
+      ? "routing"
+      : status < 500
+        ? "validation"
+        : "server"
   ) {
     super(message);
   }

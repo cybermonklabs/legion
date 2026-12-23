@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { wireJson } from "../../shared/wire-time";
+import { resolveWindow } from "../api-input";
 import { RequestError, type Route } from "../routes";
 import { comparableGaps, type RoundGap, type RoundReceipt } from "./rounds-model";
 import { type PullRecord, readPulls } from "./status-since";
@@ -20,26 +21,19 @@ export interface RoundsResponse {
   selected: PullRounds | null;
 }
 
-const windowParams = z.object({
-  from: z.iso.datetime({ offset: true }),
-  to: z.iso.datetime({ offset: true }),
-});
-
 export const roundsRoute: Route = {
   method: "GET",
   path: "/api/rounds",
   async handle({ request, url, store, tree }) {
-    const now = Date.now();
-    const input = windowParams.safeParse({
-      from: url.searchParams.get("from") ?? new Date(now - 86_400_000).toISOString(),
-      to: url.searchParams.get("to") ?? new Date(now).toISOString(),
-    });
-    if (!input.success)
-      throw new RequestError(400, "Use ISO dates and times for the rounds window.");
-    const from = Date.parse(input.data.from);
-    const to = Date.parse(input.data.to);
-    if (to <= from || to - from > 31 * 86_400_000)
-      throw new RequestError(400, "Choose a rounds window of at most 31 days.");
+    const window = resolveWindow(
+      {
+        from: url.searchParams.get("from") ?? undefined,
+        to: url.searchParams.get("to") ?? undefined,
+      },
+      31
+    );
+    const from = Date.parse(window.from);
+    const to = Date.parse(window.to);
     const scope = await tree(store, url.searchParams, request.signal);
     const keys = scope.nodes.map(({ key }) => key);
     const scopeKeys = new Set(keys);
@@ -99,7 +93,7 @@ export const roundsRoute: Route = {
       started_at_ms: event.started_at_ms == null ? null : Number(event.started_at_ms),
       ended_at_ms: event.ended_at_ms == null ? null : Number(event.ended_at_ms),
     }));
-    return Response.json({
+    return wireJson("/api/rounds", {
       readAt: Date.now(),
       allTime,
       from: allTime ? (rounds[0]?.at ?? from) : from,

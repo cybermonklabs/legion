@@ -206,7 +206,7 @@ export function RoundsView(props: ViewProps) {
     {
       from: window.from,
       to: window.to,
-      pull: choice,
+      ...(choice ? { pull: choice } : {}),
       allTime: allTime ? "1" : "0",
     },
     true

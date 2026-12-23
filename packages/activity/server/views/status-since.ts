@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { wireJson } from "../../shared/wire-time";
 import { RequestError, type Route } from "../routes";
 import type { Store } from "../store";
 
@@ -96,7 +97,7 @@ export const statusSinceRoute: Route = {
     const keySet = new Set(keys);
     const checkpoint = records.find(({ kind }) => kind === "checkpoint") ?? null;
     const since = chosen ?? checkpoint?.at ?? null;
-    return Response.json({
+    return wireJson("/api/status-since", {
       readAt: Date.now(),
       since,
       checkpoint,

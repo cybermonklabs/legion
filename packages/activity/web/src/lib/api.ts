@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { Tree } from "../../../shared/types";
+import { translateApiTimestamps } from "../../../shared/wire-time";
 
 class ActivityApiError extends Error {
   constructor(
@@ -28,12 +29,20 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const retryable = response.status >= 500 || response.status === 408 || response.status === 429;
     const message =
-      typeof body?.error === "string" ? body.error : "Activity could not load this view.";
+      typeof body?.message === "string"
+        ? body.message
+        : typeof body?.error === "string"
+          ? body.error
+          : "Activity could not load this view.";
     throw new ActivityApiError(message, retryable);
   }
   if (body === null)
     throw new ActivityApiError("Activity returned an unreadable answer. Try again.", true);
-  return body as T;
+  return translateApiTimestamps(
+    new URL(path, "https://activity.example.invalid").pathname,
+    body,
+    "decode"
+  ) as T;
 }
 
 export function scopeParams(root: string, related?: readonly string[]) {
