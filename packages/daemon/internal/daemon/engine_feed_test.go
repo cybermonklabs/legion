@@ -6,9 +6,13 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -101,5 +105,95 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 	if recovered.RunEpoch != original.RunEpoch || recovered.Mode != original.Mode ||
 		recovered.AppliedEventSeq <= original.AppliedEventSeq || recovered.Revision <= original.Revision {
 		t.Fatalf("recovered Dispatch status did not move forward: before %+v, after %+v", original, recovered)
+	}
+}
+
+func TestEngineWaitOrderE4(t *testing.T) {
+	for _, tc := range []struct {
+		name, predicate, predicateID, issue, otherIssue, payload, otherPayload string
+	}{
+		{
+			name: "person answer", predicate: "ask.answered",
+			predicateID: "00000000-0000-4000-8000-000000000021", issue: "TEST-215", otherIssue: "TEST-215",
+			payload:      `{"ask_id":"00000000-0000-4000-8000-000000000021","asker_session":"architect-session","obligation_id":null}`,
+			otherPayload: `{"ask_id":"00000000-0000-4000-8000-000000000022","asker_session":"architect-session","obligation_id":null}`,
+		},
+		{
+			name: "child status", predicate: "issue.status_changed", predicateID: "TEST-216", issue: "TEST-216", otherIssue: "TEST-217",
+			payload: `{"old_status":"in_progress","new_status":"done","writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":2}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, _, _ := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			at := w.clockNow()
+			wait := record.EngineWait{ID: "wait-for-dispatch", Issue: "TEST-215", SessionID: "architect-session",
+				WaitingOn: tc.name, Deadline: at.Add(time.Hour), DeclaredAt: at,
+				EndsOn: []record.WaitPredicate{{Type: tc.predicate, ID: tc.predicateID}}}
+			const token = "legion-test-test-215-architect"
+			const attempt = "00000000-0000-4000-8000-000000000018"
+			transact := func(fn func(pgx.Tx) error) {
+				t.Helper()
+				if err := store.Transact(ctx, w.pool, func(_ context.Context, tx pgx.Tx) error { return fn(tx) }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transact(func(tx pgx.Tx) error {
+				a := record.SessionAttempt{ID: attempt, Issue: wait.Issue, Revision: 10, RunEpoch: 2, ModeEpoch: 1,
+					Role: "architect", Claim: token, IntentAt: at}
+				if _, _, err := record.WantSessionAttempt(ctx, tx, a); err != nil {
+					return err
+				}
+				if _, _, err := record.StartSessionAttempt(ctx, tx, attempt, 1, wait.SessionID); err != nil {
+					return err
+				}
+				if _, _, err := record.RunSessionAttempt(ctx, tx, attempt, 1, wait.SessionID, at); err != nil {
+					return err
+				}
+				registered, ok, err := record.DeclareEngineWait(ctx, tx, token, wait)
+				if err != nil || !ok || registered.State != "open" {
+					t.Fatalf("register typed wait: %+v, %t, %v", registered, ok, err)
+				}
+				return record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: attempt, WaitID: wait.ID}, at)
+			})
+
+			apply := func(seq int, issue, payload string) {
+				t.Helper()
+				wire := fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":%q,"issue_key":%q,"project":"TEST","revision":%d,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":%s}`,
+					seq, seq, tc.predicate, issue, seq, at.Add(time.Second).UTC().Format(time.RFC3339Nano), payload)
+				if _, err := applyEngineFeedEvent(ctx, w.pool, "TEST", wire); err != nil {
+					t.Fatal(err)
+				}
+			}
+			otherPayload := tc.otherPayload
+			if otherPayload == "" {
+				otherPayload = tc.payload
+			}
+			apply(11, tc.otherIssue, otherPayload)
+			transact(func(tx pgx.Tx) error {
+				ready, err := record.ReadyEngineWaits(ctx, tx, at.Add(time.Second))
+				if err == nil && len(ready) != 0 {
+					t.Fatalf("wrong event made the wait ready: %v", ready)
+				}
+				return err
+			})
+
+			apply(12, tc.issue, tc.payload)
+			transact(func(tx pgx.Tx) error {
+				ready, err := record.ReadyEngineWaits(ctx, tx, at.Add(time.Second))
+				if err != nil {
+					return err
+				}
+				want := record.EngineWaitKey{AttemptID: attempt, WaitID: wait.ID}
+				if len(ready) != 1 || ready[0] != want {
+					t.Fatalf("the matching event, after declaration and before its readiness check, gave %v; want %v", ready, want)
+				}
+				woke, err := record.ResolveEngineWait(ctx, tx, attempt, wait.ID, at.Add(time.Second))
+				if err == nil && !woke {
+					t.Fatal("readiness did not wake the registered attempt")
+				}
+				return err
+			})
+		})
 	}
 }

@@ -2,16 +2,23 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *engineevent.WorkSessionRequestedEngine) {
@@ -34,6 +41,13 @@ func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *en
 	return w, rt, fact
 }
 
+func applyEngineRequestAndStart(t *testing.T, ctx context.Context, w *workflowRuntime, fact *engineevent.WorkSessionRequestedEngine) {
+	t.Helper()
+	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 	t.Parallel()
 	w, rt, fact := newEngineRequestFixture(t)
@@ -41,15 +55,11 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 	defer cancel()
 	old := *fact
 	old.RunEpoch--
-	if err := w.applyA2SessionRequest(ctx, &old); err != nil {
-		t.Fatal(err)
-	}
+	applyEngineRequestAndStart(t, ctx, w, &old)
 	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
 		t.Fatalf("an old-run request invoked %d launches", len(calls))
 	}
-	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
-		t.Fatal(err)
-	}
+	applyEngineRequestAndStart(t, ctx, w, fact)
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("the current request invoked %d launches, want one", len(calls))
 	}
@@ -61,11 +71,184 @@ func TestA2RequestRetrySameIDStartsOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	for range 2 {
-		if err := w.applyA2SessionRequest(ctx, fact); err != nil {
-			t.Fatal(err)
-		}
+		applyEngineRequestAndStart(t, ctx, w, fact)
 	}
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("two deliveries of a request invoked %d launches, want one", len(calls))
+	}
+}
+
+func TestA2AgentKeyBusyWaitsForEnd(t *testing.T) {
+	t.Parallel()
+	w, rt, first := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	first.Payload.AgentKey = new("builder")
+	applyEngineRequestAndStart(t, ctx, w, first)
+	calls := rt.CallsOf("Spawn")
+	if len(calls) != 1 {
+		t.Fatalf("first keyed request started %d processes", len(calls))
+	}
+	token := calls[0].Spec.Claim
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		a, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(token))
+		if err != nil || !found {
+			t.Fatalf("read first attempt: found %v, error %v", found, err)
+		}
+		if _, _, err := record.StartSessionAttempt(ctx, tx, a.ID, 1, "builder-session"); err != nil {
+			return err
+		}
+		if _, ok, err := record.RunSessionAttempt(ctx, tx, a.ID, 1, "builder-session", w.clockNow()); err != nil || !ok {
+			t.Fatalf("record first receipt: %v, %v", ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	second := *first
+	second.Payload.RequestID = "00000000-0000-4000-8000-000000000002"
+	applyEngineRequestAndStart(t, ctx, w, &second)
+	if got := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); got != 1 {
+		t.Fatalf("a second request started while the first still held the key: %d starts", got)
+	}
+
+	withoutKey := second
+	withoutKey.Payload.RequestID = "00000000-0000-4000-8000-000000000003"
+	withoutKey.Payload.AgentKey = nil
+	applyEngineRequestAndStart(t, ctx, w, &withoutKey)
+	if got := len(rt.CallsOf("Spawn")); got != 2 {
+		t.Fatalf("an unrelated fresh request was held behind the key: %d spawns", got)
+	}
+}
+
+func TestA2AgentKeyResumesConversation(t *testing.T) {
+	t.Parallel()
+	w, rt, next := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	const session = "original-builder-session"
+	const transcript = "/sessions/original-builder-session.jsonl"
+	const token claim.Token = "legion-test-test-215-previous"
+	prior := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000008", Issue: next.IssueKey,
+		Revision: 10, RunEpoch: 2, ModeEpoch: 1, Role: next.Payload.Role, AgentKey: "builder", Claim: string(token),
+		RequestID: "00000000-0000-4000-8000-000000000007", IntentAt: w.clockNow().Add(-time.Minute)}
+	if err := w.outbox.supervisor.deps.Store.PutClaim(ctx, supervise.Claim{Token: token, Issue: prior.Issue,
+		Role: claim.RoleImplementer, Session: session, SessionFile: transcript,
+		State: supervise.StateRetired, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := record.WantSessionAttempt(ctx, tx, prior); err != nil {
+			return err
+		}
+		if _, _, err := record.StartSessionAttempt(ctx, tx, prior.ID, 1, session); err != nil {
+			return err
+		}
+		if _, _, err := record.RunSessionAttempt(ctx, tx, prior.ID, 1, session, prior.IntentAt); err != nil {
+			return err
+		}
+		_, _, err := record.FinishSessionAttempt(ctx, tx, prior.ID, 1, record.SessionEnded, "voluntary", w.clockNow())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next.Payload.AgentKey = new("builder")
+	applyEngineRequestAndStart(t, ctx, w, next)
+	resumed := rt.CallsOf("Resume")
+	if got := len(resumed); got != 1 || len(rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("key reuse made %d resume calls and %d fresh spawns, want one resume only", got, len(rt.CallsOf("Spawn")))
+	}
+	if resumed[0].Spec.ResumeSessionFile != transcript || resumed[0].Spec.ResumeSessionID != session {
+		t.Fatalf("resumed %q from %q, want %q from %q", resumed[0].Spec.ResumeSessionID, resumed[0].Spec.ResumeSessionFile, session, transcript)
+	}
+}
+
+func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
+	for _, delivered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("receipt=%t", delivered), func(t *testing.T) {
+			w, rt, requested := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+			w.now = func() time.Time { return at }
+			facts := make(chan engineevent.EngineSessionFactRequest, 4)
+			listener := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				rw.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, requested.IssueKey)
+					return
+				}
+				var fact engineevent.EngineSessionFactRequest
+				if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
+					http.Error(rw, err.Error(), http.StatusBadRequest)
+					return
+				}
+				facts <- fact
+				fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
+			}))
+			defer listener.Close()
+			w.dispatch = dispatch.New(listener.URL, 1, nil)
+			applyEngineRequestAndStart(t, ctx, w, requested)
+			spawns := rt.CallsOf("Spawn")
+			if len(spawns) != 1 {
+				t.Fatalf("worker fixture started %d processes, want one", len(spawns))
+			}
+			token := spawns[0].Spec.Claim
+			const session = "cancelled-worker"
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				a, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(token))
+				if err != nil || !found {
+					t.Fatalf("worker attempt: found %v, error %v", found, err)
+				}
+				if _, _, err := record.StartSessionAttempt(ctx, tx, a.ID, 1, session); err != nil {
+					return err
+				}
+				if _, _, err := record.RunSessionAttempt(ctx, tx, a.ID, 1, session, at); err != nil {
+					return err
+				}
+				return record.MarkEngineFirstTurn(ctx, tx, record.EngineFirstTurn{AttemptID: a.ID, SessionID: session}, at)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			apply := func(kind string, seq int) {
+				t.Helper()
+				wire := fmt.Appendf(nil, `{"type":%q,"event_id":"dispatch-%d","event_seq":%d,"issue_key":%q,"project":"TEST","revision":%d,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":{"request_id":%q,"record_revision":1}}`,
+					kind, seq, seq, requested.IssueKey, seq, at.Format(time.RFC3339Nano), requested.Payload.RequestID)
+				if _, err := applyEngineFeedEvent(ctx, w.pool, "TEST", wire); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settle := func() *time.Time {
+				t.Helper()
+				due, err := w.engineWaitPass(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return due
+			}
+			apply("work.session_cancelled", 11)
+			deadline := settle()
+			if stopped := len(rt.CallsOf("Release")); stopped != 0 || deadline == nil || !deadline.After(at) {
+				t.Fatalf("before receipt, releases %d, grace deadline %v", stopped, deadline)
+			}
+			if delivered {
+				at = at.Add(time.Millisecond)
+				apply("work.session_cancel_delivered", 12)
+			} else {
+				at = *deadline
+			}
+			settle()
+			apply("work.session_cancelled", 11)
+			settle()
+			if releases := rt.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
+				t.Fatalf("the request's worker must be released exactly once: %+v", releases)
+			}
+			if len(facts) != 1 {
+				t.Fatalf("posted %d terminal facts for one cancellation", len(facts))
+			}
+			fact := <-facts
+			if fact.State != "ended" || fact.Cause != "cancelled" || fact.RequestIDOfSession == nil ||
+				*fact.RequestIDOfSession != requested.Payload.RequestID {
+				t.Fatalf("wrong terminal fact for the cancelled request: %+v", fact)
+			}
+		})
 	}
 }
