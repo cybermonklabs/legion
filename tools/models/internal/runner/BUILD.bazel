@@ -111,8 +111,8 @@ go_test_part(
         anchored(["TestActualNestedModelCommand"]),
     ],
     data = [
-        ":nested_replay_go_srcs",
         ":nested_models_go_srcs",
+        ":nested_replay_go_srcs",
         "//:.github/ci-tools.yaml",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",

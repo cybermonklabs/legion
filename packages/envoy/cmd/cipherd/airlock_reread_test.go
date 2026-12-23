@@ -237,7 +237,6 @@ func (r *airlockRereadRig) grant(name string) proxied {
 	}
 	proxyURL, err := url.Parse("http://agent:" + password + "@" + r.proxyAddr)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		r.t.Fatal("the proxy URL, which holds the grant's password, does not parse")
 	}
 	return proxied{grantID: *granted.GrantID, placeholder: placeholder, client: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
@@ -405,7 +404,6 @@ func TestARereadOfAGitHubAppSourceDropsItsProfilesTokensOnlyWhenItMovedItsValue(
 		t.Fatalf("GitHub was asked for %d tokens after that reread; want none: the proxy spends the token it holds", asked-minted)
 	}
 
-	// A new version of the App's value (a trailing space, which the decoder still reads).
 	r.writeSecrets(rereadAppSecret(t, value+" "))
 	r.reread("AIRLOCK_APP")
 	r.call(app, boundHost, "/v1/third")

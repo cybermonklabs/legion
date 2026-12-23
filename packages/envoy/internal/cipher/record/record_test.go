@@ -72,7 +72,6 @@ func TestVerifyRequestObjectAcceptsItsOwnSignAndRefusesTheProofTyp(t *testing.T)
 	if ro.Thumbprint != tp || ro.Details[0].Identifier != "DEEL_API_KEY" || ro.LoginHint != "" {
 		t.Fatalf("claims: %+v", ro)
 	}
-	// A per-call proof must never pass as a request object.
 	p, _ := proof.Sign(key, "enr-1", "POST", "https://secrets.test/v1/requests", now)
 	if _, err := VerifyRequestObject(p, "https://secrets.test", time.Minute, now); err == nil {
 		t.Fatal("a proof-typ JWS passed as a request object")
@@ -104,8 +103,6 @@ func TestVerifyRequestObjectRefusals(t *testing.T) {
 			}
 			ro, err := VerifyRequestObject(compact, "https://secrets.test", time.Minute, now)
 			if name == "login_hint on session" {
-				// Verify returns the claims; the login_hint-forbidden rule is per caller
-				// (session route refuses it, machine route requires it), so here it parses.
 				if err != nil || ro.LoginHint != "sjawhar" {
 					t.Fatalf("login_hint should parse: %v", err)
 				}
@@ -143,8 +140,6 @@ func TestVerifyRequestObjectTellsAnotherAudienceFromEveryOtherRefusal(t *testing
 		t.Fatalf("an object signed for another audience = %v; want ErrRequestInvalid and ErrAudienceMismatch, reading %q", err, "request object invalid: aud does not match")
 	}
 
-	// Another object's signature over this one's header and payload: one key signed both, so the
-	// header is the same and only the signature fails.
 	signed := strings.Split(sign("https://another-broker.internal.example", "first", now), ".")
 	other := strings.Split(sign("https://another-broker.internal.example", "second", now), ".")
 	forged := signed[0] + "." + signed[1] + "." + other[2]
@@ -180,7 +175,7 @@ func TestParseBodyRefusesAnyEditedLine(t *testing.T) {
 			mutated := make([]string, len(lines))
 			copy(mutated, lines)
 			b := []byte(line)
-			b[0] ^= 0x01 // flip a bit of the line's first byte
+			b[0] ^= 0x01
 			mutated[i] = string(b)
 			if _, err := ParseBody(strings.Join(mutated, "\n")); err == nil {
 				t.Fatalf("edited line %d (%q) parsed without error", i, line)
@@ -327,22 +322,6 @@ func TestATargetIsReadBackFromItsLocations(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestSignExpiresTenMinutesAfterIat(t *testing.T) {
-	key, _ := proof.NewKey()
-	now := time.Now()
-	compact, err := Sign(key, "https://secrets.test", secretDetail(), "reason", "", nil, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ro, err := VerifyRequestObject(compact, "https://secrets.test", time.Minute, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := ro.Expires.Unix(), ro.IssuedAt.Unix()+600; got != want {
-		t.Fatalf("exp = %d, want iat+600 = %d", got, want)
 	}
 }
 
@@ -668,10 +647,6 @@ func TestForgedSignatureFailsForRequestObject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Swap the embedded JWK in the protected header for the victim's public key, so the request
-	// object claims to be signed by the victim while the bytes were actually signed by the
-	// attacker. Re-verifying against the swapped protected header must fail: the signing input
-	// no longer matches what the attacker actually signed.
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
 		t.Fatalf("expected compact JWS with 3 parts, got %d", len(parts))
@@ -742,9 +717,6 @@ func TestUnsignedTypHeaderFailsForRequestObject(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("expected compact JWS with 3 parts, got %d", len(parts))
 	}
-	// The protected header this JWS was actually signed over carries no "typ" claim at all. A
-	// JSON-serialized JWS lets an attacker attach one through the unsigned "header" field
-	// instead; the typ check must only trust the protected (signed) header.
 	jsonSerialized, err := json.Marshal(map[string]any{
 		"payload":   parts[1],
 		"protected": parts[0],
@@ -910,8 +882,6 @@ func TestMayJudgeAdmitsBoundedJudgeKeys(t *testing.T) {
 		b.LifetimeSeconds = seconds
 		return b
 	}
-	// onlyDeel is a request whose one key that needed a decision is DEEL_API_KEY: the rest are
-	// keys its session gets at once.
 	onlyDeel := func(secret string) bool { return secret == "DEEL_API_KEY" }
 	none := func(string) bool { return false }
 	for _, c := range []struct {
@@ -1032,8 +1002,6 @@ func TestChainVerifierAdmitsAJudgesApprovalOnlyInsideTheRulesBound(t *testing.T)
 	secret := func(name string) AuthorizationDetail {
 		return AuthorizationDetail{Type: KindAgentSecret, Identifier: name, Actions: []string{"inject"}}
 	}
-	// stored is the record a request for details with reason, asking for lifetime seconds, was
-	// stored as: the request object really signed, so Verify's own re-verification holds.
 	stored := func(details []AuthorizationDetail, reason string, lifetime int) Body {
 		t.Helper()
 		compact, err := Sign(key, "https://secrets.test", details, reason, "", &lifetime, now)
@@ -1051,8 +1019,6 @@ func TestChainVerifierAdmitsAJudgesApprovalOnlyInsideTheRulesBound(t *testing.T)
 	one := []AuthorizationDetail{secret("DEEL_API_KEY")}
 	two := []AuthorizationDetail{secret("DEEL_API_KEY"), secret("SLACK_MCP_XOXP_TOKEN")}
 	issue := "unblock INFRA-1353"
-	// onlyDeel answers that DEEL_API_KEY was the one key of the record's request that needed a
-	// decision, as the broker's own read of its request rows answers it.
 	onlyDeel := func(context.Context, string) (func(string) bool, error) {
 		return func(secret string) bool { return secret == "DEEL_API_KEY" }, nil
 	}

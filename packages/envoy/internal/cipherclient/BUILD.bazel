@@ -112,6 +112,7 @@ go_test(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient/accountsessiontest",

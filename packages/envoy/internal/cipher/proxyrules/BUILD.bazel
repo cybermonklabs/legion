@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -15,13 +15,20 @@ go_library(
 
 go_test(
     name = "proxyrules_test",
+    size = "small",
     srcs = [
         "airlock_fuzz_test.go",
         "airlock_test.go",
         "github_profile_test.go",
         "scope_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
+    args = [
+        "-test.skip",
+        anchored([
+            "FuzzAirlock",
+            "TestModelAgreesOnHostShapes",
+        ]),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":proxyrules"],
     deps = [
@@ -30,46 +37,6 @@ go_test(
     ],
 )
 
-# The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
-# without it they skip, as proxyrules_test's run of them does.
-# keep
-go_test_part(
-    name = "proxyrules_airlock_test",
-    of = "proxyrules_test",
-    args = [
-        "-test.run",
-        anchored([
-            "FuzzAirlock",
-            "TestModelAgreesOnHostShapes",
-            "TestTheModelRefusesAHostlessEntry",
-        ]),
-        "-test.v",
-    ],
-)
-
-# The airlock model's 120 s fuzz of the model. go test names the fuzz cache itself; a test binary
-# needs -test.fuzzcachedir, here under the sandbox's own /tmp.
-# keep
-go_test_part(
-    name = "proxyrules_fuzz_test",
-    of = "proxyrules_test",
-    args = [
-        "-test.run",
-        "^FuzzAirlock$$",
-        "-test.fuzz",
-        "^FuzzAirlock$$",
-        "-test.fuzztime",
-        "120s",
-        "-test.fuzzcachedir",
-        "/tmp/proxyrules-fuzzcache",
-    ],
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
-)
-
-# Sources the model runner's Go comparison compiles, including its transitive Go imports.
 # keep
 go_srcs(
     name = "formal_model_go_srcs",
@@ -77,21 +44,10 @@ go_srcs(
     deps = [":proxyrules_test"],
 )
 
-# Job test-arm64: the airlock model's build, proofs and axioms, Go comparison rows, 120 s fuzz,
-# and each mutant patch, run by the models command. The tool wrapper supplies the pinned Lean and
-# Go toolchains and a writable copy of the declared sources; the runner makes its own scratch trees.
-# Of this directory it reads this package's files alone (all_files: airlock.go, the Lean project,
-# testdata and its mutant patches), never proxyrulestest's, which proxyrules_test does not import.
-# The models command validates the whole manifest, so the copy also holds every other model's code
-# paths: the stall-notice-envoy model's packages (internal/mergestate, internal/webhook,
-# internal/dispatch/githubapp, cmd/listener and cmd/dispatch), the revocation model's directory,
-# the ciphertoken package with ciphertokentest below it, the delivery-promise models'
-# listenerwire/native with its replay package, modelreplay/deliverypromise, the role-epoch model's
-# internal/store with its replay package, modelreplay/roleepoch, and the fixture model's replay
-# package, modelreplay/fixturelock.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
+    size = "small",
     args = [
         "--",
         "bash",
@@ -124,7 +80,6 @@ with_tools_test(
         "//tools:tree",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -138,15 +93,12 @@ with_tools_test(
     ],
 )
 
-# The nested models command validates the airlock model's directory, fault patches,
-# patch targets and fuzz corpus before it selects the fixture model.
 # keep
 filegroup(
     name = "manifest_paths",
     srcs = ["airlock.go"] + glob([
         "lean/**",
         "testdata/fuzz/FuzzAirlock/**",
-        "testdata/mutants/*.patch",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

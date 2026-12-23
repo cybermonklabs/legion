@@ -468,8 +468,6 @@ func TestKMSRefusalFailsTheMintWithNoFallback(t *testing.T) {
 			r.kms.Refuse(row.refusal)
 			r.kms.SetFault(row.fault)
 			minted, err := r.mint(t.Context(), kmsVersion(1), t)
-			// A short bound can end while the Cloud KMS client is still being made, before any call
-			// has a gRPC code to name; that is the same bound, read as the context's deadline.
 			namesWhy := func(err error) bool {
 				return strings.Contains(err.Error(), row.code) || row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)
 			}
@@ -552,7 +550,6 @@ func TestA401OnACachedJWTSignsAgainOnce(t *testing.T) {
 	mintedAcme(t, minted, err)
 	_, accepted := r.github.take()
 	r.github.revoke(accepted[0])
-	// A minute on, so the new token's iat, and with it its signature, differs from the refused one.
 	r.advance(time.Minute)
 	minted, err = r.mint(t.Context(), kmsVersion(1), t)
 	mintedAcme(t, minted, err)

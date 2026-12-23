@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/ciphertest/rig.go
-
 // Package ciphertest mounts the real broker (api.Register) — real Postgres store, real
 // enroll/machine-login/request services — on an httptest.Server, for any package that needs to
 // drive a genuine broker end to end rather than a hand-rolled fake. It is the extraction
@@ -560,8 +558,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),
 		policytest.Secret("TEST_AUTO_SECRET", operator, policy.TierAgent, "test-auto-secret-v1"),
 	}
-	// The broker's store: WithOpenedSecretStore's, opened as cipherd opens it, WithSecretStore's,
-	// or a memory store holding the two fixtures; each under the rig's prefix.
 	prefix := policytest.Prefix
 	if config.storePrefix != "" {
 		prefix = config.storePrefix
@@ -584,14 +580,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			t.Fatalf("ciphertest: the %s store is open, and its check refused it before its first read: %v", storeName, err)
 		}
 	}
-	// The policy's metrics as main wires them: the store-read counter before the first load,
-	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
-	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
-	// whether that project is private, as main's does (policy.Configuration.ProjectChecks).
-	// Its profiles are WithProfiles's file, or none.
 	registry := metrics.New()
-	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
-	// as main's does, before anything is built on it.
 	if config.projectAccess != nil {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
@@ -613,7 +602,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	// The edge's server, made before anything is built on its URL, as srv is for the Rig's own.
 	var edgeMux *http.ServeMux
 	var edgeURL string
 	if config.edge {
@@ -627,9 +615,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	podKey := issuer.PublishKey(t, "signing-key")
 	var second *oidctest.Issuer
 	var secondKey *oidctest.Key
-	// loginIssuers is what each service login and listed caller names: none beside one bare
-	// issuer URL, and the first issuer alone beside a second, as the broker reads an entry that
-	// names none.
 	var loginIssuers []string
 	if config.secondPodIssuer {
 		second = oidctest.New(t)
@@ -664,13 +649,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		podRegistrars[pair] = struct{}{}
 		serviceLogins[pair.Registrar] = enroll.ServiceLogin{Service: "legion-daemon", Issuers: loginIssuers}
 	}
-	// Projects is set below only when the rig holds a Dispatch client: config.projectAccess is a
-	// *projectaccess.Client, and a nil one put in the interface field is a non-nil Access that
-	// panics at its first read, so a rig with no client would ask Dispatch on every enrollment.
-	//
-	// The rig's identity registry is built once here: it reads every launcher credential's subject
-	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
-	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
 	arm := testwait.BoundArm(t)
 	booted := newIdentities(t, issuer, nil, second, arm, map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
@@ -687,16 +665,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	enr.Chain.EdgeAudience = edgeURL
-	// The enrollment asks Dispatch whether a person may see each project their session names, on
-	// the one client main gives every consumer (enroll.Service.Projects); none without it.
 	if config.projectAccess != nil {
 		enr.Projects = config.projectAccess
 	}
-	// A session name is held here as the real broker holds one with no account paired
-	// (oauthstore.Store.SetSessionPairs never called, BROKER_SESSION_ACCOUNT_PAIRS unset), so it
-	// belongs to one principal: the binder is a store on the same pool the OAuth provider's own
-	// store uses (NewOAuthProvider, built below), so a name the token exchange binds and a name an
-	// enrollment binds are the one table's.
 	enr.Sessions = oauthstore.New(st.Pool)
 
 	reqMachine := &requests.Machine{
@@ -708,19 +679,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.startAirlock != nil {
 		config.startAirlock(reqMachine)
 	}
-	// The request machine reads a credential's project from the same entries the exchange mints
-	// from, and asks Dispatch about projects on the one client, as main gives it both
-	// (requests.Machine.Exchange and Projects).
 	reqMachine.Exchange = identities.Policy()
 	if config.projectAccess != nil {
 		reqMachine.Projects = config.projectAccess
 	}
 	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
-	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
-	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
-	// the deadline rule where WithHoldRequiresDeadline sets it, as BROKER_HOLD_REQUIRES_DEADLINE
-	// does. Without WithDispatchAccess there is none, and every field that takes one is nil, which
-	// holds nobody.
 	var gate *hold.Gate
 	if config.projectAccess != nil {
 		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow, RequireDeadline: config.holdRequiresDeadline})
@@ -730,8 +693,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		})
 	}
 	if config.projects != nil {
-		// WithProjectAccess: the token exchange's own check of projects and member kinds, and no
-		// hold gate.
 		providerOptions = append(providerOptions, func(c *providerConfig) { c.projectAccess = config.projects })
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
@@ -747,7 +708,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if err != nil {
 		t.Fatalf("machine.New: %v", err)
 	}
-	// The listed callers are Kubernetes service accounts, the kind of the registry's pod provider.
 	pods := identities.Pods().Kind()
 	apiCaller := func(name string) api.Account {
 		account := Caller(t, name)
@@ -760,8 +720,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			{Kind: pods, Address: APIAccount}:      apiCaller(APICaller),
 			{Kind: pods, Address: ListenerAccount}: apiCaller(ListenerCaller),
 		},
-		// The registry's API verifier, as the broker's own wiring has it: a pod enrolling and a
-		// listed caller present tokens of the same issuer for the same audience.
 		Callers: identities.Callers(identity.UseAPI),
 		Enroll:  enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
@@ -771,8 +729,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Hold:     gate,
 		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
-	// The reread buckets of WithRereadBudget's or the opened store's budget, as cipherd builds
-	// them from the store it mounts; otherwise the api's default limits.
 	if config.rereadBudget != nil {
 		deps.RereadRate = api.NewRereadRate(*config.rereadBudget, slog.Default())
 	}
@@ -994,9 +950,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if identities == nil {
 		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm).Registry
 	}
-	// The enrollment service the provider revokes a reused login's credential through and, given
-	// WithGoogleIssuer, mints a machine's credential and records a person's sign-in through, as
-	// cmd/cipherd's own one is: its ends cancel pending requests through requests.PendingEnder.
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)

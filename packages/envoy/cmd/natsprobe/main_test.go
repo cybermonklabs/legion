@@ -40,8 +40,6 @@ import (
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
-// armedAtCall records what fake held armed at a stub's last call, which the auth service makes
-// while a decision is under way. A nil fake records nothing.
 type armedAtCall struct {
 	fake    *clocktest.Fake
 	mu      sync.Mutex
@@ -57,21 +55,12 @@ func (a *armedAtCall) record() {
 	a.decided = a.fake.Armed()
 }
 
-// lastDecision is what the auth service's clock held armed at the stub's last call.
 func (a *armedAtCall) lastDecision() []time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.decided
 }
 
-// broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
-// DPoP proof embeds, for the session the trade names: the binding the auth service's Introspect
-// reads back, which expires an hour past now's present and, as the broker's own live answer
-// does, says how long it holds from its introspection's send (valid_for, the longest
-// oauthwire.MaxValidFor), without which the auth service admits no session. It records what fake
-// held armed at each introspection (armedAtCall), and the error of each trade's form it could not
-// read (formErr), which the test asserts on its own goroutine once the server has closed: a
-// failure on the handler's goroutine cannot stop the test.
 type broker struct {
 	armedAtCall
 	mu      sync.Mutex
@@ -81,7 +70,6 @@ type broker struct {
 	now     clock.Clock
 }
 
-// newBroker is a broker stamping on now, recording fake's armed moments where fake is not nil.
 func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
 	t.Helper()
 	b := &broker{armedAtCall: armedAtCall{fake: fake}, bound: map[string]oauthwire.Introspection{}, now: now}
@@ -117,6 +105,7 @@ func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
 			Active: true, Session: r.PostForm.Get(oauthwire.FormSession), Person: "person@example.com",
 			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 			Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: b.now.Now().Add(time.Hour).Unix(),
+			// The longest valid_for (oauthwire.MaxValidFor): without it the auth service admits no session.
 			ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 		}
 		b.mu.Unlock()
@@ -139,8 +128,6 @@ func (b *broker) introspect(_ context.Context, token string) (oauthwire.Introspe
 	return b.bound[token], nil
 }
 
-// platformToken is an unsigned JWT naming account, issued at and living life, which the stub
-// ServiceToken reads unverified.
 func platformToken(account string, at time.Time, life time.Duration) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
@@ -150,8 +137,6 @@ func platformToken(account string, at time.Time, life time.Duration) string {
 		encode(map[string]any{"sub": account, "iat": at.Unix(), "exp": at.Add(life).Unix()}) + ".unsigned"
 }
 
-// serviceTokens is a stub ServiceToken that reads a platformToken unverified, and records what
-// fake held armed at each call (armedAtCall).
 type serviceTokens struct{ armedAtCall }
 
 func (s *serviceTokens) read(ctx context.Context, raw string) (identity.Caller, error) {
@@ -159,8 +144,6 @@ func (s *serviceTokens) read(ctx context.Context, raw string) (identity.Caller, 
 	return serviceToken(ctx, raw)
 }
 
-// serviceToken is a stub ServiceToken: the account, issue and expiry raw names, unverified, the
-// account read as BROKER_NATS_SERVICES writes one (config.ParseAccount).
 func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 	parts := strings.Split(raw, ".")
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -245,12 +228,10 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	serviceFile := write("service-token", platformToken(daemonAccount, at, time.Hour))
 	const wait = time.Second
 	for _, row := range []struct {
-		name   string
-		args   []string
-		exit   int
-		output []string
-		// decided is the stub that reads what the service fake held armed during the row's
-		// decision, for a row whose budget it checks.
+		name    string
+		args    []string
+		exit    int
+		output  []string
 		decided func() []time.Time
 	}{
 		{"a session's own channel", []string{"--subscribe", "notifications.envoy.deliver.ses_a"}, exitServed,
@@ -283,8 +264,6 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 					}()
 					exit, exited := 0, false
 					if row.exit == exitServed {
-						// --wait armed on the probe fake, or the probe's exit before it, as a probe
-						// the hub did not admit makes.
 						waitAt := start.Add(wait)
 						testwait.Until(t, "the probe's --wait armed for "+waitAt.Format(time.RFC3339Nano)+", or its exit", func() (string, bool) {
 							select {
@@ -317,7 +296,6 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 					}
 					require.NotContains(t, stdout.String()+stderr.String(), "tok-")
 					if row.decided != nil {
-						// decideBudget, 1.5 s, armed on the service's clock as the decision began.
 						budget := start.Add(1500 * time.Millisecond)
 						require.True(t, slices.ContainsFunc(row.decided(), budget.Equal),
 							"the auth service's clock held %v during the decision, want the request's budget armed at %s", row.decided(), budget)
@@ -378,8 +356,6 @@ func TestAnUnreachableHubIsNoRefusal(t *testing.T) {
 // stopping the run, so the control reaches the run that prints them.
 func TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential(t *testing.T) {
 	const digits = "8472915603918274"
-	// The URL is built here, so no source line holds a URL with a password. Its user is an IP
-	// address, so the head's host is one nats.go dials without a lookup.
 	split := "nats://127.0.0.1:" + digits + ",nats://madeUpProbeTail@" + "127.0.0.1:99999"
 	for range 10 {
 		var stdout, stderr bytes.Buffer

@@ -118,8 +118,6 @@ func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted
 	if m.IdentityToken == nil {
 		return Minted{}, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, errNoIdentityReader)
 	}
-	// The reader's error names the account, the audience and what failed, Google's refusal cut
-	// short among them, and never a token, so it is the operator's to read.
 	assertion, err := m.IdentityToken(bound)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: %s: %s", ErrMintUpstream, what, err)
@@ -137,7 +135,6 @@ func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted
 	if m.Now != nil {
 		now = m.Now
 	}
-	// The token's life is read from before the exchange, so a slow answer never lengthens it.
 	asked := now()
 	payload, err := mintCall(m.Retry.startOnce(req.Type), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Anthropic", http.StatusOK, mintResponseLimit, false, nil)
 	if err != nil {

@@ -346,8 +346,6 @@ func TestUserDataBoundaryNamesThePersonsPrefixAlone(t *testing.T) {
 			t.Fatalf("UserDataCondition for %q is not the boundary's own expression %q", person, expression)
 		}
 	}
-	// The control: ada's boundary read against adam's expectation fails the same comparison, so a
-	// boundary naming another person's prefix, even one that starts like it, cannot pass.
 	if reflect.DeepEqual(decodeBoundary(t, secrets.UserDataBoundary(userDataBucket, "ada@example.com")), wantBoundary(userDataBucket, "adam@example.com")) {
 		t.Fatalf("ada's boundary compares equal to adam's: the comparison cannot fail")
 	}

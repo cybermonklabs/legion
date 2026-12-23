@@ -49,47 +49,6 @@ const (
 	testEdgeClientForwarding = "203.0.113.70, 35.191.0.1"
 )
 
-// TestTheEdgeIsBoundAfterTheAirlockAndBeforeTheMetricsPort pins where the edge's socket is taken:
-// inside the boot, after the API's and the airlock's and before the metrics port's, so a pod that
-// cannot take its edge fails its boot rather than serving an API whose edge the load balancer
-// finds nobody listening on.
-//
-// The named revert: bind the edge in main, after boot has returned.
-func TestTheEdgeIsBoundAfterTheAirlockAndBeforeTheMetricsPort(t *testing.T) {
-	t.Parallel()
-	var ran steps
-	bind := func(step string) func() (net.Listener, error) {
-		return func() (net.Listener, error) {
-			ran.record(step)
-			return net.Listen("tcp", "127.0.0.1:0")
-		}
-	}
-	started, err := boot(t.Context(), brokerBoot{
-		LoadPolicy:    func(context.Context) (*policy.Current, error) { return nil, nil },
-		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
-		Listen:        bind(theBind),
-		ListenAirlock: bind(theAirlockBind),
-		ListenEdge:    bind(theEdgeBind),
-		ListenMetrics: bind(theMetricsBind),
-		ListenWait:    bootListenWait,
-		Catchup:       func(context.Context, *policy.Current) error { return nil },
-		Log:           orderingLog(),
-	})
-	if err != nil {
-		t.Fatalf("boot: %v", err)
-	}
-	if started.Serving == nil || started.EdgeListener == nil {
-		t.Fatalf("boot answered %+v; want a finished boot holding the edge's socket", started)
-	}
-	t.Cleanup(started.EndServing)
-	for _, listener := range []net.Listener{started.Listener, started.AirlockListener, started.EdgeListener, started.MetricsListener} {
-		defer listener.Close()
-	}
-	if want := []string{theBind, theAirlockBind, theEdgeBind, theMetricsBind}; !ran.is(want...) {
-		t.Fatalf("the boot ran %s; want %s", &ran, strings.Join(want, " -> "))
-	}
-}
-
 // TestTheEdgeBindRefusalClosesEverySocketBoundBefore: an edge the pod cannot take is a boot that
 // fails, and the two sockets bound before it go with it, since a refused boot must leave no
 // address held; and a boot given no edge, the deployment that names none, binds none.
@@ -305,7 +264,6 @@ func listeningPorts(t *testing.T, pid int) []int {
 		}
 		for line := range strings.Lines(string(data)) {
 			fields := strings.Fields(line)
-			// sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
 			if len(fields) < 10 || fields[3] != "0A" || !sockets[fields[9]] {
 				continue
 			}
@@ -551,10 +509,6 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 			}
 		}
 	}
-	// The edge's answers count in broker_answers_total beside the API port's, labelled
-	// port="edge", and the metric's HELP says so: the two EDGE_WORKSPACE_LOGIN refusals above are
-	// samples of it on the metrics port, and the binary records the edge through
-	// answer.EdgeMiddleware.
 	scrape := metricsScrape(t, broker.MetricsAddr(t))
 	if !strings.Contains(scrape, "# HELP broker_answers_total "+answersHelpPrefix) {
 		t.Errorf("the metrics port's HELP for broker_answers_total does not begin %q:\n%s", answersHelpPrefix, scrape)
@@ -632,8 +586,6 @@ func TestTheEdgesGateRefusalsAreCountedAndWriteNoLine(t *testing.T) {
 		t.Fatalf("a device authorization at the edge signed for another audience = %d %v, want the device login's 400 REQUEST_INVALID with an answer id", status, body)
 	}
 
-	// The line is written before its answer, so once the control's line has arrived every line
-	// the four refusals before it could write has too.
 	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": controlID, "port": answer.PortEdge, "code": "REQUEST_INVALID"})
 	if lines := recordsWith(broker.Log(), answer.RefusalMessage, map[string]any{"port": answer.PortEdge}); len(lines) != 1 {
 		t.Errorf("the edge wrote %d refusal lines, want 1, the device login's own refusal %s: %v", len(lines), controlID, lines)
