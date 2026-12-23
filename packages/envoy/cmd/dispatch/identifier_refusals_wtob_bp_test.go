@@ -291,7 +291,13 @@ func wtobWB55ComparedRows(w, b []r4TableRow) []r4TableRow {
 // (agentTokenColumns, :34; model.AgentToken.ExpiresAt, model/model.go:464).
 func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	named := wtobWB55Named(c)
-	if wtobWB55Route(c.Request.Pattern) && wtobFxSucceeded(c.B) && len(c.B.Body) > 0 {
+	// A HEAD's tokens are in its paired GET, which the comparison compares under these rules
+	// (verifyPairedGETs); WB-23 then derives the HEAD's length and ETag from the GETs so compared.
+	answer := c.B
+	if strings.EqualFold(c.Request.Method, http.MethodHead) && answer.PairedGET != nil {
+		answer = *answer.PairedGET
+	}
+	if wtobWB55Route(c.Request.Pattern) && wtobFxSucceeded(answer) && len(answer.Body) > 0 {
 		out.Paths = append(out.Paths, wtobFxPath("WB-55", "$", wtobWB55Body(named)))
 	}
 	if w, b, ok := wtobFxObserved(c); ok {

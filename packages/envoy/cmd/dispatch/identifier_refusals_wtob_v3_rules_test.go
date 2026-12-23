@@ -72,6 +72,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-53", wtobV3TestWB53)
 	t.Run("WB-54", wtobV3TestWB54)
 	t.Run("WB-55", wtobV3TestWB55)
+	t.Run("WB-55-head", wtobV3TestWB55Head)
 	t.Run("WB-56", wtobV3TestWB56)
 	t.Run("WB-57", wtobV3TestWB57)
 	t.Run("WB-58", wtobV3TestWB58)
@@ -3100,4 +3101,40 @@ func wtobV3TestWB50(t *testing.T) {
 	another := recorded
 	another.Request.Pattern, another.Request.Path = "/api/v1/asks/{id}/answers", strings.Replace(path, "/agreement", "/answers", 1)
 	wtobFxExpect(t, "another route", false, wtobFxAnswers(compareWToB, another, wtobWB50Answer))
+}
+
+// wtobV3TestWB55Head holds WB-55 on a HEAD of the agent-token list, whose tokens are in its paired
+// GETs: B's paired GET's expires_at passes under the entry alone, so WB-23 derives the HEADs'
+// lengths from the GETs so compared, as reads-head recorded the pair at H 3d119549 (run
+// 20261223T061030Z-3d1195491db5-2942, reads/r02-head-api-v1-me-agent-tokens-*).
+func wtobV3TestWB55Head(t *testing.T) {
+	const created, expires = "2026-12-17T12:01:00.5Z", "2027-03-17T12:01:00.5Z"
+	list := func(expiry string) string {
+		token := `{"id":"t-1","name":"idref-person","prefix":"dsp_ab12","scopes":["person"],"created_at":"` + created + `","last_used_at":null,"revoked_at":null`
+		if expiry != "" {
+			token += `,"expires_at":"` + expiry + `"`
+		}
+		return "[" + token + "}]\n"
+	}
+	const route = "/api/v1/me/agent-tokens"
+	sent := &identifierSentRequest{Method: http.MethodHead, Pattern: route, Path: route, Credential: credPersonCookie}
+	head := func(win identifierTimeWindow, getBody string, length int) identifierObservedAnswer {
+		get := wtobFxAnswer(http.MethodGet, http.StatusOK, getBody, http.Header{"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(len(getBody))}}, nil, nil)
+		get.Window = win
+		return identifierObservedAnswer{Method: http.MethodHead, Status: http.StatusOK, Window: win, Sent: sent, PairedGET: &get,
+			Header: http.Header{"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(length)}}}
+	}
+	heads := func(bGet string, bLength int) identifierWToBCase {
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodHead, Pattern: route, Path: route, Credential: credPersonCookie},
+			W:       head(wtobFxLWin, list(""), len(list(""))), B: head(wtobFxRWin, bGet, bLength)}
+	}
+	recorded := heads(list(expires), len(list(expires)))
+	wtobFxExpect(t, "a HEAD whose paired GETs differ by B's expires_at", true, wtobFxAnswers(compareWToB, recorded, wtobWB55Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB55Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	wtobV3ExpectNamed(t, "another expiry in B's paired GET", "90 days after created_at",
+		wtobFxAnswers(compareWToB, heads(list("2027-03-16T12:01:00.5Z"), len(list("2027-03-16T12:01:00.5Z"))), wtobWB55Answer))
+	wtobV3ExpectNamed(t, "B's HEAD length off its paired GET", "outside allowed lengths",
+		wtobFxAnswers(compareWToB, heads(list(expires), len(list(expires))+1), wtobWB55Answer))
 }
