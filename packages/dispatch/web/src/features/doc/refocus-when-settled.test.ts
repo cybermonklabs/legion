@@ -410,16 +410,11 @@ test("a press held across a scroll answering a growth above the document leaves 
   }
 });
 
-// A keeper left the page where it stood before the landing took the reader on to the target. A
-// record says where the page once left the box, not who moved it there last: a press that drags
-// the page back there has moved the reader, and a landing that went on would pull them back.
 test("a press that drags the page back to where the page's own place-keeping left it before the press ends the landing", async () => {
   const page = pageScroll();
   const drawn = drawnRoot();
   moveTheScroll(drawn.element, 900);
   await turn();
-  // The landing's own focus takes the reader on in the task that arms the watch, and the browser
-  // tells the listeners a turn later.
   const landing = page.to(1_000);
   let focused = 0;
   const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
@@ -438,8 +433,6 @@ test("a press that drags the page back to where the page's own place-keeping lef
   }
 });
 
-// The column dragged across on the line the landing left it on: where the box stands is read on
-// both axes, and a landing that went on would pull the reader back across.
 test("a press that drags the reading column sideways ends the landing", async () => {
   const { column, drawn } = readingColumn();
   let focused = 0;

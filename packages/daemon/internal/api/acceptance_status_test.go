@@ -86,11 +86,6 @@ func recordSaw(t *testing.T, h *harness, key, own, shown string, seq int64) {
 	}
 }
 
-// sign_off and close_root write their status in Dispatch, asking it to refuse the write over an
-// open child of another project, before they apply their fact: the judgement the workflow makes
-// read-only comes first, and its refusal writes nothing; Dispatch's refusal is SIGNOFF_CHILD_OPEN
-// naming each such child with its project and status, and applies nothing; and the sign-off's seam
-// runs once the write has landed and before the fact.
 func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	t.Parallel()
 	judge := &acceptanceJudge{}
@@ -161,9 +156,6 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	}
 }
 
-// A fact that does not take after its status was written writes back the status Dispatch showed
-// before the write, unless the record no longer holds the issue in the workflow: then something
-// closed it since, and the done or the retro Dispatch shows stands.
 func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
@@ -184,12 +176,6 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	}
 }
 
-// An acceptance's write is sent under a key of its own, and an answer that settles nothing is sent
-// again under the same key and bytes, which Dispatch's keyed layer answers with how the first
-// attempt ended. A write whose answer was lost after Dispatch took it is answered landed by the
-// repeat, which runs nothing again, and the act goes on to its fact. A write Dispatch never
-// settles within the act is answered 502 with nothing applied, and its set-back stands, for the
-// outbox to fence the request and undo it if it landed.
 func TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
@@ -217,12 +203,6 @@ func TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey(t *testing.T) {
 	setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
 }
 
-// A message lands between the act's read and its repeat. The repeat carries the first request's
-// key and bytes, so it cannot be fenced at the newer sequence: where the first attempt never ran,
-// Dispatch runs the repeat and refuses it ISSUE_CHANGED, a verdict on that request, so it never
-// lands; the act reads again, finds the status it read, and sends a new request under a new key at
-// the newer sequence, which lands. Where the first attempt landed and its answer was lost, the
-// repeat is answered landed, and the act runs nothing again.
 func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -280,9 +260,6 @@ func setBackQueued(t *testing.T, h *harness, issue, act, old string, seq int64) 
 	}
 }
 
-// An acceptance's key fits Dispatch's bound on a key (dispatch.IdempotencyKeyMax, generated from
-// packages/contracts), for the longest act name and a long issue key, and two keys of one act
-// differ, since each names one request.
 func TestAnAcceptanceKeyFitsDispatchsBound(t *testing.T) {
 	t.Parallel()
 	act := acceptAct{act: "close_root", issue: "LONGPROJECTKEY-1234567"}
@@ -292,10 +269,6 @@ func TestAnAcceptanceKeyFitsDispatchsBound(t *testing.T) {
 	}
 }
 
-// A refusal that names no key back is no verdict of Dispatch's keyed layer on the request, so its
-// code must not decide the act: an unechoed 409 FOREIGN_CHILD_OPEN is answered 502
-// DISPATCH_FAILED, not SIGNOFF_CHILD_OPEN "nothing was written", and the request's set-back stays
-// queued, since the write may still land.
 func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
@@ -312,11 +285,6 @@ func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 	setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
 }
 
-// KEY_COMMITTED says a transaction of the key's request committed, not which one, so the status
-// may not be among them. Where the issue's event log after the request's sequence shows no status
-// change of the daemon's, the request is answered unsettled and its set-back stands, for the
-// outbox's fence to settle; where it shows the daemon's change, the write landed and the act goes
-// on.
 func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
@@ -332,8 +300,6 @@ func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
 	setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
 }
 
-// Dispatch's refusal of the exact request means it never lands, so its set-back is deleted: left,
-// the outbox would post a fence on the issue for a write that is not coming.
 func TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite(t *testing.T) {
 	t.Parallel()
 	h, _, statuses := newAcceptanceHarness(t, nil, nil)
@@ -346,11 +312,6 @@ func TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite(t *testing.T)
 	}
 }
 
-// The set-back of each request is queued before the act's write, so the write never lands with
-// nothing to undo it. A close_root whose fact is refused and whose write back fails too leaves
-// Dispatch at done for an issue the daemon still runs, which the status repair passes over: the
-// set-back stands, for the outbox to run once the act releases the issue. A write back that lands
-// deletes it, and a sign-off sees it queued already when its write has landed (the seam).
 func TestAnAcceptanceQueuesItsSetBackBeforeItsWrite(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
@@ -390,11 +351,6 @@ func TestAnAcceptanceQueuesItsSetBackBeforeItsWrite(t *testing.T) {
 	}
 }
 
-// A sign-off whose plan moves the issue to a later step (`implementer acceptance:owner reviewer`)
-// accepts nothing, so nothing is written in Dispatch ahead of it and nothing is recorded to settle: its
-// fact is applied as any fact, and its transition's status row writes the next step's status.
-// Written ahead, retro would stand in Dispatch for an issue the daemon has not accepted, refusing
-// every registration on it and ending other projects' waits on it.
 func TestASignOffBeforeAnotherStepWritesNothingAhead(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{laterStep: true}, nil)
@@ -407,9 +363,6 @@ func TestASignOffBeforeAnotherStepWritesNothingAhead(t *testing.T) {
 	}
 }
 
-// The judgement meets the fences of the architect's request before anything is written: a
-// sign-off on a generation the issue left since its route read it is refused
-// SIGNOFF_STALE_GENERATION, and Dispatch is not written.
 func TestAnAcceptanceTheRequestFenceRefusesWritesNothing(t *testing.T) {
 	t.Parallel()
 	h, statuses := newWorkflowAcceptanceHarness(t, func(context.Context, *harness, *workflow.Engine) {})
@@ -475,11 +428,6 @@ func openStepOf(ctx context.Context, t *testing.T, h *harness, issue string) rec
 	return entry
 }
 
-// Two sign-offs of one issue can both pass the judgement before either records. Here the other
-// one's fact takes the issue to retro while this one waits between its Dispatch write and its own
-// fact, which the workflow then refuses: the run of accepting it read no longer stands
-// (SIGNOFF_STALE_ENTRY, the fence every architect's request about that run meets). Dispatch keeps
-// the retro the daemon records, not the needs_review this sign-off read before its write.
 func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 	t.Parallel()
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, engine *workflow.Engine) {
@@ -501,9 +449,6 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 	}
 }
 
-// The control of the race above, on the same workflow: the sign-off's fact is refused for an issue
-// beneath it that entered the workflow after the judgement, the record still holds the issue in
-// accepting, and Dispatch gets back the needs_review it showed before the write.
 func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 	t.Parallel()
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, _ *workflow.Engine) {
@@ -522,10 +467,6 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 	}
 }
 
-// The admission pass can move the issue from accepting to awaiting_children between the judgement
-// and the fact, which the workflow then refuses. The record holds no acceptance, and a phase that
-// waits writes no status of its own (workflow.PhaseStatus), so only the write back takes Dispatch
-// off the retro that every other project's daemon reads as an acceptance.
 func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing.T) {
 	t.Parallel()
 	var h *harness
@@ -544,9 +485,6 @@ func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing
 	}
 }
 
-// A person closes the issue in Dispatch after the sign-off's retro write and before the event of
-// that close reaches the daemon, and the sign-off's fact is then refused. Dispatch no longer shows
-// the sign-off's own write, so nothing is written back over the person's done.
 func TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch(t *testing.T) {
 	t.Parallel()
 	var statuses *statusRecorder
@@ -563,10 +501,6 @@ func TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch(t *testing.T) {
 	}
 }
 
-// An event that leaves the status as the sign-off wrote it, a message on the issue, moves the
-// sequence between the write and the write back. The write back is refused at the write's sequence
-// (ISSUE_CHANGED), reads the issue again, finds the sign-off's retro still there, and writes back
-// at the sequence it read.
 func TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus(t *testing.T) {
 	t.Parallel()
 	var statuses *statusRecorder
@@ -585,10 +519,6 @@ func TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus(t *testing.T) {
 	}
 }
 
-// A sign-off whose caller goes away after its retro write finishes the act all the same: the write
-// landed in Dispatch, so a caller leaving must not undo it. Its fact is applied, and Dispatch keeps
-// the retro the daemon then records; a fact the workflow refuses still writes the status back,
-// since that write back repairs what the daemon itself wrote in Dispatch.
 func TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -630,12 +560,6 @@ func TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct(t *testing.T) {
 	}
 }
 
-// Two acceptances of one issue run one after the other: the second reads Dispatch, is judged and
-// writes only once the first has settled, so it never reads the first one's write as the status
-// to write back. The second is seen blocked on the issue's lock through issuelock.Locks.Waiting
-// while the first stands between its own write and its fact, so the test times no window: either
-// the second writes or ends while the first holds the lock, which fails at once, or it is seen
-// waiting on that lock.
 func TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -699,11 +623,6 @@ func (j movedWhileJudged) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact 
 	return j.AcceptanceJudge.CloseRootRefusal(ctx, tx, fact)
 }
 
-// A person moves the issue in Dispatch after the route read it and before the route's own write:
-// closes it under a sign-off, parks it under a close_root. The route writes at the sequence of its
-// read, so Dispatch refuses the write, nothing is written over the person's move and nothing is
-// recorded, and the route answers 409 ISSUE_CHANGED naming the status the person set. The control
-// of each act moves nothing, and the act is taken.
 func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -754,9 +673,6 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 	}
 }
 
-// An event that leaves the status as the route read it, a message, moves the sequence between the
-// read and the write. Dispatch refuses the write at the read's sequence; the route reads the issue
-// again, finds the status it read there, and writes at that read's sequence.
 func TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus(t *testing.T) {
 	t.Parallel()
 	var statuses *statusRecorder
@@ -777,16 +693,6 @@ func TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus(t *testing.T) 
 	}
 }
 
-// A person moved the issue in Dispatch before the route read it, and the daemon has not taken that
-// move yet: Dispatch shows, past the newest event the record took, a status that is neither the one
-// that event showed nor the one the daemon holds the issue at, and its log names someone other than
-// the daemon as the one who changed it. The route writes nothing over the move and records nothing,
-// and answers 409 ISSUE_CHANGED naming the status Dispatch shows and who moved it. Written over, a
-// person's close would be reopened as retro, and its event, once taken, would take the record out
-// of the workflow while Dispatch kept the retro, which no repair puts back. A status the daemon
-// itself holds the issue at, which Dispatch shows before its echo comes back, the daemon's own
-// earlier write whose event is still on its way, and an event that kept the status, a message, are
-// no such move: the act is taken over each.
 func TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken(t *testing.T) {
 	t.Parallel()
 	closeBody := map[string]any{"reason": "The human decided no change is needed."}
@@ -845,9 +751,6 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken(t *testin
 	}
 }
 
-// Dispatch's refusal of the write that lacks Dispatch's own body, a proxy's 5xx in front of it,
-// names no code (dispatch.Error.Code is empty). The route still answers a code a caller can branch
-// on, DISPATCH_FAILED, and records nothing; a refusal Dispatch coded keeps its code.
 func TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -871,13 +774,6 @@ func TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed(t *testing.T) {
 	}
 }
 
-// With Dispatch's parent status rule on (R24), close_root's flagged done is refused 409
-// PARENT_STATUS_CONFLICT, ahead of the open-child check, naming every issue that holds the rule
-// with its relation. Over the daemon's real Dispatch client, against a stand-in Dispatch that
-// answers so, close_root answers 409 SIGNOFF_CHILD_OPEN naming the children, an iceboxed child of
-// another project among them, and not the parent; it applies no fact, writes nothing back and
-// leaves the record as it was. With the rule off, a flagged write is refused FOREIGN_CHILD_OPEN,
-// which TestAnAcceptanceIsWrittenInDispatchBeforeItsFact pins.
 func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
 	t.Parallel()
 	var patches []map[string]any
@@ -966,18 +862,6 @@ func seedSinksPlan(t *testing.T, h *harness, oneSink bool) {
 	}
 }
 
-// The two routes whose judgement runs before the fact (SignOffRefusal, CloseRootRefusal) answer
-// the hold of an issue for its plan's tasks that no task needs right after the request's fences,
-// as the fact does (Engine.apply), so the owning architect's sign_off and close_root of a held
-// issue are answered 409 PLAN_SINKS_HELD with the words that name the version that ends the hold,
-// and nothing is written in Dispatch or the outbox. Before, each route's judgement went on past
-// the fences to its own refusals, which read the plan's tasks without the hold: a sign-off was
-// refused for the step the issue stands in, and the close of a held root went on to read its
-// branches from GitHub. The close runs on heldRootWorkflowHarness, whose GitHub answers every
-// compare 500, so the held root is answered before its branches are read, and GitHub is asked
-// nothing. The control of each is the same call on a plan of one such task, which the hold does
-// not answer: its close reads GitHub and is answered 502 CLOSE_BRANCHES_UNREAD, as
-// TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches's control is.
 func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

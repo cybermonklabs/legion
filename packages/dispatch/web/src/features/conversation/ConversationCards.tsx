@@ -108,12 +108,6 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
     : { sessionId: last.session_id, storedTitle: undefined };
 }
 
-/** The Retry of a targeted message's delivery, the root's or a reply's (`messageId`): it sends the
- *  delivery to `targetName` again in the mode pressed, and keeps the press that began it live
- *  until the read of the issue's messages that its answer asks for has answered (`useReadBound`),
- *  so the pressed Retry, held while that read is out (`heldPress`), hands its focus on when the
- *  read takes it away. Its label names `targetName` by `text`, the caller's agent text bound to
- *  the message the recipient comes from (`useAgentText`). */
 function useDeliveryRetry(
   issueKey: string,
   messageId: string,

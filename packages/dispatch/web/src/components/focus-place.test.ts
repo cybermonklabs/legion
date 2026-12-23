@@ -342,7 +342,6 @@ test("a dialog whose opener left in a landmark outside main hands the focus on t
     opener.remove();
     dialog.remove();
     returnFromPlace();
-    // The opener was the only control in the aside: the aside's own stop takes focus.
     expect(document.activeElement).toBe(aside);
   } finally {
     dialog.remove();
@@ -1565,14 +1564,6 @@ test("a double click on a control the press's write holds, in a root inside the 
   });
 });
 
-/** Where the focus lands when the press's commit takes away a line's Two, which the press noted in
- *  sight 100 px down the window, after the window had stood scrolled 900 px down and Two had then
- *  gone 900 px down, below the window's bottom edge: moved there by the page's own draw, with the
- *  window still at 900 px, by the reader's scroll of the window back to its top, or by the same
- *  scroll made by the page's own place-keeping (`readers-place.ts`'s `moveTheBox` of the page).
- *  The press's write is held through it, so the press reads what the reader can see of Two at
- *  each frame (`readSight`). Three, the control drawn at Two's place once Two goes, stands in
- *  sight. */
 function takenAwayAfterMove(
   move: "the page's own draw" | "a scroll of the window" | "the page's own scroll of the window"
 ): Promise<string | null> {
@@ -1587,8 +1578,6 @@ function takenAwayAfterMove(
       await frameAndTasks();
       if (move === "a scroll of the window") window.scrollTo(0, 0);
       if (move === "the page's own scroll of the window") {
-        // The window moves from 900 px to its top: the read compares a page scroll, not the draw
-        // alone.
         expect(window.scrollY).toBe(900);
         moveTheBox(null, -900);
         expect(window.scrollY).toBe(0);
@@ -1613,32 +1602,18 @@ test("a control a scroll of the window moved out of sight hands the focus to not
   expect(await takenAwayAfterMove("a scroll of the window")).toBe("the page");
 });
 
-// The same scroll of the window made by the page's own place-keeping is not the reader's: the
-// commit hands the focus on to the control now at Two's place.
 test("a control the page's own scroll of the window moved out of sight is handed on to the control in sight at its place as its press's commit takes it away", async () => {
   expect(await takenAwayAfterMove("the page's own scroll of the window")).toBe("Three");
 });
 
-/** One turn of what moves a box that scrolls, and the line's Two in it, before the frame after
- *  it: a scroll of the page's own place-keeping (`readers-place.ts`'s `moveTheBox`, as the Inbox's
- *  answer keeper holds an answer form still while a reply lands above it), the reader's own
- *  scroll, or both. */
 type BoxTurn = (box: HTMLElement, two: HTMLElement) => void;
 
-/** Where the focus lands when the press's commit takes away a line's Two, which the press noted in
- *  sight in a box that scrolls, standing from the top of the window to 600 px down it and 400 px
- *  across, after `turns` moved the box and Two, each followed by a frame unless
- *  `removeBeforeFrame` keeps the removal in the same turn. The press's write is held through them,
- *  so it reads what the reader can see of Two (`readSight`). `before` moves them before the press.
- *  Three stands in sight once Two goes. happy-dom scrolls nothing, so the box holds its
- *  `scrollTop` and `scrollLeft` by hand. */
 function takenAwayAfterBoxTurns(
   turns: readonly BoxTurn[],
   { before, removeBeforeFrame = false }: { before?: BoxTurn; removeBeforeFrame?: boolean } = {}
 ): Promise<string | null> {
   return inMain([], async (main) => {
     const box = document.createElement("div");
-    // happy-dom does not expand the `overflow` shorthand: the two values a scroll box computes.
     box.style.overflowX = "auto";
     box.style.overflowY = "auto";
     box.getBoundingClientRect = () => new DOMRect(0, 0, 400, 600);
@@ -1676,42 +1651,28 @@ function takenAwayAfterBoxTurns(
   });
 }
 
-/** The page's own place-keeping scrolls the box 900 px down, and Two goes 1,000 px down the
- *  window with it, below the box's bottom edge. */
 const keeperScrollsTwoAway: BoxTurn = (box, two) => {
   moveTheBox(box, 900);
   placeAt(two, 1_000);
 };
 
-/** The same scroll of the box, made by the reader. */
 const readerScrollsTwoAway: BoxTurn = (box, two) => {
   box.scrollTop = 900;
   placeAt(two, 1_000);
 };
 
-/** Two scrolled 300 px across, off the box's left edge, on the line it stood on. */
 function twoOffTheLeftEdge(two: HTMLElement): void {
   two.getBoundingClientRect = () => new DOMRect(-300, 100, 200, 40);
 }
 
-// A scroll of a box that the page's own place-keeping made - the Inbox's answer keeper holding an
-// answer form still as a reply lands above it - is not the reader scrolling the control the press
-// noted out of their sight (`readSight`, `movedByThePage`). The commit that then takes the control
-// away hands the focus on, to the control now at its place, which is in sight, and not to the
-// page's body.
 test("a control the page's own place-keeping scrolled out of sight in its box is handed on to the control in sight at its place as its press's commit takes it away", async () => {
   expect(await takenAwayAfterBoxTurns([keeperScrollsTwoAway])).toBe("Three");
 });
 
-// The same scroll of the box made by the reader is theirs: the control is one they scrolled out of
-// their sight, so its going moves nothing, and the focus stays on the page.
 test("a control the reader scrolled out of sight in its box hands the focus to nothing as its press's commit takes it away", async () => {
   expect(await takenAwayAfterBoxTurns([readerScrollsTwoAway])).toBe("the page");
 });
 
-// The keeper's scroll becomes the one the next read compares, so the reader's own scroll of the
-// box after it is still theirs, even one back to where the box stood before the keeper's scroll:
-// a read that kept comparing that earlier place would find the box standing there again.
 test("a control the reader scrolled back out of sight after the page's own place-keeping scrolled its box hands the focus to nothing as its press's commit takes it away", async () => {
   const readerScrollsBack: BoxTurn = (box, two) => {
     box.scrollTop = 0;
@@ -1720,9 +1681,6 @@ test("a control the reader scrolled back out of sight after the page's own place
   expect(await takenAwayAfterBoxTurns([keeperScrollsTwoAway, readerScrollsBack])).toBe("the page");
 });
 
-// A keeper's correction after the reader has scrolled the control away gives it back to no one: the
-// read neither takes the keeper's scroll as the new place nor counts the control in sight again,
-// at the frame after the correction or at the one after that.
 test("a control the reader scrolled out of sight stays theirs when the page's own place-keeping then scrolls its box", async () => {
   const keeperCorrects: BoxTurn = (box) => {
     moveTheBox(box, 300);
@@ -1732,8 +1690,6 @@ test("a control the reader scrolled out of sight stays theirs when the page's ow
   ).toBe("the page");
 });
 
-// A keeper correction before the next frame must not erase a scroll the reader already made:
-// both moves happen in one turn, and the control stays out of sight through the correction.
 test("a control the reader scrolls out of sight before a keeper corrects its box in the same frame hands the focus to nothing", async () => {
   const readerThenKeeper: BoxTurn = (box, two) => {
     readerScrollsTwoAway(box, two);
@@ -1783,9 +1739,6 @@ test("an editor range clamp before a nested window correction preserves page-onl
     const row = box.parentElement;
     if (row === null) throw new Error("the editor box has no row");
     row.getBoundingClientRect = () => new DOMRect(0, 2_000 - window.scrollY, 400, 400);
-    // happy-dom does not clamp when a CSS range shrinks, and its style object refuses property
-    // definitions. Model that engine effect at the actual maxHeight write through this box's own
-    // style getter; holdEditorAtBlock and its nested bringOnScreen remain production code.
     const style = box.style;
     const clamping = new Proxy(style, {
       get: (target, property) => {
@@ -1813,10 +1766,6 @@ test("an editor range clamp before a nested window correction preserves page-onl
   }
 });
 
-// The reader scrolls the control away, a keeper then corrects the box, and the reader scrolls the
-// box back to where the last read in sight saved it, with the control still out of sight there:
-// standing at the saved place is a save, so the keeper's earlier record is no scroll the page made
-// since. The reader's scroll on to where the keeper left the box is theirs.
 test("a control the reader scrolled to where the page's own place-keeping left its box before they scrolled back hands the focus to nothing as its press's commit takes it away", async () => {
   const keeperCorrects: BoxTurn = (box, two) => {
     moveTheBox(box, 300);
@@ -1840,10 +1789,6 @@ test("a control the reader scrolled to where the page's own place-keeping left i
   ).toBe("the page");
 });
 
-// The page's record of where it left a box says how far down it, which a keeper's correction
-// holds, and how far across. Within one frame, a keeper's correction down the box and then the
-// reader's scroll across it leave the box off where the page left it, so the control the scroll
-// takes out of sight is the reader's.
 test("a control the reader scrolled across out of sight after a keeper's correction down its box in the same frame hands the focus to nothing as its press's commit takes it away", async () => {
   const keeperDownReaderAcross: BoxTurn = (box, two) => {
     moveTheBox(box, 900);
@@ -1853,8 +1798,6 @@ test("a control the reader scrolled across out of sight after a keeper's correct
   expect(await takenAwayAfterBoxTurns([keeperDownReaderAcross])).toBe("the page");
 });
 
-// A scroll across that the page itself made - a landing bringing a control the box's side cuts
-// into view (`scrollAcross`) - is the page's like one down it.
 test("a control the page's own scroll across its box took out of sight is handed on to the control in sight at its place as its press's commit takes it away", async () => {
   const keeperAcross: BoxTurn = (box, two) => {
     moveTheBox(box, 0, 300);
@@ -1863,10 +1806,6 @@ test("a control the page's own scroll across its box took out of sight is handed
   expect(await takenAwayAfterBoxTurns([keeperAcross])).toBe("Three");
 });
 
-// The page put the box back at its start before the press, and the reader then scrolled 300 px
-// down it. Their scroll back to the start takes the control out of sight below, and puts the box
-// where the page once left it: a record from before the press last read the control in sight is
-// not a scroll the page made since, so the scroll is the reader's.
 test("a control the reader scrolled out of sight back to where the page once left its box hands the focus to nothing as its press's commit takes it away", async () => {
   const pageThenReader: BoxTurn = (box, two) => {
     box.scrollTop = 300;

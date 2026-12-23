@@ -393,7 +393,6 @@ test("a possible duplicate names the candidate and Create anyway forces the crea
   }
 });
 
-// The duplicate notice explains why Create anyway is drawn, including while its send is out.
 test("the duplicate notice stays while the create that Create anyway sent is out", async () => {
   const answer = Promise.withResolvers<Issue>();
   const calls: CreateIssueInput[] = [];

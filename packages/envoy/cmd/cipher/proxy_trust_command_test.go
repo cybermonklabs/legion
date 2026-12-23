@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust_command_test.go
-//
-// What the exec form's command gets from the airlock: the skip decision and the bundle read the
-// environment the command runs with, released values included; a relative trust path is read from
-// the directory the command starts in and named on stderr; and each trust the command's settings
-// name gets its own directory under the grant, so a later command of the same grant never gets an
-// earlier command's bundle.
 package main
 
 import (

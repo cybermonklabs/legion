@@ -4,14 +4,6 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { DISCARD_LABEL } from "./write-words";
 
-/** A kept write a surface draws from the store (`KeyedWriteResult.kept`), as every surface draws
- *  it: what the surface says of it (`keptNote`), with Retry where the surface offers one, and
- *  Discard, on one line that wraps. Drawn as plain text (no `alert` or `status` role) by default,
- *  and as `role="alert"` only when `alert` is `true` (`KeptSurfaceWrite.alert`: this surface's own
- *  Retry ended in this page, or, under the Inbox's hold of a refused one, the hold announces it
- *  here). `retrying` holds its Retry while the kept write is out again (`QueryError`), for a
- *  surface that keeps the note drawn meanwhile. `className` adds the surface's own place in its
- *  layout; every other prop goes on the line itself. */
 export function KeptWriteNotice({
   alert = false,
   className,

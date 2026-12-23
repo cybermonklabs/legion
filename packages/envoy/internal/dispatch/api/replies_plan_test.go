@@ -13,29 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The Inbox's thread read and its count run on every page view and every badge refresh, so each
-// must read only the caller's own rows through the index its state has, never a scan of
-// user_threads, which holds a row for every thread anyone ever wrote in, and never a sort of what
-// it reads, since the index already answers in the state's own order: user_threads_unread_covering
-// for state=unread, user_threads_inbox for state=inbox, and user_threads_dismissed_covering for
-// state=dismissed. The last also serves the Dismissed cursor.
-//
-// The Agent half of each state is here too. Its rows come from the messages themselves, read one
-// root at a time (api/replies_agent.go), and the dismissal it tests is a row of
-// user_agent_thread_dismissed (20261105093505): the Inbox's own reads take the person's marks as
-// one set, which the login index answers, and the Dismissed view reads those marks in the order it
-// answers in, which is the same index's other half. Neither may scan that table,
-// and neither may sort it: the sorts those plans do carry are the list's own - the order the
-// Inbox's two states answer in, over the roots they found - so what each Agent case holds is that
-// no sort stands in for the dismissal, named by its column.
-//
-// The last case is no read at all but the write that clears a mark, which is here because it is
-// the one reader of that table's key: every session reply runs it, and its column order is the
-// only thing keeping it off a scan.
-//
-// Bitmap scans are off with sequential scans: on a fixture this small a bitmap scan of either index
-// is the cheapest plan, and a bitmap scan answers in heap order, which loses exactly the order
-// these reads are pinned to.
 // If this test fails because it is brittle, delete it.
 func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	t.Parallel()

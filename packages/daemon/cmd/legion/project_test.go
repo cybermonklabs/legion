@@ -68,19 +68,14 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, claims, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s pauseState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
 
-// ObservedState answers the empty state for the observed view: the pause commands read the whole
-// state.
 func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
 }
 
-// Claim is the project's stored claim of token, read through tx from the store State reads the
-// project's claims from.
 func (s pauseState) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
 	return s.store.ClaimOfProjectTx(ctx, tx, "legion", token)
 }
@@ -154,13 +149,6 @@ func stateLines(out, prefix string) []string {
 	return lines
 }
 
-// TestPauseCommands is the CLI half of check k5 of dispatch://INFRA-3759: `legion project pause
-// --reason <text>` and `legion project resume` pause and resume the project with the operator's
-// token and record the operator; `legion state` prints one line with the pause's since, by, reason
-// and the roles it waits on while the project is paused, and one line with the last pause and who
-// ended it while it runs; and `legion config check` names each setting under which a daemon cannot
-// hold a pause.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
@@ -578,11 +566,6 @@ func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
 	}
 }
 
-// A read of the release that --wait cuts leaves the release the daemon already answered as it
-// stands: the command prints that release and exits 1 saying the release goes on, as it does when
-// the wait ends between two reads. Each read here takes longer than the whole wait, so the wait
-// ends inside the first read on every run; TestProjectReleaseExitsOneWhenTheWaitEndsFirst meets
-// the same cut only when a read happens to start just before its wait ends.
 func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T) {
 	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
@@ -752,9 +735,6 @@ func TestProjectReleaseRefusesTheOperatorsStartsThroughTheCommands(t *testing.T)
 	}
 }
 
-// The pause lines of `legion state` and of the pause commands' answers show a pause's reason and
-// the controller's session as terminalText: the controller or the operator wrote them, so an ESC
-// or a BEL in them can neither set the window title nor ring.
 func TestThePauseLinesShowAReasonAsTerminalText(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)

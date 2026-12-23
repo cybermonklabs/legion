@@ -1,9 +1,3 @@
-// named_issuers_backfill_test.go drives the REAL compiled broker, trusting two named Kubernetes
-// issuers, on a real Postgres that holds the rows a broker from before migration 0058 writes, each
-// recording no issuer: at its boot the broker writes the URL of the first issuer of
-// BROKER_K8S_OIDC_ISSUER into each Kubernetes row that records none, so a later reorder of that
-// list leaves the issuer such a row is read as where it was. Every request and answer is logged,
-// with no token, as the live run's transcript.
 package main
 
 import (

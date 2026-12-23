@@ -13,19 +13,6 @@ import (
 
 const insertedWords = "zarquoninserted"
 
-// The stores built from the document's latest version, read straight after the deletes commit
-// and with no wait: the block's latest text (an unpinned block reference), the spec's blocks with
-// their excerpts (its part_of edges), the block's name and text tree (the names read), search, and
-// the related-item check. None gives the words of the deleted inserts. Each read is the dashboard's
-// own, with the display trees it asks for.
-//
-// The issue's spec holds insertedWords, under alice's insert suggestion on a browser's insert mark
-// around them, from its first version, which every one of these stores is built from before the
-// delete, so each read gives them then: the positive control. The related-item check lists an
-// issue's spec as the issue itself, whose snippet is its title (fillRelatedItems), so the check is
-// read over a project document too, which holds the same words under an insert suggestion of its
-// own and is listed as itself. The service settles nothing on its own here (Settle is an hour), so
-// only the delete can have written the stores without the words.
 func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)

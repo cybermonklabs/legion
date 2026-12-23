@@ -1,21 +1,4 @@
-// read_only_token_test.go holds Dispatch to its read class: a read-only token — one the secrets
-// broker minted from a read entry, or narrowed to reading because its trade asked for read, or a
-// personal token a person minted holding read — reaches the routes whose declarations class them
-// as reads (routeDecl.Read) and the caller-introspection routes. Every other row of the table and
-// GET /ws/live answer it 403 READ_ONLY_TOKEN before the route checks scopes, sign-in or
-// Idempotency-Key, and before it runs the handler. A token that carries a cut is answered as of
-// its cut on the routes of kind answers and named by GET /api/v1/whoami and GET /api/v2/me.
-// Caller-introspection routes answer with no cut, and the reads of several records leave each
-// member's own route to answer the token; every other read and GET /ws/live answer it
 // 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go). GET /ws/doc/{room}
-// answers each read-only broker-issued token as GET /ws/live does, 403 AS_OF_TOKEN_NOT_SERVED for
-// one that carries a cut and 403 READ_ONLY_TOKEN for every other, and a read-only personal token
-// with no sign-in beside it 401 DOC_SOCKET_CREDENTIAL_REFUSED, as it answers every personal token.
-// register refuses a table whose GET routes are not all classed, and a personal token the gate
-// resolves before the route keeps the answer it had before the gate.
-//
-// A token that names a service and no person is already refused every write, SIGN_IN_REQUIRED or
-// OAUTH_SCOPE_REQUIRED, so each refusal here is read by its code: a bare 403 would prove nothing.
 package api
 
 import (
@@ -260,19 +243,6 @@ func (tally *readOnlyTally) count(want string) {
 	}
 }
 
-// TestEveryRowAnswersEachReadOnlyTokenByItsClass builds every row's own chain as register does
-// (routeHandler), test hooks in, with the row's handler replaced by a counter, and sends each a
-// body and a valid Idempotency-Key under every kind of read-only token (readOnlyWalkTokens).
-// Caller-introspection routes skip the read-class and cut refusals. Elsewhere, a non-read
-// answers 403 READ_ONLY_TOKEN without a challenge and never runs its handler. A read runs its
-// handler once for a token without a cut, unless the row's own scopes refuse it first
-// (OAUTH_SCOPE_REQUIRED, which the gate never answers). With a cut, GET /api/v1/whoami,
-// GET /api/v2/me, the reads of several records and rows of kind answers do so; other reads answer
-// 403 AS_OF_TOKEN_NOT_SERVED naming the cut and run nothing. The walk replaces the socket in GET /ws/live's
-// own chain (liveSocketHandler); it answers the cut token 403 AS_OF_TOKEN_NOT_SERVED and
-// every other token 403 READ_ONLY_TOKEN. A row is counted once its assertions have run, and each token's count
-// is held to the rows the registered server mounts (its route index, one entry a row), so a walk
-// that skipped a row, or walked none, fails.
 func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -332,13 +302,6 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	}
 }
 
-// TestTheLiveSocketRefusesAReadOnlyPersonalToken: GET /ws/live under a read-only personal token,
-// holding read alone or beside person, is 403 READ_ONLY_TOKEN and no socket opens, since a socket
-// delivers whatever its views carry and so is no read. Each token is sent through the socket's own
-// chain (liveSocketHandler) with the socket replaced by a counter, which shows the socket never
-// opens, and through the mounted server, which shows the refusal is what a client is answered.
-// The control is a personal token that writes, holding the person scope too: the same chain opens
-// the socket for it, so the refusals are the read-only mark's and not the chain's.
 func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -414,16 +377,6 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	return registerRefusal(t)
 }
 
-// TestRegisterRefusesARouteThatIsNotClassed: a GET route stating no class is one nobody has read
-// for what it writes, and a route that is not a GET stating one would open a write to a credential
-// minted only to read, so Register refuses a table holding either, naming the route: a GET route
-// stating nothing, one whose Writes is no class, a GET that writes stating no WriteNote, and a
-// write stating a class. With all four at once, the one refusal names every one of them. It
-// replaces the package's declarations for its length, so it is not parallel.
-//
-// There is no "a class naming no route" case, which the map beside the table needed: a class is a
-// field of the route's own declaration.
-//
 //nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (withRouteRegistry).
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	if refusal := registerRefusal(t); refusal != "" {
@@ -463,14 +416,6 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	})
 }
 
-// TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey: a POST to a keyed write under every kind of
-// read-only token (readOnlyWalkTokens, the read-only personal tokens among them) is refused
-// READ_ONLY_TOKEN under a well-formed Idempotency-Key and claims no key, and under a malformed one
-// is still refused READ_ONLY_TOKEN rather than the key layer's 400, so the key layer never read
-// the header. A named-project token's POST under the same key then runs its write. That second
-// write is no proof on its own - a key belongs to its caller (requestKeyLogin), so the named
-// token's key would be free whatever the first requests did - which is why the key table is read
-// as well.
 func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -528,17 +473,6 @@ func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 
 var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)
 
-// TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate: the read-only gate resolves a personal
-// token before the route does, and a token that does not resolve is answered as it was before the
-// gate, by the layer that answered it then. An unknown dsp_ bearer, a revoked one and a revoked
-// read-only one are each sent to the rows that take no credential (GET /api/v1, GET
-// /api/v1/schema/blocks and GET /api/v2/openapi), which answer 200. GET /api/v1/limits,
-// GET /api/v1/issues/{key} and a keyed POST /api/v1/issues answer the refusal optionalActor gives
-// each: 401 UNAUTHORIZED "invalid bearer token" for the unknown one, 401 TOKEN_REVOKED for the revoked ones.
-// Every statement each request ran, its handler's and the work it detached, is read through a
-// tracer on the server's pool: none writes, and exactly one looks the token up, so the gate
-// resolved it once and every later layer read the refusal it carried. The server runs with its
-// identity cache off, so a second lookup of a revoked bearer would reach the database and fail.
 func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	t.Parallel()
 	marked := &markedStatements{}

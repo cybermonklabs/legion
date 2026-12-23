@@ -22,12 +22,6 @@ import (
 
 var nestedAdviceReads = []string{"declined_asks", "legion_managed_status"}
 
-// A cancel of the advice's bound that Postgres raises late, on the statement after the one the
-// bound cut, can land on the end of a read the advice nests on a savepoint of its own. It costs
-// that read its own line and nothing else (readOnSavepoint): the write commits, the rest of the
-// advice is answered, the read after the declined asks among it, and the one line logged names the
-// read and the bound's cancel. The cancel is left pending right after the read's own statement
-// (lateCancel), so the statement Postgres cancels is the read's end.
 func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 	t.Parallel()
 	for _, read := range nestedAdviceReads {
@@ -134,18 +128,6 @@ func (l *lateCancel) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx
 	l.planted.Store(true)
 }
 
-// A read nested in the advice's whose end fails leaves its savepoint in place and aborted, and
-// with it a transaction no statement can run on (readOnSavepoint's lostErr). That fails the
-// advice's read too, and the advice's own end then rolls back past both savepoints: the write's
-// transaction holds no savepoint of the advice's, runs under its own statement_timeout again
-// rather than the advice's 500 ms, and takes its next statement. The one line logged names the
-// nested read.
-//
-// The test calls the advice itself, on a store transaction of its own whose driver fails the nested
-// end (failingNestedEnd), rather than through a write route. A route's transaction comes from the
-// server's pool, where nothing can replace a statement, and what fails an end in production, a
-// second cancel on the repeated rollback or a connection lost under it, comes on no test's demand.
-// The driver is under the store's type, where the type sends its savepoints' ends.
 func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testing.T) {
 	t.Parallel()
 	for _, read := range nestedAdviceReads {

@@ -380,10 +380,6 @@ test("Keep keeps the focus while the keep runs", () => decisionPressHeld("keep")
 
 test("Send change keeps the focus while the change is sent", () => decisionPressHeld("change"));
 
-// A Change a reload kept stands on a line of its own, whose Discard drops it in the browser
-// and sends nothing, so its press takes the whole line away with it at once. The focus goes to
-// Change, which stays, never to the page's body. The card is drawn inside the page's main, as the
-// Decisions tab and the Dashboard draw it, the region the page's hand-off walks back over.
 test("a kept Change's Discard hands the focus on at its press", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();

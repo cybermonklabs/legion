@@ -1,12 +1,4 @@
-// results_token_test.go holds Dispatch to its results list: a results token - one the secrets
-// broker minted from a result entry for one CI run, the scope results alone beside the project
-// scope results, a person, one project and the run - reaches the routes whose declarations state
-// ResultsScope and the caller-introspection routes. Every other row of the table, every other
-// /api/v2 row among them, GET /ws/live and GET /ws/doc/{room} answer it 403 RESULTS_ONLY_TOKEN
-// before the route's handler, before the sign-in check and before its Idempotency-Key is read
 // (refuseLimitedToken). The walks send the read-only walks' probes (readOnlyWalkToken.probe) with
-// this token and this list (limitedToken); the read-only token is held to the read class instead
-// (read_only_token_test.go).
 package api
 
 import (
@@ -193,17 +185,12 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, liveSocketPattern, token.kind)
 }
 
-// TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler: a results token
-// reaches the handler of the results write and of the caller-introspection routes, and no socket.
 // If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())
 }
 
-// TestTheMountedServerServesAResultsTokenOnTheResultsListAlone: the mounted server answers a
-// results token 403 RESULTS_ONLY_TOKEN on every row but the listed one and the caller-introspection
-// routes, whose handlers answer it.
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())

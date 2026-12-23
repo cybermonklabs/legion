@@ -329,9 +329,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  // A reply box's own close - Cancel reply, or Escape in its field - takes the box away from under
-  // the entry it answers, whose Reply opened it and stays: the focus goes back to that Reply, an
-  // entry's or the settled ask's, rather than to the page's body.
   test.each([
     ["an entry's", "Cancel reply"],
     ["an entry's", "Escape in the field"],
@@ -375,9 +372,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   );
 
-  // The edit box's own close - Escape, then Discard of the question it asks over the edit, or
-  // Discard draft over a save the reader stopped - draws the entry again with its Edit: the focus
-  // goes to that Edit, the control that opened the box, rather than to the page's body.
   test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped save"] as const)(
     "the edit box closed by %s from the keyboard hands the focus to the entry's Edit drawn again",
     async (close) => {
@@ -452,9 +446,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   );
 
-  // A closed issue takes no edit, so the entry draws no Edit, while an edit box opened before the
-  // close stays open. The box's own close, Escape and then the prompt's Discard, hands the focus
-  // to the entry's Reply, which a closed issue still draws, rather than to the page's body.
   test("the edit box closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the entry's Reply", async () => {
     const window = stubWindow(1440);
     answerThreads();

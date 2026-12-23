@@ -191,9 +191,6 @@ func liveEntries(t *testing.T, ctr testcontainers.Container) []string {
 	return entries
 }
 
-// On the hub image an empty store takes the hub's bootstrap release where the pod has none: the
-// gate exits 0, and its log names the bootstrap file and the id. The release carries blanks and a
-// CRLF around the id, which BusyBox's tr and sed strip.
 func TestTheStartGateTakesTheHubsBootstrapRelease(t *testing.T) {
 	t.Parallel()
 	ctr, built := startLiveGate(t, emptyStore)

@@ -117,20 +117,6 @@ export function useRefusalSurface(): number {
   return surface;
 }
 
-/**
- * A press of Approve on `surface`, for the versions it judges (`requestVersions`). `inSurface`
- * says which nodes are the surface pressed: its own, and any place its own hand-off puts the focus
- * while the press is out. The press also captures the shared held-control hand-off (`pressOfWrite`),
- * whose automatic landing is no move of the reader's. A focus on the body says only that the
- * control holding it went, not who took it, and a removal or a disable that drops it sends no event.
- * So the press watches the reader's focus from here on (`watchFocusLeaving`): a focus that comes
- * to a node outside those places, or a pointer press outside the surface, is the reader moving on,
- * and a focus on the body is then no longer the press's to take (`focusIsFreeFor`). The watch ends
- * when the press's refusal is let go or a surface answers the focus it owes
- * (`takeFormRefusalFocus`), when its write settles with no refusal kept (`settlePress`), or at the
- * next press. A kept Retry passes `retryOf`, so its refusal can read this press after its surface
- * remounts (`pressOfKeptRetry`).
- */
 export function pressOn(
   surface: number,
   versions: string | undefined,
@@ -205,17 +191,6 @@ export function useFormRefusal(key: string, versions: string | undefined): ApiEr
   return refusal === undefined || refusal.press.versions !== versions ? undefined : refusal.error;
 }
 
-/**
- * Whether `surface` gives the focus that the press of `key`'s refusal owes, which one surface
- * answers, once. The original surface claims it. A newly drawn surface can stand in only after
- * the original leaves, while the focus is free for `root` (`focusIsFreeFor`). A replacement answer
- * form can also stand in while the shared hand-off from this press still holds focus in the same
- * region and the reader has not moved away. Another surface that shows the refusal, such as a
- * second ask body of the same request on the page, answers nothing: the focus stays where the
- * person pressed. The original answer form can restore its own disabled control while the press's
- * watch is live. Neither rule takes focus from where the reader moved it, the body a live update
- * left it on included.
- */
 export function takeFormRefusalFocus(
   key: string,
   surface: number,
@@ -238,8 +213,6 @@ export function takeFormRefusalFocus(
   }
   refusal.focusOwed = false;
   if (watched?.press.at === press.at) endPressWatch();
-  // Restoring a disabled control and reclaiming the shared landing both require the reader's
-  // still-live press; neither revives a watch that a move away or another press ended.
   return (
     free ||
     stillAtHandOff ||

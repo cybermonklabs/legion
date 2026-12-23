@@ -34,12 +34,6 @@ func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result 
 	return result
 }
 
-// A6. A parent is accepted after its children: sign_off is refused while any issue beneath the
-// one being accepted has work still to happen, in the workflow and not waiting in verifying
-// (record.WorkBeneath), naming each of them, and is taken once the last of them leaves, since a
-// parent is accepted only once the work of every issue beneath it has happened. A parent is
-// accepted once its checks pass on a base commit that carries its children's merges, so accepting
-// it first would send a head to the merge queue that no check ran with that work.
 func TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -73,10 +67,6 @@ func TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	assertPhase(t, pool, phase.Retro)
 }
 
-// The sign_off and close_root routes judge an act in a read-only transaction before they write its
-// status in Dispatch: SignOffRefusal and CloseRootRefusal read every hold their facts read, write
-// nothing, and answer the refusal the fact itself would, nil where it would take the act and for
-// an issue the daemon does not record.
 func TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -137,10 +127,6 @@ func TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly(t *testing.T
 	assertPhase(t, pool, phase.Retro)
 }
 
-// The two judgements meet the fences every architect's request meets (requestRefusal) before
-// anything of the act is written, as the fact itself does: a sign-off or a close by an architect of
-// no tree of the issue, on a generation the issue left, or on a run of accepting that no longer
-// stands, is refused as the fact would refuse it.
 func TestTheAcceptanceJudgementsMeetTheRequestFences(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -186,11 +172,6 @@ func TestTheAcceptanceJudgementsMeetTheRequestFences(t *testing.T) {
 	}
 }
 
-// A plan can put the owner's acceptance before another step (`implementer acceptance:owner
-// reviewer`, `implementer acceptance:owner tester`), where the sign-off moves the issue to that
-// step and the daemon records no acceptance. The sign-off judgement says so (accepts false), so
-// the route writes no retro in Dispatch ahead of it; the sign-off whose acceptance is its task's
-// last step accepts, the control.
 func TestASignOffBeforeAnotherStepAcceptsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -269,8 +250,6 @@ func TestAReadyGrandchildCountsForSignOffUnderASignedOffRoot(t *testing.T) {
 	}
 }
 
-// A6. close_root is refused the same way and with the same code: the close lingers the whole
-// tree, which would stop every issue beneath mid-turn.
 func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -300,14 +279,6 @@ func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	assertPhase(t, pool, phase.Done)
 }
 
-// close_root answers the two questions of the close of a tree that started no phase as the rest of
-// the close does. A root's merge refuses it (CLOSE_AFTER_MERGE) only where this generation's work
-// merged: a root re-run at admitted keeps the snapshot of an earlier generation's merge, which no
-// clear touches, and read from that snapshot alone its architect's close was refused with the false
-// reason that the checks of its goal close it, though no check of this generation ever will. And a
-// child beneath the root that waits in verifying holds the close (D10, OpenBeneath): the close
-// lingers the tree, and that child's checks and next change have still to happen in it. The
-// control is the same root on its own open next change, which its merge does refuse.
 func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 	t.Parallel()
 	closeNow := func(t *testing.T, pool *pgxpool.Pool, id string) intake.Result {
@@ -362,8 +333,6 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 	})
 }
 
-// Notices and refusals over children include the rule for ending a child (record.EndChildRule);
-// all but the children-first notice also include record.StatusNotTakenYet.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

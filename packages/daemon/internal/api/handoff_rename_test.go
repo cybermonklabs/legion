@@ -96,18 +96,6 @@ func (g *transferGitHub) requests() []string {
 	return slices.Clone(g.made)
 }
 
-// An implementer completing implementing on a tree recorded before its repository's transfer is
-// the handoff the production refusal came from. The route reads the open pull requests on the
-// issue's branch (implementationPullRequest, through githubrest.OpenPullRequestsOn), and that read
-// is a `head=<owner>:<branch>` list whose owner GitHub translates across no transfer: the path
-// redirects, the filter does not. So the owner the filter names has to be the owner GitHub holds
-// the repository under now, which is what the resolution answers from the record's own name.
-//
-// In both owner-set states the route answers 200, the request addresses the repository the
-// project serves and the filter names its owner. Under the owner rule this replaces, state B
-// asked head=sjawhar:, GitHub answered the empty list, and the route refused the completion 409
-// HANDOFF_NO_PULL_REQUEST: that is what held 47 trees for 42 minutes on 2026-11-06. The pull
-// request the read finds is recorded under the name the record keeps, which no resolution moves.
 func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfTheOwnerGitHubServes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range transferStates {

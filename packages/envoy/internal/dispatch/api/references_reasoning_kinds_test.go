@@ -89,16 +89,6 @@ func requireReadsAsALensNobodyWrote(t *testing.T, failure func(read, status, log
 	}
 }
 
-// TestTheReferencesReadAnswersEachNewKindAtItsAddress: GET /api/v1/references reads a lens, a
-// finding of it, a risk, a constraint and a lens kind at their own addresses, ?to= and ?from=.
-// Each answers its author 200 with the node's kind, address and visibility and the tuples into
-// and out of it: a finding's part_of to its lens and authored_by to its author, and the part_of
-// of a lens invoked on it, which names the finding as a lens_block, so the finding's backlink
-// count, its ?to= list and the lens read of it agree for each reader. A finding is no check and
-// no lens, so a prevented_by at it and a risk under it are refused. A node reserved for its
-// author answers a second person, in both directions, byte for byte what an address of the same
-// form nobody wrote answers once that id is read as the hidden one's, and it is absent from the
-// edges of the nodes it stands on. An address of each kind nobody wrote is a 404, never a 500.
 // If this test fails because it is brittle, delete it.
 func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 	t.Parallel()

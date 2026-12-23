@@ -811,9 +811,6 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
   }
 });
 
-/** The header's slot at `path` in the page's main content, with the view row's Conversation
- *  control after it: on `/conversation` that is the first control after the header the keyboard
- *  reaches, since the view row gives a Tab stop to its current view alone (`IssuePresets.tsx`). */
 function renderHeaderInMain(path: string, queryClient: QueryClient) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   return render(
@@ -833,8 +830,6 @@ function renderHeaderInMain(path: string, queryClient: QueryClient) {
   );
 }
 
-/** Where the focus is, as a failed check prints it: the page's body, or the focused element's tag
- *  and its name. */
 function whereFocusIs(): string {
   const active = document.activeElement;
   if (!(active instanceof HTMLElement) || active === document.body) return "the body";
@@ -842,9 +837,6 @@ function whereFocusIs(): string {
   return `${active.tagName.toLowerCase()} ${name}`;
 }
 
-/** Presses the drawn refusal line's Retry by Enter. While the write it sends again is out (`sent`
- *  counts two writes) the focus stays on Retry; once `land` lets that write land and the line
- *  goes, the header's keeper has put the focus on Issue actions. */
 async function retryLandsOnIssueActions(
   user: UserEvent,
   line: string,
@@ -865,10 +857,6 @@ async function retryLandsOnIssueActions(
   );
 }
 
-// The refusal line's Retry follows its write, so its press is still live as that write lands and
-// the line goes. The header's keeper hands that loss on (decision 216), not the shared hand-off,
-// whose walk over the page's main content lands on the control after the header that took
-// Retry's place, the view row's Conversation (issue-page-p.e2e.ts's keyboard Retry row).
 test("a keyboard Retry of the refused pin leaves the focus on Issue actions once its write lands", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);

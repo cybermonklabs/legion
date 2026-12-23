@@ -12,7 +12,6 @@ const bash = hostTool("bash");
 const gate = hostGate({ programs: ["bash", "git"] });
 const scratch = temporaryDirectory("daemon-go-job-patch");
 
-// Run the line from the Job spec so this test catches a regression in the command the Job actually runs.
 function patchApplyLine(): string {
   const lines = jobSpec
     .split("\n")
