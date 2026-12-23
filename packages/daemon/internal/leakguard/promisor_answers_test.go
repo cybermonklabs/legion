@@ -14,13 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// promisedBlob is the blob of prefetchPush's push that each answer of testdata/promisor-answers
-// asks for first: one that the clone lacks and a pack from its promisor names.
 const promisedBlob = "1fbc390ba5d0f7dc602d3a995f5424ff424eba07"
 
-// promisorAnswer is one answer a git gave to a read of the guard's, captured as
-// testdata/promisor-answers/README says: the command, its standard input, what it wrote on its
-// standard output and its standard error, and its exit status.
 type promisorAnswer struct {
 	name                  string
 	argv                  []string
@@ -28,7 +23,6 @@ type promisorAnswer struct {
 	exit                  int
 }
 
-// readPromisorAnswer reads the answer name, "<git>/<read>", from testdata/promisor-answers.
 func readPromisorAnswer(t *testing.T, name string) promisorAnswer {
 	t.Helper()
 	read := func(file string) string {
@@ -50,20 +44,6 @@ func readPromisorAnswer(t *testing.T, name string) promisorAnswer {
 	}
 }
 
-// answeringGit writes into dir a git that answers as answers did. It answers the path of a log
-// that gets the first line of each standard input the git is handed.
-//
-// The git answers only under LC_ALL=C, the locale the guard gives a read whose failure it reads
-// (untranslated), since git writes the line the guard reads untranslated only there. An answer
-// answers a run of its argv, compared argument by argument, whose first line of standard input is
-// the answer's first line. An answer whose git wrote nothing and failed died at that line, since
-// git answers each line before it reads the next: the git writes the answer's standard error and
-// exits with its status. Every other answer is one line of standard output for each line of
-// standard input, as cat-file writes them, and the git writes each line of it once it has read the
-// line it answers, so a reader that waits for an answer before it asks again (blobBatch) is
-// answered too; once its input has ended where the answer's did, it writes the answer's standard
-// error and exits with its status. A run that no answer answers, or whose input then parts from
-// the answer's, fails with exit 99.
 func answeringGit(t *testing.T, dir string, answers ...promisorAnswer) (asked string) {
 	t.Helper()
 	files := t.TempDir()
@@ -134,7 +114,6 @@ exit 99
 	return asked
 }
 
-// askedLines are the first lines the answering git was handed (answeringGit), one a run.
 func askedLines(t *testing.T, asked string) []string {
 	t.Helper()
 	data, err := os.ReadFile(asked)
@@ -144,9 +123,6 @@ func askedLines(t *testing.T, asked string) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// answeringGuard is a guard whose git answers as answers did (answeringGit), whose caller runs in a
-// UTF-8 locale, so that the git answers only a read the guard runs untranslated, and the log of
-// what that git was asked.
 func answeringGuard(t *testing.T, answers ...promisorAnswer) (*Guard, string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -173,8 +149,7 @@ func TestThePrefetchListsTheLackedBlobsFromEitherGitsAnswer(t *testing.T) {
 		name    string
 		answers []promisorAnswer
 		ids     []string
-		// asked are the first lines of the listings git runs.
-		asked []string
+		asked   []string
 	}{
 		{name: "git 2.47.3", answers: []promisorAnswer{later}, ids: blobs, asked: blobs[:1]},
 		{name: "git 2.43.0", answers: []promisorAnswer{earlier, unknown}, ids: both, asked: both},
@@ -277,8 +252,6 @@ func TestAGitThatDiesLackingAnObjectNamesItMissing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			answer := readPromisorAnswer(t, name)
-			// The commit listed is the answer's own: each git's repository committed it at its own
-			// time.
 			commit := answer.argv[len(answer.argv)-1]
 			guard, _ := answeringGuard(t, answer)
 			err := guard.fileLines(bound(t), t.TempDir(), "commit", commit, 1, func(Record) error { return nil })

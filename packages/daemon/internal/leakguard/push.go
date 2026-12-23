@@ -901,11 +901,6 @@ func (g *Guard) DefaultBranchRef(ctx context.Context, dir, remote string, sameRe
 }
 
 // gitFed runs git with the given child settings and the content-scan pins (gitArgv), through
-// gitRun. The listing of a commit's files, which brings an environment of its own
-// (Guard.fileLines), the prefetch's diffs of what it reads (Guard.diffBlobs), the diffs of a merge
-// against its parents, which bring a standard input of their own (Guard.mergeLines), and git's
-// line counts of files with a zero byte, which bring an environment of their own
-// (Guard.binaries), are read through it by stdout.
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	c.argv = gitArgv(args...)
 	return g.gitRun(ctx, c, stdout)
@@ -913,8 +908,6 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 
 // gitPushSource is git with gitCommonPins alone, for the reread of a push's sources: git's push
 // resolves a source with replacement objects, and so does this. GIT_NO_REPLACE_OBJECTS from the
-// push is inherited, as git's push inherits it, and so is the push's locale, which a source is
-// resolved in (untranslated).
 func (g *Guard) gitPushSource(ctx context.Context, dir string, args ...string) (string, error) {
 	return g.gitRun(ctx, child{dir: dir, argv: slices.Concat([]string{"git"}, gitCommonPins, args)}, nil)
 }

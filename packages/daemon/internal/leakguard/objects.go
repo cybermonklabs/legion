@@ -24,7 +24,6 @@ import (
 // read with it. git is asked the type of sha alone, since a tag's headers name the type of the
 // object it is of:
 //
-//	git cat-file --batch-check=%(objecttype)  (sha on its standard input, Guard.batchCheck)
 //	git cat-file tag <sha>
 //
 // each run in dir, fetching nothing (fetchesNothing), as the reads of what dir has are, and

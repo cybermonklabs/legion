@@ -18,9 +18,6 @@ import (
 // (gitBatch). It passes standard output to stdout as git writes it (Guard.readOutput) where stdout
 // is not nil, and answers it whole otherwise; where the caller sets c.stdout instead, standard
 // output goes to c.stdout as git writes it, and gitRun then answers none of it (blobBatch). A git
-// that exits nonzero is named by its command (gitCommand), which skips git's own options and pins,
-// and one that died lacking an object (diedLacking) names that object missing, as git 2.45's
-// batches answer it, where git wrote that line untranslated (untranslated).
 func (g *Guard) gitRun(ctx context.Context, c child, stdout func(io.Reader) error) (string, error) {
 	var stderr bytes.Buffer
 	if c.stderr == nil {
@@ -91,29 +88,10 @@ func gitSaid(stderr string) string {
 	return fmt.Sprintf("(%d bytes left out) …%s", cut, said)
 }
 
-// untranslated is the locale of a git whose failure the guard reads for promisorLacked's line: under
-// the C locale gettext reads no other locale variable, LANGUAGE included, so git writes that line
-// untranslated. Only the reads that can die with it in a partial clone run under it: the batch
-// checks (Guard.batchCheck), the batches (Guard.startGit), the walk of a push's commits
-// (Guard.commits), the read of a tag (Guard.tagRecords) and the listing of a commit's or a tree's
-// files (Guard.fileLines). A git that resolves a revision the push names keeps the caller's
-// locale, which is the one git's push resolves a source in: git matches a `^{/regex}` by
-// LC_CTYPE, so the reread of a push's sources (Guard.gitPushSource) reads a source as the push
-// does only in that locale.
 var untranslated = []string{"LC_ALL=C"}
 
-// promisorLacked is the line a git dies with where a read needs an object the clone lacks that a
-// pack from its promisor remote names, and git fetches nothing for it (promisor-remote.c's
-// promisor_remote_get_direct): every git under GIT_NO_LAZY_FETCH in a read that cannot answer
-// missing, as rename detection, and every git whose lazy fetch of the object failed. Under
-// GIT_NO_LAZY_FETCH, Ubuntu's git 1:2.43.0-1ubuntu7.4, which has v2.43.4's check of that variable,
-// dies so in cat-file's batches too, where git 2.45 and later answer "<id> missing"
-// (testdata/promisor-answers). The shared leak check reads the same line
-// (public_leak_check.py's PROMISOR_NAMED_MISSING_RE).
 var promisorLacked = regexp.MustCompile(`(?m)^fatal: could not fetch ([0-9a-f]{40}(?:[0-9a-f]{24})?) from promisor remote$`)
 
-// diedLacking is the object stderr, a git's standard error, says the git died lacking, and whether
-// it says so of one object alone: one promisorLacked line.
 func diedLacking(stderr string) (id string, ok bool) {
 	lines := promisorLacked.FindAllStringSubmatch(stderr, 2)
 	if len(lines) != 1 {
@@ -122,13 +100,6 @@ func diedLacking(stderr string) (id string, ok bool) {
 	return lines[0][1], true
 }
 
-// batchCheck runs git cat-file --batch-check=<format> in dir under env, which turns lazy fetch off
-// (fetchesNothing), on lines, each a line of its standard input whose first word is an object id.
-// It answers what git 2.45 and later write for them, "<id> missing" for an object the clone lacks
-// among them. git 2.43.0 under GIT_NO_LAZY_FETCH dies at the first such object that a pack from
-// the promisor names (promisorLacked), having answered each line before it: that object is
-// answered missing and the lines after it are asked again, as the shared leak check's
-// held_commits asks them. Any other failure is git's.
 func (g *Guard) batchCheck(ctx context.Context, dir string, env []string, format string, lines []string) (string, error) {
 	env = slices.Concat(env, untranslated)
 	var answers strings.Builder
@@ -149,7 +120,6 @@ func (g *Guard) batchCheck(ctx context.Context, dir string, env []string, format
 			break
 		}
 		answered := strings.Count(out, "\n")
-		// Each answer ends with a newline, so output that does not end with one was cut short.
 		if status != 128 || answered >= len(lines) || out != "" && !strings.HasSuffix(out, "\n") {
 			return "", gitExited("git cat-file", status, stderr.String())
 		}

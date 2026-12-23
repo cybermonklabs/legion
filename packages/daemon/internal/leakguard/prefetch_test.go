@@ -158,8 +158,6 @@ func (p *prefetchPush) clone(t *testing.T, filter bool, remote, prelude string) 
 	return repo, fetches
 }
 
-// lacked is how many of ids repo does not hold, as the guard's listing reads it with lazy fetch off
-// (Guard.lackedObjects).
 func (p *prefetchPush) lacked(t *testing.T, repo string, ids ...string) int {
 	t.Helper()
 	lacked, err := New(Options{Env: p.fixture.Env}).lackedObjects(t.Context(), repo, ids)

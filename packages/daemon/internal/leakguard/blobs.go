@@ -26,29 +26,19 @@ type gitBatch struct {
 	program string
 	// in is git's standard input, which each question is written to, and asks the reading end of
 	// it, which this process holds until git has ended (close): a write to in then never fails for
-	// a git that ended first, and where git alone holds its standard output, the read of git's
-	// answer that follows meets git's own failure.
 	in, asks *os.File
 	// out is git's standard output, through pipe, whose reading end close shuts.
 	out  *bufio.Reader
 	pipe *io.PipeReader
 	// stop ends the context git runs under, and ran answers how git ended.
-	stop context.CancelFunc
-	ran  chan error
-	// stderr is git's standard error (Guard.gitFed), which exec's copy writes while git runs.
+	stop   context.CancelFunc
+	ran    chan error
 	stderr batchStderr
 }
 
-// batchStderr is a batch's git's standard error as exec's copy writes it. A git that dies for want
-// of the object it was asked (diedLacking) ends the read of its answer as it writes that line, at
-// once. Any other death ends the read where git's standard output ends, which is at git's exit
-// where git alone holds that output; a program that runs git and outlives it can hold it open, and
-// the read then ends at its bound.
 type batchStderr struct {
-	mu   sync.Mutex
-	said bytes.Buffer
-	// asked is the object the batch's last question named (blobBatch.ask), and pipe the reading
-	// end of git's standard output (gitBatch.pipe), which a death for want of it closes.
+	mu    sync.Mutex
+	said  bytes.Buffer
 	asked string
 	pipe  *io.PipeReader
 }
@@ -63,14 +53,12 @@ func (s *batchStderr) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ask names id as the object the batch's question asks for.
 func (s *batchStderr) ask(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = id
 }
 
-// lacked is whether git died for want of the object asked.
 func (s *batchStderr) lacked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -168,8 +156,6 @@ type blobBatch struct {
 
 // ask asks for object id, of type kind, and reads its header, "<id> <kind> <size>", and answers its
 // size, the bytes of content git writes next. A header of anything else, "<id> missing" for no such
-// object or an object of another type, fails quoting what cat-file answered (answerError). A git
-// that died for want of the object (batchStderr) answered it missing, as git 2.45 and later answer.
 func (b *blobBatch) ask(id, kind string) (size int64, err error) {
 	b.id, b.kind = id, kind
 	b.stderr.ask(id)
