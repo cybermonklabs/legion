@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -95,7 +94,7 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 		return nil
 	}
 	var issues []checkStatesIssue
-	listing, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	listing, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	err := store.TransactWith(listing, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := w.records.Issues(ctx, tx)
 		if err != nil {

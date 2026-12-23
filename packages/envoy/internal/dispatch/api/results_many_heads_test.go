@@ -9,22 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// results_many_heads_test.go holds the head rule of a `before_merge` check over an issue whose
-// work is in ten open pull requests across three repositories: its own and two it links pull
-// requests in. Each open head is a subject of every such check, whichever repository holds it, so
-// a pass at nine of them is no pass of the check, and a read at one head answers for that head
-// alone.
-
-// The three repositories of TestTenOpenHeadsInThreeRepositoriesAreEachASubject: the one its issue
-// resolves to, and two it links pull requests in.
 const (
 	manyHeadsOwn   = "acme/widgets"
 	manyHeadsTools = "acme/tools"
 	manyHeadsInfra = "acme/infra"
 )
 
-// manyHead is one open pull request of the issue: its repository, its number and the commit it is
-// open at.
 type manyHead struct {
 	repo   string
 	number int
@@ -36,8 +26,6 @@ func (h manyHead) String() string {
 	return fmt.Sprintf("%s#%d at %s", h.repo, h.number, h.commit)
 }
 
-// manyHeads is the ten open pull requests: four of the issue's own repository, attributed to the
-// issue, and three of each linked repository, which only the issue's links make its own.
 func manyHeads() []manyHead {
 	var heads []manyHead
 	for index, number := range []int{70, 71, 72, 73} {
@@ -138,7 +126,6 @@ func TestTenOpenHeadsInThreeRepositoriesAreEachASubject(t *testing.T) {
 	}
 }
 
-// manyHeadNames is each head's name (manyHead.String), sorted.
 func manyHeadNames(heads []manyHead) []string {
 	names := make([]string, 0, len(heads))
 	for _, head := range heads {
@@ -148,7 +135,6 @@ func manyHeadNames(heads []manyHead) []string {
 	return names
 }
 
-// manyHeadsOf is the name of the head each of bases names (manyHeadOf), sorted.
 func manyHeadsOf(bases []model.CheckBasis) []string {
 	names := make([]string, 0, len(bases))
 	for _, basis := range bases {
@@ -158,8 +144,6 @@ func manyHeadsOf(bases []model.CheckBasis) []string {
 	return names
 }
 
-// manyHeadOf is a basis as manyHead.String names a head: a basis that names no repository is of the
-// issue's own (headBasis), and one that names no pull request is no head at all.
 func manyHeadOf(basis model.CheckBasis) string {
 	repo := basis.Repo
 	if repo == "" {

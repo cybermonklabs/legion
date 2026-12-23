@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// plantMovedTo appends one moved_to tuple for each pair of block addresses, from the first to the
-// second, as the restore and the conversion state a move, in one
-// transaction it commits.
 func plantMovedTo(t *testing.T, database *store.Store, pairs ...[2]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -41,9 +38,6 @@ func plantMovedTo(t *testing.T, database *store.Store, pairs ...[2]string) {
 	}
 }
 
-// plantMovedToAsk appends one moved_to tuple from the block address from to the node of ask, as
-// the conversion states one from the heading of a section that cites an answered ask a person
-// removed from its spec, in one transaction it commits.
 func plantMovedToAsk(t *testing.T, database *store.Store, from, ask string) {
 	t.Helper()
 	ctx := context.Background()
@@ -64,8 +58,6 @@ func plantMovedToAsk(t *testing.T, database *store.Store, from, ask string) {
 	}
 }
 
-// movedChain is the moved_to pairs of a chain from from through hops more addresses of document
-// (`<document>#<prefix><n>`), the last of which moved to to: hops+1 tuples in all.
 func movedChain(document, prefix, from, to string, hops int) [][2]string {
 	addresses := []string{from}
 	for hop := 1; hop <= hops; hop++ {
@@ -79,7 +71,6 @@ func movedChain(document, prefix, from, to string, hops int) [][2]string {
 	return pairs
 }
 
-// closureRefKeys is the ref_key of each member of issue key's reference closure.
 func closureRefKeys(t *testing.T, handler http.Handler, key string) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/references", nil, "alice")
@@ -104,6 +95,7 @@ func closureRefKeys(t *testing.T, handler http.Handler, key string) []string {
 // ends at an ask node - a section's heading whose answered ask a person removed - ends there: the
 // reference names the ask's node, the block link names the ask, and the closure holds the
 // document the ask's row names, the spec.
+// If this test fails because it is brittle, delete it.
 func TestEachResolverFollowsAMove(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -120,9 +112,6 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 	notes := uploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes the moves start from.\n")
 	notesRef := "dispatch://" + issue.Key + "/artifact/" + notes.Slug
 
-	// The planted moves. The chain of the main citation is two hops, through an address of the
-	// notes no version held; the cycle returns to where it began; the chain of nine is one hop past
-	// the bound, and the chain of eight is at it.
 	oldOne := notes.RefKey + "#old-one"
 	cycleA, cycleB := notes.RefKey+"#cycle-a", notes.RefKey+"#cycle-b"
 	nineFrom, eightFrom := notes.RefKey+"#nine-0", notes.RefKey+"#eight-0"
@@ -134,14 +123,10 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 		t.Fatalf("the chains are %d and %d tuples, want %d and %d", nine, eight, graphstore.MovedToHops+1, graphstore.MovedToHops)
 	}
 	plantMovedTo(t, database, pairs...)
-	// The chain to the ask: a block address no version held, then the ask's node.
 	toAsk := notes.RefKey + "#to-ask-0"
 	plantMovedTo(t, database, [2]string{toAsk, notes.RefKey + "#to-ask-1"})
 	plantMovedToAsk(t, database, notes.RefKey+"#to-ask-1", askID)
 
-	// The citations, each written by a writer of this build: a document of the issue whose blocks
-	// cite each old address, and one comment on an issue of its own for each, so each closure
-	// reads one citation.
 	cite := func(block string) string { return notesRef + "#b-" + block }
 	citing := uploadIssueDocument(t, handler, issue.Key, "citing.md",
 		"Per "+cite("old-one")+".\n\nPer "+cite("cycle-a")+".\n\nPer "+cite("nine-0")+".\n\nPer "+cite("eight-0")+".\n\nPer "+cite("to-ask-0")+".\n")
@@ -159,7 +144,6 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 		commented[block] = other.Key
 	}
 
-	// graphstore.MovedTo, the reading blockReferenceNode takes.
 	for _, read := range []struct {
 		from, want, ask string
 		moved           bool
@@ -174,7 +158,6 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 		}
 	}
 
-	// GET /api/v1/references?to=<old address>.
 	textAt := func(reference string) string {
 		response := dispatchReferences(t, handler, reference, "alice")
 		if response.Code != http.StatusOK {
@@ -217,7 +200,6 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 			cite("to-ask-0"), node.Kind, node.ID, node.Text, node.Ref, askID, wantAsk.Text, wantAsk.Ref)
 	}
 
-	// GET /api/v1/block-links from the citing document to the spec.
 	links := readBlockLinks(t, handler, citingRef, "dispatch://"+issue.Key+"/spec").Links
 	reached := map[string]bool{}
 	for _, link := range links {
@@ -228,8 +210,6 @@ func TestEachResolverFollowsAMove(t *testing.T) {
 			citingRef, links, shipItKey, holdItKey, askID)
 	}
 
-	// GET /api/v1/issues/{key}/references, each issue's comment citing one old address: the chain
-	// to the ask reaches the document the ask's row names, the spec.
 	for block, wantSpec := range map[string]bool{"old-one": true, "eight-0": true, "to-ask-0": true, "cycle-a": false, "nine-0": false} {
 		members := closureRefKeys(t, handler, commented[block])
 		holds := len(members) == 1 && members[0] == specKey

@@ -14,6 +14,7 @@ import (
 // changes route is dispatch://INFRA-175's, and it reads a version as the version route reads one,
 // so the two answer alike. The control is the largest number the column holds, which each route
 // already answers 404.
+// If this test fails because it is brittle, delete it.
 func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

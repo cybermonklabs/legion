@@ -21,6 +21,7 @@ import (
 // queue has run each of those windows holds a vector of the text it stands at. Until that
 // pass - up to docs.BlockIndexReconcileInterval (30 s) after the request, and a tick every 2 s
 // while the arm has a full batch - the ask is unreachable by meaning search.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalRequestLeavesItsAskToTheWindowArm(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -40,7 +41,6 @@ func TestAnApprovalRequestLeavesItsAskToTheWindowArm(t *testing.T) {
 	}
 	askID := opened.Ask.ID
 
-	// The request is written: the document awaits the ask the answer named.
 	approval := readApproval(t, handler, issue.PrimaryArtifactID)
 	if approval.Approval == nil || approval.Approval.State != "awaiting" ||
 		approval.Approval.AskID == nil || *approval.Approval.AskID != askID {
@@ -100,8 +100,6 @@ func TestAnApprovalRequestLeavesItsAskToTheWindowArm(t *testing.T) {
 	}
 }
 
-// askPartBlockIDs is the block id of each part the index holds for ask askID, in part order: the
-// question and each option, as the write's plan of the ask's parts wrote them (refs.PlanAskParts).
 func askPartBlockIDs(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

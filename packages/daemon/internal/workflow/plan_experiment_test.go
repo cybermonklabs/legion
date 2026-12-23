@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// drawnInto records key as drawn into variant of experiment, an experiment of unit issue whose
-// arm says how its issues are done (plan), as the draw at the issue's first record writes it
-// (experiment.DrawAndRecord).
 func drawnInto(t *testing.T, pool *pgxpool.Pool, key, experiment, variant, plan string) {
 	t.Helper()
 	at := time.Date(2026, 11, 17, 19, 7, 25, 0, time.UTC)
@@ -30,8 +27,6 @@ func drawnInto(t *testing.T, pool *pgxpool.Pool, key, experiment, variant, plan 
 	})
 }
 
-// inPlanningB is how a notice names the group of key in the variant b of the experiment planning,
-// whose issues run the project's default steps.
 func inPlanningB(key string) string {
 	return key + " is in the variant b of the experiment planning, whose issues run the project's default steps."
 }
@@ -208,7 +203,6 @@ func TestDefaultGroupKeepsAnOwnersPlanThatHasWork(t *testing.T) {
 			drawnInto(t, pool, issue.Key, "planning", "b", "default")
 			seedTasks(t, pool, issue.Key, 0,
 				planTask{id: "unused", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
-			// The binary used during a rollback accepted and ran an owner plan in this group.
 			seedTasks(t, pool, issue.Key, issue.Generation,
 				planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskWaiting})
 			branch := claim.IssueBranch(issue.Key)
@@ -293,7 +287,6 @@ func TestPlanningReadoutRemembersASelectedOwnerPlanAcrossLaterDefaultWork(t *tes
 		t.Fatal("the first step selected the owner plan but the readout did not record it")
 	}
 
-	// A later next change starts from the merged work and takes the default steps.
 	execSQL(t, pool, `update issues set generation = $2, next_change = $2, newest_next_change = $2,
 		next_changes = 1, phase = 'admitted' where key = $1`, issue.Key, int64(next+1))
 	firstStep(t, pool, engine, issue.Key)
@@ -346,15 +339,12 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	}
 }
 
-// planNotTakenOfB is the answer to a plan given for key, in the variant b of planning.
 func planNotTakenOfB(key string) *intake.Refusal {
 	return &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(key) +
 		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default. " +
 		"This plan changed nothing."}
 }
 
-// drawnForMemory records key's tree as drawn into the arm memory of the `memory` experiment,
-// which names no plan: a group of no experiment that sets how an issue is done.
 func drawnForMemory(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	at := time.Date(2026, 11, 17, 19, 7, 25, 0, time.UTC)
@@ -518,9 +508,6 @@ func TestAnIssueWithNoGroupRunsAsBuilt(t *testing.T) {
 		{"a row of memory alone", drawnForMemory},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The earlier owner's plan is the plan of LEGION-208's architect, given while the child
-			// stood in that tree; the child is then recorded as a root of its own, whose architect
-			// gives its plan at generation 0 (first_step_test.go's earlier owner, as built).
 			const child = "LEGION-209"
 			pool := migratedPool(t)
 			engine := returnEngine()

@@ -1,42 +1,12 @@
 import { jest } from "bun:test";
 import { type Deadline, deadlineFor } from "./deadline";
 
-// The one wait of the Bun tests. A test waits here for what it cannot make happen itself, and no
-// function takes a duration for a wait for a fact: each wait ends at its row's deadline, which the
-// command's one guard sets, early enough that its own failure prints before Bun's timeout would.
-//
-// A command whose rows wait here loads the row-deadline preload
-// (`--preload @legion/test-fixtures/row-deadline`). It marks the start of each row, the end of
-// each row's body, the end of each row and the start of a run. The deadline (`./deadline`) is
-// the newest mark plus the command's `--timeout`, less a margin of `max(1000 ms, guard / 20)`.
-// This applies to each wait in a row and to waits in a `beforeAll` or a row's first `afterEach`.
-// Without the preload, a wait counts from its own start and its failure says so. Outside `bun test`
-// (a proof's Bun driver) the deadline is `LEGION_PROOF_DEADLINE_MS`. With neither, a wait refuses
-// to start.
-//
-// Each function's last parameter, `...extra: never[]`, takes nothing: its type refuses a planted
-// duration, and at run time anything passed there throws, so a duration planted in a file `tsc`
-// does not check fails too. Each refuses to wait under `jest.useFakeTimers()`: Bun's fake timers
-// hold `Date.now()`, `performance.now()` and every timer still until the test advances them, so a
-// wait that polled there would never end, and a wait that moved the fake clock would take the
-// test's clock from the test.
-
-/** How often `until` asks its probe again. It is this module's own; no caller sets it. */
 const PACE_MS = 10;
 
-/** The longest delay a timer takes: Bun, as Node does, fires a longer one after 1 ms. */
 export const LONGEST_TIMER_MS = 2 ** 31 - 1;
 
-/** A value `if` takes as true. */
 export type Truthy<T> = Exclude<T, false | 0 | 0n | "" | null | undefined>;
 
-/**
- * Waits until `probe` returns a truthy value, and resolves with it. `probe` may return a promise.
- * The wait asks at once, then at this module's pace; past its deadline it asks once more and
- * fails, naming `what` and the last value `probe` returned. A probe that throws, or whose promise
- * rejects, ends the wait at once with that error: a probe that reads a report which makes the fact
- * impossible (a process that exited) throws, rather than leave the wait to run to its deadline.
- */
 export async function until<T>(
   what: string,
   probe: () => T | PromiseLike<T>,
@@ -53,7 +23,6 @@ export async function until<T>(
     }
     if (isTruthy(reading.value)) return reading.value;
     last = `last read: ${Bun.inspect(reading.value)}`;
-    // A clock the test held while the probe ran would hold this wait's own timer still.
     refuseFakeTimers("until");
     const left = deadline.at - performance.now();
     if (left <= 0) throw gaveUp("until", what, deadline, last);
@@ -75,12 +44,6 @@ export async function settled<T>(
   return outcome.value;
 }
 
-/**
- * Holds the test for `ms`, for the reason `why`: the one named span of a wait that proves an
- * absence. A test proves that something does not happen from the state that would make it happen,
- * or by waiting for the effect of a later action; `why` says why neither reaches the code. A span
- * that would end past the row's deadline is refused at once.
- */
 export async function span(ms: number, why: string, ...extra: never[]): Promise<void> {
   refuseExtra("span(ms, why)", extra);
   requireSpan("span", ms, why);
@@ -89,13 +52,6 @@ export async function span(ms: number, why: string, ...extra: never[]): Promise<
   await Bun.sleep(ms);
 }
 
-/**
- * Milliseconds left before the current deadline, 0 once it has passed, and at most the longest
- * delay a timer takes, so it can be handed to one: under `bun test --timeout 0` there is no
- * deadline, and that is what it returns. Between two readings that no mark and no row guard
- * separate, it never rises: with no row-deadline preload it is the guard less the margin at every
- * reading (`Deadline`'s `left`).
- */
 export function timeLeft(...extra: never[]): number {
   refuseExtra("timeLeft()", extra);
   refuseFakeTimers("timeLeft");
@@ -162,7 +118,6 @@ async function beforeDeadline<T>(
   deadline: Deadline
 ): Promise<{ readonly value: T } | undefined> {
   const left = deadline.at - performance.now();
-  // A deadline further off than a timer reaches is none this process will see.
   if (left > LONGEST_TIMER_MS) return { value: await promise };
   const passed = Promise.withResolvers<undefined>();
   const timer = setTimeout(passed.resolve, Math.max(0, left), undefined);

@@ -9,13 +9,8 @@ import (
 	"testing"
 )
 
-// capturedDryRuns are the dry runs captured from jj's releases, each in a scratch repository with
-// a local bare remote: testdata/jj-push-dry-run/<release>/<form>.txt holds on its first line the
-// command that made it, and after it that command's standard error, as jj printed it.
 const capturedDryRuns = "testdata/jj-push-dry-run"
 
-// capturedBlockLines is each line inside a block of stderr: every indented line after a block's
-// heading `Changes to push to <remote>:`, up to the first line that is not.
 func capturedBlockLines(stderr string) []string {
 	var lines []string
 	in := false
@@ -33,14 +28,8 @@ func capturedBlockLines(stderr string) []string {
 	return lines
 }
 
-// capturedSendTo is the commit id a line inside a block adds or moves its ref to, in either
-// release's shape: the hex after the line's last ` to `, which ends the line or comes before the
-// `]` that ends it.
 var capturedSendTo = regexp.MustCompile(` to ([0-9a-f]+)\]?$`)
 
-// capturedSends is each commit id that the block lines add or move a ref to (capturedSendTo),
-// each once, in the order of the lines. A line that deletes, `[delete from <id>]` or
-// `  Delete …`, holds none, and every other line holds one.
 func capturedSends(t *testing.T, lines []string) []string {
 	t.Helper()
 	var sends []string
@@ -59,8 +48,6 @@ func capturedSends(t *testing.T, lines []string) []string {
 	return sends
 }
 
-// capturedNoAuthorCommit is the commit id jj's refusal of a commit with no author names, the word
-// after `Error: Won't push commit `.
 func capturedNoAuthorCommit(t *testing.T, stderr string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(stderr, "\n") {

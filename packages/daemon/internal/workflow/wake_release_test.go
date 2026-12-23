@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// These two tests are a check of their own (dispatch://INFRA-3589, check l2), and its negative
-// control runs them at the commit before that change. So they name only what that commit has:
-// the retry's delay and limit are literal durations here, and the log lines string literals.
-
-// releaseStore is the store over the rig's pool, for the release's own writes: the mark
-// (ReleaseIdleIssue), a role stop's record (ReleaseSuspendedClaim) and the cancel
-// (CancelIssueRelease).
 func releaseStore(t *testing.T, pool *pgxpool.Pool) *store.Store {
 	t.Helper()
 	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
@@ -36,9 +29,6 @@ func releaseStore(t *testing.T, pool *pgxpool.Pool) *store.Store {
 	return st
 }
 
-// markRelease marks an idle release of LEGION-208's pod as the idle tick does, with the
-// implementer's stop as its boundary and the teardown after it, and answers the boundary row: the
-// row the stop that suspends the implementer runs as.
 func markRelease(t *testing.T, st *store.Store) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -60,9 +50,6 @@ func markRelease(t *testing.T, st *store.Store) int64 {
 	return boundary
 }
 
-// markTwoRoleRelease marks an idle release of LEGION-208's pod that stops two roles: the
-// implementer, whose stop is the boundary, and then the architect, with the teardown after both.
-// It answers the two stops' rows and the teardown's.
 func markTwoRoleRelease(t *testing.T, st *store.Store) (implementer, architect, teardown int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -88,9 +75,6 @@ func markTwoRoleRelease(t *testing.T, st *store.Store) (implementer, architect, 
 	return implementer, architect, teardown
 }
 
-// stoppedByTheRelease is one role stop of the release run to its end, as the outbox runs it: the
-// claim of role suspended as `released`, the stop's record of it on the mark, and the stop's row
-// gone from the outbox, as a finished row is.
 func stoppedByTheRelease(t *testing.T, pool *pgxpool.Pool, st *store.Store, role claim.Role, row int64) {
 	t.Helper()
 	setClaimState(t, pool, role, "suspended", "released")
@@ -102,8 +86,6 @@ func stoppedByTheRelease(t *testing.T, pool *pgxpool.Pool, st *store.Store, role
 	}
 }
 
-// startDue is whether a `start` of LEGION-208 is among the rows the issue's lifecycle lane may run
-// now (record.Postgres.DueRows), which is what decides whether the outbox runs it.
 func startDue(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -125,8 +107,6 @@ func startDue(t *testing.T, pool *pgxpool.Pool) bool {
 	return false
 }
 
-// setClaimState puts the claim of LEGION-208's role in state, suspended by source ("" for a
-// claim that is not suspended).
 func setClaimState(t *testing.T, pool *pgxpool.Pool, role claim.Role, state, source string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update claims set state = $2, suspended_by = $3 where token = $1`,
@@ -135,14 +115,11 @@ func setClaimState(t *testing.T, pool *pgxpool.Pool, role claim.Role, state, sou
 	}
 }
 
-// applyWake applies one listener report as the intake does, and answers its error: the rig's own
-// apply fails the test on an error, and a retry is an error.
 func applyWake(rig wakeRig, id string, fact intake.Fact) error {
 	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	return err
 }
 
-// processedEvent is whether the intake recorded event id as applied.
 func processedEvent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	t.Helper()
 	var processed bool
@@ -153,7 +130,6 @@ func processedEvent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	return processed
 }
 
-// loggedLines is every line the engine logged at level that holds message.
 func loggedLines(rig wakeRig, level, message string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(rig.logged.String(), "\n") {
@@ -175,7 +151,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		kind string
-		// fact is the report, and name what the woken role's task must name.
 		fact func(t *testing.T) (intake.ListenerWake, string)
 	}{
 		{name: "(a) an agent wake before the release records the claim", kind: pods.WakeAgentMessage,
@@ -197,8 +172,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			rig := newWakeRig(t)
 			st := releaseStore(t, rig.pool)
 			fact, name := tc.fact(t)
-			// The claim stands live while its stop runs: the release has stopped the process and
-			// has not recorded the claim as released.
 			setClaimState(t, rig.pool, claim.RoleImplementer, "idle", "")
 			boundary := markRelease(t, st)
 
@@ -220,7 +193,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				t.Fatalf("pod resumes = %v, want none while the wake waits", resumes)
 			}
 
-			// The release records the claim as released, and the wake is delivered again.
 			setClaimState(t, rig.pool, claim.RoleImplementer, "suspended", "released")
 			if err := st.ReleaseSuspendedClaim(context.Background(), wakeProjectToken(t), "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 				t.Fatalf("record the claim the release suspended: %v", err)
@@ -237,8 +209,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		st := releaseStore(t, rig.pool)
 		ctx := context.Background()
 		project := wakeProjectToken(t)
-		// The release has recorded the implementer as released, and is then cancelled before the
-		// start its cancel queued runs.
 		boundary := markRelease(t, st)
 		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 			t.Fatalf("record the claim the release suspended: %v", err)
@@ -323,12 +293,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		}
 	})
 
-	// (k) A release whose workspace check declines it ends at the decline, which cancels it before
-	// any role stops (store.Store.DeclineIssueRelease). A wake report held while that release stood
-	// is applied at its next delivery, which comes at the bound, where a release still standing
-	// drops it: it finds the claim live in no release and does nothing more, as (e) does, with no
-	// retry and no warning that drops it. Its control is the first delivery, made while the release
-	// stands, which is retried.
 	t.Run("(k) a declined release ends, and the wake it held is applied", func(t *testing.T) {
 		rig := newWakeRig(t)
 		st := releaseStore(t, rig.pool)
@@ -357,8 +321,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			t.Fatalf("DeclineIssueRelease = %+v, %v; want the decline recorded and no resume: no role had stopped", declined, err)
 		}
 
-		// The next delivery comes at the bound, where a release still standing drops the wake: only
-		// the decline's end of the release keeps it.
 		rig.clock.now = wakeAt.Add(WakeHeldForRelease)
 		if err := applyWake(rig, "wake", fact); err != nil {
 			t.Fatalf("applying the held wake after the decline = %v, want it applied with no retry", err)
@@ -378,14 +340,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		}
 	})
 
-	// (k2) The workspace check's first attempt fails, and the role stop of the same pass runs: the
-	// implementer's claim is suspended as `released` and recorded on the mark. A later attempt of
-	// the check declines the release, and the decline queues the stopped role's resume, as a
-	// cancel does (store.Store.DeclineIssueRelease). A wake report held while the release stood is
-	// applied at its next delivery after the decline: it counts the role as coming back on that
-	// queued start and takes no second start, as (c) does. One start in all. Its controls are the
-	// first delivery, made while the release stands, which is retried, and the first attempt's
-	// decline, which fails and leaves the mark standing, so the role stop still acts.
 	t.Run("(k2) a decline after a failed first check resumes the stopped role, and the wake it held takes no second start", func(t *testing.T) {
 		rig := newWakeRig(t)
 		st := releaseStore(t, rig.pool)
@@ -410,8 +364,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		decline := store.IdleReleaseDecline{At: time.Now(), Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork,
 			Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1}
 
-		// The check's first attempt fails: its decline's transaction does not begin, so it writes
-		// nothing and the mark stands.
 		ended, cancel := context.WithCancel(ctx)
 		cancel()
 		if _, err := st.DeclineIssueRelease(ended, project, "LEGION-208", decline, resume, record.OutOfWorkflow,
@@ -453,17 +405,10 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		}
 	})
 
-	// (f) Fix B: a wake taken after the release recorded the implementer's claim as released,
-	// and before the release's teardown, does not cancel the release. The architect's stop and
-	// the teardown go on, the wake's start waits for the teardown in the issue's lifecycle lane,
-	// and the role starts once, in the new pod, with a task that says truly that its pod was
-	// released and brought back. Its one resume is recorded against that release. Each wake the
-	// workflow takes inside a fact's transaction can land in this window.
 	t.Run("(f) a wake taken after the release records the claim waits for the teardown", func(t *testing.T) {
 		for _, wake := range []struct {
 			name string
 			kind string
-			// take applies the wake as the intake does and answers the detail its task names.
 			take func(t *testing.T, rig wakeRig) string
 		}{
 			{name: "an agent wake", kind: pods.WakeAgentMessage, take: func(t *testing.T, rig wakeRig) string {
@@ -512,9 +457,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 					t.Fatal("the wake's start is due while the teardown row is in the outbox, want it held: it would start the role in the pod the teardown takes")
 				}
 
-				// The release finishes as the outbox's teardown finishes it (releaseIssue): the
-				// release recorded with the roles the mark suspended, then the mark cleared, then
-				// the row finished.
 				roles := make([]string, 0, len(decision.Suspended))
 				claims := make([]string, 0, len(decision.Suspended))
 				for _, c := range decision.Suspended {
@@ -573,8 +515,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		setClaimState(t, rig.pool, claim.RoleImplementer, "idle", "")
 		boundary := markRelease(t, st)
 
-		// The report was made 9 minutes and 30 seconds before the engine's clock (wakeAt), and
-		// it waited for the release in that time.
 		report := wakeAt.Add(-(9*time.Minute + 30*time.Second))
 		fact := intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: report, Report: "report-agent"}
 		var later *intake.RetryLater
@@ -598,9 +538,6 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			t.Fatalf("the resume's time = %s, want the take's time %s, not the report's time %s",
 				at.UTC().Format(time.RFC3339), wakeAt.Format(time.RFC3339), report.Format(time.RFC3339))
 		}
-		// A stuck pass at a moment reads each resume taken StrandedReleaseWake or more before that
-		// moment (internal/daemon's warnStuckResumes). One minute after the take, the pod is still
-		// being built, so the resume is not stuck. Counted from the report, it would be stuck.
 		if stuck, err := st.StuckPodResumes(ctx, project, wakeAt.Add(time.Minute-StrandedReleaseWake)); err != nil || len(stuck) != 0 {
 			t.Fatalf("the stuck resumes one minute after the take = %+v, %v; want none: the wait for the release is not the pod's", stuck, err)
 		}
@@ -686,7 +623,6 @@ func TestAWokenRoleReadsATrueWakeText(t *testing.T) {
 	})
 
 	t.Run("(i) the CI settlement text ends with its detail, and the backstop text is unchanged", func(t *testing.T) {
-		// A CI settlement's detail ends its task: no sentence of the wake's own follows the list.
 		if got, detail := WakeTask(pods.WakeChecks, "head1 failed build", StoppedByRelease), "head1 failed build"; !strings.HasPrefix(got, preamble) || !strings.HasSuffix(got, detail+".") {
 			t.Errorf("WakeTask(%s) = %q, want the preamble first and the detail last", pods.WakeChecks, got)
 		}

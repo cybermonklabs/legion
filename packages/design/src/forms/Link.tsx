@@ -4,7 +4,6 @@ import type { StatusValue } from "./types";
 
 export type LinkProps = ComponentPropsWithRef<"a"> & { readonly prose?: boolean };
 
-/** A native anchor with the shared link and focus treatment. */
 export function Link({ prose = false, className, ...props }: LinkProps) {
   return (
     <a

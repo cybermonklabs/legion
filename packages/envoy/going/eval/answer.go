@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/going/chips"
 )
 
-// These checks read linked items and chart values from the answer's prose and block rows.
-
 // MissingLinks is each item of links (Seed.Refs) that the answer does not link: an issue by its
 // key, a document, a spec or a session by its reference or by the dashboard's path to it, and a
 // comment, an ask or a message by the id Dispatch stores it under (ItemID), in the prose or in a
@@ -36,10 +34,6 @@ func MissingLinks(links []string, answer string, blocks []json.RawMessage) []str
 	return missing
 }
 
-// linked reports whether text links the item ref names: by the reference itself
-// (dispatch://DEMO-3/spec), or by the dashboard's path to the item, which is how the bar's answers
-// link a document (/projects/OPS/documents/<slug>, /issues/DEMO-16/artifacts/<slug>,
-// /issues/DEMO-3/spec).
 func linked(text, ref string) bool {
 	lower := strings.ToLower(text)
 	for _, kind := range []string{"ask", "comment", "message"} {
@@ -64,7 +58,6 @@ func linked(text, ref string) bool {
 	}
 	for _, form := range forms {
 		if i := strings.Index(lower, strings.ToLower(form)); i >= 0 {
-			// The form ends where the link does, so DEMO-1/spec is not found inside DEMO-12/spec's.
 			if end := i + len(form); end == len(lower) || !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz0123456789-", rune(lower[end])) {
 				return true
 			}
@@ -94,7 +87,6 @@ func MissingChartRows(rows []ChartRow, answer string, blocks []json.RawMessage) 
 	return missing
 }
 
-// drawnBlock holds the chart specification and rows read from an answer frame.
 type drawnBlock struct {
 	Kind string `json:"kind"`
 	Spec struct {
@@ -109,13 +101,6 @@ type drawnBlock struct {
 	Rows []map[string]any `json:"rows"`
 }
 
-// countColumns is the columns of the block that hold a count of items (counts), and every column
-// its chain's count, sum, mean, min and max write (aggregates). A count is in a column a count
-// writes, of a table or of a chart whose y it is, or in a chart's y where its chain writes none,
-// which plots a number the read gave, such as each project's open_asks. A sum, a mean, a least or
-// a greatest counts no items, and a table with no count draws the read's own values, such as each
-// issue's priority. A metric is one number, with no label in its
-// rows.
 func (b drawnBlock) countColumns() (counts, aggregates []string) {
 	for _, step := range b.Spec.Chain {
 		switch step.Op {
@@ -138,8 +123,6 @@ func (b drawnBlock) countColumns() (counts, aggregates []string) {
 	return nil, aggregates
 }
 
-// labelColumns is the columns of the block that hold a label beside its count: a chart's x, and
-// each of a table's columns that no count, sum, mean, min or max of its chain writes.
 func (b drawnBlock) labelColumns(aggregates []string) []string {
 	if b.Kind == "chart" {
 		return []string{b.Spec.X}
@@ -147,9 +130,6 @@ func (b drawnBlock) labelColumns(aggregates []string) []string {
 	return slices.DeleteFunc(slices.Clone(b.Spec.Columns), func(column string) bool { return slices.Contains(aggregates, column) })
 }
 
-// inBlocks reports whether a row of a drawn block holds the label in one of its label columns
-// (labelCell) and the count in one of its count columns (countColumns), as the block draws them:
-// a number in any other column of the row is no count of the label.
 func inBlocks(drawn []drawnBlock, row ChartRow) bool {
 	for _, block := range drawn {
 		counts, aggregates := block.countColumns()
@@ -172,9 +152,6 @@ func inBlocks(drawn []drawnBlock, row ChartRow) bool {
 	return false
 }
 
-// labelCell reports whether value, a drawn row's in column, is the label of a chart's row: text
-// that is the label (sameLabel), or, in a column named priority, the number the issue reads
-// answer a priority as (priorityLabel).
 func labelCell(column string, value any, label string) bool {
 	switch v := value.(type) {
 	case string:
@@ -185,8 +162,6 @@ func labelCell(column string, value any, label string) bool {
 	return false
 }
 
-// priorityLabel is a priority's label as the tasks and Dispatch write it, P0 to P3, "" for a number
-// that is no priority.
 func priorityLabel(number float64) string {
 	if number < 0 || number > 3 || number != float64(int(number)) {
 		return ""
@@ -194,12 +169,8 @@ func priorityLabel(number float64) string {
 	return fmt.Sprintf("P%d", int(number))
 }
 
-// isoWeek is a chart label of a week, as the tasks write it: 2026-W45.
 var isoWeek = regexp.MustCompile(`^(\d{4})-W(\d{2})$`)
 
-// sameLabel reports whether a drawn value is the label of a chart's row: the label itself, with
-// no regard to case, or, for a label of an ISO week, a day of that week, which is how the server's
-// chain names a week it groups by (the date of its first day).
 func sameLabel(value, label string) bool {
 	value = strings.TrimSpace(value)
 	if strings.EqualFold(value, label) {
@@ -219,12 +190,6 @@ func sameLabel(value, label string) bool {
 	return fmt.Sprintf("%d-W%02d", year, number) == label
 }
 
-// inLines reports whether a line of the prose holds the label and, once the label is taken out,
-// the count as a number of its own. A status's label is its value or the page's words for it
-// (chips.StatusWords, which grade_test.go holds to the status rows of
-// packages/contracts/fixtures/shown-values.json), each whole, on word bounds, and no other: the
-// agent writes a status by the page's words, while "to do", which is not the page's "Todo", is
-// still not todo.
 func inLines(lines []string, row ChartRow) bool {
 	forms := []string{strings.ToLower(row.Label)}
 	words, isStatus := chips.StatusWords[row.Label]
@@ -248,8 +213,6 @@ func inLines(lines []string, row ChartRow) bool {
 	return false
 }
 
-// wholeIndex is the first place of form in line that starts and ends on word bounds
-// (onWordBounds), -1 for none.
 func wholeIndex(line, form string) int {
 	for start := 0; start < len(line); {
 		index := strings.Index(line[start:], form)

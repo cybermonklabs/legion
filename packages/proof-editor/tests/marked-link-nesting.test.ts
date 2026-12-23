@@ -1,9 +1,3 @@
-/**
- * A link whose words hold a mark - `[the **spec** rule](dispatch://CORE-1/spec)` - is one link
- * around all its words. ProseMirror nests a text's marks in the order the schema ranks them, so
- * both schemas rank `link` first, as Go's markdown writer does.
- */
-
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { createHeadlessProof } from "../src/lib-headless.js";
@@ -29,7 +23,6 @@ test("the headless schema ranks link before the other marks", async () => {
   const { schema } = await createHeadlessProof();
   const order = Object.keys(schema.marks);
   const read = `the headless schema ranks its marks ${order.join(" ")}`;
-  // A schema without `link` would read its index as -1, below every other one.
   expect(order, read).toContain("link");
   for (const mark of ["strong", "emphasis", "inlineCode", "strike_through"]) {
     expect(order.indexOf("link"), `${read}, so link is not before ${mark}`).toBeLessThan(

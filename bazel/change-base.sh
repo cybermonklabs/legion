@@ -1,17 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -lt 4 ]; then
-  echo "usage: change-base.sh <checkout> <commit> <out> <path>..." >&2
-  exit 2
-fi
-checkout=$1 commit=$2 out=$3
-shift 3
-
+usage="usage: change-base.sh [--name <pattern>]... <checkout> <commit> <out> <path>..."
 fail() {
   echo "change-base.sh: $*" >&2
   exit 1
 }
+
+patterns=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --name)
+      if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == */* ]]; then
+        echo "change-base.sh: --name takes a pattern of a file's own name, which holds no /; $usage" >&2
+        exit 2
+      fi
+      patterns+=("$2")
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
+if [ "$#" -lt 4 ]; then
+  echo "$usage" >&2
+  exit 2
+fi
+checkout=$1 commit=$2 out=$3
+shift 3
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
@@ -67,6 +82,14 @@ for path in "$@"; do
     continue
   fi
   [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
+  # In a partial clone, which CI's checkout and the scratch are, git fetches a blob it lacks as a
+  # read reaches it, one request to origin per blob, so a base whose files a change edits by the
+  # hundred would cost as many requests, each of which can fail. A diff from the empty tree reads
+  # every file below the path, and git fetches the blobs a diff needs together before it reads any
+  # (internal/pgmigrate/gitfs does the same), so each read below finds its blob present.
+  empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
+  "${store[@]}" diff --stat --no-color --no-ext-diff --no-textconv --no-renames "$empty" "$commit:$name" > /dev/null ||
+    fail "could not fetch the files below $name at $commit"
   [ -n "$listing" ] || listing=$(mktemp)
   "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "$path" > "$listing" ||
     fail "could not list the files below $name at $commit"
@@ -75,3 +98,29 @@ for path in "$@"; do
     write_file "${line#*$'\t'}" "$mode" "$type" "$oid"
   done < "$listing"
 done
+
+# named: every file of the whole commit whose own name matches a --name pattern, in the order git
+# lists a tree's files, which is the byte order of their paths (a tree sorts each entry by its
+# name, a directory's with / after it, as the paths below it read).
+if [ "${#patterns[@]}" -gt 0 ]; then
+  [ -n "$listing" ] || listing=$(mktemp)
+  "${store[@]}" ls-tree -r -z --full-tree "$commit" > "$listing" ||
+    fail "could not list the files of $commit"
+  named=()
+  while IFS= read -r -d '' line; do
+    file=${line#*$'\t'}
+    for pattern in "${patterns[@]}"; do
+      # shellcheck disable=SC2053 # the right side is a pattern, as --name says
+      [[ ${file##*/} == $pattern ]] || continue
+      read -r mode type _ <<< "${line%%$'\t'*}"
+      if [ "$type" != blob ] || { [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; }; then
+        fail "$commit holds $file, whose name matches $pattern, as a $type of mode $mode, not as a file"
+      fi
+      named+=("$file")
+      break
+    done
+  done < "$listing"
+  mkdir -p "$out"
+  : > "$out/named"
+  [ "${#named[@]}" -eq 0 ] || printf '%s\0' "${named[@]}" > "$out/named"
+fi

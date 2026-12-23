@@ -19,33 +19,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// transferredLegion is the pair a deployment configures over sjawhar/legion's transfer to
-// cybermonklabs: the records of a tree opened before it keep sjawhar/legion, while GitHub holds
-// the repository under cybermonklabs/legion, on cybermonklabs' installation.
 var transferredLegion = ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 
-// servesOneOf is the `served` predicate of a daemon serving repos (Options.Served, internal/daemon's
-// servesRepository): whether GitHub answered both role Apps installed on a repository, which here
-// is whether it is one of repos, compared as GitHub compares names, regardless of case.
 func servesOneOf(repos ...ghrepo.Repository) func(ghrepo.Repository) bool {
 	return func(repo ghrepo.Repository) bool {
 		return slices.ContainsFunc(repos, func(served ghrepo.Repository) bool { return strings.EqualFold(served.String(), repo.String()) })
 	}
 }
 
-// transferStates are the states a tree recorded before its repository's transfer is driven in:
-// the configured pair with the project serving the repository GitHub holds it under, that same
-// pair with one more repository of the owner the transfer moved it away from served beside it,
-// and no pair at all. The second is the state of the production failure of 2026-11-06, where
-// serving sjawhar/oh-my-pi as well made sjawhar an owner of the project and the
-// owner rule this replaced switched the live pair off; it must read exactly what the first does.
-// The third is the control: with no pair configured the record's own repository is read.
 var transferStates = []struct {
 	name    string
 	renames ghrepo.Renames
 	served  []string
-	// serving is the repository GitHub holds the record's under, which every call addresses and
-	// whose owner every token is minted for.
 	serving string
 }{
 	{name: "state A: the pair configured", renames: transferredLegion,
@@ -55,13 +40,6 @@ var transferStates = []struct {
 	{name: "no pair configured", served: []string{"sjawhar/legion"}, serving: "sjawhar/legion"},
 }
 
-// newTransferHandoffHarness is newHandoffHarness for a deployment that configures renames and
-// serves repositories: the serving rule the daemon hands the server (Options.Serving), built
-// here from what the daemon's own is built from — the repositories it serves and the configured
-// pairs, read one repository at a time (servesOneOf, which stands for the answer internal/daemon's
-// repositories.serving reads) — where the harnesses above hand none and a recorded repository
-// is served under its own name. GitHub is read at api, and the harness's Dispatch keeps the
-// handoff records the daemon writes for a completion's report.
 func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames, served []string) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -87,18 +65,8 @@ func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames,
 	return h, facts
 }
 
-// transferGitHub is GitHub over sjawhar/legion's transfer to cybermonklabs, as the implementer's
-// completion reads it. The repository answers under either name, since a REST call to the one it
-// moved away from redirects to it; what no redirect translates is the `head=<owner>:<branch>`
-// filter of the pull-request list, whose owner GitHub reads literally. So a list asked for
-// head=sjawhar:legion/LEGION-208 names an owner that heads no pull request of the repository and
-// is answered the empty list, while the same list asked for head=cybermonklabs: holds #42. Every
-// request is recorded as `<METHOD> <path> head=<head> <bearer>`: the repository the request
-// addressed, the filter it carried and the owner its token was minted for.
 type transferGitHub struct {
-	url string
-	// serving is the owner GitHub holds the repository under now, the one a head= filter must
-	// name for the list to hold the pull request.
+	url     string
 	serving string
 	mu      sync.Mutex
 	made    []string
@@ -122,7 +90,6 @@ func newTransferGitHub(t *testing.T, serving string) *transferGitHub {
 	return g
 }
 
-// requests is every call GitHub received so far.
 func (g *transferGitHub) requests() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -142,6 +109,7 @@ func (g *transferGitHub) requests() []string {
 // HANDOFF_NO_PULL_REQUEST: that is what held 47 trees for 42 minutes on 2026-11-06. The pull
 // request the read finds is recorded under the name the record keeps, which no resolution moves.
 func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfTheOwnerGitHubServes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range transferStates {
 		t.Run(tc.name, func(t *testing.T) {
 			owner := ghrepo.MustParse(tc.serving).Owner()

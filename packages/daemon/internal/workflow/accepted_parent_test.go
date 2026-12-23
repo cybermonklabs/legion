@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedBeneath records a child of parent in tree, standing in at with the Dispatch status its
-// phase carries.
 func seedBeneath(t *testing.T, pool *pgxpool.Pool, key, tree, parent string, at phase.Phase, status string) {
 	t.Helper()
 	above := parent
@@ -26,7 +24,6 @@ func seedBeneath(t *testing.T, pool *pgxpool.Pool, key, tree, parent string, at 
 		Tree: tree, Project: "LEGION", Title: key, Parent: &above, Phase: at, Generation: 1, Status: status, Rank: key}, at)
 }
 
-// signOffNow applies the architect's sign_off of key and answers what the daemon made of it.
 func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -65,7 +62,6 @@ func TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	}
 	assertPhase(t, pool, phase.Accepting)
 
-	// One leaves by its own close, the other by a person's park: either empties the set.
 	leave(t, pool, "LEGION-209", phase.Done, "done")
 	if result := signOffNow(t, pool, "signoff-one-left", "LEGION-208"); result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" {
 		t.Fatalf("sign-off with one issue still beneath = %+v, want it refused again", result.Refusal)
@@ -223,10 +219,6 @@ func TestASignOffBeforeAnotherStepAcceptsNothing(t *testing.T) {
 			if refusal != nil || accepts != tc.accepts {
 				t.Fatalf("the sign-off judgement = %+v, accepts %v; want none, accepts %v", refusal, accepts, tc.accepts)
 			}
-			// A session wrote retro while the issue was in accepting, and the daemon queued its
-			// set-back. A sign-off that accepts the issue drops it, since the acceptance now stands
-			// for that retro; one that moves the issue to a later step keeps it, so Dispatch does not
-			// stay at a retro the daemon does not record.
 			if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
 				row, err := record.NewOutboxRow("LEGION-208", record.ReassertStatusWrite("needs_review", "retro", 5), time.Now().UTC())
 				if err != nil {
@@ -251,8 +243,6 @@ func TestASignOffBeforeAnotherStepAcceptsNothing(t *testing.T) {
 	}
 }
 
-// leave moves key to at with the Dispatch status it leaves on, as a close or a person's park
-// leaves it.
 func leave(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), "update issues set phase = $2, status = $3 where key = $1", key, string(at), status); err != nil {

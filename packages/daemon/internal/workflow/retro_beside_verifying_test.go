@@ -139,7 +139,6 @@ func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	// The merge's base branch is what a read's basis is held to (record.CloseFacts).
 	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + key, Base: "main", HeadSHA: headOne, Failing: []string{}})
 	r.runTo(t, key, phase.Merging)
@@ -181,9 +180,6 @@ func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.
 	}
 }
 
-// retroAtTheMerge walks LEGION-208 version 1 (`implementer reviewer`) on the line of the retro
-// beside the merge into merging, which starts the merger and opens the retro: where each test of a
-// task that leaves its merge starts.
 func retroAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -205,8 +201,6 @@ func retroAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
 	return r, root
 }
 
-// stopAtTheMerge is retroAtTheMerge, then the owner's stop, which holds LEGION-208 from merging
-// with task a stopped at its merge and the retro still open.
 func stopAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
 	t.Helper()
 	r, root := retroAtTheMerge(t)
@@ -223,8 +217,6 @@ func stopAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
 	return r, root
 }
 
-// runsOfEachPlace is the count of key's runs of each task and kind of place, keyed
-// "<task>/<kind>", as step_starts holds them.
 func runsOfEachPlace(t *testing.T, r *retroRig, key string) map[string]int64 {
 	t.Helper()
 	rows, err := r.pool.Query(t.Context(), `select task || '/' || kind, count(*) from step_starts where issue = $1 group by 1`, key)
@@ -247,14 +239,6 @@ func runsOfEachPlace(t *testing.T, r *retroRig, key string) map[string]int64 {
 	return runs
 }
 
-// leftItsMerge fails unless key's retro of run gen ended, after what names, as the retro of a task
-// that left its merge ends: stopped by cause, with no run of a retro left open. A relaunch of the
-// retro's agent on another role profile (ClaimLaunched, splitAtProfile) then starts no run of a
-// retro, and the retro's report is refused RETRO_NOT_OPEN, naming cause's words
-// (record.RunRetro.EndedHow) and no merger where none sent the work back, with its key unspent,
-// logs one line naming the issue, task a and the run, and writes nothing: no end of run_retros, no
-// step record and no run. It answers the runs the relaunch started, keyed as runsOfEachPlace keys
-// them, which a caller's control reads.
 func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause record.RetroEndCause, what string) map[string]int64 {
 	t.Helper()
 	ended, found := runRetroOf(t, r.pool, key, gen)
@@ -374,7 +358,6 @@ func TestARestartOfATaskStoppedInMergingThatWaitsForANeedEndsItsRetro(t *testing
 
 	needing := givenTask(t, "Build the widget.", "implementer", "reviewer")
 	needing.Needs = []string{"c"}
-	// c's own tester attests its work: the workflow refuses a new task no step attests.
 	needed := plan.Task{ID: "c", Text: "Build the base.", Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester", Key: "c"}}}
 	mustTake(t, "version 2", r.apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, needed, needing)))
 	if a := tasksOf(t, r.pool, r.engine, key)["a"]; a.State != record.TaskWaiting || a.Place != (record.TaskPlace{}) {
@@ -434,9 +417,6 @@ func TestALaterVersionCannotRemoveATaskStoppedInMerging(t *testing.T) {
 	}
 }
 
-// mergeMoved is version 2 of LEGION-208's plan: task a as version 1 gave it, and task d, which
-// needs it, so d is the task that merges and a merges no more. d's own tester attests its work,
-// since the workflow refuses a new task no step attests.
 func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	t.Helper()
 	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// theDecisionBlock is an ask block as a writer writes one into a body: a question and its
-// options inside an `ask` directive, which the reader draws a decision card for and nobody can
-// answer where it stands.
 const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 

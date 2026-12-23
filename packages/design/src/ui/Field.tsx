@@ -23,8 +23,6 @@ function useFieldControl(): FieldControl {
   return control;
 }
 
-/** A field's control: the rule is its border, and its focus is the theme's outline beside it, so
- *  an invalid field's danger rule never hides the focus. */
 const CONTROL_LOOK =
   "w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted aria-invalid:border-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
@@ -58,8 +56,6 @@ export function ErrorText({ id, children }: { readonly id: string; readonly chil
   );
 }
 
-/** The label, the control, its description and its error, stacked in that order. The control
- *  takes its id, its description and its invalid state from the field. */
 export function Field({
   label,
   description,
@@ -112,9 +108,6 @@ function assign<T>(ref: Ref<T> | undefined, node: T | null): void {
   else if (ref !== null && ref !== undefined) ref.current = node;
 }
 
-/** A one-line field. Its frame holds the coarse pointer's target, and a press on the frame
- *  outside the input puts the focus in the input. The input is positioned, so it paints above
- *  the target and a press on it places the caret. */
 export function Input({ type = "text", ref, ...props }: InputProps) {
   const { id, describedBy, invalid } = useFieldControl();
   const input = useRef<HTMLInputElement | null>(null);

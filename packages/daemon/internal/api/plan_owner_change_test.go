@@ -1,11 +1,5 @@
 package api
 
-// A give whose plan in force the issue's first step comes to pass over between register_plan's read
-// and the fact, through register_plan and the daemon's own workflow (newPlanWorld): the workflow
-// judges the give at the fact, against the record as the fact reads it, so the owner of LEGION-209
-// changing between the route's read of its plan in force and the fact makes the give the run's
-// first plan.
-
 import (
 	"context"
 	"reflect"
@@ -36,12 +30,13 @@ import (
 // logs is read by the daemon's TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart and the
 // workflow's tests, since this harness's workflow logs nowhere.
 func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
+	t.Parallel()
 	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	for _, tc := range []struct {
 		name    string
 		version int
-		move    string // "race": in the hook between the read and the fact; "before": before the give; "": never
+		move    string
 	}{
 		{name: "race: a later version that leaves a as it was", version: 2, move: "race"},
 		{name: "race: a give again of the version in force", version: 1, move: "race"},

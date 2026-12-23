@@ -11,21 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-// recordGoldenIssue is the issue the record golden is written from: the richest of the fixture,
-// carrying an architect, its workers, its slot, its design gate, its pull request, the gated
-// steps and its tree's memory draw.
 const recordGoldenIssue = "LEGION-208"
 
-// recordAsked is GET /legion/v1/issues/{key}/record on handler, asked from remote with no
-// credential of any kind, as the state route is asked, stating contract where it is positive
-// (asked).
 func recordAsked(t *testing.T, handler http.Handler, remote, key string, contract int) *httptest.ResponseRecorder {
 	t.Helper()
 	return asked(t, handler, remote, "/legion/v1/issues/"+key+"/record", contract)
 }
 
-// recordOf is the record route's answer for key, which must be a 200, with the newline the
-// writer ends every body with left off (writeAnswerFrom): that newline is no part of the record.
 func recordOf(t *testing.T, handler http.Handler, remote, key string, contract int) []byte {
 	t.Helper()
 	recorder := recordAsked(t, handler, remote, key, contract)
@@ -35,8 +27,6 @@ func recordOf(t *testing.T, handler http.Handler, remote, key string, contract i
 	return []byte(strings.TrimSpace(recorder.Body.String()))
 }
 
-// issuesOf is each issue's record inside a whole-project body, as the bytes the route wrote for
-// it, so a comparison with the per-issue route reads the two answers and not two decodings.
 func issuesOf(t *testing.T, state []byte) map[string]json.RawMessage {
 	t.Helper()
 	var body struct {
@@ -63,6 +53,7 @@ func issuesOf(t *testing.T, state []byte) map[string]json.RawMessage {
 // Both answers are read at this daemon's own contract here. The case below reads them at every
 // contract this daemon serves, which is where the shaping of the two could part company.
 func TestTheRecordEqualsTheIssuesRecordInTheWholeProjectBody(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion()))
 	issues := issuesOf(t, stateAsked(t, handler, statePodAddr+":41000"))
 
@@ -88,6 +79,7 @@ func TestTheRecordEqualsTheIssuesRecordInTheWholeProjectBody(t *testing.T) {
 // (pluginContractHeader), and both answers of one contract come from one handler, so the two
 // read one state of one moment.
 func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
+	t.Parallel()
 	for _, contract := range SupportedContracts() {
 		t.Run(strconv.Itoa(contract), func(t *testing.T) {
 			handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion()))
@@ -111,6 +103,7 @@ func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
 // has no record for <issue>"). A role that asks for the wrong key reads the sentence it has
 // always read, whichever side found the record missing.
 func TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor(t *testing.T) {
+	t.Parallel()
 	const unknown = "LEGION-999"
 	handler := stateServer(t, populatedState(t), podClaims(DaemonAPIVersion()))
 	if _, recorded := issuesOf(t, stateAsked(t, handler, statePodAddr+":41000"))[unknown]; recorded {
@@ -139,6 +132,7 @@ func TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor(t *testing.T) {
 // the API port with a credential of this daemon — and is answered the body this contract writes,
 // as the state route answers such a caller.
 func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
 
 	record := recordAsked(t, handler, "192.0.2.1:41000", recordGoldenIssue, 0)
@@ -150,7 +144,6 @@ func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal the fixture's record: %v", err)
 	}
-	// The writer ends every body with a newline (writeAnswerFrom), which is no part of the record.
 	if got := strings.TrimSpace(record.Body.String()); got != string(written) {
 		t.Errorf("the record = %s,\nwant the record this contract writes %s", got, written)
 	}
@@ -159,6 +152,7 @@ func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 // The health body names the daemon's own project, so a caller that reached a daemon reads which
 // project it reached without asking for the whole state for one word.
 func TestHealthNamesTheDaemonsProject(t *testing.T) {
+	t.Parallel()
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps: config.DesignGateRootIssues.Steps(),
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
