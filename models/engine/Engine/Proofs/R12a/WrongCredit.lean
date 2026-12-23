@@ -163,14 +163,17 @@ private def quietFrame (c : WrongCreditCase) (bad : Bool) (now : Nat) : QuietTai
       intro i x known
       by_cases same : i = 0
       · subst i
-        cases c <;> cases bad <;>
-          have eq := Option.some.inj known <;> rw [← eq] <;> rfl
+        have stored : w.dispatch.issues 0 = some ((w.dispatch.issues 0).getD selectedRow) := by
+          cases c <;> cases bad <;> rfl
+        have exactRow := Option.some.inj (stored.symm.trans known)
+        subst x
+        cases c <;> cases bad <;> rfl
       · have absent : w.dispatch.issues i = none := by
-          cases c <;> cases bad <;>
-            simp [w, s, finalState, owedState, owedFleet, ordinaryRecord,
-              observedState, selectedState, NativeDuties.openOwed, NativeFinalization.withDelivery,
-              NativeFinalization.recordFleet, NativeFinalization.selectFleet, NativeFinalization.withBasis_at,
-              NativeFinalization.issueAt, observed, chosen, put, same]
+          cases c <;> cases bad
+          all_goals first
+          | (change put (put (put (put (fun _ => none) 0 _) 0 _) 0 _) 0 _ i = none; simp [put, same])
+          | (change put (put (put (fun _ => none) 0 _) 0 _) 0 _ i = none; simp [put, same])
+          | (change put (put (fun _ => none) 0 _) 0 _ i = none; simp [put, same])
         rw [absent] at known
         cases known
     parents := w.dispatch.parents
@@ -347,7 +350,12 @@ private theorem wrongCreditControl (c : WrongCreditCase) :
   · refine ⟨⟨selectedRow, ?_, by intro impossible; cases impossible⟩, ⟨2, by decide, (observed c).revision, ?_, ?_⟩,
       noDelivery c true⟩ <;> cases c <;> try rfl <;> decide
   · rintro ⟨⟨x, found, protected⟩, _⟩
-    cases c <;> cases Option.some.inj (found.symm.trans (by rfl)) <;> cases protected
+    let actual := (world (owedState c false)).dispatch.issues 0 |>.getD selectedRow
+    have stored : (world (good.state 4)).dispatch.issues 0 = some actual := by cases c <;> rfl
+    change (world (good.state 4)).dispatch.issues 0 = some x at found
+    have same := Option.some.inj (stored.symm.trans found)
+    subst x
+    cases c <;> cases protected
   · exact wrongCreditBreaksOpaqueTrain (probe := probe) (prior := selectedRow) (by cases c <;> rfl)
       (by intro impossible; cases impossible) counted (noDelivery c true)
 

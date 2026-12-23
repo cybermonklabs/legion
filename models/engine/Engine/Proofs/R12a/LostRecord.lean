@@ -398,8 +398,14 @@ private theorem available (bad : Bool) : TrainAvailable (project (run bad) input
   intro n issue pr rev approval
   obtain ⟨check, selected, _⟩ := approval
   have atFour : n = 4 := by
-    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;>
-      first | rfl | solve | cases selected
+    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))))
+    · cases selected
+    · cases selected
+    · cases selected
+    · cases selected
+    · rfl
+    · cases selected
+    · cases selected
     cases bad
     · change (if n = 0 then .finalization (.publish pendingKey .rejected) else .fleet .tick) = _ at selected
       split at selected <;> cases selected
@@ -413,7 +419,7 @@ private theorem available (bad : Bool) : TrainAvailable (project (run bad) input
 
 private theorem neverRecorded (n : Nat) (outcome : TrainResult) :
     ¬ (project (run true) input).finalizedRecorded n 0 7 11 outcome := by
-  rintro ⟨owed, _, _, impossible⟩
+  rintro ⟨_, _, _, impossible⟩
   rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> cases impossible
 
 theorem lostFinalizationControl : r12_05_lostFinalization lostRecordRules := by
