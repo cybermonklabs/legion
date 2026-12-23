@@ -730,7 +730,7 @@ x_silent=$(claim_of "$issue_x" x-silent)
 # after the swap B2 relaunches x-silent onto the current plugin, which asks.
 x_silent_b0_receipts=$(grep -hF "\"claim\":\"$x_silent\"" "$evidence"/logs/daemon_b0.log | grep -cF 'answered a claim' || true)
 if [ "$(snapshot_prompts x-after-silence x-silent)" -ge 1 ] && [ "$x_silent_b0_receipts" -eq 0 ]; then
-  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_silent) got its task unsolicited (sweep; $(grep -hF "$x_silent" "$evidence"/logs/daemon_b0.log | grep -iF 'silent' | head -n1)), so no-unsolicited-delivery fails"
+  verdict control-B FAILS "as required: on B0 the agent that never asks ($x_silent) got its task unsolicited (sweep: $(grep -hF '"issue":"'"$issue_x"'"' "$evidence"/logs/daemon_b0.log | grep -F 'found silent' | head -n1)), so no-unsolicited-delivery fails"
 else
   verdict control-B HOLDS "B0 sent x-silent no task in the window (prompts $(snapshot_prompts x-after-silence x-silent), B0 receipts $x_silent_b0_receipts): the control did not fail"
 fi
