@@ -256,7 +256,7 @@ DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=dis
 
 Its rows are:
 
-- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours (the row reads a span of 11 h 50 min to 24 h), the fork's answers and the one naming another repository's pull request keep an hour or five minutes, and every result stands `other_commit`.
+- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours where it hears head changes (the row reads a span of 11 h 50 min to 24 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
 
 - `other-process-asks-nothing`: process B's read asks nothing.
 
@@ -811,6 +811,96 @@ assertion prints `PASS: <n> <what>` on stderr, the first failure prints `FAIL:` 
 a run that reaches the end writes `all <n> assertions passed` as the one line on stdout, so a run
 cut short fails a reader that reads that line.
 
+`e2e/acceptance/parent-pull-requests.sh` drives the pull request of a fork's parent through one
+whole Dispatch process (dispatch://INFRA-3663, W2-F): a real `envoy-dispatch` learns the parent's
+pull request from the fork's commit, keeps it under the parent's own repository with the fork it
+was read through (`read_via`), shows a pass recorded at the fork's commit standing at it, reads it
+on a timer with the fork's installation token, closes it once GitHub says it merged, and moves a
+row stored under the fork, as the release before stored such rows, to the parent's key. As
+`lens-schema.sh` does, it starts its own server over an empty database of the run's own and the two
+fakes `run-server.sh` needs (`lib-processes.sh`), here with
+`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s` and `DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s`,
+which `run-server.sh` passes on: a reconcile pass every 3 s, which reads an open parent's pull
+request once 10 s have passed since its last read. The fake GitHub serves `acme/fork`, installed
+(installation 1) and public, which the issue resolves to and which holds the commit `H1`, and its
+parent `acme-upstream/widgets`, public and with no installation of the App, whose pull request #7
+has its head at `H1` on a branch of the fork; the fork's commit read names that pull request
+(`commit_pulls: {H1: ["acme-upstream/widgets#7"]}`), as GitHub names a fork's parent's pull
+request. The setup makes the project `PPR`, the issue `PPR-1` resolving to `acme/fork`, its
+`verification.md` holding one `before_merge` check `c1`, and the tester role of `PPR-1` for the
+run's session. Each row runs whatever the rows before it showed:
+
+- `read-through-keys-parent`: `dispatch result` records a pass of `c1` at `H1`, and `psql` reads
+  pull request 7 under `acme-upstream/widgets` alone, read via `acme/fork`, open and attributed to
+  `PPR-1`.
+- `pass-stands-at-parent`: `dispatch api --path /api/v1/issues/PPR-1/results` compares `c1` with
+  `{kind: "pull_request", repo: "acme-upstream/widgets", pull_request: 7, commit: H1}` and answers
+  `pass_stands.answer` `yes`, and `dispatch results --issue PPR-1` names `acme-upstream/widgets#7`
+  on the line of that head.
+- `timer-reads-with-fork-token`: within 30 s the fake serves `pull` `acme-upstream/widgets#7` at
+  least once, and each such request carries installation 1's token, the fork's; this is also the
+  control that the request log sees a read.
+- `metrics-caller`: `GET /metrics` counts at least one `envoy_dispatch_github_requests_total` call
+  under `caller="parent_pull_requests"`, `installation="1"`.
+- `merged-upstream-closes`: the fake answers pull request 7 merged at `M1`; within 30 s its row is
+  merged at `M1`, still read via `acme/fork` and attributed to `PPR-1`, `branch_commits` holds `M1`
+  on `acme-upstream/widgets`'s `main`, and the results read names the head merged.
+- `no-read-after-close`: the fake served pull request 7 once since it merged, the read that closed
+  it, and still once 30 s, three periods, later.
+- `move-of-a-stored-fork-row`: `psql` stores pull request 8 under `acme/fork`, open, its `url` the
+  parent's, read two days ago, at the attribution rule this checkout's `AttributionRuleVersion`
+  names, so the head pass leaves it to the step under test, and the fake answers it merged with its
+  head on the fork; within 30 s no row is under `acme/fork`, the one under `acme-upstream/widgets`
+  is merged and read via `acme/fork`, and the server's log holds `a parent's pull request moved to
+  its own repository` with `number=8`.
+
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
+`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
+`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
+server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
+it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
+a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
+exits 1 after the last row where any failed. Its negative control is a server built from
+`70d2847f`, which keys the parent's pull request under the fork it was read through and has no
+`read_via`, no timer and no move: there every row fails, `read-through-keys-parent` reading
+`acme/fork#7 read_via= state=open`, `pass-stands-at-parent` a head that names no repository and
+`no-read-after-close` no read that closed the row.
+
+```bash
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests?sslmode=disable \
+  PARENT_PULL_REQUESTS_EVIDENCE_DIR="$(mktemp -d)" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests.sh
+```
+
+`e2e/acceptance/parent-pull-requests-roll.sh` drives the same move through a roll: two real
+`envoy-dispatch` processes of two builds over one database of the run's own, each built with its
+own commit stamped (`-X main.buildCommit=<sha>`), as the image build stamps it, and one dev
+sign-in key between them, as `lib-baseline.sh`'s upgrade checks boot an old and a new server. The
+new server (`NEW_SERVER_BIN`) learns `acme-upstream/widgets#7` read via `acme/fork`; the old server
+(`OLD_SERVER_BIN`, the release before) starts beside it; `psql` stores pull request 8 under
+`acme/fork` as the release before stores such a row. Row `guard`: for 15 s the row stays under the
+fork and the new server logs `the parent pull requests move waits for the fleet to serve one
+build`. Row `control`: once the old server stops, the row moves to `acme-upstream/widgets` within
+90 s, read via `acme/fork`. It checks the startup's wiring of the fleet rule as well as the rule
+(`processes.EveryLiveServes`, `delivery.Reconcile.ServesBuild`), which no Go test of the delivery
+package can: its negative control, a new server built from this head with
+`cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, compares an empty commit
+with its own stamped process, never moves the row, and fails row `control`. Its inputs are
+`DATABASE_URL`, `NEW_SERVER_BIN`,
+`OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
+
+```bash
+(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+# OLD: the same build of the release before, from its own checkout, stamped with its commit.
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
+  NEW_SERVER_BIN="$TMPDIR/new" OLD_SERVER_BIN="$TMPDIR/old" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests-roll.sh
+```
+
 `e2e/acceptance/with-harness.sh` runs one command against a stack of its own, for a driver that
 has no server to speak to: it starts `e2e/harness-up.ts`, waits for the stack's exports, applies
 them, runs the command with `DISPATCH_E2E_PORT` and the rest in its environment, and stops the
@@ -829,6 +919,51 @@ who has signed in, so the project may name her.
 `e2e-token` is the agent bearer the harness pins.
 The browser suite starts its stacks through Playwright's own global setup, which no shell driver
 can reach.
+
+`e2e/acceptance/ci-reconcile-reads.sh` drives Dispatch's CI reconcile pass as an operator reads
+it: the real `envoy-dispatch`'s `ci reconcile pass` lines and its GitHub requests for each head,
+beside the real GitHub webhook listener, which marks the records it writes, across a real process
+restart (INFRA-3663). It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s
+`natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it
+(`start_ci_listener`, healthy before it takes a signed `check_run` delivery through
+`post_github_webhook`), seeds the fake GitHub with seven heads of `acme/widgets` and their check
+runs and check suites, boots the server with a CI reconcile pass every 20 s from its start
+(`DISPATCH_TEST_CI_RECONCILE_INTERVAL`, `DISPATCH_TEST_CI_RECONCILE_AT_START`), and stages the
+seven open rows of `pull_request_heads` with `psql`. Its header names each head and each row.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` it serves, default
+`$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's) and
+`CI_RECONCILE_READS_EVIDENCE_DIR`. From the repository root:
+
+```bash
+go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+createdb -h 127.0.0.1 -U postgres ci_reconcile_reads
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/ci_reconcile_reads?sslmode=disable \
+  CI_RECONCILE_READS_EVIDENCE_DIR="$TMPDIR/ci-reconcile-reads" \
+  bash packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh
+```
+
+Its rows are `beside-marking-listener`, `named-stamped`, `empty-stamped`, `head-branch-stamped`,
+`fork-waits`, `parent-pr-waits`, `running-waits`, `pass-line`, `no-read-within-process`,
+`restart-keeps-stamps` and `restart-forgets-waits`, the last a control that shows the fake's
+counts see a read after the restart. Each row prints `== <row>`, then `ok <row>` or
+`FAIL <row> at <assertion>`, every row runs whatever an earlier row did, and the driver exits 1
+after the last row where any failed. The evidence directory gets `requests-<row>.json`, the
+fake's `GET /__fixture/requests` after each row, `heads.txt`, the seven rows after each process,
+and `process-1.log`, `process-2.log`, `listener.log` and `nats.log`.
+
+Three negative controls show that the rows can fail:
+
+1. `DISPATCH_E2E_SERVER_BIN` set to main's `envoy-dispatch`, built from a checkout at main with
+   `go -C <main>/packages/envoy build -o "$TMPDIR/bin/envoy-dispatch-main" ./cmd/dispatch`, the
+   driver and the rig this tree's: it fails at `named-stamped`, `empty-stamped`,
+   `head-branch-stamped`, `pass-line` and `restart-keeps-stamps`, where main reads every head
+   whose record no webhook marked again after its wait, and is `ok` at the other rows.
+2. This tree's server with `headAnswer.namesPull` comparing the pull request's number alone,
+   whatever its base repository: it fails at `parent-pr-waits`, since a parent repository's pull
+   request listed on the head's suites stamps H6.
+3. This tree's server with `stampAnswered` writing no deadline for a head with no record: it
+   fails at `no-read-within-process` on H2, which every pass then reads again.
 
 `e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
 share: it refuses an unset input or a missing command with exit 2, reads the bearer from
@@ -864,7 +999,8 @@ Every driver sources it, most of them directly, except those the list after "The
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
 `restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
-`node-visibility-census.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
+`ci-reconcile-reads.sh`, `node-visibility-census.sh`, `parent-pull-requests.sh`,
+`parent-pull-requests-roll.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
 which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
@@ -872,11 +1008,13 @@ These drivers source none of it:
 is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
 `outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
 `outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
-`declare -A` and `mapfile`).
+`declare -A` and `mapfile`); `outside-agent-codex.sh` sources `outside-agent-codex-install.sh`
+too, the Codex release it pins and its install, which `scripts/e2e/envoy-session-delivery.sh`
+shares.
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
-driver.
+`node-visibility-census-lib.sh`, `outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
+file a driver sources, not a driver.
 `e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
 `c-a-node-projects`.
 
