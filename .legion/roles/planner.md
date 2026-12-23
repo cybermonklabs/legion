@@ -22,6 +22,6 @@
 
 - **CI lanes.**
   A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, and no label changes that.
-  Run `bazel test` on the label with the configuration in `CONTRIBUTING.md` if the pod can run it. Otherwise, run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Run `bazel test` on the test label at the head with the configuration in `CONTRIBUTING.md`, or use `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID when the pod cannot run it.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

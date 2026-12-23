@@ -51,7 +51,7 @@
   The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
-  Run `"$LEGION_REMOTE_TEST" --help` for other modes. Do not write a Job runner.
+  Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
 - **After a merge of `main` that touched `bun.lock`**, take one side whole.
   Commit what `bun install` writes only when it holds just the lines that the change explains, `lockfileVersion` has not moved, and no entry names a registry other than npm's.
