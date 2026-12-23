@@ -100,8 +100,6 @@ type ClusteredNatsHubArgs struct {
 	TailnetAuthKey         pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity        *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
 
-	// Publish subjects denied to every static user, including component-generated users.
-	// The auth service's grants to clients admitted by the callout are unchanged.
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 }
 
@@ -455,7 +453,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if len(args.StaticPublishDeny) != 0 {
 		for i := range auth.Users {
 			publish := auth.Users[i].Publish
-			deny := slices.Clip(publish.Deny) // An explicit grant may share storage with args.Users.
+			deny := slices.Clip(publish.Deny)
 			for _, subject := range args.StaticPublishDeny {
 				if !slices.Contains(deny, subject) {
 					deny = append(deny, subject)
