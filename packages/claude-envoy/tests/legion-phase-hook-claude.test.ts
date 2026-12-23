@@ -824,8 +824,8 @@ test.skipIf(skipped)(
       ["planner", planner],
     ] as const) {
       const expected = SKILL_SOURCES.flatMap((source) =>
-        roleSkills(role)[source]
-          .filter((name) => source !== "legion" || !baseSkills.has(name))
+        roleSkills(role)
+          [source].filter((name) => source !== "legion" || !baseSkills.has(name))
           .map((name) => `${source}:${name}`),
       )
       expect(seen.row, role).toEqual(expected.sort())

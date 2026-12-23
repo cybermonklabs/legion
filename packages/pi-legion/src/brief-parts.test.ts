@@ -54,7 +54,7 @@ else
   printf 404
 fi
 `,
-    { mode: 0o755 },
+    { mode: 0o755 }
   );
   const raw = path.join(tmp, `raw.githubusercontent.com/${repo}/${commit}/${roles}`);
   const roleDir = layout === "core" ? path.join(raw, "core") : raw;
@@ -62,7 +62,9 @@ fi
   writeFileSync(path.join(roleDir, "common.md"), "# Common\n");
   writeFileSync(
     path.join(roleDir, "implementer.md"),
-    layout === "core" ? "# Implementer\n" : "# Implementer\n\n## Working with Legion\n\n- daemon step\n",
+    layout === "core"
+      ? "# Implementer\n"
+      : "# Implementer\n\n## Working with Legion\n\n- daemon step\n"
   );
   if (fault === "http") {
     mkdirSync(path.join(raw, "core"), { recursive: true });
@@ -79,7 +81,7 @@ if [[ -f "$1.read-error" ]]; then
 fi
 command -p cat "$@"
 `,
-      { mode: 0o755 },
+      { mode: 0o755 }
     );
   }
   if (fragment !== null) {
@@ -104,7 +106,10 @@ test("HTTP 200 with a partial local read prints no brief", () => {
 });
 
 test("cuts the daemon section and keeps only the approving variant", () => {
-  const result = filter("--cut", whole(`- plain\n- approve line${approve}\n- comment line${comment}\n`));
+  const result = filter(
+    "--cut",
+    whole(`- plain\n- approve line${approve}\n- comment line${comment}\n`)
+  );
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toBe("# Reviewer\n\n## Principles\n\n- plain\n- approve line\n\n");
 });
@@ -124,7 +129,10 @@ test.each([
 });
 
 test("filters the common fragment and rejects a stray comment", () => {
-  const kept = filter("--approve", `## In every role\n\n- plain\n- approve line${approve}\n- comment line${comment}\n`);
+  const kept = filter(
+    "--approve",
+    `## In every role\n\n- plain\n- approve line${approve}\n- comment line${comment}\n`
+  );
   expect(kept.code, kept.stderr).toBe(0);
   expect(kept.stdout).toBe("## In every role\n\n- plain\n- approve line\n");
   const refused = filter("--approve", "## In every role\n\n- an <!-- aside --> in text\n");
