@@ -84,6 +84,15 @@ const (
 	NATSCaptureRead NATSServiceKind = "capture-read"
 )
 
+func NATSServiceKinds() []NATSServiceKind {
+	return []NATSServiceKind{
+		NATSDispatch, NATSListener, NATSWebhookListener, NATSIntakeReceiver, NATSDaemon,
+		NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind,
+		NATSOSSVFindConsumers, NATSOperator, NATSProbe, NATSEdgeListener, NATSTopology,
+		NATSConsumerAge, NATSConsumerDrill, NATSCaptureRead,
+	}
+}
+
 // RequiresKubernetes reports whether the service takes only a Kubernetes identity.
 func (kind NATSServiceKind) RequiresKubernetes() bool {
 	return kind == NATSProofFrontier || kind == NATSCaptureRead

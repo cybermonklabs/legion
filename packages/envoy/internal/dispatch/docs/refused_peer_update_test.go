@@ -40,8 +40,6 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 		return fmt.Sprintf("alpha %q, beta %q", a, b), a == "hello world" && b == "hello world"
 	})
 
-	// The keystroke sent after the refused update is made on a copy of the room's document as the
-	// peers hold it now, so the room can integrate it whatever became of the refused one.
 	unrelated := crdt.New()
 	if err := crdt.ApplyUpdateV1(unrelated, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
@@ -88,9 +86,6 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	}
 }
 
-// unknownDeleteRanges is an update holding only a delete set: ranges non-adjacent delete ranges of a
-// client no room has seen, each of which a room that receives it parks until the client's structs
-// arrive.
 func unknownDeleteRanges(ranges int) []byte {
 	far := crdt.New(crdt.WithClientID(0x7fff0001))
 	text := far.GetText("far")
@@ -102,7 +97,5 @@ func unknownDeleteRanges(ranges int) []byte {
 			text.Delete(txn, 2*index, 1)
 		}
 	}, nil)
-	// Encoded against the client's own state, the update carries none of its structs: the delete
-	// set alone.
 	return crdt.EncodeStateAsUpdateV1(far, far.StateVector())
 }

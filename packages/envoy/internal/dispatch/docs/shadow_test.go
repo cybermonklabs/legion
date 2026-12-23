@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// residentShadow is the shadow room's current state holds, nil for none.
 func residentShadow(service *Service, room string) *roomShadow {
 	state := service.room(room)
 	state.mu.Lock()
@@ -23,10 +22,6 @@ func residentShadow(service *Service, room string) *roomShadow {
 	return state.shadow
 }
 
-// retypeBlockID is a browser edit that writes id as the block id of the paragraph whose text is
-// find: a change the document's markdown does not carry, so the room's commit note measures it
-// as no content change under the document's write lock. The update observer records the peers
-// connected for the room's shadow (unchangedCredit).
 func retypeBlockID(find, id string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -40,8 +35,6 @@ func retypeBlockID(find, id string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// storedContentChanges is, in version order, whether each of the document's stored updates was
-// stored as a change to its content.
 func storedContentChanges(t *testing.T, database *store.Store, artifactID string) []bool {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -207,7 +200,6 @@ func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	}
 }
 
-// documentOf is a document holding markdown.
 func documentOf(t *testing.T, markdown string) *crdt.Doc {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -259,11 +251,9 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 			t.Errorf("class %d is stored as %+v, want %+v", index, stored[index], want[index])
 		}
 	}
-	// A second flush of a class measured already, its first rolled back, stores the same class.
 	if again := storedClasses("room", window, []*queuedClass{nowChanged}); again[0] != want[1] {
 		t.Errorf("the measured class is stored again as %+v, want %+v", again[0], want[1])
 	}
-	// Past the write's last published update the observer's class stands.
 	window.until = 3
 	if closed := storedClasses("room", window, []*queuedClass{class(3, instance, true, inflight, nil)}); closed[0] != (storedClass{changed: true, credit: inflight}) {
 		t.Errorf("a class past the window is stored as %+v, want the class its observer recorded", closed[0])
