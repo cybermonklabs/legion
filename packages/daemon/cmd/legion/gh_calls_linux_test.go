@@ -10,8 +10,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ghOpenPty opens a pseudo-terminal and returns its master and the path of its slave, which Linux
-// numbers under /dev/pts.
 func ghOpenPty(t *testing.T) (*os.File, string) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)

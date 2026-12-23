@@ -11,33 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The tests of what `legion gh` and `legion leak-check pre-push` say when GitHub answers the leak
-// guard's REST visibility read with 404, through gh or through the curl read the guard makes after
-// gh could not reach GitHub. Both refuse the write, exit 2, as for every read that did not answer,
-// with words that say GitHub answered 404 for the repository, and with neither the setup error's
-// marker nor a refusal's: the write named no private text, and no check failed to run. Every other
-// failure of the read keeps the setup error it was, a 500 among them.
-
-// noSuchRepo is the repository these tests write to: one of an owner gitCredentialBundle serves,
-// acme, under a name GitHub answers 404 for.
 const noSuchRepo = "acme/no-such-repo"
 
-// notFoundSays is the whole of what the guard says of a write refused because GitHub answered its
-// visibility read of noSuchRepo with 404, what being the write in the guard's words.
 func notFoundSays(what string) string {
 	return what + ": GitHub answers 404 for " + noSuchRepo + ", so the repository does not exist or this credential cannot read it"
 }
 
-// guardMarkers are the setup error's marker and a refusal's, which no not-found answer holds.
 var guardMarkers = []string{"LEAK CHECK SETUP ERROR", "LEAK CHECK: refusing"}
 
-// restRead is the guard's REST visibility read of noSuchRepo, as the stand-in real gh records it.
 var restRead = strings.Join(leakguard.VisibilityReadWithHeadersArgs(noSuchRepo), " ")
 
-// visibilityReadGh writes a stand-in real gh, for LEGION_GH_PATH. It answers `[<command>] --help`
-// with gh's saved help (ghStandInHelp), appends the arguments of every other run to record, one
-// line each, and does what read says for the guard's REST visibility read of noSuchRepo; any other
-// run, the call itself among them, prints "gh ran" and exits 0.
 func visibilityReadGh(t *testing.T, read string) (stub, record string) {
 	t.Helper()
 	help, err := filepath.Abs(ghHelpDir)
@@ -56,8 +39,6 @@ func visibilityReadGh(t *testing.T, read string) (stub, record string) {
 	return stub, record
 }
 
-// ghAnswers is a REST read of the stand-in real gh that prints answer on standard output alone
-// (leakguardtest.GhReadNotFound is one, gh's own line after its body) and exits 1.
 func ghAnswers(t *testing.T, answer string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "answer")
@@ -67,16 +48,10 @@ func ghAnswers(t *testing.T, answer string) string {
 	return printsAnswer(path, 1)
 }
 
-// ghCannotReachGitHub is a REST read of the stand-in real gh that fails as every gh call failed in
-// the busy one-CPU pod: Go's error for the request, naming its URL, and exit 1.
 var ghCannotReachGitHub = "printf '%s\\n' " + shellWord(`Get "https://api.github.com/repos/`+noSuchRepo+`": net/http: TLS handshake timeout`) + " >&2\nexit 1\n"
 
-// curlServerError is a stand-in curl to which GitHub answered 500.
 const curlServerError = "printf 'HTTP/2 500\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n{\"message\":\"Server Error\"}'\nexit 0\n"
 
-// visibilityReadCase is one row of these tests: what the stand-in real gh does for the guard's
-// REST read, what the stand-in curl does where the guard reads through it, how often curl runs,
-// and, for a read that is not GitHub's 404, what the refusal holds in place of notFoundSays.
 type visibilityReadCase struct {
 	name     string
 	gh       func(t *testing.T) string
@@ -85,13 +60,8 @@ type visibilityReadCase struct {
 	says     string
 }
 
-// curlNotFound serves GitHub's 404 from ../../internal/leakguard/testdata/fork-read/not-found.http.
 func curlNotFound(t *testing.T) string { return printsAnswer(forkReadFixture(t, "not-found.http"), 0) }
 
-// visibilityReadCases are the rows both tests read the visibility through, what being the write
-// in the guard's words: GitHub's 404 through gh (leakguardtest.GhReadNotFound), after which curl
-// never runs; GitHub's 404 through curl, after gh could not reach GitHub; and a 500 each way
-// (leakguardtest.GhReadServerError, and curl's), which stays a setup error.
 func visibilityReadCases(what string) []visibilityReadCase {
 	setupError := "LEAK CHECK SETUP ERROR: " + what + ": the visibility of " + noSuchRepo + " could not be read"
 	ghNotFound := func(t *testing.T) string { return ghAnswers(t, leakguardtest.GhReadNotFound) }
@@ -105,9 +75,6 @@ func visibilityReadCases(what string) []visibilityReadCase {
 	}
 }
 
-// saysWhatWasRead fails the test unless printed is what tc's read makes the guard say of what: the
-// not-found words with neither marker, or, for a read that is not GitHub's 404, tc.says and no
-// not-found words.
 func saysWhatWasRead(t *testing.T, tc visibilityReadCase, printed, what string) {
 	t.Helper()
 	if tc.says != "" {
@@ -143,15 +110,12 @@ func TestGhTellsAVisibilityRead404AsNotFound(t *testing.T) {
 	for _, read := range visibilityReadCases("the gh call") {
 		calls := [][]string{get, patch}
 		if read.says != "" {
-			// A read that is not GitHub's 404 is control enough through one call.
 			calls = calls[:1]
 		}
 		for _, args := range calls {
 			t.Run(read.name+", gh "+strings.Join(args, " "), func(t *testing.T) {
 				stub, record := visibilityReadGh(t, read.gh(t))
 				curl := newFakeGitHub(t, "ghs_acme_write", read.curl(t))
-				// The fixture rule file is named: with no rule file the guard reads no
-				// destination's visibility.
 				code, stdout, stderr := legionGh(t, map[string]string{
 					"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 					"GH_TOKEN": "", "GITHUB_TOKEN": "", "XDG_STATE_HOME": t.TempDir(),
@@ -209,18 +173,8 @@ func TestLeakCheckPrePushTellsAVisibilityRead404AsNotFound(t *testing.T) {
 	}
 }
 
-// refusedRefDeletion is git's pre-push line for a push that deletes a ref named for a host the
-// rules refuse: its name is the push's one record, so a scan refuses the push and no scan passes
-// it, and no git reads a commit.
 var refusedRefDeletion = "refs/heads/work " + noSHA + " refs/heads/legion/" + leakguardtest.RulesHost + " " + noSHA + "\n"
 
-// pushVisibilityReadEnv readies the in-process `legion leak-check pre-push` of a push to
-// noSuchRepo, whose visibility the guard reads as read says: with the stand-in real gh, which the
-// command's guard runs itself (ghGuardRead), and after gh could not reach GitHub through the
-// stand-in curl leakguardCurl names, under a stand-in check that passes and the fixture rule file
-// (leakguardtest.WriteRules), in a working directory of the test's own, with a git that records
-// each run and fails: with no rule file named the guard reads no destination's visibility. It
-// answers the stand-in real gh's record, the stand-in curl and git's record.
 func pushVisibilityReadEnv(t *testing.T, root, defaultDir string, read visibilityReadCase) (record string, curl fakeGitHub, gitRecord string) {
 	t.Helper()
 	stub, record := visibilityReadGh(t, read.gh(t))

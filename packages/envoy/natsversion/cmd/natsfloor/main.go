@@ -24,7 +24,6 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		// Exit 2 says the call named nothing, whether or not stderr takes the usage line.
 		_, _ = fmt.Fprintln(stderr, "usage: natsfloor VERSION...")
 		return 2
 	}
@@ -43,7 +42,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func writeFailed(stderr io.Writer, err error) int {
-	// The failure exit does not depend on whether stderr accepts the diagnostic.
 	_, _ = fmt.Fprintf(stderr, "natsfloor: could not write the answer: %v\n", err)
 	return 1
 }

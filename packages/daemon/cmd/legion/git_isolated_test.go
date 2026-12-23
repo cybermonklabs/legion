@@ -7,14 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// isolatedMessage is the message of each commit these tests make: it carries another session's
-// Omp-Session line, so the session's own line is one the message lacks.
 const isolatedMessage = "isolated\n\nOmp-Session: other-session"
 
-// isolatedCommit makes the commit `commit --allow-empty -m <isolatedMessage>` in a new repository,
-// through `legion git --real <the compiled git>` when wrapped and with that git alone otherwise.
-// The environment is trailerEnv's with a session and a role whose lines legion git would add, the
-// fixed author and committer dates, and set. It answers HEAD's id and message.
 func isolatedCommit(t *testing.T, wrapped bool, set ...string) (id, message string) {
 	t.Helper()
 	git := fixturegit.CompiledGit(t)
@@ -38,8 +32,6 @@ func isolatedCommit(t *testing.T, wrapped bool, set ...string) (id, message stri
 	return strings.TrimSuffix(stdout, "\n"), trailerMessage(t, git, repo)
 }
 
-// assertGitAlonesCommit fails unless the commit through legion git under set is the one git alone
-// makes under set: the same id, so the same message.
 func assertGitAlonesCommit(t *testing.T, set ...string) {
 	t.Helper()
 	aloneID, alone := isolatedCommit(t, false, set...)

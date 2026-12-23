@@ -44,7 +44,6 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {

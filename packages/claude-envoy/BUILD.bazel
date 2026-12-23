@@ -404,6 +404,15 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "owner_client",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The package's changelog configuration and the fragments it has not released, for the check that
 # renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(

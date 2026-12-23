@@ -90,8 +90,6 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 	}
 }
 
-// settleFact applies a fact that writes only the issue's record, which runs the settle
-// (held_release_test.go).
 func settleFact(t *testing.T, rig *waitRig) {
 	t.Helper()
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
