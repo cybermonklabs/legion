@@ -109,6 +109,9 @@ func (e Envelope) Validate() error {
 	if e.GithubBody != "" && strings.TrimSpace(e.GithubBody) == "" {
 		return fmt.Errorf("github_body must not be empty")
 	}
+	if e.HolderEpoch != nil && *e.HolderEpoch < 1 {
+		return fmt.Errorf("holder_epoch must be at least 1")
+	}
 	if err := e.Format.Validate(); err != nil {
 		return err
 	}
