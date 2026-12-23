@@ -133,6 +133,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
+		_, _, _ = artifactProject(r.Context(), s.deps.Store.Pool, r.PathValue("room"))
 		ctx := r.Context()
 		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
 			reader.Viewer = read.viewer
