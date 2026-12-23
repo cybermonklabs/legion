@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -174,11 +173,11 @@ func (r *remadeFailures) forget(consumer string, seq uint64) {
 
 // readRemadeFailures adds to remade every open failure consumer has, which createConsumer is
 // making again at a stored position.
-func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consumer string, remade *remadeFailures) error {
+func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consumer, wakeStreamID string, remade *remadeFailures) error {
 	var failures []record.OpenFailure
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		failures, err = record.NewStore().ListPassedFailures(ctx, tx, project, consumer, math.MaxUint64)
+		failures, err = record.NewStore().ListRemadeFailures(ctx, tx, project, consumer, wakeStreamID)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the open failures of durable consumer %s: %w", consumer, err)
@@ -234,14 +233,19 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
 // the fact's source and event id where it decoded, on the stream the consumer opened.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
-	var generation int64
-	if r.wakeStreamID != "" && r.projectWake != nil {
-		generation = r.projectWake.trust.RecordGeneration
-	}
+	wake := r.wakeFailureKey()
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, WakeStreamID: r.wakeStreamID,
-		WakeRecordGeneration: generation, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
+		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, WakeStreamID: wake.StreamID,
+		WakeRecordGeneration: wake.Generation, StoredAt: metadata.Timestamp,
+		Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
 		EventSource: source, EventID: eventID}
+}
+
+func (r consumerRun) wakeFailureKey() record.WakeFailureKey {
+	if r.wakeStreamID == "" || r.projectWake == nil {
+		return record.WakeFailureKey{}
+	}
+	return r.projectWake.failureKey()
 }
 
 // mayHaveFailed says whether a delivery's message may have an open failure: JetStream has
@@ -257,7 +261,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 		return nil
 	}
 	return &streamPosition{project: r.spec.Project, consumer: logicalConsumer(metadata), seq: metadata.Sequence.Stream,
-		time: metadata.Timestamp, openFailure: mayHaveFailed}
+		time: metadata.Timestamp, wakeStreamID: r.wakeStreamID, openFailure: mayHaveFailed}
 }
 
 // cleared is a delivery that succeeded with no transaction, acknowledged: its open failure is
@@ -267,7 +271,7 @@ func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadat
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	consumer := logicalConsumer(metadata)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp)
+		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp, r.wakeStreamID)
 		return err
 	}); err != nil {
 		r.spec.Logger.Warn("intake: the open failure of a message acknowledged with no transaction was not deleted; the sweep may give it up",
@@ -344,12 +348,8 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	now := spec.Clock.Now()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		intake := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
-		failure, err := record.NewStore().NoteRedelivery(ctx, tx, intake, int(delivered), now)
+		failure, err := record.NewStore().NoteRedelivery(ctx, tx, r.intakeMessage(message, metadata, decoded.Source, decoded.EventID), int(delivered), now)
 		if err != nil {
-			return err
-		}
-		if err := checkWakeFailureGeneration(intake, failure); err != nil {
 			return err
 		}
 		switch {
@@ -462,9 +462,6 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		if err != nil {
 			return err
 		}
-		if err := checkWakeFailureGeneration(failing, failure); err != nil {
-			return err
-		}
 		if readFailed {
 			if err := record.SetIntakeHeldReview(ctx, tx, failure.ID, held.rowID, spec.Project); err != nil {
 				return err
@@ -494,13 +491,6 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		return false, errors.Join(err, r.noteFailureAlone(ctx, failing, int(delivered), lastError, now))
 	}
 	return false, err
-}
-
-func checkWakeFailureGeneration(message record.IntakeMessage, failure record.IntakeFailure) error {
-	if message.WakeRecordGeneration != 0 && message.WakeRecordGeneration != failure.WakeRecordGeneration {
-		return errors.New("the recorded intake failure belongs to a different project wake generation")
-	}
-	return nil
 }
 
 // noteFailureAlone records, in a transaction of its own, that delivery delivered of failing, the
@@ -629,6 +619,7 @@ type failureSweep struct {
 	pool     store.TxPool
 	info     func(context.Context, string) (*jetstream.ConsumerInfo, error)
 	names    []string
+	project  *projectWake
 	previous map[string]sweptPass
 }
 
@@ -638,13 +629,10 @@ type sweptPass struct {
 	listed map[int64]bool
 }
 
-// failureSweep is the sweep of the three durable consumers.
+// failureSweep is the sweep of the daemon's shared durables and its project wake durable.
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
 	names := []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
-	if p := c.projectWake.Load(); p != nil {
-		names = append(names, p.progress.name)
-	}
 	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
 }
 
@@ -654,6 +642,7 @@ func (c *Consumers) sweepFailures(ctx context.Context) error {
 	var seen wakeFloorProgress
 	return runFailureSweep(ctx, c.sweepEvery, func(ctx context.Context) {
 		p := c.projectWake.Load()
+		sweep.project = p
 		if p != nil && !slices.Contains(sweep.names, p.progress.name) {
 			sweep.names = append(sweep.names, p.progress.name)
 		}
@@ -699,6 +688,13 @@ func (s *failureSweep) pass(ctx context.Context) {
 // naming (Consumers.consumerInfo), as every reader of a durable reads it: the fixed name itself on
 // fixed names, and the consumer the selection record selects on fresh ones.
 func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPass, bool) {
+	var wake record.WakeFailureKey
+	if name == projectWakeConsumerName(s.spec.Project) {
+		if s.project == nil {
+			return sweptPass{}, false
+		}
+		wake = s.project.failureKey()
+	}
 	spec := s.spec
 	at := spec.Clock.Now()
 	read, cancel := context.WithTimeout(ctx, consumerLagBound)
@@ -719,7 +715,7 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 	var listed []record.OpenFailure
 	if err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var listErr error
-		listed, listErr = records.ListPassedFailures(ctx, tx, spec.Project, name, floor)
+		listed, listErr = records.ListPassedFailures(ctx, tx, spec.Project, name, floor, wake)
 		return listErr
 	}); err != nil {
 		if ctx.Err() == nil {

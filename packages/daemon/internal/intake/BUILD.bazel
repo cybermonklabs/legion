@@ -195,6 +195,7 @@ go_test(
         "wake_project_test.go",
         "wake_retry_test.go",
         "wake_test.go",
+        "wake_trust_failure_test.go",
         "wake_trust_generation_test.go",
         "wake_trust_test.go",
         "watched_workflows_test.go",

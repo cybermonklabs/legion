@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -248,6 +249,19 @@ func TestWakeRetireOnJetStream(t *testing.T) {
 		assertOnlyLiteralDelete(t)
 		config := replacement.Config
 		config.Metadata = map[string]string{"envoy.wake_record_generation": "2"}
+		config.OptStartSeq = newStart + 1
+		wrongStart, err := stream.CreateConsumer(ctx, config)
+		require.NoError(t, err)
+		event, actual, err = verifyWakeRetirement(ctx, stream, old, 2, newStart)
+		require.ErrorContains(t, err, "unverified replacement", "the wrong-start replacement must be refused")
+		require.Equal(t, "consumer_recreated", event)
+		require.Nil(t, actual)
+		assertIdentity(t, wrongStart.CachedInfo())
+		assertDeleteCount(t, 0)
+
+		require.NoError(t, stream.DeleteConsumer(ctx, target))
+		assertOnlyLiteralDelete(t)
+		config.OptStartSeq = newStart
 		successor, err := stream.CreateConsumer(ctx, config)
 		require.NoError(t, err)
 		event, actual, err = verifyWakeRetirement(ctx, stream, old, 2, newStart)
@@ -256,5 +270,31 @@ func TestWakeRetireOnJetStream(t *testing.T) {
 		require.NotNil(t, actual)
 		require.Equal(t, successor.CachedInfo().Created, actual.Created)
 		assertDeleteCount(t, 0)
+	})
+	t.Run("archive has to name the superseded generation", func(t *testing.T) {
+		require.NoError(t, stream.DeleteConsumer(ctx, target))
+		assertOnlyLiteralDelete(t)
+		config := old.Config
+		config.Metadata = map[string]string{"envoy.wake_record_generation": "2"}
+		marked, err := stream.CreateConsumer(ctx, config)
+		require.NoError(t, err)
+		archive := marked.CachedInfo()
+
+		receipt := filepath.Join(t.TempDir(), "retirement.jsonl")
+		output, err := invoke(t, project, validRecord, archive, receipt)
+		if err == nil {
+			t.Fatal("a live archive from the wrong generation was not refused")
+		}
+		require.Contains(t, output, "superseded wake generation")
+		assertIdentity(t, archive)
+		assertDeleteCount(t, 0)
+		_, err = os.Stat(receipt)
+		require.ErrorIs(t, err, os.ErrNotExist)
+
+		genThree := strings.NewReplacer(`"record_generation":2`, `"record_generation":3`, `"generation":1`, `"generation":2`).Replace(validRecord)
+		output, err = invoke(t, project, genThree, archive, receipt)
+		require.NoError(t, err, "%s", output)
+		assertOnlyLiteralDelete(t)
+		assertOthers(t)
 	})
 }

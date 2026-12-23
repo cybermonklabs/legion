@@ -120,6 +120,11 @@ func retireProjectWake(ctx context.Context, opts wakeRetireOptions) (result erro
 		config.DeliverSubject != "" || config.AckPolicy != jetstream.AckExplicitPolicy {
 		return errors.New("--before does not show the old start of a project wake consumer")
 	}
+	previous := record.Supersedes.Generation
+	marker, hasMarker := config.Metadata[listenerwire.WakeRecordGenerationMetadata]
+	if (previous == 1 && hasMarker) || (previous > 1 && marker != strconv.FormatInt(previous, 10)) {
+		return errors.New("--before does not match the superseded wake generation")
+	}
 
 	credential, err := nats.NkeyOptionFromSeed(opts.seedFile)
 	if err != nil {
@@ -238,7 +243,7 @@ func retireProjectWake(ctx context.Context, opts wakeRetireOptions) (result erro
 		return finish(event, err)
 	}
 	if err := checkStream(); err != nil {
-		return finish("delete_unconfirmed", err)
+		return finish("deleted_stream_unverified", fmt.Errorf("retirement confirmed but the stream recheck failed: %w", err))
 	}
 	entry.Replacement = replacement
 	return finish(event, nil)

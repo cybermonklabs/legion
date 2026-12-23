@@ -1026,7 +1026,7 @@ func populatedIntake(s *seeding) {
 	var listed []record.OpenFailure
 	s.in("the sweep's pass that listed the review event", func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		listed, err = s.records.ListPassedFailures(ctx, tx, "LEGION", passed.Consumer, passed.StreamSeq)
+		listed, err = s.records.ListPassedFailures(ctx, tx, "LEGION", passed.Consumer, passed.StreamSeq, record.WakeFailureKey{})
 		return err
 	})
 	if len(listed) != 1 {

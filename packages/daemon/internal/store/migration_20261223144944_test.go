@@ -25,7 +25,9 @@ func legacyWakeStore(t *testing.T) *Store {
 		insert into intake_failures (project, consumer, subject, stream_seq, wake_stream_id,
 			stored_at, payload, first_failed_at, updated_at, deliveries)
 		values ('LEGION', 'legion-go-LEGION-wake-project', 'notifications.legion.legion.wake', 83,
-			'stream-1', now(), 'wake bytes', now(), now(), 1);`)
+			'stream-1', now(), 'wake bytes', now(), now(), 1),
+		('LEGION', 'legion-go-LEGION-wake', 'notifications.legion.wake', 83,
+			'', now(), 'shared wake bytes', now(), now(), 1);`)
 	if err != nil {
 		t.Fatalf("seed generation-one wake data before the migration: %v", err)
 	}
@@ -46,8 +48,8 @@ func TestWakeRecordGenerationWayBackRestoresGenerationOne(t *testing.T) {
 	got := rowsAsText(t, st, `select 'trust:' || record_generation || ':' || (supersedes is null)::text from wake_trust
 		union all select 'floor:' || record_generation from wake_ack_floors
 		union all select 'failure:' || wake_record_generation from intake_failures order by 1`)
-	if want := []string{"failure:1", "floor:1", "trust:1:true"}; !slices.Equal(got, want) {
-		t.Fatalf("generation-one rows after upgrade = %q, want %q", got, want)
+	if want := []string{"failure:0", "failure:1", "floor:1", "trust:1:true"}; !slices.Equal(got, want) {
+		t.Fatalf("generation backfill after upgrade = %q, want %q", got, want)
 	}
 }
 

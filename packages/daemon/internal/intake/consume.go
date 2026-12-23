@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -373,6 +374,8 @@ type Consumers struct {
 	projectWake atomic.Pointer[projectWake]
 	// Only the boot lookup and the project wake loop write this after proving there is no row.
 	waitingForWakeTrustMount bool
+	// Once boot or first activation authorizes a record, retry only its durable, not the mount.
+	authorizedWakeTrust *listenerwire.WakeTrustRecord
 	// names is how the three durables are reached, chosen once by ConsumerSpec.Names: fixedNaming
 	// on the fixed names, durableNames on fresh ones.
 	names consumerNaming
@@ -503,7 +506,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
 	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
-	if _, err := consumers.openProjectWake(ctx, stream.CachedInfo()); err != nil {
+	if _, err := consumers.openProjectWake(ctx, stream.CachedInfo(), true); err != nil {
 		spec.Logger.Error("intake: project wake intake refused", "error", err)
 	}
 	deletePreviousConsumers(ctx, stream, spec)
@@ -754,9 +757,10 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 			config.OptStartSeq = max(floor+1, config.OptStartSeq)
 			config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		}
+		return stream.CreateConsumer(ctx, config)
 	}
 	if config.OptStartSeq > 0 {
-		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
+		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, "", remade); err != nil {
 			return nil, err
 		}
 		return stream.CreateConsumer(ctx, config)
@@ -773,7 +777,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		}
 		return consumer, err
 	}
-	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
+	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, "", remade); err != nil {
 		return nil, err
 	}
 	fresh, err := js.Stream(ctx, notificationStream)

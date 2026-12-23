@@ -544,8 +544,8 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 		default:
 			physical.DeliverPolicy, physical.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start.Seq
 		}
-		if start.Native != consumernames.NativeNew {
-			if err := readRemadeFailures(ctx, d.pool, d.project, config.Durable, d.remade); err != nil {
+		if start.Native != consumernames.NativeNew && config.Durable != projectWakeConsumerName(d.project) {
+			if err := readRemadeFailures(ctx, d.pool, d.project, config.Durable, "", d.remade); err != nil {
 				return nil, err
 			}
 		}

@@ -40,8 +40,11 @@ admin credential. The shared `legion-go-<KEY>-wake` consumer is unchanged.
    consumer's raw JetStream `ConsumerInfo` JSON. Verify that the project's deployment uses
    fixed consumer names. Install the superseding wake trust record through the deployment
    procedure.
-2. Restart the daemon once. Confirm that it commits the new boundary and reports `awaiting retire`.
-3. With the daemon still running, run the command with the archive and superseding record.
+2. Restart the daemon once. A running daemon does not adopt a higher generation just because
+   its mount changes. Confirm that the restarted daemon commits the new boundary and reports
+   `awaiting retire`.
+3. With the daemon still running, run the command with the superseded generation's archive
+   and the superseding record.
    Use a new local file for the receipt. Do not do another retirement or restore in parallel:
    JetStream deletes by name and cannot make that operation conditional on creation time.
 
@@ -62,8 +65,9 @@ admin credential. The shared `legion-go-<KEY>-wake` consumer is unchanged.
    retry opens the fixed consumer at the first sequence after the new boundary and reads a wake.
 
 On error, compare the live stream identity, consumer creation time, and start sequence with the
-saved inputs. Do not retry a delete whose outcome is unconfirmed. If the name belongs to a new
-consumer, the command does not delete it again.
+saved inputs. `deleted_stream_unverified` means the consumer was retired but the final stream check
+failed. Do not send another delete after that result or after `delete_unconfirmed`. If the name
+belongs to a new consumer, the command does not delete it again.
 
 ## What `gcp:NatsHub` deploys
 

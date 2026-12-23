@@ -246,7 +246,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			gave := givenUp(t, st, failingMessage("LEGION", 42))
 			inTx(t, st, func(tx pgx.Tx) {
 				for _, failure := range []IntakeFailure{open, gave} {
-					cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", failure.Consumer, failure.StreamSeq, failure.StoredAt)
+					cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", failure.Consumer, failure.StreamSeq, failure.StoredAt, "")
 					must(t, err)
 					if cleared != !failure.GivenUp() {
 						t.Fatalf("ClearIntakeFailure of record %d (given up %t) cleared %t, want the open failure alone cleared", failure.ID, failure.GivenUp(), cleared)
@@ -266,7 +266,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			var got []OpenFailure
 			inTx(t, st, func(tx pgx.Tx) {
 				var err error
-				got, err = records.ListPassedFailures(ctx, tx, "LEGION", below.Consumer, 42)
+				got, err = records.ListPassedFailures(ctx, tx, "LEGION", below.Consumer, 42, WakeFailureKey{})
 				must(t, err)
 			})
 			want := []OpenFailure{{ID: below.ID, StreamSeq: 41}, {ID: at42.ID, StreamSeq: 42}}
@@ -416,70 +416,102 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 	}
 }
 
-func TestIntakeFailureKeepsTheGenerationOfItsReplayPayload(t *testing.T) {
+func TestAcceptanceReusedWakeKeyDoesNotTouchOldFailure(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		gaveUp bool
+	}{
+		{"old failure is open", false},
+		{"old failure is already given up", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := migratedStore(t)
+			records := NewStore()
+			old := failingMessage("LEGION", 83)
+			old.Consumer, old.Subject = "legion-go-LEGION-wake-project", "notifications.legion.legion.wake"
+			old.WakeStreamID, old.WakeRecordGeneration = "restored-stream", 1
+			old.Payload, old.EventID = []byte("old wake"), "old-wake"
+			first := noteFailureAt(t, st, old, 1, "old handler failed", old.StoredAt)
+			if row.gaveUp {
+				inTx(t, st, func(tx pgx.Tx) {
+					_, ok, err := records.GiveUpIntakeMessage(ctx, tx, old.Project, first.ID, GiveUpBound, "old failure ended", old.StoredAt.Add(time.Second))
+					must(t, err)
+					if !ok {
+						t.Fatal("fixture did not give up the old failure")
+					}
+				})
+				first, _ = failureOf(t, st, first.ID)
+			}
+
+			reused := old
+			reused.WakeRecordGeneration = 2
+			reused.Payload, reused.EventID = []byte("new malformed wake"), ""
+			var replacement IntakeFailure
+			var logged bool
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				replacement, logged, err = records.RecordUndecodable(ctx, tx, reused, 1, "bad new payload", old.StoredAt.Add(time.Minute))
+				must(t, err)
+			})
+			if !logged || replacement.ID == first.ID || replacement.WakeRecordGeneration != 2 {
+				t.Errorf("the reused wake key was not given up independently: logged=%t row=%+v", logged, replacement)
+			}
+			holds(t, st, "giving up a reused wake key", first)
+			failure, found := failureOf(t, st, replacement.ID)
+			if !found || !failure.GivenUp() || !reflect.DeepEqual(failure.Payload, reused.Payload) {
+				t.Fatalf("new wake failure does not keep its own payload: %+v", failure)
+			}
+		})
+	}
+}
+
+func TestWakeSweepReadsOnlyItsGenerationAndClearKeepsOtherStreams(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()
-	old := failingMessage("LEGION", 83)
-	old.Consumer, old.Subject = "legion-go-LEGION-wake-project", "notifications.legion.legion.wake"
-	old.WakeStreamID, old.WakeRecordGeneration = "restored-stream", 1
-	old.Payload, old.EventSource, old.EventID = []byte("old wake"), "envoy", "old-wake"
-	first := noteFailureAt(t, st, old, 1, "handler failed", old.StoredAt)
-
-	reused := old
-	reused.WakeRecordGeneration = 2
-	reused.Payload, reused.EventID = []byte("new wake"), "new-wake"
-	later := old.StoredAt.Add(time.Minute)
+	message := failingMessage("LEGION", 83)
+	message.Consumer, message.Subject = "legion-go-LEGION-wake-project", "notifications.legion.legion.wake"
+	keys := []WakeFailureKey{
+		{StreamID: "restored", Generation: 1},
+		{StreamID: "restored", Generation: 2},
+		{StreamID: "another-stream", Generation: 2},
+	}
+	var rows []IntakeFailure
+	for _, key := range keys {
+		message.WakeStreamID, message.WakeRecordGeneration = key.StreamID, key.Generation
+		rows = append(rows, noteFailureAt(t, st, message, 1, "handler failed", message.StoredAt))
+	}
 	inTx(t, st, func(tx pgx.Tx) {
-		redelivery, err := records.NoteRedelivery(ctx, tx, reused, 2, later)
-		must(t, err)
-		if redelivery.ID != first.ID || redelivery.WakeRecordGeneration != 1 {
-			t.Fatalf("redelivery with the reused key returned id %d, generation %d, want id %d at generation 1",
-				redelivery.ID, redelivery.WakeRecordGeneration, first.ID)
+		for i, key := range keys {
+			got, err := records.ListPassedFailures(ctx, tx, message.Project, message.Consumer, message.StreamSeq, key)
+			must(t, err)
+			want := []OpenFailure{{ID: rows[i].ID, StreamSeq: message.StreamSeq}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("passed failures for activation %+v = %+v, want %+v", key, got, want)
+			}
 		}
-		failed, err := records.NoteFailure(ctx, tx, reused, 2, "handler failed again", later)
+		remade, err := records.ListRemadeFailures(ctx, tx, message.Project, message.Consumer, keys[0].StreamID)
 		must(t, err)
-		if failed.ID != first.ID || failed.WakeRecordGeneration != 1 {
-			t.Fatalf("failure with the reused key returned id %d, generation %d, want id %d at generation 1",
-				failed.ID, failed.WakeRecordGeneration, first.ID)
+		if len(remade) != 2 || remade[0].ID == remade[1].ID ||
+			(remade[0].ID != rows[0].ID && remade[0].ID != rows[1].ID) ||
+			(remade[1].ID != rows[0].ID && remade[1].ID != rows[1].ID) {
+			t.Fatalf("recreation must see both open generations in the same stream: %+v", remade)
 		}
-		got, ok, err := records.RecordUndecodable(ctx, tx, reused, 3, "bad payload", later)
+		deleted, err := records.ClearIntakeFailure(ctx, tx, message.Project, message.Consumer, message.StreamSeq, message.StoredAt, keys[0].StreamID)
 		must(t, err)
-		if !ok || got.ID != first.ID || got.WakeRecordGeneration != 1 {
-			t.Fatalf("give-up with the reused key returned %t, id %d, generation %d, want id %d at generation 1",
-				ok, got.ID, got.WakeRecordGeneration, first.ID)
+		if !deleted {
+			t.Fatal("clear did not remove the failure from the selected stream")
 		}
 	})
-
-	// The stream and sequence can repeat; a different stored time gives the new payload its own row.
-	reused.StoredAt = old.StoredAt.Add(time.Microsecond)
-	reused.EventSource, reused.EventID = "", ""
-	var newID int64
-	inTx(t, st, func(tx pgx.Tx) {
-		got, ok, err := records.RecordUndecodable(ctx, tx, reused, 1, "bad payload", later)
-		must(t, err)
-		if !ok || got.ID == first.ID || got.WakeRecordGeneration != 2 {
-			t.Fatalf("give-up with a different key returned %t, id %d, generation %d, want a new id at generation 2",
-				ok, got.ID, got.WakeRecordGeneration)
+	for _, failure := range rows[:2] {
+		if _, found := failureOf(t, st, failure.ID); found {
+			t.Fatalf("clear left generation %d's open failure behind", failure.WakeRecordGeneration)
 		}
-		newID = got.ID
-	})
-
-	inTx(t, st, func(tx pgx.Tx) {
-		claim, err := records.ClaimIntakeReplay(ctx, tx, old.Project, IntakeSelector{Consumer: old.Consumer, ThroughSeq: old.StreamSeq},
-			2, time.Minute, later)
-		must(t, err)
-		if len(claim.Records) != 2 {
-			t.Fatalf("claimed %d records, want an old and a new one", len(claim.Records))
-		}
-		if got := claim.Records[0]; got.ID != first.ID || !reflect.DeepEqual(got.IntakeMessage, old) {
-			t.Fatalf("old replay row = %d, %#v; want %d, %#v", got.ID, got.IntakeMessage, first.ID, old)
-		}
-		if got := claim.Records[1]; got.ID != newID || !reflect.DeepEqual(got.IntakeMessage, reused) {
-			t.Fatalf("new replay row = %d, %#v; want %d, %#v", got.ID, got.IntakeMessage, newID, reused)
-		}
-	})
+	}
+	holds(t, st, "clearing a different stream", rows[2])
 }
 
 // A replay's claim holds its record against a second replay and a discard for as long as the
@@ -667,7 +699,7 @@ func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 		if ok, err := records.FailIntakeReplay(ctx, tx, "LEGION", theirs.ID, "not ours", later); err != nil || ok {
 			t.Errorf("LEGION's failed replay of OTHER's record = %t, %v; want nothing written", ok, err)
 		}
-		if listed, err := records.ListPassedFailures(ctx, tx, "LEGION", open.Consumer, 100); err != nil || len(listed) != 0 {
+		if listed, err := records.ListPassedFailures(ctx, tx, "LEGION", open.Consumer, 100, WakeFailureKey{}); err != nil || len(listed) != 0 {
 			t.Errorf("LEGION's list of OTHER's consumer = %v, %v; want none", listed, err)
 		}
 		if swept, err := records.SweepPassedFailures(ctx, tx, "LEGION", []int64{open.ID}, later, later); err != nil || len(swept) != 0 {
@@ -676,7 +708,7 @@ func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 		if _, ok, err := records.GiveUpIntakeMessage(ctx, tx, "LEGION", open.ID, GiveUpBound, "not ours", later); err != nil || ok {
 			t.Errorf("LEGION's give-up of OTHER's open failure = %t, %v; want nothing given up", ok, err)
 		}
-		if cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", open.Consumer, open.StreamSeq, open.StoredAt); err != nil || cleared {
+		if cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", open.Consumer, open.StreamSeq, open.StoredAt, ""); err != nil || cleared {
 			t.Errorf("LEGION's clear of OTHER's open failure = %t, %v; want nothing cleared", cleared, err)
 		}
 		giveUps, err := records.OpenIntakeGiveUps(ctx, tx, "LEGION", 50)

@@ -49,7 +49,7 @@ type wakeTrustLookup struct {
 	rejectedMount error
 }
 
-func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo, fixed bool) (wakeTrustLookup, error) {
+func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo, fixed, startup bool) (wakeTrustLookup, error) {
 	input, mountErr := readWakeTrustFile(file)
 	if mountErr == nil && input != nil {
 		mountErr = validateWakeTrust(*input, project, info)
@@ -82,6 +82,9 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 		}
 		if input != nil && !sameWakeTrustRecord(committed, *input) {
 			mountErr = checkWakeTrustSupersession(committed, *input)
+			if mountErr == nil && !startup {
+				mountErr = errors.New("wake trust supersession requires a daemon restart")
+			}
 			if mountErr == nil {
 				if err := replaceWakeTrust(ctx, tx, *input); err != nil {
 					return err

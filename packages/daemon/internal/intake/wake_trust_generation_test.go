@@ -2,6 +2,8 @@ package intake
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -22,6 +24,56 @@ func wakeRollbackRecord(previous listenerwire.WakeTrustRecord, observed uint64) 
 	next.Supersedes = &listenerwire.WakeTrustSupersedes{Generation: next.RecordGeneration - 1,
 		BoundarySeq: previous.Sequence, ObservedLastSeq: observed, ReadAt: time.Now().UTC(), Reason: "stream-rollback"}
 	return next
+}
+
+func TestRunningProjectWakeReaderDoesNotAdoptSupersessionWithoutRestart(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	publish(t, js, wakeTestPrivate, []byte("{}"))
+	prior := wakeTestRecord(publish(t, js, wakeTestPrivate, []byte("{}")).Sequence)
+	writeWakeTrustRecord(t, spec.WakeTrustFile, prior)
+	applied := make(chan string, 2)
+	stop := runConsumers(t, openIntake(t, js, pool, spec), wakeTestHandler(applied))
+	original := publishWakeTestFact(t, js, wakeTestPrivate, "original-reader-live")
+	assertAcknowledgedThrough(t, stream, wakeTestProject, original)
+	requireWakeTestFact(t, applied, "original-reader-live")
+
+	// A retained rollback observation can predate new publishes on the live stream.
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeRollbackRecord(prior, 1))
+	if testwait.Holds(projectWakeRetryInterval+spec.AckWait+time.Second, 100*time.Millisecond, func() bool {
+		var generation int64
+		if err := pool.QueryRow(ctx, `select record_generation from wake_trust where project = $1 and stream_id = $2`,
+			spec.Project, wakeTestStreamID).Scan(&generation); err != nil {
+			t.Fatal(err)
+		}
+		return generation != 1
+	}) {
+		t.Fatal("the running daemon adopted a replacement record without its initial restart")
+	}
+	var archived int
+	if err := pool.QueryRow(ctx, `select count(*) from wake_trust_history where project = $1 and stream_id = $2`,
+		spec.Project, wakeTestStreamID).Scan(&archived); err != nil || archived != 0 {
+		t.Fatalf("changing the mount archived %d earlier boundaries without a restart: %v", archived, err)
+	}
+	later := publishWakeTestFact(t, js, wakeTestPrivate, "original-reader-after-mount")
+	assertAcknowledgedThrough(t, stream, wakeTestProject, later)
+	requireWakeTestFact(t, applied, "original-reader-after-mount")
+
+	stop()
+	restarted := openIntake(t, js, pool, spec)
+	if restarted.projectWake.Load() != nil {
+		t.Fatal("the restarted daemon read the stale durable")
+	}
+	var generation int64
+	if err := pool.QueryRow(ctx, `select record_generation from wake_trust where project = $1 and stream_id = $2`,
+		spec.Project, wakeTestStreamID).Scan(&generation); err != nil || generation != 2 {
+		t.Fatalf("the restart did not commit the replacement: generation %d, %v", generation, err)
+	}
 }
 
 func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
@@ -61,13 +113,20 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 	next := wakeRollbackRecord(prior, before.Sequence)
 	writeWakeTrustRecord(t, spec.WakeTrustFile, next)
 	first := publishWakeTestFact(t, js, wakeTestPrivate, "first-after-rollback")
+	reports := []string{"first-after-rollback"}
+	last := first
+	for last.Sequence < oldConfig.OptStartSeq+1 {
+		report := fmt.Sprintf("wake-after-rollback-%d", last.Sequence+1)
+		last = publishWakeTestFact(t, js, wakeTestPrivate, report)
+		reports = append(reports, report)
+	}
 	readers := openIntake(t, js, pool, spec)
 	if readers.projectWake.Load() != nil || logLine(logs.String(), "awaiting retire") == "" {
 		t.Fatalf("boot accepted the stale project durable, want awaiting retire:\n%s", logs)
 	}
 	if held := heldInfo(t, stream, wakeTestProject); held == nil || !held.Created.Equal(old.CachedInfo().Created) ||
-		held.Config.OptStartSeq != prior.Sequence+1 || held.Delivered.Consumer != 0 {
-		t.Fatalf("before retirement the original durable must still be held and unread: %+v", held)
+		held.Config.OptStartSeq != prior.Sequence+1 || held.NumPending == 0 || held.Delivered.Consumer != 0 {
+		t.Fatalf("the stale durable must have wakes available and no deliveries: %+v", held)
 	}
 	var boundary, generation, archived uint64
 	if err := pool.QueryRow(ctx, `select boundary, record_generation from wake_trust where project = $1 and stream_id = $2`,
@@ -78,14 +137,19 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 		spec.Project, wakeTestStreamID).Scan(&archived); err != nil || archived != prior.Sequence {
 		t.Fatalf("archived boundary = %d, %v; want %d", archived, err, prior.Sequence)
 	}
-	applied := make(chan string, 4)
-	defer runConsumers(t, readers, wakeTestHandler(applied))()
+	applied := make(chan string, len(reports)+2)
+	stop := runConsumers(t, readers, wakeTestHandler(applied))
 	testwait.Eventually(t, "the daemon is running its project wake retry loop", func() bool {
 		return logLine(logs.String(), "shared wake intake only; waiting to open the project wake durable") != ""
 	})
-	if held := heldInfo(t, stream, wakeTestProject); held == nil || !held.Created.Equal(old.CachedInfo().Created) {
-		t.Fatalf("the old project durable must remain in place until the operator retires it: %+v", held)
+	if testwait.Holds(projectWakeRetryInterval+time.Second, 100*time.Millisecond, func() bool {
+		held := heldInfo(t, stream, wakeTestProject)
+		return held == nil || !held.Created.Equal(old.CachedInfo().Created) || held.Delivered.Consumer != 0
+	}) {
+		t.Fatal("the running daemon read or replaced the stale durable before retirement")
 	}
+	// A further mount change is not authorized by the restart that committed generation 2.
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeRollbackRecord(next, 0))
 	// This is the operator's credential, not a delete by the daemon.
 	if err := stream.DeleteConsumer(ctx, wakeTestProject); err != nil {
 		t.Fatal(err)
@@ -96,11 +160,17 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 	}) {
 		t.Fatal("the running daemon did not recreate the retired project wake durable within its next retry")
 	}
-	assertAcknowledgedThrough(t, stream, wakeTestProject, first)
-	requireWakeTestFact(t, applied, "first-after-rollback")
-	if held := heldInfo(t, stream, wakeTestProject); held == nil || held.Created.Equal(old.CachedInfo().Created) ||
-		held.Config.OptStartSeq != first.Sequence {
-		t.Fatalf("replacement durable must start after boundary %d: %+v", next.Sequence, held)
+	assertAcknowledgedThrough(t, stream, wakeTestProject, last)
+	for _, report := range reports {
+		requireWakeTestFact(t, applied, report)
+	}
+	replacement := heldInfo(t, stream, wakeTestProject)
+	if replacement == nil || replacement.Created.Equal(old.CachedInfo().Created) || replacement.Config.OptStartSeq != first.Sequence {
+		t.Fatalf("replacement durable must start after boundary %d: %+v", next.Sequence, replacement)
+	}
+	if err := pool.QueryRow(ctx, `select record_generation from wake_trust where project = $1 and stream_id = $2`,
+		spec.Project, wakeTestStreamID).Scan(&generation); err != nil || generation != 2 {
+		t.Fatalf("retry adopted a different wake generation: %d, %v; want the startup generation 2", generation, err)
 	}
 	// Both copies carry one event ID; only a following shared-only wake may apply again.
 	publishWakeTestFact(t, js, legionWakeSubject, "first-after-rollback")
@@ -109,9 +179,6 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 	requireWakeTestFact(t, applied, "shared-after-rollback")
 	// Old stored failures can name a sequence that exists again after the rollback.
 	// They are not evidence of a wake in the replacement generation.
-	for range 2 {
-		publish(t, js, "notifications.rollback-fixture", []byte("{}"))
-	}
 	oldFailure := storedGiveUpOf(t, pool, record.IntakeMessage{Project: spec.Project, Consumer: wakeTestProject,
 		Subject: wakeTestPrivate, StreamSeq: prior.Sequence + 1, StoredAt: time.Now(), WakeStreamID: wakeTestStreamID,
 		WakeRecordGeneration: 1, Payload: envelopeJSON(t, "old-failed-wake", "envoy",
@@ -127,6 +194,23 @@ func TestFixedWakeTrustWaitsForRetirementAfterAStreamRollback(t *testing.T) {
 	answer, err := replay.Replay(ctx, record.IntakeSelector{ID: oldFailure.ID}, "operator")
 	if err != nil || replayed || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayFailed {
 		t.Fatalf("old-generation wake reached replay after its sequence was reused: %+v, %v", answer, err)
+	}
+
+	// A later deploy can reopen the confirmed generation without retiring it a second time.
+	stop()
+	if err := os.Remove(spec.WakeTrustFile); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openIntake(t, js, pool, spec)
+	if reopened.projectWake.Load() == nil {
+		t.Fatalf("a later restart did not reopen its own generation-2 durable:\n%s", logs)
+	}
+	runConsumers(t, reopened, wakeTestHandler(applied))
+	later := publishWakeTestFact(t, js, wakeTestPrivate, "wake-after-later-restart")
+	assertAcknowledgedThrough(t, stream, wakeTestProject, later)
+	requireWakeTestFact(t, applied, "wake-after-later-restart")
+	if held := heldInfo(t, stream, wakeTestProject); held == nil || !held.Created.Equal(replacement.Created) {
+		t.Fatalf("a later restart changed the confirmed generation-2 durable: %+v", held)
 	}
 }
 
@@ -147,12 +231,12 @@ func TestWakeTrustRejectsBadGenerationTransitions(t *testing.T) {
 	}
 	prior := wakeTestRecord(5)
 	writeWakeTrustRecord(t, path, prior)
-	if _, err := wakeTrustFor(ctx, p, prior.Project, path, info, true); err != nil {
+	if _, err := wakeTrustFor(ctx, p, prior.Project, path, info, true, true); err != nil {
 		t.Fatal(err)
 	}
 	current := wakeRollbackRecord(prior, 3)
 	writeWakeTrustRecord(t, path, current)
-	if got, err := wakeTrustFor(ctx, p, prior.Project, path, info, true); err != nil || got.rejectedMount != nil {
+	if got, err := wakeTrustFor(ctx, p, prior.Project, path, info, true, true); err != nil || got.rejectedMount != nil {
 		t.Fatalf("commit current generation: %+v, %v", got, err)
 	}
 
@@ -173,7 +257,7 @@ func TestWakeTrustRejectsBadGenerationTransitions(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			writeWakeTrustRecord(t, path, row.record())
-			got, err := wakeTrustFor(context.Background(), p, prior.Project, path, info, true)
+			got, err := wakeTrustFor(context.Background(), p, prior.Project, path, info, true, true)
 			if err != nil || got.rejectedMount == nil || !sameWakeTrustRecord(got.record, current) {
 				t.Fatalf("bad generation transition was not refused with the current record retained: %+v, %v", got, err)
 			}

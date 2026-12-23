@@ -18,11 +18,12 @@ import (
 // failure (consumerRun.mayHaveFailed), which the position's record deletes in the same
 // transaction, so a fact that applies never leaves one behind.
 type streamPosition struct {
-	project     string
-	consumer    string
-	seq         uint64
-	time        time.Time
-	openFailure bool
+	project      string
+	consumer     string
+	seq          uint64
+	time         time.Time
+	wakeStreamID string
+	openFailure  bool
 }
 
 type streamPositionKey struct{}
@@ -75,7 +76,7 @@ func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
 	if !p.openFailure {
 		return nil
 	}
-	_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time)
+	_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time, p.wakeStreamID)
 	return err
 }
 
@@ -89,7 +90,7 @@ func (p *streamPosition) clearFailure(ctx context.Context, pool store.TxPool) er
 		return nil
 	}
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time)
+		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time, p.wakeStreamID)
 		return err
 	})
 }

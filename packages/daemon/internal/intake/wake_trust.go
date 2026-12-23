@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const WakeTrustPath = "/etc/legion-wake-trust/wake-trust.json"
@@ -27,24 +28,34 @@ type projectWake struct {
 	progress *consumerProgress
 }
 
+func (p *projectWake) failureKey() record.WakeFailureKey {
+	return record.WakeFailureKey{StreamID: p.trust.StreamID, Generation: p.trust.RecordGeneration}
+}
+
 func projectWakeConsumerName(project string) string { return WakeConsumerName(project) + "-project" }
 
-func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamInfo) (*projectWake, error) {
+func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamInfo, startup bool) (*projectWake, error) {
 	if c.spec.WakeTrustFile == "" {
 		return nil, nil
 	}
-	lookup, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info, c.spec.Names != consumernames.ModeFresh)
-	c.waitingForWakeTrustMount = errors.Is(err, pgx.ErrNoRows)
-	if c.waitingForWakeTrustMount {
-		return nil, nil
+	if c.authorizedWakeTrust == nil {
+		lookup, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info, c.spec.Names != consumernames.ModeFresh, startup)
+		c.waitingForWakeTrustMount = errors.Is(err, pgx.ErrNoRows)
+		if c.waitingForWakeTrustMount {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("validate and commit the project wake trust record: %w", err)
+		}
+		if lookup.rejectedMount != nil {
+			c.spec.Logger.Error("intake: mounted project wake trust record refused; using the committed record", "error", lookup.rejectedMount)
+		}
+		c.authorizedWakeTrust = &lookup.record
 	}
-	if err != nil {
-		return nil, fmt.Errorf("validate and commit the project wake trust record: %w", err)
+	trust := *c.authorizedWakeTrust
+	if err := validateWakeTrust(trust, c.spec.Project, info); err != nil {
+		return nil, err
 	}
-	if lookup.rejectedMount != nil {
-		c.spec.Logger.Error("intake: mounted project wake trust record refused; using the committed record", "error", lookup.rejectedMount)
-	}
-	trust := lookup.record
 	subject, err := listenerwire.ProjectWakeSubject(trust.Project, trust.Private)
 	if err != nil {
 		return nil, err
@@ -62,6 +73,9 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	}
 	p := &projectWake{trust: trust, subject: subject, created: info.Created, consumer: consumer,
 		progress: &consumerProgress{name: name, opened: c.spec.Clock.Now()}}
+	if err := readRemadeFailures(ctx, c.pool, trust.Project, name, trust.StreamID, c.remade); err != nil {
+		return nil, err
+	}
 	c.projectWake.Store(p)
 	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID,
 		"boundary", trust.Sequence, "record_generation", trust.RecordGeneration)
@@ -81,7 +95,7 @@ func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) 
 	if err != nil {
 		return nil, err
 	}
-	return c.openProjectWake(work, stream.CachedInfo())
+	return c.openProjectWake(work, stream.CachedInfo(), false)
 }
 
 func logProjectWake(ctx context.Context, logger *slog.Logger, level slog.Level, text, consumer, subject string, metadata *jetstream.MsgMetadata, err error) {
