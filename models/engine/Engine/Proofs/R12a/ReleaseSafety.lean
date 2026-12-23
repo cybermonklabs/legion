@@ -39,7 +39,7 @@ private theorem releaseMove {s t : RuleRunner.State} {p label e}
     subst e
     exact relevant.elim
   case duties =>
-    cases ‹NativeDuties.Event› <;> simp [NativeDuties.Event.timedEvent] at seen <;>
+    cases ‹NativeDuties.Event› <;> (try simp at seen) <;>
       subst e <;> exact relevant.elim
   case eligibility =>
     subst e

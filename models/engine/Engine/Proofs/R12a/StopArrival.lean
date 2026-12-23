@@ -26,12 +26,12 @@ theorem originalStopRetiresAtArrival (r : Runner Original) {arrival id : Nat} {s
   rw [original] at effect
   have applied := effect.appliesStopReceipt (by decide)
   have fleetBefore : (r.state (arrival + 1)).fleet = (r.state arrival).fleet :=
-    congrArg RuleRunner.State.fleet ingest
+    by rw [ingest]
   have fleetAfter : (r.state (arrival + 2)).fleet = NativeTiming.applyStop (r.state arrival).fleet stop :=
     applied.2.2.1.trans (congrArg (fun f => NativeTiming.applyStop f stop) fleetBefore)
   refine ⟨handle, ?_, ?_⟩
   · change (r.state (arrival + 2)).fleet.fleet.engine.world.daemon.attempts id = _
-    rw [fleetAfter, NativeTiming.applyStopExactly _ _ _ _ present, if_pos older]
+    rw [fleetAfter, NativeTiming.applyStopExactly _ _ _ _ present, ite_eq_left older]
   · exact (congrArg (fun f : TimedFleet.State => f.now) fleetAfter).trans
       (NativeTiming.applyStopFramesDispatch _ _).2
 

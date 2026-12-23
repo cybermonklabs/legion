@@ -35,21 +35,9 @@ private theorem quietReceipt {before after : TimedFleet.State} {event} (quiet : 
 
 private theorem quietDrain {before after : TimedFleet.State} {event} (quiet : Quiet event)
     (d : NativeDrain.State) : d.afterFleet before event after = d := by
-  have effects (i : IssueId) :
-      (fun a => (NativeDrain.captureQueue d before after event i a).orElse fun _ => (d.rows i).effects a) =
-      (d.rows i).effects := by
-    funext a
-    simp [quietQueue quiet]
-  have receipts (i : IssueId) :
-      (fun a => if NativeDrain.captureCommit before after event i a then
-        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a) =
-      (d.rows i).receipts := by
-    funext a
-    simp [quietReceipt quiet]
-  unfold NativeDrain.State.afterFleet
-  congr 1
+  apply congrArg (fun rows => { d with rows })
   funext i
-  rw [effects i, receipts i]
+  exact NativeDrain.afterFleet_other (fun a => ⟨quietQueue quiet d i a, quietReceipt quiet i a⟩)
 
 private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho ends now nextNow e}
     (quiet : Quiet e)
@@ -63,9 +51,8 @@ private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho en
   have permits : rules.permitsDrainFleet s e t.fleet :=
     NativeDrain.State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl) (quietQueue quiet _)
       (fun _ _ impossible => by cases impossible)
-  have actual : RuleRunner.Step rules s .daemon (.fleet e) {
-      s with fleet := t.fleet
-      native := s.native.captureFleet s.fleet e t.fleet } :=
+  let output : RuleRunner.State := { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet }
+  have actual : RuleRunner.Step rules s .daemon (.fleet e) output :=
     .fleet _ move (by simp [RuleRunner.State.keepsMode, s, snapshot]) rfl
       (by cases quiet <;> trivial)
       (Or.inr (by cases quiet <;> simp [TimedFleet.ParentCapacityControls.removedRule])) allowed permits
@@ -74,7 +61,7 @@ private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho en
     have configured : s.native.limits.isSome = true := rfl
     simp only [RuleRunner.NativeState.captureFleet, configured, ite_true, frame]
     cases quiet <;> rfl
-  simpa only [same] using actual
+  simpa only [output, same] using actual
 
 private def selectedRules (bad : Bool) : Rules :=
   { fleet := if bad then .staleReleaseCompletion else .original }
