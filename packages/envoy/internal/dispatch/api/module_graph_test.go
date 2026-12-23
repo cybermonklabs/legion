@@ -57,6 +57,10 @@ type lockGraph struct {
 	sources  []moduleSource
 	declared map[*types.Func]*lockFunction
 	literals map[*ast.FuncLit]*lockFunction
+	// linked are the packages that run as the server: cmd/dispatch (guardServer) and each package
+	// it imports, directly or not, as go list lists them; and the guard fixtures, which stand for
+	// server code.
+	linked map[string]bool
 	// stored are the functions this module assigns to each variable or struct field, which a
 	// call through it runs.
 	stored map[*types.Var][]*lockFunction
@@ -222,6 +226,7 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 	graph := &lockGraph{
 		root:            root,
 		testPackages:    map[string]bool{},
+		linked:          map[string]bool{guardServer: true, guardFixtures: true},
 		info:            modules.info,
 		sources:         modules.sources,
 		constants:       constants,
@@ -231,14 +236,15 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 		stored:          map[*types.Var][]*lockFunction{},
 		implementations: map[interfaceDispatch][]*lockFunction{},
 	}
-	serverDeps := modules.listed[guardServer].Deps
+	for _, dep := range modules.listed[guardServer].Deps {
+		graph.linked[dep] = true
+	}
 	for _, pkg := range modules.checked {
 		// A test support package is a source root too, but its doubles cannot implement an
 		// interface in the running server. Keep its files and omit it from dispatch targets. The
-		// server's own package imports testing too (through net/http/httptest) and is in no list of
-		// its own dependencies, so it is named here as server code.
-		if pkg.Path() != guardServer && slices.Contains(modules.listed[pkg.Path()].Deps, "testing") &&
-			!slices.Contains(serverDeps, pkg.Path()) {
+		// server's own package imports testing too (through net/http/httptest), so what tells
+		// server code is that the server links it.
+		if !graph.linked[pkg.Path()] && slices.Contains(modules.listed[pkg.Path()].Deps, "testing") {
 			graph.testPackages[pkg.Path()] = true
 			continue
 		}

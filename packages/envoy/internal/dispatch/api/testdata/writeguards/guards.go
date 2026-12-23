@@ -126,19 +126,16 @@ func RawPoolIntoAFunctionValue(ctx context.Context, db *store.Pool, use func(any
 }
 
 // ExceptedSourceIntoHelpers makes a raw pool under the self-check's exception and hands it on: to
-// helpers that write on it and on a transaction begun on it, and into a function value. The
-// exception covers each.
+// helpers that write on it, one of them on a transaction it begins on it, and into a function
+// value, which the exception covers; and to writeOnAPoolPassedOrTaken, which it does not cover, as
+// that function is taken as a value too.
 func ExceptedSourceIntoHelpers(ctx context.Context, db *store.Pool, use func(any) error) error {
 	pool, err := db.Compaction()
 	if err != nil {
 		return err
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	return errors.Join(writeForAnExceptedSource(ctx, pool), writeForAnExceptedSource(ctx, tx), writeOnAnExceptedPool(ctx, pool), use(pool))
+	return errors.Join(writeForAnExceptedSource(ctx, pool), writeInATransactionOnAnExceptedPool(ctx, pool),
+		writeOnAnExceptedPool(ctx, pool), writeOnAPoolPassedOrTaken(ctx, pool), use(pool))
 }
 
 func writeForAnExceptedSource(ctx context.Context, db execer) error {
@@ -146,8 +143,155 @@ func writeForAnExceptedSource(ctx context.Context, db execer) error {
 	return err
 }
 
+func writeInATransactionOnAnExceptedPool(ctx context.Context, pool *pgxpool.Pool) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := writeForAnExceptedSource(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func writeOnAnExceptedPool(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, `update artifacts set title = 'excepted'`)
+	return err
+}
+
+func writeOnAPoolPassedOrTaken(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `delete from artifacts where id = 'taken'`)
+	return err
+}
+
+// withPool hands fn a pool no exception covers, through a function-typed parameter whose bodies
+// the trace cannot read.
+func withPool(ctx context.Context, db *store.Pool, fn func(context.Context, *pgxpool.Pool) error) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return fn(ctx, pool)
+}
+
+func TakesAWriterAsAValue(ctx context.Context, db *store.Pool) error {
+	return withPool(ctx, db, writeOnAPoolPassedOrTaken)
+}
+
+// WritePool is taken as a value through the interface poolWriter, and SweepPool through a type
+// parameter that poolSweeper constrains, so withPool runs interfaceWriter's and
+// parameterSweeper's methods with its pool.
+type poolWriter interface {
+	WritePool(context.Context, *pgxpool.Pool) error
+}
+
+type interfaceWriter struct{}
+
+func (interfaceWriter) WritePool(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `delete from artifacts where id = 'interface'`)
+	return err
+}
+
+func WriteThroughAnInterfaceMethodValue(ctx context.Context, db *store.Pool, w poolWriter) error {
+	return withPool(ctx, db, w.WritePool)
+}
+
+type poolSweeper interface {
+	SweepPool(context.Context, *pgxpool.Pool) error
+}
+
+type parameterSweeper struct{}
+
+func (parameterSweeper) SweepPool(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `delete from artifacts where id = 'type parameter'`)
+	return err
+}
+
+func WriteThroughATypeParameterMethodValue[S poolSweeper](ctx context.Context, db *store.Pool, s S) error {
+	return withPool(ctx, db, s.SweepPool)
+}
+
+// PassesAPool makes a raw pool no exception covers and hands it to writeOnAPassedPool, which only
+// this caller calls.
+func PassesAPool(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return writeOnAPassedPool(ctx, pool)
+}
+
+func writeOnAPassedPool(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `delete from artifacts where id = 'passed'`)
+	return err
+}
+
+// OpensAPoolIntoATupleArgument passes the pool pgxpool.New opens to beginOnATupleArgument as the
+// first of New's results, the call's sole argument.
+func OpensAPoolIntoATupleArgument(ctx context.Context, dsn string) error {
+	return beginOnATupleArgument(pgxpool.New(ctx, dsn))
+}
+
+func beginOnATupleArgument(pool *pgxpool.Pool, err error) error {
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from artifacts where id = 'tuple argument'`); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// compactionWorker keeps the compaction pool its excepted Start makes; Handle, a write handler,
+// writes on that pool and hands it on.
+type compactionWorker struct{ pool *pgxpool.Pool }
+
+func (w *compactionWorker) Start(db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	w.pool = pool
+	return nil
+}
+
+func (w *compactionWorker) Handle(ctx context.Context, use func(any) error) error {
+	if _, err := w.pool.Exec(ctx, `delete from artifacts where id = 'handled'`); err != nil {
+		return err
+	}
+	return use(w.pool)
+}
+
+// acquireOrPool is excepted, which covers the connection it acquires, but the pool it is passed
+// and may return is its caller's.
+func acquireOrPool(ctx context.Context, pool *pgxpool.Pool, acquire bool) (execer, error) {
+	if acquire {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
+	}
+	return pool, nil
+}
+
+func WriteOnAPoolAnExceptedHelperReturns(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	conn, err := acquireOrPool(ctx, pool, false)
+	if err != nil {
+		return err
+	}
+	_, err = conn.Exec(ctx, `delete from artifacts where id = 'returned'`)
 	return err
 }
 
@@ -179,6 +323,53 @@ func (w *fieldWriter) RawPoolIntoAnUnassignedField(ctx context.Context, db *stor
 
 func writeThroughAnAssignedField(ctx context.Context, db execer) error {
 	_, err := db.Exec(ctx, `delete from artifacts where id = 'field'`)
+	return err
+}
+
+// positionalWriter's write is assigned without a key, and tupleWriter's from a tuple.
+type positionalWriter struct {
+	write func(context.Context, execer) error
+}
+
+func NewPositionalWriter() positionalWriter {
+	return positionalWriter{writeThroughAPositionalField}
+}
+
+func (w positionalWriter) RawPoolIntoAPositionalField(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.write(ctx, pool)
+}
+
+func writeThroughAPositionalField(ctx context.Context, db execer) error {
+	_, err := db.Exec(ctx, `delete from artifacts where id = 'positional'`)
+	return err
+}
+
+type tupleWriter struct {
+	write func(context.Context, execer) error
+}
+
+func newTupleWrite() (func(context.Context, execer) error, error) {
+	return writeThroughATupleField, nil
+}
+
+func (w *tupleWriter) RawPoolIntoAFieldFromATuple(ctx context.Context, db *store.Pool) error {
+	var err error
+	if w.write, err = newTupleWrite(); err != nil {
+		return err
+	}
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.write(ctx, pool)
+}
+
+func writeThroughATupleField(ctx context.Context, db execer) error {
+	_, err := db.Exec(ctx, `delete from artifacts where id = 'tuple'`)
 	return err
 }
 

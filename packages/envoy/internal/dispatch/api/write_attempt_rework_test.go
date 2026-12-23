@@ -240,7 +240,9 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 			if outside := s.outsideAttempt(call); outside != "" {
 				why(call, "work outside the attempt ("+outside+")")
 			}
-			if op, ok := s.sqlCall(call); ok {
+			// Every raw value counts, as no exception applies here; the store, whose types hold raw
+			// values by design, is judged by assignment alone.
+			if op, ok := s.sqlCallBy(call, guardJudge{assignmentsOnly: exemptStore(fn.path)}); ok {
 				if op.raw && op.method == "CopyFrom" {
 					why(call, "CopyFrom on a separate pool")
 				}

@@ -3,7 +3,6 @@
 package api
 
 import (
-	"cmp"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -87,9 +86,13 @@ type guardCall struct {
 	expr *ast.CallExpr
 }
 
+// guardArgument is a value a call passes for a parameter: the argument itself, or, where the
+// call's sole argument is a call with several results, as g in f(g()), that call (value) and its
+// result that fills the parameter.
 type guardArgument struct {
 	guardCall
-	value ast.Expr
+	value  ast.Expr
+	result *guardResult
 }
 
 type writeGuardGraph struct {
@@ -99,11 +102,10 @@ type writeGuardGraph struct {
 	incoming        map[*types.Var][]guardArgument
 	batches         map[*types.Var][]*ast.CallExpr
 	queuedCallbacks map[*ast.CallExpr][]ast.Expr
-	returns         map[*lockFunction][]ast.Expr
 	// results are the calls whose results a tuple assignment gives each variable, allReturns
 	// each function's return statements, and begunOn the begins whose callback transaction
 	// each parameter is: the paths rawOrigin follows a raw value along beside values and incoming.
-	// results and begunOn leave out the store, whose classed types hold raw values by design.
+	// results and begunOn leave out the store package (exemptStore).
 	results    map[*types.Var][]guardResult
 	allReturns map[*lockFunction][]*ast.ReturnStmt
 	begunOn    map[*types.Var][]guardBegin
@@ -111,9 +113,6 @@ type writeGuardGraph struct {
 	// files the source files likewise, with their packages, which packageAt searches.
 	spans []guardSpan
 	files []guardFile
-	// linked are the packages the server binary links (linkedPackages) and the guard fixtures,
-	// which stand for server code: the code whose raw pgx values the one-way-in check traces.
-	linked map[string]bool
 	// judgedAtCallers are the parameters of a raw type whose every argument the trace sees
 	// (paramsJudgedAtCallers): rawOrigin judges each argument at its caller's source.
 	judgedAtCallers map[*types.Var]bool
@@ -146,7 +145,6 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 		flows:           map[*lockFunction]*cfg.CFG{},
 		batches:         map[*types.Var][]*ast.CallExpr{},
 		queuedCallbacks: map[*ast.CallExpr][]ast.Expr{},
-		returns:         map[*lockFunction][]ast.Expr{},
 		results:         map[*types.Var][]guardResult{},
 		allReturns:      map[*lockFunction][]*ast.ReturnStmt{},
 		begunOn:         map[*types.Var][]guardBegin{},
@@ -155,7 +153,7 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 		if s.testPackages[source.importPath] {
 			continue
 		}
-		classed := strings.HasPrefix(source.importPath, guardStore)
+		inStore := exemptStore(source.importPath)
 		ast.Inspect(source.file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.AssignStmt:
@@ -166,7 +164,7 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 					for i, lhs := range n.Lhs {
 						s.addBatchCallbacks(s.receiver(lhs), n.Rhs[i:i+1])
 					}
-				} else if !classed {
+				} else if !inStore {
 					s.bindResults(n.Lhs, n.Rhs)
 				}
 			case *ast.ValueSpec:
@@ -174,7 +172,7 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 					for i, lhs := range n.Names {
 						s.bind(lhs, n.Values[i])
 					}
-				} else if !classed {
+				} else if !inStore {
 					names := make([]ast.Expr, len(n.Names))
 					for i, name := range n.Names {
 						names[i] = name
@@ -183,6 +181,8 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 				}
 			case *ast.KeyValueExpr:
 				s.bind(n.Key, n.Value)
+			case *ast.CompositeLit:
+				s.bindFields(n)
 			}
 			return true
 		})
@@ -195,9 +195,6 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 				return false
 			case *ast.ReturnStmt:
 				s.allReturns[fn] = append(s.allReturns[fn], n)
-				if fn.sig != nil && fn.sig.Results().Len() == 1 && s.functionTyped(fn.sig.Results().At(0).Type()) {
-					s.returns[fn] = append(s.returns[fn], n.Results...)
-				}
 			}
 			return true
 		})
@@ -215,7 +212,7 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 				s.addBatchCallbacks(s.receiver(call.Fun), call.Args)
 			}
 			for _, f := range s.symbols(call.Fun) {
-				if receiver, _, callback := s.beginCall(call, f); callback && !strings.HasPrefix(fn.path, guardStore) {
+				if receiver, _, callback := s.beginCall(call, f); callback && !exemptStore(fn.path) {
 					for _, body := range s.bodies(call.Args[len(call.Args)-1]) {
 						if body.sig != nil && body.sig.Params().Len() > 0 {
 							tx := body.sig.Params().At(0)
@@ -224,229 +221,58 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 					}
 				}
 			}
+			args := call.Args[s.argumentOffset(call):]
+			var tuple *ast.CallExpr
+			var results *types.Tuple
+			if len(args) == 1 {
+				tuple, _ = ast.Unparen(args[0]).(*ast.CallExpr)
+				results, _ = s.info.TypeOf(args[0]).(*types.Tuple)
+			}
 			for _, callee := range s.direct(call) {
 				if callee.sig == nil {
 					continue
 				}
-				for i, arg := range call.Args[s.argumentOffset(call):] {
-					if i >= callee.sig.Params().Len() {
+				params := callee.sig.Params()
+				if tuple != nil && results != nil {
+					for i := range min(results.Len(), params.Len()) {
+						s.incoming[params.At(i)] = append(s.incoming[params.At(i)], guardArgument{guardCall{fn, call}, tuple, &guardResult{tuple, i}})
+					}
+					continue
+				}
+				for i, arg := range args {
+					if i >= params.Len() {
 						break
 					}
-					param := callee.sig.Params().At(i)
-					s.incoming[param] = append(s.incoming[param], guardArgument{guardCall{fn, call}, arg})
+					s.incoming[params.At(i)] = append(s.incoming[params.At(i)], guardArgument{guardCall{fn, call}, arg, nil})
 				}
 			}
 		}
 	}
 	s.spans, s.files = spansOf(s.lockGraph), filesOf(s.sources)
-	if s.linked, err = linkedPackages(s.functions); err != nil {
-		return nil, err
-	}
-	s.linked[guardFixtures] = true
 	s.judgedAtCallers = s.paramsJudgedAtCallers()
 	return s, nil
 }
 
-// paramsJudgedAtCallers are the parameters of a raw type of each declared function that the
-// module's code only calls directly, never taking it as a value, and that code outside the module
-// cannot call through an interface it implements: the trace sees every argument of such a
-// parameter. A function literal, or a function taken as a value, can receive a raw value from code
-// the trace does not read, so its parameter stays where its value is first held.
-func (s *writeGuardGraph) paramsJudgedAtCallers() map[*types.Var]bool {
-	called := map[*ast.Ident]bool{}
-	for _, calls := range s.calls {
-		for _, call := range calls {
-			switch fun := guardUnwrap(call.Fun).(type) {
-			case *ast.Ident:
-				called[fun] = true
-			case *ast.SelectorExpr:
-				called[fun.Sel] = true
-			}
-		}
-	}
-	valued := map[*types.Func]bool{}
-	for id, obj := range s.info.Uses {
-		if f, ok := obj.(*types.Func); ok && !called[id] {
-			valued[f.Origin()] = true
-		}
-	}
-	var outside []*types.Interface
-	found := map[*types.Named]bool{}
-	for _, value := range s.info.Types {
-		named, ok := types.Unalias(value.Type).(*types.Named)
-		if !ok || found[named] || named.Obj().Pkg() == nil || strings.HasPrefix(named.Obj().Pkg().Path(), guardModule) {
-			continue
-		}
-		found[named] = true
-		if iface, ok := named.Underlying().(*types.Interface); ok {
-			outside = append(outside, iface)
-		}
-	}
-	judged := map[*types.Var]bool{}
-	for _, fn := range s.functions {
-		if fn.object == nil || valued[fn.object] {
-			continue
-		}
-		var raw []*types.Var
-		for param := range fn.sig.Params().Variables() {
-			if isRawPoolType(guardType(param.Type())) {
-				raw = append(raw, param)
-			}
-		}
-		if recv := fn.sig.Recv(); len(raw) > 0 && recv != nil {
-			holder := recv.Type()
-			if _, pointer := holder.(*types.Pointer); !pointer {
-				holder = types.NewPointer(holder)
-			}
-			if slices.ContainsFunc(outside, func(iface *types.Interface) bool {
-				method, _, _ := types.LookupFieldOrMethod(iface, false, fn.object.Pkg(), fn.object.Name())
-				return method != nil && types.Implements(holder, iface)
-			}) {
-				continue
-			}
-		}
-		for _, param := range raw {
-			judged[param] = true
-		}
-	}
-	return judged
-}
-
-// guardSpan is where a function's declaration lies, from its func keyword to the end of its body,
-// and the index in spans of the innermost function whose declaration holds it, -1 for none.
-type guardSpan struct {
-	start, end token.Pos
-	fn         *lockFunction
-	parent     int
-}
-
-// spansOf is each function's guardSpan in the order the declarations start.
-func spansOf(g *lockGraph) []guardSpan {
-	starts := map[*ast.BlockStmt]token.Pos{}
-	for _, source := range g.sources {
-		for _, decl := range source.file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
-				starts[fn.Body] = fn.Pos()
-			}
-		}
-	}
-	for lit := range g.literals {
-		starts[lit.Body] = lit.Pos()
-	}
-	spans := make([]guardSpan, 0, len(g.functions))
-	for _, fn := range g.functions {
-		spans = append(spans, guardSpan{start: starts[fn.body], end: fn.body.End(), fn: fn})
-	}
-	slices.SortFunc(spans, func(a, b guardSpan) int { return cmp.Compare(a.start, b.start) })
-	var open []int
-	for i := range spans {
-		for len(open) > 0 && spans[open[len(open)-1]].end <= spans[i].start {
-			open = open[:len(open)-1]
-		}
-		spans[i].parent = -1
-		if len(open) > 0 {
-			spans[i].parent = open[len(open)-1]
-		}
-		open = append(open, i)
-	}
-	return spans
-}
-
-// enclosingAt is the innermost function whose declaration holds pos, its parameters included; nil
-// where pos is in none.
-func (s *writeGuardGraph) enclosingAt(pos token.Pos) *lockFunction {
-	i, _ := slices.BinarySearchFunc(s.spans, pos, func(span guardSpan, pos token.Pos) int {
-		if span.start <= pos {
-			return -1
-		}
-		return 1
-	})
-	for i--; i >= 0; i = s.spans[i].parent {
-		if pos < s.spans[i].end {
-			return s.spans[i].fn
-		}
-	}
-	return nil
-}
-
-// guardFile is where a source file lies, and its package's import path.
-type guardFile struct {
-	start, end token.Pos
-	path       string
-}
-
-// filesOf is each source's guardFile in the order the files start.
-func filesOf(sources []moduleSource) []guardFile {
-	files := make([]guardFile, 0, len(sources))
-	for _, source := range sources {
-		files = append(files, guardFile{source.file.FileStart, source.file.FileEnd, source.importPath})
-	}
-	slices.SortFunc(files, func(a, b guardFile) int { return cmp.Compare(a.start, b.start) })
-	return files
-}
-
-// packageAt is the import path of the package whose source holds pos, "" for none.
-func (s *writeGuardGraph) packageAt(pos token.Pos) string {
-	i, _ := slices.BinarySearchFunc(s.files, pos, func(file guardFile, pos token.Pos) int {
-		if file.start <= pos {
-			return -1
-		}
-		return 1
-	})
-	if i--; i >= 0 && pos <= s.files[i].end {
-		return s.files[i].path
-	}
-	return ""
-}
-
-// linkedPackages are the packages the server binary links: cmd/dispatch (guardServer) and each
-// package of this module it imports, directly or not.
-func linkedPackages(functions []*lockFunction) (map[string]bool, error) {
-	linked := map[string]bool{}
-	var link func(*types.Package)
-	link = func(pkg *types.Package) {
-		if linked[pkg.Path()] || !strings.HasPrefix(pkg.Path(), guardModule) {
-			return
-		}
-		linked[pkg.Path()] = true
-		for _, imported := range pkg.Imports() {
-			link(imported)
-		}
-	}
-	for _, fn := range functions {
-		if fn.path == guardServer && fn.object != nil {
-			link(fn.object.Pkg())
-			return linked, nil
-		}
-	}
-	return nil, fmt.Errorf("the write guards read no function of %s", guardServer)
-}
-
-// guardResult is result index of call.
-type guardResult struct {
-	call  *ast.CallExpr
-	index int
-}
-
-// guardBegin is a begin whose transaction a callback's parameter is, and the receiver it began on.
-type guardBegin struct {
-	call     *ast.CallExpr
-	receiver ast.Expr
-}
-
-// bindResults records each variable a tuple assignment gives a call's result to.
-func (s *writeGuardGraph) bindResults(lhs, rhs []ast.Expr) {
-	if len(rhs) != 1 {
+// bindFields binds each element a struct literal gives without a key to its field, as bind does a
+// keyed one.
+func (s *writeGuardGraph) bindFields(lit *ast.CompositeLit) {
+	typ := s.info.TypeOf(lit)
+	if typ == nil {
 		return
 	}
-	call, ok := ast.Unparen(rhs[0]).(*ast.CallExpr)
+	if pointer, ok := typ.Underlying().(*types.Pointer); ok {
+		typ = pointer.Elem()
+	}
+	fields, ok := typ.Underlying().(*types.Struct)
 	if !ok {
 		return
 	}
-	for i, target := range lhs {
-		if v := s.variable(target); v != nil {
-			s.results[v] = append(s.results[v], guardResult{call, i})
+	for i, element := range lit.Elts {
+		if _, keyed := element.(*ast.KeyValueExpr); keyed || i >= fields.NumFields() {
+			return
 		}
+		field := fields.Field(i).Origin()
+		s.values[field] = append(s.values[field], element)
 	}
 }
 
@@ -509,6 +335,15 @@ func (s *writeGuardGraph) argumentOffset(call *ast.CallExpr) int {
 	return 0
 }
 
+// callReceiver is the value call's method runs on: the value its selector selects the method of,
+// or a method expression's first argument.
+func (s *writeGuardGraph) callReceiver(call *ast.CallExpr) ast.Expr {
+	if s.argumentOffset(call) == 1 {
+		return call.Args[0]
+	}
+	return s.receiver(call.Fun)
+}
+
 func guardType(t types.Type) string {
 	if t == nil {
 		return ""
@@ -568,8 +403,13 @@ func (s *writeGuardGraph) functionValues(e ast.Expr, visit func(ast.Expr, *types
 				return
 			}
 			for _, factory := range s.direct(call) {
-				for _, value := range s.returns[factory] {
-					follow(value)
+				if factory.sig == nil || factory.sig.Results().Len() != 1 || !s.functionTyped(factory.sig.Results().At(0).Type()) {
+					continue
+				}
+				for _, ret := range s.allReturns[factory] {
+					for _, value := range ret.Results {
+						follow(value)
+					}
 				}
 			}
 			return
