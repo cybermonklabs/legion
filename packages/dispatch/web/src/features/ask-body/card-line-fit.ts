@@ -1,5 +1,4 @@
 import { createRef, type RefObject, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 
 interface CardLineParts {
   readonly asked: RefObject<HTMLSpanElement | null>;
@@ -25,6 +24,24 @@ const ROUNDING = 1 / 128;
 
 const LEAST: Readonly<Record<string, string>> = { flex: "none", width: "min-content" };
 const WHOLE: Readonly<Record<string, string>> = { flex: "none", width: "max-content" };
+
+const REFIT_BUDGET_MS = 8;
+const pendingRefits = new Set<() => void>();
+let refitFrame: number | undefined;
+
+function requestRefitFrame(): void {
+  if (refitFrame !== undefined || pendingRefits.size === 0) return;
+  refitFrame = window.requestAnimationFrame(() => {
+    const stopAt = performance.now() + REFIT_BUDGET_MS;
+    for (const refit of pendingRefits) {
+      pendingRefits.delete(refit);
+      refit();
+      if (performance.now() >= stopAt) break;
+    }
+    refitFrame = undefined;
+    requestRefitFrame();
+  });
+}
 
 function px(length: string): number {
   return Number.parseFloat(length) || 0;
@@ -147,7 +164,7 @@ export function useCardLineFit({
       }
       return;
     }
-    const choose = (flush: boolean) => {
+    const choose = () => {
       const next = lineChoice(parts, led, whole);
       if (
         next === undefined ||
@@ -156,10 +173,13 @@ export function useCardLineFit({
         return;
       }
       chosen.current = next;
-      if (flush) flushSync(() => setChoice(next));
-      else setChoice(next);
+      setChoice(next);
     };
-    const refit = () => choose(true);
+    // Font, size and content notifications often arrive together for many cards.
+    const refit = () => {
+      pendingRefits.add(choose);
+      requestRefitFrame();
+    };
     const sizes = new ResizeObserver(refit);
     let watched: readonly Element[] = [];
     const watchSizes = () => {
@@ -178,14 +198,19 @@ export function useCardLineFit({
     watchSizes();
     const contents = new MutationObserver(() => {
       watchSizes();
-      choose(true);
+      refit();
     });
     contents.observe(end, { characterData: true, childList: true, subtree: true });
     const touchFloor = window.matchMedia("(width < 80rem) and (any-pointer: coarse)");
     touchFloor.addEventListener("change", refit);
     document.fonts.addEventListener("loadingdone", refit);
-    choose(false);
+    choose();
     return () => {
+      pendingRefits.delete(choose);
+      if (pendingRefits.size === 0 && refitFrame !== undefined) {
+        window.cancelAnimationFrame(refitFrame);
+        refitFrame = undefined;
+      }
       sizes.disconnect();
       contents.disconnect();
       touchFloor.removeEventListener("change", refit);
