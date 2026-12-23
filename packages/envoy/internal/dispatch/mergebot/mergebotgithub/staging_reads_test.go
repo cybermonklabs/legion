@@ -344,7 +344,7 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 			continue
 		}
 		for _, target := range file.Targets {
-			if target.Label != "//tools/bazelci/cmd/bazel-replay/testdata/drill:merge_bot_drill_test" {
+			if !strings.HasSuffix(target.Label, ":merge_bot_drill_test") {
 				continue
 			}
 			hasScript := false

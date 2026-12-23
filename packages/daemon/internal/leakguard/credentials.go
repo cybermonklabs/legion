@@ -20,8 +20,7 @@ import (
 // names others, and one rule of this package's own beside them, for Dispatch's agent token
 // (dispatchAgentTokenRule). Those rules detect credentials and private keys and nothing else: no
 // private name, no customer, none of the deployment's rules and no shared check. Nobody here keeps
-// a list of gitleaks' credential shapes; the release packages/daemon/go.mod pins, which
-// .github/scripts/check-gitleaks-version.sh holds, decides what the default set holds. Seven
+// a list of gitleaks' credential shapes, from the release packages/daemon/go.mod pins. Seven
 // allowlist regexes of the release are anchored, wherever it holds them, and every other stays as
 // gitleaks writes it: the global allowlist's regex `(?i)^true|false|null$` anchors only its first
 // and last words, so it lets through any secret that starts with true, holds false or ends with

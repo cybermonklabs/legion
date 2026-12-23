@@ -182,7 +182,7 @@ function placementUnits(
  *  blob report's metadata, so nothing downstream of the run reads a different shape.
  *
  *  It is named in `e2e/playwright.config.ts`'s reporter list, so a local `--shard` run splits as
- *  CI does, and on the shard job's command line (.github/scripts/dispatch-browser-shard-suite.sh),
+ *  CI does, and on the shard job's command line (packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh),
  *  because a `--reporter` there replaces the config's list. A run that loads it twice would call
  *  `skipSharding` twice, which Playwright refuses by name.
  *
@@ -205,7 +205,7 @@ function placementUnits(
  *  exclusion, and `<leg>.ran.jsonl`, the rows `onBegin` is handed, which is what Playwright
  *  schedules on this leg after every filter. `<leg>` is DISPATCH_E2E_LEG_NAME where it is set
  *  (`<lane>-shard-N`, which a shard target that writes beside other lanes' targets names its files
- *  with, .github/scripts/dispatch-browser-shard-suite.sh), else `shard-N`. The merge job's reading
+ *  with, packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh), else `shard-N`. The merge job's reading
  *  one holds the legs' lists against each other (e2e/tools/leg-rows.ts), as the browser row reader
  *  of ci-ok does per lane (e2e/tools/dispatch-browser-target-rows.ts): a row of the selection that
  *  no leg ran, or that two ran, fails it by name. The second list is read from Playwright and not

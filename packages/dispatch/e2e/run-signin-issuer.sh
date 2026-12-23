@@ -23,7 +23,7 @@ set -euo pipefail
 # DISPATCH_E2E_ISSUER_BIN names a prebuilt dev-oidc-issuer this run executes instead of building
 # one from this checkout, as run-server.sh's DISPATCH_E2E_SERVER_BIN does for the server: CI's
 # shard containers have no Go, and a Bazel browser target hands it the issuer of
-# //packages/envoy:dispatch_e2e_binaries (.github/scripts/dispatch-browser-built-inputs.sh).
+# //packages/envoy:dispatch_e2e_binaries (packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh).
 # Unset, the build below is this checkout's.
 : "${DISPATCH_E2E_SIGNIN_AS:?DISPATCH_E2E_SIGNIN_AS must name the person the dev OIDC issuer signs in}"
 : "${DISPATCH_E2E_SIGNIN_CLIENT_ID:?DISPATCH_E2E_SIGNIN_CLIENT_ID must name the Dispatch client at the dev OIDC issuer}"

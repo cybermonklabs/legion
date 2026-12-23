@@ -5,9 +5,8 @@
  *  row-seconds by target, spec, project and stack, and which budgets it passed.
  *
  * Run it from packages/dispatch. What it reads:
- * - `--population`, the population index (`bazel build //packages/dispatch:e2e_population` writes
- *   bazel-bin/packages/dispatch/e2e_population.json): each target's label, its stack (`real` or
- *   `stub`), its projects and its spec files. The stack of a row comes from it.
+ * - `--population`, the recorded run's index: each target's label, stack (`real` or `stub`),
+ *   projects and spec files. The stack of a row comes from it.
  * - `--report`, a merged Playwright JSON report (`bunx playwright merge-reports --reporter=json`
  *   over the run's blob reports). A row is one test in one project (e2e/tools/row-identity.ts
  *   names it); its time is the sum of every attempt's duration but a skipped one's, as
@@ -15,8 +14,8 @@
  * - `--records <dir>`, the run's target outputs: anywhere beneath `<dir>`, a
  *   `testlogs/<package>/<target>/` holding `test.xml` or `test.outputs/` is that target's record,
  *   and the `bep.json` beside `testlogs/` is its Build Event Protocol file. That is the layout of
- *   CI's `bazel-bep-test-browser-<leg>` artifacts (`<artifact>/ordinary/`) and of
- *   `browser-job.sh --out`. Each record's blob reports (`test.outputs/blob-report/*.zip`) place each
+ *   the retired CI workflow's `bazel-bep-test-browser-<leg>` artifacts (`<artifact>/ordinary/`)
+ *   and `browser-job.sh --out`. Each record's blob reports (`test.outputs/blob-report/*.zip`) place each
  *   row in the target that ran it; without records a row goes to the population target whose specs
  *   and projects hold it. With `--population`, each population target that left no record is
  *   named and the tool exits 2. With `--report`, a row of the records' blob reports that the

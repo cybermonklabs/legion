@@ -15,7 +15,7 @@ Its vet twins keep the test's build inputs without its runfiles, race flag or ta
 Bazel does not link their binaries.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
-the module's build constraints. `<name>_tag_sets` compares them with .github/scripts/go_build_tags.py.
+the module's build constraints. `<name>_tag_sets` compares them with bazel/go/go_build_tags.py.
 Supplemental vets read findings from their library and test archive inputs. Files declared only
 on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
@@ -257,7 +257,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         srcs = ["//bazel/sh:checkout.sh"],
         data = [
             ":" + name + "_tag_sources",
-            "//.github/scripts:go_build_tags.py",
+            "//bazel/go:go_build_tags.py",
             "//:bazel_pins",
             "//bazel/go:vet-tag-sets.sh",
         ],

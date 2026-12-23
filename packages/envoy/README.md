@@ -18,10 +18,10 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `event-jobs` | `cmd/event-jobs` | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
-| `spec-check` and `architecture-check` | `cmd/spec-check` and `cmd/architecture-check` | the composite actions `.github/actions/spec-check` and `.github/actions/architecture-check`, which build the command from this repository |
 
 `.github/workflows/release-envoy-listener.yaml` builds the Envoy image from `docker/Dockerfile`, the merge window's image from `docker/merge-window.Dockerfile`, and the archives of each `legion-envoy-v` release.
 Development, test and operator tools also live in these modules, but are not deployment programs.
+Bazel uses `cmd/spec-check` and `cmd/architecture-check` to check the repository's spec files and architecture notes.
 
 ## Secrets
 
@@ -95,7 +95,7 @@ dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$d
 ```
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
-`go run ./cmd/dispatch-modules lint` checks the separate module-order rules. It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release. CI also runs `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
+`go run ./cmd/dispatch-modules lint` checks the separate module-order rules. It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release. Pass `--exact` after changing inputs that can affect the output of `write`.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
@@ -139,7 +139,7 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites (`cmd/dispatch/README.md`, "Tests").
 The `natsgrant` live suite uses an in-process broker. The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies. For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
 The startgate and listener image smoke tests still need Docker to run their release images.
-The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
+GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the
 listener image and checks its notices without Docker. On a host with Docker, run

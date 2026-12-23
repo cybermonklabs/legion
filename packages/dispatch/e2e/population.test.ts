@@ -2,7 +2,7 @@
 // suite counts targets from, so a spec that no target runs, or a target whose projects are not
 // the ones its runner selects, is a check reading a population that is not the suite. These tests
 // hold the index to this package's spec files, to the lane projects of
-// .github/scripts/dispatch-browser-shard-suite.sh, and to the projects each step target's own
+// packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh, and to the projects each step target's own
 // runner names.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -126,7 +126,7 @@ function readScripts(path: string): Record<string, string> {
   return value.scripts as Record<string, string>;
 }
 
-/** The projects `.github/scripts/dispatch-browser-shard-suite.sh` runs for `lane` and `stack`:
+/** The projects `packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh` runs for `lane` and `stack`:
  *  the `--project` names of its one `projects="..."` assignment, the full lane's, split by the
  *  script's own rule that a `stub*` project is the stub stack's and every other project the real
  *  stack's. The script runs the full lane alone, so another lane, an assignment the script does not
@@ -156,7 +156,7 @@ function suiteProjects(script: string, lane: string, stack: string): string[] {
 
 const population = readPopulation(join(packageDir, "e2e_population.json"));
 const suiteScript = readFileSync(
-  join(packageDir, "../../.github/scripts/dispatch-browser-shard-suite.sh"),
+  join(packageDir, "../../packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh"),
   "utf8"
 );
 const scripts = readScripts(join(packageDir, "package.json"));

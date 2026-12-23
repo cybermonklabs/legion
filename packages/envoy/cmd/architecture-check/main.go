@@ -9,8 +9,7 @@
 //
 //	architecture-check [--allow-empty] <directory>
 //
-// It names the directory by its absolute path and answers in one of three ways, whose lines the
-// composite action .github/actions/architecture-check reads:
+// It names the directory by its absolute path and answers in one of three ways:
 //
 //   - Exit 0, the set is valid: standard output holds one line,
 //     "architecture-check: <directory>: <n> notes, the set is valid".

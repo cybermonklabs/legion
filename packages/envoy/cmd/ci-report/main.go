@@ -1,7 +1,5 @@
-// Command ci-report is the last step of a CI job: it writes one result to Dispatch for each check
-// of the spec files whose test part names the job and whose test ran in the job's go test report.
-// A check whose test did not run gets no result (R12: nobody writes a result for work that it did
-// not do). The composite action .github/actions/dispatch-results runs it.
+// Command ci-report reads a job's Go test report and writes a result to Dispatch for each
+// check whose spec names that job and whose test ran. A check whose test did not run gets no result.
 //
 // Usage:
 //

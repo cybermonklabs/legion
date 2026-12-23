@@ -1,4 +1,0 @@
-exit 0
-REVIEW	bash	.github/workflows/w.yaml#e2e / Broken	.		bash	shell text not followed: .github/workflows/w.yaml:9: `if` statement must end with `fi`	a step of .github/workflows/w.yaml
-REVIEW	bash	.github/workflows/w.yaml#e2e / Broken script	.		bash	shell text not followed: .github/scripts/broken.sh:4: a command can only contain words and redirects; encountered `)`	run by .github/scripts/broken.sh
-invocation	playwright test	.github/workflows/w.yaml#e2e / Fine	packages/web		bunx playwright test --config e2e/playwright.config.ts	1 spec files, config packages/web/e2e/playwright.config.ts	a step of .github/workflows/w.yaml

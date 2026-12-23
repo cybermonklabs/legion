@@ -4,11 +4,11 @@
  *  database before every row, so two stacks cannot share one: the pool starts a server per stack
  *  and hands it to that stack's Dispatch servers and psql as `DATABASE_URL`.
  *
- *  - `DISPATCH_E2E_PG_IMAGE` starts the Postgres image the caller names. Use it for a
- *    checkout without Postgres binaries, or for test legs that do not yet declare a server.
+ *  - `DISPATCH_E2E_PG_IMAGE` starts the Postgres image the caller names. Use it on a
+ *    machine with Docker but without PostgreSQL binaries.
  *  - `DISPATCH_E2E_PG_BIN` names the directory containing `initdb` and `pg_ctl`. The sealed
  *    browser targets use the PostgreSQL 18 tree declared by Bazel, with pgvector and
- *    pg_textsearch. The browser shards and issue pods still use the image's installation.
+ *    pg_textsearch. A local run can instead name the machine's installation.
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's
@@ -70,7 +70,7 @@ const superuserReserved = 3;
  *
  *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI job that starts stacks here
  *  sets it before its browser run: each Bazel browser target starts with
- *  `.github/scripts/dispatch-browser-built-inputs.sh`, which runs the `connections` program of
+ *  `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh`, which runs the `connections` program of
  *  `//packages/envoy:dispatch_e2e_binaries` (the command `connectionsArgs` runs), since the
  *  containers some of them run in carry no Go. Unset, which is a developer's or an issue pod's
  *  run, where Go is installed, the harness runs `go` with `connectionsArgs` itself. */

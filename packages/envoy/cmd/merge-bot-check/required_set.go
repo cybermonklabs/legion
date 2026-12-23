@@ -40,8 +40,8 @@ var cutoverChecks = map[string]cutoverCheck{
 
 var oneJobCutoverChecks = map[string]cutoverCheck{
 	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
-	"private-names":                      {app: githubActionsAppID},
-	checknames.MergeBotCheck:             {app: legionAppID, required: true},
+	mergebot.PrivateNamesCheck:           {app: githubActionsAppID},
+	checknames.MergeBotCheck:             {app: legionAppID},
 	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
 
@@ -146,6 +146,10 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		}
 	}
 	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
+	var triggers []string
+	if workflowErr == nil {
+		triggers, workflowErr = workflowTriggers(top)
+	}
 	var singleJob bool
 	if workflowErr == nil {
 		singleJob, workflowErr = oneJobCIWorkflow(top)
@@ -179,23 +183,18 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.unread("%s: %v", ciWorkflowPath, workflowErr)
 		return out
 	}
-	triggers, err := workflowTriggers(top)
-	if err != nil {
-		out.unread("%s: %v", ciWorkflowPath, err)
-		return out
-	}
 	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", ciWorkflowPath, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
 	if singleJob {
-		for _, event := range []string{"pull_request", "push"} {
-			if !slices.Contains(triggers, event) {
-				out.fail("%s has no %s trigger", ciWorkflowPath, event)
+		if !slices.Contains(triggers, "pull_request") {
+			out.fail("%s has no pull_request trigger", ciWorkflowPath)
+		}
+		for _, event := range triggers {
+			if event != "pull_request" {
+				out.fail("%s has a %s trigger; the one-job workflow runs on pull_request only", ciWorkflowPath, event)
 			}
 		}
-		if slices.Contains(triggers, "merge_group") {
-			out.fail("%s has a merge_group trigger; the one-job merge train uses push", ciWorkflowPath)
-		}
 	} else if !slices.Contains(triggers, "merge_group") {
-		out.fail("%s has no merge_group trigger, which the rollback to GitHub's merge queue needs", ciWorkflowPath)
+		out.fail("%s has no merge_group trigger for the recorded split workflow", ciWorkflowPath)
 	}
 	return out
 }

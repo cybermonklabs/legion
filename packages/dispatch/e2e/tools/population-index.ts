@@ -1,6 +1,4 @@
-/** The one reader of the population index (`bazel build //packages/dispatch:e2e_population`
- *  writes bazel-bin/packages/dispatch/e2e_population.json, e2e/population.bzl says what it holds)
- *  that lane-cost.ts and selection-replay.ts share. */
+/** Reads the population index of a recorded browser run for lane-cost.ts and selection-replay.ts. */
 import { readFileSync } from "node:fs";
 
 import { canonicalLabel } from "./bep";

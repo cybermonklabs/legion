@@ -70,6 +70,18 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "daemon_api_contract_checker_test",
+    size = "small",
+    src = "check-daemon-api-contract.test.sh",
+    cacheable = True,
+    data = [
+        "check-daemon-api-contract.sh",
+        "//bazel:fetch-main-history.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
 bun_test(
     name = "bun_test_third_party_notices",
     size = "small",
@@ -216,9 +228,27 @@ filegroup(
 )
 
 filegroup(
-    name = "e2e_proofs",
-    srcs = glob(["e2e/*.sh"]),
-    visibility = ["//.github/scripts:__pkg__"],
+    name = "fetch_ci_tool",
+    srcs = [
+        "fetch-ci-tool.sh",
+        "//:.github/ci-tools.yaml",
+        "//:.github/scripts/ci-tools.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+tool_harness_test(
+    name = "fetch_ci_tool_test",
+    size = "small",
+    src = "fetch-ci-tool.test.sh",
+    data = [
+        ":fetch_ci_tool",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "pyyaml",
+        "tar",
+    ],
 )
 
 exports_files(
@@ -229,6 +259,7 @@ exports_files(
         "third-party-notices.ts",
     ],
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
@@ -252,7 +283,10 @@ exports_files(
 
 exports_files(
     ["daemon-contract-order.sh"],
-    visibility = ["//packages/daemon:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/daemon:__pkg__",
+    ],
 )
 
 exports_files(
@@ -300,19 +334,6 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# keep
-exports_files(
-    [
-        "e2e/automatic-upgrade-kind.sh",
-        "e2e/broker-boot-recovery.sh",
-        "e2e/issue-pod-start-kind.sh",
-        "e2e/role-profile-kind.sh",
-        "e2e/stage1-skeleton.sh",
-        "e2e/tar-pin.sh",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 all_files()
 
 workspace_sources(name = "tree")
@@ -324,7 +345,6 @@ exports_files(
         "go-third-party-notices.sh",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],

@@ -6,12 +6,11 @@ The driver captures all three launches before judging any of them, then prints a
 The same script and reader run on the head and on a control that reverts only the launch selector.
 
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=claude-plugin-layout-kind
 bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
-The hosted row is `dispatch_only: true` and `head_worker_image: true`.
-The existing workflow builds or reuses the checkout commit's worker image before starting this script.
+Before running the script, make the checkout commit's worker image available.
+If its tag is absent, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>` on a branch at that commit.
 The script resolves that image by digest through `kind_sandbox_worker_image`; it accepts no head-image override.
 It also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
 No tag or registry search chooses the older image.
@@ -106,7 +105,6 @@ The resumed capture's full pod log is cumulative; its recorded prefix boundary a
 
 `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` names the artifact directory, or defaults to a fresh directory under `TMPDIR`.
 The script prints that directory and retains it on success and failure.
-The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<attempt>` even when capture or validation fails.
 
 | Path | Contents |
 | --- | --- |
@@ -189,11 +187,11 @@ It validates the driver's captured associations, not a signature over an externa
 Make a control branch from the final proof head and revert only `launch.claudeArgv` to call `claudelaunch.Argv` as main did.
 Keep this driver, wrapper, reader, image pin, timers, deadline and assertions identical.
 The helper functions remain available so the control's e2e binary still builds.
-Record the full diff between that control and the head, then dispatch the same script on each branch.
+Record the full diff between that control and the head, then run the same script from each checkout.
 
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=claude-plugin-layout-kind
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <control-branch> -f script=claude-plugin-layout-kind
+# Run from a checkout at the candidate, then from one with the control applied.
+bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
 The head must pass all three launch verdicts.
@@ -212,8 +210,6 @@ The driver deadline is 90 minutes.
 The outer guard sends TERM at 135 minutes and allows five more minutes for termination, so the whole script, including teardown, has a 140-minute bound.
 If the driver spends its full 90-minute budget, 45 minutes remain for other work and five for termination.
 A driver that starts late can be cut short by the outer guard.
-The hosted row allows 150 minutes: 140 for that guarded script and 10 for workflow setup and artifact upload.
 These are hang guards, not measured latency claims.
 The script removes its own containers, cluster and work directory on exit and leaves the capture directory intact.
-A killed cleanup may leave resources until the hosted runner is discarded.
-The proof is dispatch-only, so this row adds zero scheduled runs per day and zero scheduled runner cost.
+A killed cleanup can leave resources on the host.

@@ -234,7 +234,6 @@ harness_test(
         ":spec-check",
         "//:dispatch_spec",
     ],
-    tags = ["x86_64"],
 )
 
 # gazelle:exclude cifiles_test.go

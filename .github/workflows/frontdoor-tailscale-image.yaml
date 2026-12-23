@@ -30,8 +30,7 @@ permissions:
 jobs:
   # Says whether the run is on main, for the login, the push and attest, which cannot test that in
   # an `if:`: GitHub compares `github.ref` with a string ignoring case, so a branch named `Main`
-  # would push. .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says
-  # more. It holds no permission and checks nothing out.
+  # would push. This job compares the ref case-sensitively without any permissions.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -82,13 +81,13 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
+          # The job's ephemeral runner discards the builder.
           cleanup: false
           # provenance-add-gha=false keeps $GITHUB_EVENT_PATH's JSON out of any provenance
-          # predicate. image= is the copy of moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).
+          # predicate. Pin the upstream BuildKit image by digest.
           driver-opts: |
             provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
       # A run off main pushes nothing and pulls only public images.
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
