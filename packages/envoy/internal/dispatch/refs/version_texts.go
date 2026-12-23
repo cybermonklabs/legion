@@ -18,10 +18,10 @@ import (
 // versionTextsHeld is the most stored versions a VersionTexts holds the block texts of. A server
 // process holds one VersionTexts, which every request shares (server_questions_state.go). An
 // entry keeps its version's whole rendering alive, about the size of its stored text, since
-// each of its texts is a slice of that one rendering (versionTextsOf). A version is read here
-// only while its document's block index is owed, so few versions are asked for at once. 32
-// entries of the 848 kB document whose pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks)
-// hold about 27 MB. When another version would exceed the bound, the least recently read entry
+// each of its texts is a slice of that one rendering (versionTextsOf). It serves reference
+// reads while the index is owed and result requests that pin a version. 32 entries of the
+// 848 kB document whose pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks) hold about
+// 27 MB. When another version would exceed the bound, the least recently read entry
 // leaves.
 const versionTextsHeld = 32
 
@@ -47,9 +47,9 @@ type versionEntry struct {
 	texts map[string]string
 }
 
-// VersionTexts holds the block texts of the stored versions that the references reads of a block
-// of a document whose block index is owed read (BlockText), by (artifact_id, version) and the
-// schema version installed when each was read (versionKey): at most versionTextsHeld of them, the
+// VersionTexts holds the block texts that reference reads and pinned result requests read
+// from stored versions (BlockText). It keys them by (artifact_id, version) and the schema
+// version installed when each was read (versionKey): at most versionTextsHeld of them, the
 // least recently read leaving first. Dispatch writes a version's text once, with its
 // artifact_versions row, and deletes that row only with its whole document (artifact removal),
 // whose uuid no later document takes, so the stored text an entry was read from does not change;

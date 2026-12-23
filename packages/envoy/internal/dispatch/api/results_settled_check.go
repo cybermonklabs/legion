@@ -70,10 +70,10 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		latest = resultLatestStoredSQL
 	}
 	rows, err := q.Query(ctx, `
-		select a.issue_key, a.slug, a.id::text, coalesce(d.changed_version, 0), coalesce(d.text_sha256, ''),
+		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
 		       i.project_key, p.visibility = 'private', `+latest+`
 		from artifacts a
-		`+indexJoin+` document_blocks d on d.artifact_id = a.id and d.type = 'check' and d.block_id = $2
+		`+indexJoin+` `+resultCheckIndexJoinSQL+`
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
 		where `+inboxsql.AliasedVerificationRole+`
@@ -135,33 +135,57 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	return check, nil
 }
 
-// The write and its preview get one more read outside the owner locks. A pin that already
-// names different words needs no delay: indexing cannot make it current.
-func (s *server) waitForResultIndex(ctx context.Context, err error) error {
+// Reconciliation runs every 30 seconds. One short wait can catch a pass already in progress.
+const resultIndexWait = time.Second
+
+// Only an owed index can get one more read. The initial resolution and later refreshes share
+// the request's wait, and neither holds the owner locks while the index catches up.
+func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, read func() (T, error)) (T, error) {
+	result, err := read()
 	refusal, ok := err.(*apiError)
-	if !ok || refusal.code != apicode.BlockIndexOwed {
-		return err
+	if !ok || refusal.code != apicode.BlockIndexOwed || *waited {
+		return result, err
 	}
-	return s.clock().Sleep(ctx, time.Duration(checkContendedRetryAfter)*time.Second)
+	*waited = true
+	if err := s.clock().Sleep(ctx, resultIndexWait); err != nil {
+		var zero T
+		return zero, err
+	}
+	return read()
 }
 
 // Read the newest stored version alongside the index stamp: separate reads can make a check
 // look owed even when a save updated both in one commit.
-const resultLatestStoredSQL = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
+const (
+	resultCheckIndexSQL     = `coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')`
+	resultCheckIndexJoinSQL = `document_blocks d on d.artifact_id = a.id and d.type = 'check' and d.block_id = $2`
+	resultLatestStoredSQL   = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
+)
+
+// Only use this after resolving a document the caller may see. Missing and hidden documents
+// must not disclose a current version.
+func unknownResultPin(value string, latest int) error {
+	return errorf(apicode.UnknownCheck,
+		"%s names a missing version or does not name the check's current words. Read the check before retrying: the current document version is v%d",
+		value, latest)
+}
 
 // A pin must agree with both the newest stored words and the words the index can stamp on a
 // result. A large version can commit before reconciliation updates the block's index row.
 // Read the immutable versions with one renderer so a change in spelling alone cannot move a pin.
 func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBlockRef, indexed indexedCheck, latest, pin int, value string) (checkResolution, error) {
-	if pin > latest {
+	if latest == 0 {
 		return checkResolution{}, unknownCheck(value)
+	}
+	if pin > latest {
+		return checkResolution{}, unknownResultPin(value, latest)
 	}
 	pinned, held, err := s.owedVersionTexts.BlockText(ctx, q, check.ArtifactID, pin, check.BlockID)
 	if err != nil {
 		return checkResolution{}, err
 	}
 	if !held {
-		return checkResolution{}, unknownCheck(value)
+		return checkResolution{}, unknownResultPin(value, latest)
 	}
 	current := pinned
 	if pin != latest {
@@ -170,13 +194,13 @@ func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBloc
 			return checkResolution{}, err
 		}
 		if !held || (pinned != current && !equalCheckWords(pinned, current)) {
-			return checkResolution{}, unknownCheck(value)
+			return checkResolution{}, unknownResultPin(value, latest)
 		}
 	}
 	opening, _, _ := strings.Cut(current, "\n")
 	kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opening)
 	if !ok || kind != "check" {
-		return checkResolution{}, unknownCheck(value)
+		return checkResolution{}, unknownResultPin(value, latest)
 	}
 
 	behind := indexed.Version == 0

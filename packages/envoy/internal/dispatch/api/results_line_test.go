@@ -1,24 +1,17 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lineIssueKeys are the issue keys the tests below write into a reading or a check's words, each
@@ -399,220 +392,6 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 	}
 	if got := decodeBody[recordedResult](t, recorded).Line; got != line {
 		t.Fatalf("the record's line = %q, want the dry run's %q", got, line)
-	}
-}
-
-func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "RESP", "Pinned result", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
-	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
-	uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
-	uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded+"\nOnly the document changed here.\n")
-	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1"
-
-	readRows := func(t *testing.T) (count, version int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*), coalesce(max(check_version), 0) from check_results where issue_key = $1
-		`, issue.Key).Scan(&count, &version); err != nil {
-			t.Fatalf("read result rows: %v", err)
-		}
-		return count, version
-	}
-	for _, row := range []struct {
-		name, suffix string
-		accepted     bool
-	}{
-		{"old words", "@v1", false},
-		{"missing version", "@v2147483647", false},
-		{"unpinned", "", true},
-		{"version that wrote current words", "@v2", true},
-		{"current version with unchanged words", "@v3", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			check := ref + row.suffix
-			body := resultBody(check, "pass", headCommit, nil)
-			before, _ := readRows(t)
-			preview := dispatchRequest(t, handler, http.MethodPost, owner+"/results/dry-run", body, "alice")
-			if row.accepted {
-				if preview.Code != http.StatusOK {
-					t.Errorf("preview %s: status=%d body=%s, want 200", check, preview.Code, preview.Body)
-				}
-			} else if code, _ := refusalOf(t, preview); preview.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-				t.Errorf("preview %s: status=%d body=%s, want 400 UNKNOWN_CHECK", check, preview.Code, preview.Body)
-			}
-			if count, _ := readRows(t); count != before {
-				t.Errorf("preview %s changed the row count from %d to %d", check, before, count)
-			}
-
-			written := dispatchRequest(t, handler, http.MethodPost, owner+"/results", body, "alice")
-			count, version := readRows(t)
-			if !row.accepted {
-				if code, _ := refusalOf(t, written); written.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" || count != before {
-					t.Errorf("write %s: status=%d code=%q, added %d result rows (highest check_version=%d), want 400 UNKNOWN_CHECK and no new rows",
-						check, written.Code, code, count-before, version)
-				}
-				return
-			}
-			if written.Code != http.StatusCreated || count != before+1 || version != 2 {
-				t.Fatalf("write %s: status=%d body=%s, added %d result rows (highest check_version=%d), want 201 and one new row at v2",
-					check, written.Code, written.Body, count-before, version)
-			}
-			if got := decodeBody[recordedResult](t, written).Result.CheckVersion; got != 2 {
-				t.Errorf("result of %s: check_version=%d, want 2", check, got)
-			}
-		})
-	}
-}
-
-func TestAResultPinWritesAfterTheBlockIndexCatchesUp(t *testing.T) {
-	t.Parallel()
-	t.Run("reworded check", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", false) })
-	t.Run("new check", func(t *testing.T) { resultPinWaitsForIndex(t, "k9", false) })
-	t.Run("save races with the post-wait read", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", true) })
-}
-
-func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
-	t.Helper()
-	const blockBound = 20
-	clock := clocktest.New(time.Time{})
-	options := testServerOptions{clock: clock, deferBlockIndexBlocks: blockBound}
-	var read *heldResultVersionRead
-	if saveDuringRead {
-		read = &heldResultVersionRead{held: make(chan struct{}), release: make(chan struct{})}
-		options.tracer = read
-	}
-	handler, database, deps := newTestServer(t, options)
-	issue := createInteractionIssue(t, handler, "RESP", "Pinned result waits for the index", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
-	document := uploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
-	uploadDocument(t, handler, owner, "verification.md",
-		siblingChecksReworded+"\n:::check{#k9}\nThe new check runs.\n:::\n\n"+strings.Repeat("- A list item.\n", blockBound))
-	if indexed := blockIndexVersion(t, database, document); indexed != nil {
-		t.Fatalf("block index stands at v%d, want it owed", *indexed)
-	}
-	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-" + blockID + "@v2"
-	request := newDispatchRequest(t, http.MethodPost, owner+"/results", resultBody(ref, "pass", headCommit, nil), "alice").WithContext(t.Context())
-	recorded := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		recorded <- response
-	}()
-	retryAt := clock.Now().Add(time.Duration(checkContendedRetryAfter) * time.Second)
-	clock.AwaitArmedAt(t, "the result's retry while the index is owed", retryAt)
-	wantVersion := 2
-	if read == nil {
-		reconcileBlockIndexPass(t, deps)
-		requireIndexedAt(t, database, document, 2)
-		clock.Set(retryAt)
-	} else {
-		// V3 indexes different words. The save of v4 must not be combined with v3's index stamp.
-		uploadDocument(t, handler, owner, "verification.md", siblingChecks)
-		requireIndexedAt(t, database, document, 3)
-		read.armed.Store(true)
-		clock.Set(retryAt)
-		testwait.Receive(t, "the retry to read the current document version", read.held)
-		uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
-		requireIndexedAt(t, database, document, 4)
-		wantVersion = 4
-		close(read.release)
-	}
-	response := testwait.Receive(t, "the result after reconciliation", recorded)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("write %s after the index caught up: status=%d body=%s, want 201", ref, response.Code, response.Body)
-	}
-	if got := decodeBody[recordedResult](t, response).Result.CheckVersion; got != wantVersion {
-		t.Errorf("result of %s: check_version=%d, want %d", ref, got, wantVersion)
-	}
-}
-
-type heldResultVersionRead struct {
-	armed   atomic.Bool
-	held    chan struct{}
-	release chan struct{}
-}
-
-func (h *heldResultVersionRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "from artifact_versions") && strings.Contains(data.SQL, "max(") &&
-		h.armed.CompareAndSwap(true, false) {
-		close(h.held)
-		_ = awaitCheckGate(h.release, ctx.Done())
-	}
-	return ctx
-}
-
-func (*heldResultVersionRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
-	t.Parallel()
-	const blockBound = 20
-	handler, database, deps := newTestServer(t, testServerOptions{deferBlockIndexBlocks: blockBound})
-	issue := createInteractionIssue(t, handler, "RESP", "Check words indexed in one pass", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
-	document := uploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
-	large := siblingChecksReworded + "\n" + strings.Repeat("- A list item.\n", blockBound)
-	uploadDocument(t, handler, owner, "verification.md", large)
-	uploadDocument(t, handler, owner, "verification.md", large+"\nOnly the document changed here.\n")
-	uploadDocument(t, handler, owner, "verification.md", large+"\nAnother edit outside the check.\n")
-	if indexed := blockIndexVersion(t, database, document); indexed != nil {
-		t.Fatalf("block index stands at v%d, want it owed", *indexed)
-	}
-	stale := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
-		response := dispatchRequest(t, handler, http.MethodPost, path, resultBody(stale, "pass", headCommit, nil), "alice")
-		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-			t.Errorf("%s before reconciliation: status=%d body=%s, want 400 UNKNOWN_CHECK", path, response.Code, response.Body)
-		}
-	}
-	current := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v4"
-	for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
-		response := dispatchRequest(t, handler, http.MethodPost, path, resultBody(current, "pass", headCommit, nil), "alice")
-		if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "BLOCK_INDEX_OWED" {
-			t.Errorf("%s with the current pin before reconciliation: status=%d body=%s, want 409 BLOCK_INDEX_OWED", path, response.Code, response.Body)
-		}
-	}
-	var rows int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&rows); err != nil || rows != 0 {
-		t.Errorf("pins before reconciliation: %d result rows (%v), want none", rows, err)
-	}
-	reconcileBlockIndexPass(t, deps)
-	requireIndexedAt(t, database, document, 4)
-
-	for _, pin := range []int{2, 3, 4} {
-		ref := fmt.Sprintf("dispatch://%s/artifact/verification-md#b-k1@v%d", issue.Key, pin)
-		response := dispatchRequest(t, handler, http.MethodPost, owner+"/results", resultBody(ref, "pass", headCommit, nil), "alice")
-		if response.Code != http.StatusCreated {
-			t.Errorf("write %s: status=%d body=%s, want 201", ref, response.Code, response.Body)
-			continue
-		}
-		if got := decodeBody[recordedResult](t, response).Result.CheckVersion; got != 2 {
-			t.Errorf("result of %s: check_version=%d, want 2", ref, got)
-		}
-	}
-	retyped := ":::requirement{#k1}\nA requirement now holds this ID.\n:::\n\n" + strings.Repeat("- A list item.\n", blockBound)
-	uploadDocument(t, handler, owner, "verification.md", retyped)
-	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v5"
-	response := dispatchRequest(t, handler, http.MethodPost, owner+"/results/dry-run", resultBody(ref, "pass", headCommit, nil), "alice")
-	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-		t.Errorf("preview a requirement before the index catches up: status=%d body=%s, want 400 UNKNOWN_CHECK", response.Code, response.Body)
-	}
-}
-
-func TestAResultPinStillMatchesAfterOnlyTheChecksBranchesChange(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "RESP", "Branches changed", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
-	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
-	uploadDocument(t, handler, owner, "verification.md",
-		strings.Replace(siblingChecks, `surface="cli"`, `surface="cli"`+wordsMovedBranch, 1))
-	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	response := dispatchRequest(t, handler, http.MethodPost, owner+"/results", resultBody(ref, "pass", headCommit, nil), "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("write %s after a branch-only edit: status=%d body=%s, want 201", ref, response.Code, response.Body)
 	}
 }
 

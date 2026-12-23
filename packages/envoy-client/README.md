@@ -1985,16 +1985,14 @@ The JSON stays alone on stdout. A `dispatch result` record's dry run asks Dispat
 the call itself (`dryRunAsksDispatch`): it needs Dispatch on, as the record does, reads what the
 record reads (this session's title among it), and after the arguments prints the pull-request body
 line Dispatch answers on `POST …/results/dry-run`, recording nothing.
-For a canonical `--check` reference with a version, such as `dispatch://EXAMPLE-1/artifact/verification-md#b-k1@v2`,
-the dry run and the write return `UNKNOWN_CHECK` unless that version holds the check's current words.
-If the words match but the block index still holds different words after one retry, Dispatch
-returns `BLOCK_INDEX_OWED` and records nothing.
+The dry run and the write return `UNKNOWN_CHECK` unless the version in a canonical `--check` reference (such as `dispatch://EXAMPLE-1/artifact/verification-md#b-k1@v2`) holds the check's current words.
+If the words match but the block index cannot record those words after one retry, Dispatch returns `BLOCK_INDEX_OWED` and records nothing.
 Without a version, `--check` names the live check.
-A retraction's dry run sends nothing. `dispatch proxy --dry-run` checks the proxy's arguments and its environment as a run does
-before its first trade, so it needs Dispatch on. It prints the Dispatch server, the session and the
-socket that the proxy would use, and starts nothing. Every other dry run reads no Dispatch, so it
-runs with Dispatch off too. A call that a dry
-run passed can still stop on what Dispatch answers or on this session's state.
+A retraction's dry run sends nothing.
+`dispatch proxy --dry-run` checks the proxy's arguments and its environment as a run does before its first trade, so it needs Dispatch on.
+It prints the Dispatch server, the session and the socket that the proxy would use, and starts nothing.
+Every other dry run reads no Dispatch, so it runs with Dispatch off too.
+A call that a dry run passed can still stop on what Dispatch answers or on this session's state.
 
 `dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine
 in at the secrets broker (`dispatch-commands/login.ts`; its help is
