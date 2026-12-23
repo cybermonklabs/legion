@@ -826,10 +826,9 @@ func (r *admissionStateRig) publishedBlocks(t *testing.T) []any {
 	return blocks
 }
 
-// servedBlock is the `admission` GET /legion/v1/state serves now, decoded, without its `p0Bound`
-// and its `slots`: the route reads the P0 bound in force beside the judgement
-// (api.P0BoundStateTx), and the slots reading is the full state's alone, for `legion state`, so no
-// state event carries either (record.AdmissionBlock).
+// servedBlock decodes the admission fields that belong to the pass's judgment. A full state
+// snapshot also reads the P0 bound, slots and flow; the pass's incremental event carries none
+// of those snapshot fields (record.AdmissionBlock).
 func (r *admissionStateRig) servedBlock(t *testing.T) any {
 	t.Helper()
 	body := r.getState(t)
@@ -847,8 +846,12 @@ func (r *admissionStateRig) servedBlock(t *testing.T) any {
 	if _, served := admission["slots"]; !served {
 		t.Fatalf("the state's admission %s carries no slots, so leaving them out proves nothing", state["admission"])
 	}
+	if _, served := admission["flow"]; !served {
+		t.Fatalf("the state's admission %s carries no flow, so leaving it out proves nothing", state["admission"])
+	}
 	delete(admission, "p0Bound")
 	delete(admission, "slots")
+	delete(admission, "flow")
 	block, err := json.Marshal(admission)
 	if err != nil {
 		t.Fatalf("encode the state's admission: %v", err)
@@ -866,8 +869,8 @@ func decodedJSON(t *testing.T, raw json.RawMessage) any {
 	return value
 }
 
-// The admission event the state lane publishes carries the block GET /legion/v1/state serves of the
-// same records, field for field, after each change the admission pass's own test makes of it
+// The incremental admission event carries the pass's judgment that GET /legion/v1/state serves
+// from the same records, field for field, after each change the admission pass's own test makes
 // (admit's TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges), driven here through the daemon's
 // own handlers: a slot a tick grants, a rank a Dispatch event moves and a blocker link a Dispatch
 // event adds. Each change publishes one admission event, whose block is not the one before it.
