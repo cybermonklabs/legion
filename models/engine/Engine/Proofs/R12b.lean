@@ -26,3 +26,4 @@ import Engine.Proofs.R12b.LostSlotPrefix
 import Engine.Proofs.R12b.ReplayOriginal
 import Engine.Proofs.R9A.StartOrigin
 import Engine.Proofs.R9A.ReleaseService
+import Engine.Proofs.R12b.StopRaceCertificate
