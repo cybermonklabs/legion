@@ -159,8 +159,8 @@ type ConsumerSpec struct {
 	// RetentionMargin is how long before the stream would delete a message its next delivery must
 	// come for the message not to be given up at once (retentionEnds); none is
 	// defaultRetentionMargin.
-	RetentionMargin time.Duration
-	EnqueueGivenUpNotice func(context.Context, pgx.Tx, record.OutboxRow) error
+	RetentionMargin        time.Duration
+	EnqueueGivenUpNotice   func(context.Context, pgx.Tx, record.OutboxRow) error
 	ReadGitHubFailureOwner func(context.Context, uint64, string) (dispatchwire.IntakeOwner, error)
 	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
 	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
@@ -1468,8 +1468,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		stop()
 		cancel()
 		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
-				"nak the failed watched run whose alert was not delivered", err))
+			outcome := nakOutcome("deliver the alert of a failed watched run",
+				"nak the failed watched run whose alert was not delivered", err)
+			outcome.watchedAlert = true
+			return run.failed(ctx, message, metadata, decoded, outcome)
 		}
 	}
 	// A Dispatch fact is read back before it applies (handleMessage, readDispatchFact), and the
@@ -1653,10 +1655,11 @@ const (
 // itself, so its caller can stop the progress keeper before the one terminal call, and so a
 // replay, which has no message to end, reads it as the record's outcome (GiveUps.Replay).
 type messageOutcome struct {
-	kind    outcomeKind
-	what    string
-	nakWhat string
-	err     error
+	watchedAlert bool
+	kind         outcomeKind
+	what         string
+	nakWhat      string
+	err          error
 }
 
 // ackOutcome asks for the acknowledgement of a message handled with no transaction.

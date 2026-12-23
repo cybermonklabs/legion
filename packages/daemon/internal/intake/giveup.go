@@ -652,13 +652,13 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	readFailed := held != nil && held.readFailed()
 	waiting := heldBack && !readFailed
 	var answer dispatchwire.IntakeOwner
-	if !waiting || retention {
+	if !outcome.watchedAlert && (!waiting || retention) {
 		answer = r.readGitHubFailureOwner(ctx, failing, decoded)
 	}
 	var givenUp, givingUp, unowned bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var owner failedEventOwner
-		if !waiting || retention {
+		if !outcome.watchedAlert && (!waiting || retention) {
 			var err error
 			owner, err = ownerOfFailedEvent(ctx, tx, failing, decoded, answer)
 			if err != nil {
@@ -674,7 +674,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 				return nil
 			}
 		}
-		if owner.unread || (waiting && strings.HasPrefix(failing.Subject, githubSubjectPrefix)) {
+		if !outcome.watchedAlert && (owner.unread || (waiting && strings.HasPrefix(failing.Subject, githubSubjectPrefix))) {
 			failing.FailureClass = record.IntakeOwnerUnread
 		}
 		failing.Headers = record.IntakeHeaders(message.Headers())
