@@ -89,8 +89,6 @@ func (w *workflowRuntime) flowReadingReasons(ctx context.Context, tx pgx.Tx, at 
 			add(fact.Repo, "listed-write-owed")
 		}
 		if fact.OwnWriteMaybe {
-			// The reading is not fenced to a particular incoming event. Any write not yet
-			// applied to the issue may change what this snapshot says about its run.
 			pending, err := intake.PendingOwnWriteThrough(ctx, tx, writes, fact.Issue, math.MaxInt64-1)
 			if err != nil {
 				return nil, err

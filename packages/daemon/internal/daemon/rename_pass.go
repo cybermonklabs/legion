@@ -139,7 +139,6 @@ func (p renamePass) run(ctx context.Context, keys []string) {
 			continue
 		}
 		if candidates[0].Issue != "" {
-			// Record the confirmed name even if all ordinary candidates keep their workspaces.
 			p.rename(ctx, record.RenameCandidate{}, from, to.String(), tallies)
 		}
 		for _, candidate := range candidates {

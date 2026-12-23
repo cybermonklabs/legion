@@ -84,7 +84,6 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 		return false
 	}
 	failure := "api: begin state transaction failed"
-	// A marker cleared after its database write must not disappear from an older snapshot.
 	for range 3 {
 		var version [2]uint64
 		if currentVersion != nil {

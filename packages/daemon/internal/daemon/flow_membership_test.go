@@ -58,8 +58,6 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	q.wantInFlight("other project's admission", q.runID("FQ-1"))
 	p.wantInFlight("other project's admission", r11, r12, r13, r14)
 	p.wantDelivered("other project's admission", initial...)
-	// Both GitHub consumers share processed_events, keyed by source and delivery ID.
-	// Keep FQ's run in the database but stop its consumer so FP alone takes the envelopes below.
 	q.d.stop()
 
 	p.seedPhase("FP-11", phase.Implementing)
