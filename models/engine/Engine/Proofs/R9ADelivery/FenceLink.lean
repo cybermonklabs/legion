@@ -1,5 +1,7 @@
 import Engine.Proofs.R9ADelivery.FinalOrigin
 import Engine.Proofs.R9ADelivery.LiveDelivery
+import Engine.Proofs.R9ADelivery.FreshDelivery
+import Engine.Proofs.R9ARecovery.FenceSettlement
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -58,5 +60,55 @@ theorem exactDutySettlesAtFirstConclusion (r : Runner Original) (input : InputTr
     sameKey clock conclusion newRun noFinal noSuccessor (scope settled (by omega)).1 (scope settled (by omega)).2)
 
 #print axioms exactDutySettlesAtFirstConclusion
+
+/-- Fair service chooses this admitted issue's first actual conclusion.
+The old source, drain and compare-and-set all name the same issue. -/
+theorem fairAdmittedFenceDischargesExactDuty (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (dispatch : DispatchService r) (coverage : R9ARecovery.AdmittedFenceCoverage r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (old fence : Nat)
+    (ordered : n ≤ fence) (entry : DutyExecutable (r.state n) key duty) (fenced : DutyFenceAt r key.issue old fence) :
+    DeliveryOutcome r (project r input) n key duty ∨ DutyModeDispositionAt r n key duty old fence := by
+  by_cases delivered : DeliveryOutcome r (project r input) n key duty
+  · exact Or.inl delivered
+  have current := R9A.noReplacementKeepsCurrent r n key entry.2.1
+    (fun k lower replaced => delivered (Or.inr ⟨k, lower, Or.inr (Or.inl replaced)⟩))
+  have hasSlot := slotThroughCurrentRun r boot n key current entry.2.2.1
+  obtain ⟨active, stamp, target, event⟩ := fenced
+  have actual : IssueFenceAt r key.issue old fence .a2 target := ⟨active, stamp, event⟩
+  have cfg := (r.configurationIsImmutable fence).trans configured
+  obtain ⟨oldRow, foundOld, oldEpoch, priorMode⟩ := fenceReadsAlignedDecider r cfg actual
+  obtain ⟨draining, newer⟩ := fenceStartsAndAdvances r cfg actual
+  obtain ⟨after, known, afterStamp⟩ := fenceWritesAlignedRow r cfg actual
+  have before : R9ARecovery.ActiveStampWindow (r.state fence) key.issue old .a2 :=
+    ⟨active, stamp, oldRow, foundOld, oldEpoch, priorMode⟩
+  have starts : R9ARecovery.StartsExactFence r fence key.issue old .a2 target :=
+    ⟨event, draining, newer, after, known, afterStamp.trans newer⟩
+  obtain ⟨settled, later, ⟨abort, conclusion⟩, first⟩ :=
+    R9ARecovery.coveredAdmittedFenceReachesExactConclusion r boot dispatch limits configured coverage fence old
+      key .a2 target before starts (fun k le => ⟨current k (Nat.le_trans ordered le), hasSlot k (Nat.le_trans ordered le)⟩)
+  apply exactDutySettlesAtFirstConclusion r input boot configured ordered (by omega) entry.1 entry.2.1
+    entry.2.2.1 actual conclusion
+  intro k lower upper gen selected
+  apply first k (by omega) upper
+  rcases selected with ⟨epoch, next, label, _⟩ | ⟨epoch, label, _⟩ |
+    ⟨attached, ⟨epoch, next, label, _⟩ | ⟨epoch, label, _⟩⟩
+  · exact Or.inl ⟨epoch, next, label⟩
+  · exact Or.inr (Or.inl ⟨epoch, label⟩)
+  · exact Or.inr (Or.inr ⟨attached, Or.inl ⟨epoch, next, label⟩⟩)
+  · exact Or.inr (Or.inr ⟨attached, Or.inr ⟨epoch, label⟩⟩)
+
+#print axioms fairAdmittedFenceDischargesExactDuty
+
+/-- With the shared finite-cut closure, the fresh theorem pairs both
+exact records at the same fence. -/
+theorem freshDeliveryOfAdmittedFenceCoverage (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (temporal : Temporal r)
+    (coverage : R9ARecovery.AdmittedFenceCoverage r) : FreshDelivery r (project r input) := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  exact freshDeliveryOfTypedFenceService r input boot causal temporal
+    (fairAdmittedFenceDischargesExactDuty r input boot temporal.2.1 coverage configured)
+
+#print axioms freshDeliveryOfAdmittedFenceCoverage
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

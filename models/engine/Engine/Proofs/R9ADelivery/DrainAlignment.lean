@@ -39,37 +39,52 @@ theorem fenceWritesAlignedRow (r : Runner Original) {n i old : Nat} {owner targe
   · exact nativeFenceRow (r.nativeStepAt n _ native (by intro _ h; cases h)).drainEffect
   · exact attachedFenceRow (r.nativeStepAt n _ selected (by intro _ h; cases h)) attach cfg
 
-private theorem nativeFenceHasPreRow {d d' : NativeDrain.State} {f g : TimedFleet.State} {p issue target}
-    (step : NativeDrain.Step d f p (.fence issue target) d' g) :
-    ∃ row, (NativeDrain.world f).dispatch.issues issue = some row ∧ row.modeEpoch = (d.ledger f issue).epoch := by
+private theorem nativeFenceHasPreRow {d d' : NativeDrain.State} {f g : TimedFleet.State} {p issue target owner}
+    (step : NativeDrain.Step d f p (.fence issue target) d' g)
+    (activeBefore : (d.ledger f issue).phase = .active owner) :
+    ∃ row, (NativeDrain.world f).dispatch.issues issue = some row ∧
+      row.modeEpoch = (d.ledger f issue).epoch ∧ NativeDrain.issueMode row = owner := by
   cases step
   expose_names
-  exact ⟨_, found, epoch.symm⟩
+  exact ⟨_, found, epoch.symm, mode.trans (OpaqueModeDrain.Phase.active.inj (active.symm.trans activeBefore))⟩
 
-private theorem attachedFenceHasPreRow {rules : Rules} {s t : RuleRunner.State} {p i target limits}
+private theorem attachedFenceHasPreRow {rules : Rules} {s t : RuleRunner.State} {p i target limits owner}
     (step : RuleRunner.Step rules s p (.mode (.fence target)) t)
-    (attach : s.modeIssue = some i) (cfg : s.native.limits = some limits) :
-    ∃ row, (world s).dispatch.issues i = some row ∧ row.modeEpoch = (s.native.drain.ledger s.fleet i).epoch := by
+    (attach : s.modeIssue = some i) (cfg : s.native.limits = some limits)
+    (activeBefore : (s.native.drain.ledger s.fleet i).phase = .active owner) :
+    ∃ row, (world s).dispatch.issues i = some row ∧
+      row.modeEpoch = (s.native.drain.ledger s.fleet i).epoch ∧ NativeDrain.issueMode row = owner := by
   have agrees := step.attachedControlAgreesAtPhaseEdge cfg attach rfl
   cases step
   expose_names
   have same := Option.some.inj (bound.symm.trans attach)
   subst i
-  obtain ⟨row, found, stamp, _⟩ := observes
-  exact ⟨row, found, stamp.trans agrees.2.1.symm⟩
+  obtain ⟨row, found, stamp, mode⟩ := observes
+  have seesActive := agrees.1.symm.trans activeBefore
+  refine ⟨row, found, stamp.trans agrees.2.1.symm, ?_⟩
+  cases owner <;> simp [NativeDrain.issueMode, mode, RuleRunner.modeIsA2, seesActive]
 
 /-- A real fence reads the same old mode epoch from its Dispatch row
 and from its issue control. -/
+theorem fenceReadsAlignedDecider (r : Runner Original) {n i old : Nat} {owner target : OpaqueModeDrain.Mode}
+    {limits : Limits} (cfg : (r.state n).native.limits = some limits) (fence : IssueFenceAt r i old n owner target) :
+    ∃ row, (world (r.state n)).dispatch.issues i = some row ∧ row.modeEpoch = old ∧ NativeDrain.issueMode row = owner := by
+  have read : ∃ row, (world (r.state n)).dispatch.issues i = some row ∧
+      row.modeEpoch = ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch ∧
+      NativeDrain.issueMode row = owner := by
+    rcases fence.2.2 with native | ⟨attach, selected⟩
+    · exact nativeFenceHasPreRow (r.nativeStepAt n _ native (by intro _ h; cases h)).drainEffect fence.1
+    · exact attachedFenceHasPreRow (r.nativeStepAt n _ selected (by intro _ h; cases h)) attach cfg fence.1
+  obtain ⟨row, found, stamp, mode⟩ := read
+  exact ⟨row, found, stamp.trans fence.2.1, mode⟩
+
+#print axioms fenceReadsAlignedDecider
+
 theorem fenceReadsAlignedRow (r : Runner Original) {n i old : Nat} {owner target : OpaqueModeDrain.Mode}
     {limits : Limits} (cfg : (r.state n).native.limits = some limits) (fence : IssueFenceAt r i old n owner target) :
     ∃ row, (world (r.state n)).dispatch.issues i = some row ∧ row.modeEpoch = old := by
-  have read : ∃ row, (world (r.state n)).dispatch.issues i = some row ∧
-      row.modeEpoch = ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch := by
-    rcases fence.2.2 with native | ⟨attach, selected⟩
-    · exact nativeFenceHasPreRow (r.nativeStepAt n _ native (by intro _ h; cases h)).drainEffect
-    · exact attachedFenceHasPreRow (r.nativeStepAt n _ selected (by intro _ h; cases h)) attach cfg
-  obtain ⟨row, found, stamp⟩ := read
-  exact ⟨row, found, stamp.trans fence.2.1⟩
+  obtain ⟨row, found, stamp, _⟩ := fenceReadsAlignedDecider r cfg fence
+  exact ⟨row, found, stamp⟩
 
 /-- Once the row has recorded a fence, no later cut can fence the same
 issue again with that old epoch. This also orders typed proposal origins. -/
