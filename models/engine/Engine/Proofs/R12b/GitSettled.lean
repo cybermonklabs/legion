@@ -290,6 +290,7 @@ private theorem rawDaemonQuiet {n : Nat} {e t}
     have h : ∃ cursor, (idle n).gap = some cursor := ⟨_, by assumption⟩
     obtain ⟨_, absent⟩ := h
     cases absent
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case request =>
     have h : ∃ cursor, (idle n).request = some cursor := ⟨_, by assumption⟩
     obtain ⟨_, absent⟩ := h
@@ -327,10 +328,13 @@ private theorem rawDaemonQuiet {n : Nat} {e t}
 
 private theorem noDrain (n : Nat) (issue : IssueId) {old target}
     (draining : ((idle n).native.drain.ledger (idle n).fleet issue).phase = .draining old target) : False := by
-  have noControl : (idle n).native.drain.control issue = none := rfl
-  unfold NativeDrain.State.ledger at draining
-  rw [noControl] at draining
-  cases (NativeDrain.world (idle n).fleet).dispatch.issues issue <;> cases draining
+  have active : ∃ mode, ((idle n).native.drain.ledger (idle n).fleet issue).phase = .active mode := by
+    have noControl : (idle n).native.drain.control issue = none := rfl
+    unfold NativeDrain.State.ledger
+    rw [noControl]
+    cases (NativeDrain.world (idle n).fleet).dispatch.issues issue <;> exact ⟨_, rfl⟩
+  obtain ⟨_, exactMode⟩ := active
+  cases exactMode.symm.trans draining
 
 private theorem rawDispatchQuiet {n : Nat} {e t}
     (move : RuleRunner.Step Original (idle n) .dispatch e t) :
@@ -397,8 +401,8 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
       exact noDrain n _ (by assumption)
   case openChoice =>
     expose_names
-    obtain ⟨_, id, _, found⟩ := ready
-    exact noRunning n id key .architect found
+    obtain ⟨_, held, _, _⟩ := (‹NativeChoice.idleScope (idle n).fleet key›).2.1
+    cases held
   case creditWrongDelivery =>
     expose_names
     simp [RuleRunner.Rules.creditsWrongDelivery] at fault
