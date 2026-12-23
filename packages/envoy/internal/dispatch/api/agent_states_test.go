@@ -201,7 +201,7 @@ func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
 		"session_id": id, "title": "roster title", "host": "roster host",
 		"state": "suspended", "marked_at": stamp, "projects": []string{"PRIV"},
 	})
-	createTestProject(t, rig.handler, "PRIV", "OPEN")
+	createTestProject(t, rig.handler, "PRIV")
 	seedExec(t, rig.served.deps.Store, "only Alice can see the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	seedExec(t, rig.served.deps.Store, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	key := createTestIssue(t, rig.handler, "OPEN", "One issue")
