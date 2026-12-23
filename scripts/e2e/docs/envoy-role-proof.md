@@ -13,7 +13,7 @@ The first is `roles-v-architecture`, which the sections from "What it reads" to 
 The other two are the notice-meaning proof, which "The notice-meaning capture" and the sections after it describe: the capture, then a semantic reader that the caller commissions, then the check of that reader's report.
 
 `roles-v-architecture` runs `RoleChangeArchitectureCoverage` over the committed range from `--base` to `--head`, and the existing `architecture-check` at the head.
-`--base` is the merge base with main and `--head` the pull request's head, each a full commit or any name `git rev-parse` reads.
+`--base` is the commit the head's change was made on, for a branch of main its merge base with main, and `--head` the pull request's head, each a full commit or any name `git rev-parse` reads.
 `--out` names a new or empty directory.
 `--base-cache <dir>`, which is optional, keeps the base's evidence of each test a run reads (see "Against the base") in that directory, in one file for each base tree, inventory program and `forced-order-prepare.sh` the base's `odatrace` build runs.
 A later run on a base with the same tree reads at the base only the tests that no earlier run read there, so the planted ranges and controls of one base read it once.
@@ -441,7 +441,8 @@ On exit it stops the receiver, the listener and `natsd`, sweeps every process th
 
 ### The cases
 
-`lib/role-proof/notice-meaning-cases.json` holds the controlled facts, one row for each case, and each build stores all twelve:
+The capture reads the controlled facts from the head, as `git show <head>:scripts/e2e/lib/role-proof/notice-meaning-cases.json` gives them, never from the checkout the runner runs from, and keeps them as `logs/facts-table.out`.
+The table holds one row for each case, and each build stores all twelve:
 
 | case | reason | `read_state` | recovery |
 | --- | --- | --- | --- |
@@ -461,7 +462,7 @@ On exit it stops the receiver, the listener and `natsd`, sweeps every process th
 Each case of each build has a complete notice id of its own, `role-expired:<publication id>:<nonce>`, whose publication id carries the build's number, so the stream stores every letter once and no build's letter is a duplicate of another build's.
 `expired-unknown` and `recovered-copied-unsettled-expired` share one publication and one dropped message under two nonces.
 The recovered cases are controlled facts on the same wire: the probe's `facts` field names the recovered admission, and the letter is the same builder's.
-A case's name names its files under `cases/`, so the capture refuses, with exit 2, a facts table that names a case with anything but `a-z`, `0-9` and `-`, or that starts with `-`.
+A case's name names its files under `cases/`, so the capture refuses, with exit 2, a head that holds no facts table, and a facts table that holds no case or names a case with anything but `a-z`, `0-9` and `-`, or that starts with `-`.
 
 ### What the capture writes
 
@@ -480,7 +481,7 @@ A case's name names its files under `cases/`, so the capture refuses, with exit 
 
 - `hashes.json`: the head, the SHA-256 of the manifest and of the reader input, and the sorted SHA-256 lists of the binaries and of the patches, with no label.
 
-- `facts/<build>.json`, each probe's input; `deliveries/`, every frame the receiver kept, with `frames.jsonl`; `patches/`, the control patches as applied; and `logs/`, with each command's `<step>.out`, `.err` and `.exit` and each service's log.
+- `facts/<build>.json`, each probe's input; `deliveries/`, every frame the receiver kept, with `frames.jsonl`; `patches/`, the control patches as applied; and `logs/`, with each command's `<step>.out`, `.err` and `.exit` and each service's log, `facts-table.out` among them, the head's facts table byte for byte.
   `run-times.txt` holds how long each step took.
 
 A case whose check failed leaves `manifest.json` marked incomplete and writes no `reader-input.json` and no `hashes.json`, and the capture exits 1 naming each failed check.
@@ -526,12 +527,13 @@ The report holds no other key.
 ## roles-v-notice-meaning
 
 `run --check roles-v-notice-meaning` refuses, with exit 2, a capture without `manifest.json`, `reader-input.json` or `hashes.json`, and a report that is not one JSON object with a `cases` list.
-Otherwise it writes `<out>/notice-meaning.json` and `<out>/logs/`: `read.json` holds what it read now (the SHA-256 of every file the manifest names, each captured envelope, and the transcript's path and SHA-256), beside `files.jsonl`, `envelopes.jsonl` and the `judge` step, which runs `lib/role-proof/notice-meaning.jq`.
+It reads the head's facts table as the capture does, `git show <head>:scripts/e2e/lib/role-proof/notice-meaning-cases.json`, into `logs/facts-table.out`, and refuses, with exit 2, a head whose table the capture refuses.
+Otherwise it writes `<out>/notice-meaning.json` and `<out>/logs/`: `read.json` holds what it read now (the head's facts table's SHA-256 and the name of each of its cases, the SHA-256 of every file the manifest names, each captured envelope, and the transcript's path and SHA-256), beside `files.jsonl`, `envelopes.jsonl` and the `judge` step, which runs `lib/role-proof/notice-meaning.jq`.
 It judges no English: every row compares ids, hashes, the reader's own verdicts, and whether a quote is part of its case's captured text.
 
 | row | fails when |
 | --- | --- |
-| `capture` | the manifest is not complete or was built from another head than `--head`; it names a reader input or a file whose SHA-256 differs now, or a path outside the capture; its builds, patches or binaries are not the three builds', the two patches' and the six binaries', or its three probes are not three different binaries; a case or a notice id repeats, or the builds hold different cases; a delivered envelope is missing, its `event_id` or `dedupe_key` is not the complete notice id, or its `read_state` is not the case's; a reader-input case is missing or extra, carries a key beside `id`, `facts`, `judge`, `summary` and `body`, or gives facts, a `judge` list, a summary or a body that are not the manifest's facts and the delivered envelope's |
+| `capture` | the manifest is not complete or was built from another head than `--head`; its `facts_table_sha256` is not the SHA-256 of the head's facts table, or a build lacks a case of that table, holds one the table has none of, or holds one twice; it names a reader input or a file whose SHA-256 differs now, or a path outside the capture; its builds, patches or binaries are not the three builds', the two patches' and the seven binaries', or its three probes are not three different binaries; a case or a notice id repeats; a delivered envelope is missing, its `event_id` or `dedupe_key` is not the complete notice id, or its `read_state` is not the case's; a reader-input case is missing or extra, carries a key beside `id`, `facts`, `judge`, `summary` and `body`, or gives facts, a `judge` list, a summary or a body that are not the manifest's facts and the delivered envelope's |
 | `binding` | the report's `head`, `reader_input_sha256` or `manifest_sha256` is not the capture's, or its `builds.binaries` or `builds.patches` is not exactly the set the capture built |
 | `provenance` | the reader names no agent, model, transcript or `transcript_sha256`, the transcript is not a readable file, or its SHA-256 is not the one named |
 | `completeness` | the report holds a key its format has none of, a row is no object with an id and `verdicts`, an id has more than one row, a row names no reader-input case, a case has no row, a verdict the case calls for is missing or one it does not call for is given, or a verdict is not `pass` or `fail` with at least one quote of text |

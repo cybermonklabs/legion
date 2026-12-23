@@ -107,7 +107,7 @@ role_proof_architecture() {
       *) role_proof_refuse "roles-v-architecture takes --base, --head, --out and --base-cache, not '$1'" ;;
     esac
   done
-  [ -n "$base_ref" ] || role_proof_refuse "roles-v-architecture needs --base: the commit the range starts from, the merge base with main"
+  [ -n "$base_ref" ] || role_proof_refuse "roles-v-architecture needs --base: the commit the range starts from, the one the head's change was made on (for a branch of main, its merge base with main)"
   [ -n "$head_ref" ] || role_proof_refuse "roles-v-architecture needs --head: the commit the range ends at, the pull request's head"
   [ -n "$out_arg" ] || role_proof_refuse "roles-v-architecture needs --out: the directory architecture.json and logs/ go to"
   local tool

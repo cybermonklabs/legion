@@ -16,25 +16,26 @@
 # reach, and the JetStream consumers and stored-message readers of the changed code, and judges six
 # rows: path, dependency, schema, boundary, clock and engine. It writes <out>/architecture.json,
 # whose bytes the same inputs repeat, and <out>/logs/ with every command's output and exit status;
-# <out>/run-times.txt holds how long each took. --base is the merge base with main and --head the
-# pull request's head, both full commits or any name git rev-parse reads; --out names a new or
-# empty directory. scripts/e2e/docs/envoy-role-proof.md says what each row means and how each
-# inventory is read.
+# <out>/run-times.txt holds how long each took. --base is the commit the head's change was made on
+# (for a branch of main, its merge base with main) and --head the pull request's head, both full
+# commits or any name git rev-parse reads; --out names a new or empty directory.
+# scripts/e2e/docs/envoy-role-proof.md says what each row means and how each inventory is read.
 #
 # capture --kind notice-meaning (lib/role-proof/notice-meaning.sh) builds natsd, the unmodified
 # listener, cmd/role-notice-probe and two control builds of the probe (lost-as-expiry.patch,
 # read-state-ignored.patch, each over a scratch copy of internal/rolenotice) from --head's
 # packages/envoy, starts an isolated NATS and the listener, registers the sender session for
 # consumer delivery, has each probe store the production builder's dead letter of every case of
-# lib/role-proof/notice-meaning-cases.json on the sender's agent subject under a complete notice
-# id, and keeps what the listener relays to the session. It writes manifest.json, reader-input.json,
-# hashes.json, cases/, deliveries/, facts/, patches/ and logs/ to the capture directory, which
-# must be new or empty. A semantic reader that the caller commissions then judges
-# reader-input.json alone and writes the semantic report, and run --check roles-v-notice-meaning
-# checks that report against the capture: its bindings, its rows, its quotes and the verdicts the
-# manifest's private map calls for, judging no English itself, and writes
-# <out>/notice-meaning.json and <out>/logs/. The documentation's "The semantic report" says the
-# report's format.
+# --head's lib/role-proof/notice-meaning-cases.json on the sender's agent subject under a complete
+# notice id, and keeps what the listener relays to the session. It writes manifest.json,
+# reader-input.json, hashes.json, cases/, deliveries/, facts/, patches/ and logs/ to the capture
+# directory, which must be new or empty. A semantic reader that the caller commissions then judges
+# reader-input.json, given with hashes.json, whose head and hashes its report copies, and nothing
+# else of the capture, and writes the semantic report; run --check roles-v-notice-meaning checks
+# the capture against --head's notice-meaning-cases.json and that report against the capture: its
+# bindings, its rows, its quotes and the verdicts the manifest's private map calls for, judging no
+# English itself, and writes <out>/notice-meaning.json and <out>/logs/. The documentation's "The
+# semantic report" says the report's format.
 #
 # It needs a clone whose history holds the commits it names (a shallow CI checkout holds none but
 # its head; a clone made with --filter=blob:none fetches the blobs it lacks), and go, git, tar,

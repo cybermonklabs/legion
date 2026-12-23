@@ -1,10 +1,10 @@
 # The rows of roles-v-notice-meaning (lib/role-proof/notice-meaning.sh). Its inputs, each a
 # one-element array as --slurpfile gives it, are the capture's manifest ($manifest) and reader input
 # ($input), the semantic report ($report), and what the shell read of the files they name ($read:
-# the head, each named file's SHA-256 now, each captured envelope, the transcript's path and
-# SHA-256). It judges no English: every finding compares ids, hashes, the reader's own verdicts,
-# and whether a quote is part of its case's captured summary or body. It prints
-# notice-meaning.json.
+# the head, the head's facts table with its SHA-256 and its case names, each named file's SHA-256
+# now, each captured envelope, the transcript's path and SHA-256). It judges no English: every
+# finding compares ids, hashes, the reader's own verdicts, and whether a quote is part of its
+# case's captured summary or body. It prints notice-meaning.json.
 
 def q: tojson;
 def filled: type == "string" and test("\\S");
@@ -47,8 +47,8 @@ $manifest[0] as $m
 | $report[0] as $r
 | $read[0] as $rd
 | ["correct", "lost-as-expiry", "read-state-ignored"] as $builds
-| ["envoy-listener", "natsd", "relay-receiver", "role-notice-probe", "role-notice-probe-lost-as-expiry",
-   "role-notice-probe-read-state-ignored"] as $binaries
+| ["envoy-listener", "fixturebuckets", "natsd", "relay-receiver", "role-notice-probe",
+   "role-notice-probe-lost-as-expiry", "role-notice-probe-read-state-ignored"] as $binaries
 | [$m.cases[] | objects] as $mcases
 | [$in.cases[] | objects] as $icases
 | [$r.cases[]] as $rcases
@@ -56,7 +56,8 @@ $manifest[0] as $m
 | ($icases | by_id) as $iby
 | ($rcases | by_id) as $rby
 
-# ---- capture: the capture is whole, unchanged since it was written, and its reader input blind ----
+# ---- capture: the capture is whole, of every case of the head's facts table, unchanged since it was
+# written, and its reader input blind --------------------------------------------------------------
 | [
     (if $m.kind != "notice-meaning" then "the manifest's kind is \($m.kind | q), not \"notice-meaning\"" else empty end),
     (if $m.complete != true then "the manifest says the capture is incomplete: \(($m.failures // []) | q)" else empty end),
@@ -85,10 +86,14 @@ $manifest[0] as $m
        else empty end),
     ([$mcases[] | .id] | dupes[] | "the manifest names the case id \(q) more than once"),
     ([$mcases[] | .notice_id] | dupes[] | "the manifest names the notice id \(q) for more than one case"),
-    ([$mcases[] | select(.build == "correct") | .case] | sort) as $names
-    | (if ($names | length) == 0 then "the manifest holds no case of the head's own build" else empty end),
-      ($builds[] as $b | [$mcases[] | select(.build == $b) | .case] | sort
-       | if . != $names then "the \($b) build holds the cases \(q), not the head's own build's \($names | q)" else empty end),
+    (if $m.facts_table_sha256 != $rd.facts_table.sha256 then
+       "the capture's facts table is \($m.facts_table_sha256 | q), not the head's \($rd.facts_table.path), whose SHA-256 is \($rd.facts_table.sha256)"
+     else empty end),
+    ($builds[] as $b
+     | [$mcases[] | select(.build == $b) | .case] as $held
+     | (($rd.facts_table.cases - $held)[] | "the \($b) build lacks the case \(q) of the head's facts table"),
+       (($held - $rd.facts_table.cases) | unique[] | "the \($b) build holds the case \(q), which the head's facts table has none of"),
+       ($held | dupes[] | "the \($b) build holds the case \(q) more than once")),
     ($mcases[]
      | . as $c
      | "\($c.id) (\($c.build) \($c.case))" as $at

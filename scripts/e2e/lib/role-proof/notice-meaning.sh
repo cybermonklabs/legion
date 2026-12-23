@@ -14,20 +14,21 @@
 # JetStream on a loopback port the kernel chose and the listener on 127.0.0.1 port 0, with no
 # Postgres and no deployed service, has the relay receiver subscribe the sender session's relay
 # subject and registers that session as a plugin does (consumer delivery). Each probe build stores
-# the dead letter of every case of notice-meaning-cases.json on the sender's agent subject under a
-# complete notice id of its own, and the receiver keeps each frame the listener relays. Every
-# case's record joins its controlled facts, the probe's subject, message id, stream and sequence,
-# the listener's frame and the delivered envelope, and the checks that its event_id and its
-# dedupe_key are the complete id and its read_state is the case's. The capture writes
-# <out>/manifest.json (the runner's private map), <out>/reader-input.json (the blind cases a
-# semantic reader judges), <out>/hashes.json (the hashes the reader's report binds to, with no
-# label), <out>/cases/, <out>/deliveries/, <out>/facts/, <out>/patches/ and <out>/logs/.
+# the dead letter of every case of the head's notice-meaning-cases.json, as git show gives it, on
+# the sender's agent subject under a complete notice id of its own, and the receiver keeps each
+# frame the listener relays. Every case's record joins its controlled facts, the probe's subject,
+# message id, stream and sequence, the listener's frame and the delivered envelope, and the checks
+# that its event_id and its dedupe_key are the complete id and its read_state is the case's. The
+# capture writes <out>/manifest.json (the runner's private map), <out>/reader-input.json (the blind
+# cases a semantic reader judges), <out>/hashes.json (the hashes the reader's report binds to, with
+# no label), <out>/cases/, <out>/deliveries/, <out>/facts/, <out>/patches/ and <out>/logs/, where
+# logs/facts-table.out is the facts table it read.
 #
 # role_proof_notice_meaning --head <commit> --capture <directory> --semantic-report <file> --out <directory>
 #
-# is run --check roles-v-notice-meaning: it reads the capture and an independent reader's
-# semantic report, judges no English, and writes <out>/notice-meaning.json with each row
-# (notice-meaning.jq) and <out>/logs/.
+# is run --check roles-v-notice-meaning: it reads the capture, the head's
+# notice-meaning-cases.json and an independent reader's semantic report, judges no English, and
+# writes <out>/notice-meaning.json with each row (notice-meaning.jq) and <out>/logs/.
 #
 # Exit 0: the capture is complete, or every row passed. Exit 1: a capture check or a row failed,
 # each named. Exit 2: refused, or a step that the command needs failed, named with its log.
@@ -61,6 +62,8 @@ role_proof_notice_builds=(correct lost-as-expiry read-state-ignored)
 # The fixed seed of the reader input's case ids: each id is the first 12 hexadecimal characters of
 # the SHA-256 of "<seed>:<build>:<case>", and the cases are listed in the order of their ids.
 role_proof_notice_seed='envoy-role-proof notice-meaning 1'
+# The controlled facts of the capture, read at the head the capture builds and the check is held to.
+role_proof_notice_table_path=scripts/e2e/lib/role-proof/notice-meaning-cases.json
 
 # The semantic report's format, for the refusals that name it.
 role_proof_report_format='one JSON object {head, reader_input_sha256, manifest_sha256, builds: {binaries: [...], patches: [...]}, reader: {agent, model, transcript, transcript_sha256}, cases: [{id, verdicts: {<loss|uncertainty|native>: {verdict: "pass"|"fail", quotes: ["<verbatim>", ...], note}}}]}, with head, the hashes and builds copied from the capture'"'"'s hashes.json (scripts/e2e/docs/envoy-role-proof.md, "The semantic report")'
@@ -70,6 +73,21 @@ role_proof_sha256() {
   local sum
   sum=$(sha256sum <"$1") || return 1
   printf '%s\n' "${sum%% *}"
+}
+
+# role_proof_notice_table HEAD writes HEAD's facts table, as git show gives it, to
+# <out>/logs/facts-table.out, and refuses a HEAD that holds none, or whose table holds no case or
+# names a case with anything but a-z, 0-9 and -.
+role_proof_notice_table() {
+  local head=$1 table=$role_proof_out/logs/facts-table.out
+  role_proof_logged facts-table git -C "$role_proof_root" show "$head:$role_proof_notice_table_path" ||
+    role_proof_refuse "--head $head holds no $role_proof_notice_table_path, the notice-meaning proof's controlled facts (logs/facts-table.err)"
+  if ! jq -e '(.cases | length) > 0' "$table" >/dev/null 2>&1; then
+    role_proof_refuse "--head $head's $role_proof_notice_table_path, the notice-meaning proof's controlled facts, is not readable JSON holding cases"
+  fi
+  if ! jq -e 'all(.cases[]; (.name | type) == "string" and (.name | test("^[a-z0-9][a-z0-9-]*$")))' "$table" >/dev/null 2>&1; then
+    role_proof_refuse "--head $head's $role_proof_notice_table_path names a case that is not a plain name of a-z, 0-9 and -, which the capture writes its files under"
+  fi
 }
 
 # role_proof_in_work COMMAND... runs COMMAND in the capture's scratch directory, where no
@@ -144,13 +162,6 @@ role_proof_notice_capture() {
     command -v "$tool" >/dev/null || role_proof_refuse "$tool is not on PATH, and capture --kind notice-meaning needs it"
   done
   lib=$role_proof_root/scripts/e2e/lib/role-proof
-  cases=$lib/notice-meaning-cases.json
-  if ! { [ -r "$cases" ] && jq -e '(.cases | length) > 0' "$cases" >/dev/null 2>&1; }; then
-    role_proof_refuse "$cases, the capture's controlled facts, is not readable JSON holding cases"
-  fi
-  if ! jq -e 'all(.cases[]; (.name | type) == "string" and (.name | test("^[a-z0-9][a-z0-9-]*$")))' "$cases" >/dev/null 2>&1; then
-    role_proof_refuse "$cases names a case that is not a plain name of a-z, 0-9 and -, which the capture writes its files under"
-  fi
   head=$(git -C "$role_proof_root" rev-parse --verify --quiet "$head_ref^{commit}") ||
     role_proof_refuse "--head '$head_ref' names no commit the clone at $role_proof_root can read (a shallow clone holds none but its head)"
   role_proof_open_out "$out_arg"
@@ -160,6 +171,8 @@ role_proof_notice_capture() {
   # Every process the capture starts carries the run's mark (run_marks, lib/process-tree.sh).
   export LEGION_E2E_RUN=$work
   trap role_proof_capture_cleanup EXIT
+  role_proof_notice_table "$head"
+  cases=$role_proof_out/logs/facts-table.out
   mkdir -p "$work/tree" "$work/bin" "$work/receiver" "$work/faults" \
     "$role_proof_out/facts" "$role_proof_out/patches" "$role_proof_out/deliveries"
   printf 'capture notice-meaning: head %s, out %s\n' "$head" "$role_proof_out"
@@ -568,12 +581,14 @@ role_proof_notice_meaning() {
   jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].cases | type) == "array"' "$report" >/dev/null 2>&1 ||
     role_proof_refuse "--semantic-report $report is not $role_proof_report_format"
   role_proof_open_out "$out_arg"
+  role_proof_notice_table "$head"
   printf 'roles-v-notice-meaning: head %s, capture %s, report %s, out %s\n' "$head" "$capture" "$report" "$role_proof_out"
 
-  # What the rows read of the files: each file the manifest names, with its SHA-256 (null where it
-  # is missing or its path leaves the capture), each captured envelope as JSON (null where it is
-  # none), the transcript the report names, relative to the report's directory, and the hashes of
-  # the manifest, the reader input and the report.
+  # What the rows read of the files: the head's facts table, with its SHA-256 and the name of each
+  # case it holds, each file the manifest names, with its SHA-256 (null where it is missing or its
+  # path leaves the capture), each captured envelope as JSON (null where it is none), the transcript
+  # the report names, relative to the report's directory, and the hashes of the manifest, the reader
+  # input and the report.
   local path sum transcript transcript_sum=''
   local -a named=() envelopes=()
   mapfile -t named < <(jq -r '[((.cases[] | objects | .files // [] | .[] | objects | .path),
@@ -615,9 +630,12 @@ role_proof_notice_meaning() {
     --arg manifest_sum "$(role_proof_sha256 "$capture/manifest.json")" \
     --arg input_sum "$(role_proof_sha256 "$capture/reader-input.json")" \
     --arg transcript "$transcript" --arg transcript_sum "$transcript_sum" \
+    --arg table_path "$role_proof_notice_table_path" --arg table_sum "$(role_proof_sha256 "$role_proof_out/logs/facts-table.out")" \
+    --slurpfile table "$role_proof_out/logs/facts-table.out" \
     --slurpfile files "$role_proof_out/logs/files.jsonl" --slurpfile envelopes "$role_proof_out/logs/envelopes.jsonl" \
     '{head: $head, capture: $capture, report: $report, report_sha256: $report_sum,
       manifest_sha256: $manifest_sum, reader_input_sha256: $input_sum,
+      facts_table: {path: $table_path, sha256: $table_sum, cases: [$table[0].cases[].name]},
       files: ($files | map({key: .path, value: .sha256}) | from_entries),
       envelopes: ($envelopes | map({key: .path, value: .envelope}) | from_entries),
       transcript: {path: $transcript, sha256: (if $transcript_sum == "" then null else $transcript_sum end)}}' \
