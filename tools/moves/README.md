@@ -20,8 +20,11 @@ A map may also set `bazel_format: true` to run native Gazelle after its kind and
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
+The image's `~/.bazeliskrc` sets `BAZELISK_HOME=/opt/bazelisk`, a root-owned directory that holds only the Bazel the image's own `.bazelversion` pins.
+A Bazel at another version, which a carried checkout's `.bazelversion` can name, is not there and cannot be downloaded there: set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 Workers use these binaries from their pinned image when that image's source commit includes the required operation.
 The presence of `legion-carry` alone does not prove that.
+`legion version` prints `legion (devel) commit <sha>`, where `<sha>` is the image's source commit, the one it was built from.
 Build the tools yourself when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
 Build them too when that binary refuses a map that `main` holds as `malformed-split`, with a reason that says the starts name the entries in a list that holds one path twice in a row: a build that reads one start for each entry, not one for each run of an entry, refuses a joiner whose entries hold several runs.
 Also build them when a map needs `bazel_format` and the image lacks matching buildozer or buildifier.
@@ -189,7 +192,8 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `destinations` names where the entries go, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
   A destination is a directory, which selects every file under it, or a glob beside the shared file, `<the shared file's directory>/<pattern>`, which selects each file of that one directory whose name the pattern matches as git's `:(glob)` pathspec reads `*`, `?` and `[...]`, the shared file excepted.
   A glob destination puts the entries among the directory's other files: `pkg/model/*_model.go` for `pkg/model/model.go`.
-  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it or that `path.Match` cannot read, and a glob character in `sources` are refused (`bad-move-map`).
+  A glob in another directory than the shared file's, a glob character outside the pattern's last segment, `**`, a pattern that selects the shared file itself as git's glob pathspec reads it, and a glob character in `sources` are refused (`bad-move-map`).
+  Git reads a pattern whose `[` no `]` closes, such as `docs/entry-[`, as the literal path of that name.
 
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.

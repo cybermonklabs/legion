@@ -24,7 +24,7 @@ go_test(
         "pathspec_test.go",
     ],
     deadline = 900,  # keep
-    # TestMatchRegistryUnchanged reads the checkout's full HEAD tree and registry through TestMain.
+    # TestMatchRegistryUnchanged reads the checkout's full HEAD tree through TestMain.
     tags = ["no-sandbox"],  # keep
     deps = [
         ":manifest",

@@ -15,7 +15,7 @@ import (
 )
 
 // TestMain runs in the checkout's package directory so TestMatchRegistryUnchanged reads the
-// real HEAD tree and registry under Bazel too.
+// real HEAD tree under Bazel too.
 func TestMain(m *testing.M) {
 	testcheckout.Main(m, "pathspec_test.go")
 }
@@ -99,8 +99,9 @@ func TestMatchPathspec(t *testing.T) {
 	}
 }
 
-// Every field of every registry map is checked against the frozen matcher over HEAD's full
-// tree. The README maps give the test real patterns even when the registry holds no maps.
+// The README's maps are held to the frozen matcher, the meaning a map's patterns had before they
+// were git pathspecs, over HEAD's full tree. No registry map predates git's pathspecs, and a map
+// written since is a git pathspec by definition, so no registry map is held to it.
 func TestMatchRegistryUnchanged(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -116,21 +117,8 @@ func TestMatchRegistryUnchanged(t *testing.T) {
 	for i, e := range entries {
 		paths[i] = e.Path
 	}
-	ids, err := manifest.RegistryIDs(ctx, r, "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var maps []manifest.Manifest
-	for _, id := range ids {
-		m, err := manifest.Read(ctx, r, "HEAD", id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		maps = append(maps, m.Manifest)
-	}
-	registryCount := len(maps)
-	maps = append(maps,
-		manifest.Manifest{
+	maps := []manifest.Manifest{
+		{
 			ID:           "README file_rename",
 			Sources:      []string{"packages/envoy/internal/dispatch/asks"},
 			Destinations: []string{"packages/envoy/internal/dispatch/modules/asks"},
@@ -138,21 +126,21 @@ func TestMatchRegistryUnchanged(t *testing.T) {
 			Reads:        []string{"packages/envoy/**"},
 			Writes:       []string{"packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"},
 		},
-		manifest.Manifest{
+		{
 			ID:           "README file_split",
 			Sources:      []string{"packages/envoy/cmd/dispatch/README.md"},
 			Destinations: []string{"packages/envoy/cmd/dispatch/readme"},
 			Reads:        []string{"packages/envoy/cmd/dispatch/README.md"},
 			Writes:       []string{"packages/envoy/cmd/dispatch/README.md", "packages/envoy/cmd/dispatch/readme"},
 		},
-		manifest.Manifest{
+		{
 			ID:           "README go_decl_extract",
 			Sources:      []string{"packages/envoy/internal/dispatch/model", "packages/envoy/internal/dispatch/model/anchor_test.go"},
 			Destinations: []string{"packages/envoy/dispatch/wire/anchors/anchor.go", "packages/envoy/dispatch/wire/anchors/anchor_test.go"},
 			Reads:        []string{"packages/envoy/internal/dispatch/model"},
 			Writes:       []string{"packages/envoy/internal/dispatch/model", "packages/envoy/dispatch/wire/anchors"},
 		},
-	)
+	}
 	patterns := 0
 	for _, m := range maps {
 		for _, field := range []struct {
@@ -174,10 +162,10 @@ func TestMatchRegistryUnchanged(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("checked %d registry maps and 3 README maps, %d patterns over %d HEAD paths", registryCount, patterns, len(paths))
+	t.Logf("checked the 3 README maps, %d patterns over %d HEAD paths; no registry map predates git's pathspecs", patterns, len(paths))
 }
 
-// This test-only matcher is frozen so registry maps cannot silently change their selection.
+// oldMatch is the frozen matcher the README's maps are held to.
 func oldMatch(pattern, p string) bool {
 	if !strings.ContainsAny(pattern, "*?[") {
 		return manifest.Under(p, pattern)
