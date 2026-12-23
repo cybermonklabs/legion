@@ -18,14 +18,6 @@ export interface Shape {
   readonly children: readonly Shape[];
 }
 
-/** The four types whose content may go past their paragraph-only base rule. */
-export const CONTENT_SHAPE_TYPES: readonly string[] = [
-  "requirement",
-  "check",
-  "plan_task",
-  "reading",
-];
-
 /** The text of a Yjs text node, its embeds left out. */
 function deltaText(node: TreeNode): string {
   return "name" in node
@@ -127,20 +119,8 @@ export function withoutIds(shape: Shape): Shape {
 }
 
 /** The text of `shape` and of every element under it, in document order. */
-export function textOf(shape: Shape): string {
+function textOf(shape: Shape): string {
   return (shape.text ?? "") + shape.children.map(textOf).join("");
-}
-
-/** Each element of the four types in `shapes` that holds a child other than a paragraph, as
- *  `type#blockId`: widened content. */
-export function widenedIn(shapes: readonly Shape[]): string[] {
-  return shapes.flatMap((shape) => [
-    ...(CONTENT_SHAPE_TYPES.includes(shape.name) &&
-    shape.children.some((child) => child.name !== "paragraph")
-      ? [`${shape.name}#${shape.id ?? "?"}`]
-      : []),
-    ...widenedIn(shape.children),
-  ]);
 }
 
 /** The texts of the paragraphs `shape` holds as its own children, in order. */
