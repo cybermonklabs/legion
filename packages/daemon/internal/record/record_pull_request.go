@@ -182,16 +182,10 @@ type PullRequest struct {
 	// not ask again after it dismisses an approval, so 0 does not say that no review is required;
 	// the merger's merge names any review still required.
 	ReviewsRequested *int
-	// HeadChecks is whether a check or a commit status of this head was still running when the
-	// read that recorded MergeState was made: GitHub's `statusCheckRollup` of the head commit,
-	// counted by state, which that read carries (a base's GraphQL batch asks for it beside the
-	// merge state, and a REST read that answers `blocked` and MERGEABLE takes its whole answer from
-	// the same query). It is current evidence, where the head's settlement (ChecksConcludedOnHead)
-	// is only the last one the daemon applied: a check re-run on the same head, a workflow queued
-	// before it makes a run and a commit status set back to pending leave that settlement standing
-	// while GitHub holds the head `blocked`. The unread value is a row written before migration
-	// 20261124130001, or a read that gave no rollup for this head. It speaks of the read at
-	// EvidenceReadAt alone.
+	// HeadChecks reports running check runs and commit statuses on this head. On a blocked,
+	// mergeable head the review wait leaves out Dispatch's own check runs. Conflict reads
+	// keep GitHub's full counts. A new run can start on the same commit after its last
+	// settlement. The context read follows the count read stamped at EvidenceReadAt.
 	HeadChecks HeadChecks
 	// NullMergeableReads is how many reads of this head in a row GitHub answered `mergeable` null,
 	// the answer it gives while it computes whether the head merges, whatever merge state it gave
@@ -537,19 +531,11 @@ func (m MergeState) Mergeable() bool {
 	return m == MergeStateClean || m == MergeStateUnstable || m == MergeStateHasHooks
 }
 
-// HeadChecks is what the read that recorded a pull request's merge state found of its head's
-// checks and commit statuses, from GitHub's `statusCheckRollup` of the head commit counted by
-// state (PullRequest.HeadChecks): whether any of them was still running then. Unlike the head's
-// settlement, which is the last one the daemon applied, it is GitHub's answer at the moment of the
-// read. "" (the zero value) means no read gave it for the head the record stands at.
+// HeadChecks reports whether the merge-state read found any running contexts on the exact head.
+// Its zero value means unread.
 type HeadChecks string
 
-// The three values of HeadChecks: unread; running, a check run of the head QUEUED, IN_PROGRESS,
-// PENDING or WAITING, or a commit status PENDING, when GitHub answered; and concluded, none of
-// them, or no rollup on a commit with no check or status at all. The rollup's own state is not
-// enough: GitHub answers FAILURE as soon as one context fails, while others still run. A status
-// GitHub counts EXPECTED, required and never reported, is not running: nothing is under way to
-// report it, and the merger's merge names it.
+// A required check nobody has reported is not running; GitHub can still refuse the merge.
 const (
 	HeadChecksUnread    HeadChecks = ""
 	HeadChecksRunning   HeadChecks = "running"

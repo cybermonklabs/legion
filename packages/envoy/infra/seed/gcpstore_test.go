@@ -791,7 +791,11 @@ func TestGCPClientLogsNothing(t *testing.T) {
 		client, err := secretmanager.NewClient(ctx, option.WithEndpoint(addr),
 			option.WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: gcpToken})))
 		require.NoError(t, err)
-		defer client.Close()
+		defer func() {
+			if err := client.Close(); err != nil {
+				t.Errorf("close the control's client: %v", err)
+			}
+		}()
 		_, err = client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: gcpSecret})
 		require.NoError(t, err)
 	})

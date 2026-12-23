@@ -35,7 +35,6 @@
   { "id": "machine-login", "route": "machine-login", "path": "/credentials/machine" },
   { "id": "settings", "route": "settings", "path": "/settings" },
   { "id": "delivery", "route": "delivery", "path": "/delivery" },
-  { "id": "pipeline", "route": "pipeline", "path": "/pipeline" },
   { "id": "person", "route": "person", "path": "/people/{login}" },
   { "id": "not-found", "route": "not-found", "path": "/no-such-page" }
 ]

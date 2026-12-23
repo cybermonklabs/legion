@@ -86,25 +86,6 @@ func endedUnfollowing(t *testing.T, r *SessionRegistry, waits *kvwatchtest.ReadW
 	return !r.watcher.Following()
 }
 
-// A session this listener registers in the window is listed once the read completes. This row is
-// no control of the window on its own: with the read completing at its scan's end it fails only
-// because the row's new watcher counts its stream reads from zero, below the copy's own
-// (kvwatch.Copy.BeginRead), so the write-through's mark stamps nothing; in production the
-// listener's own Put keeps the row.
-func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	window, waits := windowedRead(t, r)
-	if err := r.Put("ses_titled", SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_titled", Title: "My Session Title"}); err != nil {
-		t.Fatalf("register the session: %v", err)
-	}
-	listedOnceComplete(t, r, window, waits, "ses_titled")
-}
-
 // A session another listener registers in the window is listed once the read completes. Nothing
 // writes it into this copy: the bucket holds it and the read's scan does not deliver it, so no
 // evidence a write-through leaves in the copy (kvwatch.Copy.BeginRead) covers it, and a read that

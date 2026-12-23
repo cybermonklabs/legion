@@ -2438,11 +2438,12 @@ const REVIEWED_WAIT_SITES: readonly {
   {
     file: "packages/envoy-client/src/nats-credential.ts",
     text: "for await (const status of statuses)",
-    count: 2,
+    count: 3,
     bound:
-      "two loops over a NATS connection's statuses: the one at :743 runs in a `void` task no " +
-      "caller awaits; the one at :829 is awaited (:853) only in a race with `late`, which " +
-      "AbortSignal.timeout(reconnectMs) (:825) rejects. The open-asks hook opens no NATS connection",
+      "three loops over a NATS connection's statuses: keepNatsCredential's and " +
+      "watchFileCredential's each run in a `void` task no caller awaits, stopped as the " +
+      "connection closes; followNatsCredential's is awaited only in a race with `late`, which " +
+      "AbortSignal.timeout(reconnectMs) rejects. The open-asks hook opens no NATS connection",
   },
   {
     file: "packages/cipher-client/src/broker-request.ts",
@@ -2484,6 +2485,13 @@ const REVIEWED_WAIT_SITES: readonly {
     count: 1,
     bound:
       "DispatchClient's default fetchImpl (its constructor's `fetchImpl = fetch`), called by #fetch for the requests of #sendOnce and #attempt",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    text: "fetchImpl(input, init)",
+    count: 1,
+    bound:
+      "readingTokenExpiry's wrapper forwards init, and so the caller's signal, to the fetchImpl it wraps; every DispatchClient request passes its deadline signal in init (#sendOnce and #attempt), and the open-asks mode does not reach readingTokenExpiry",
   },
   {
     file: "packages/envoy-client/src/session-answers.ts",

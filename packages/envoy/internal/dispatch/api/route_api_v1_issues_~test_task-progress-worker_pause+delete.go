@@ -10,10 +10,12 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/issues/_test/task-progress-worker/pause",
 	Auth:    authAny,
-	Description: "Test hook: end the pause of this process's task progress worker, which goes back to its wait for its tick and runs no round on the resume's account, answering its state; 404 PAUSE_NOT_ARMED where no pause is asked or held." +
+	Sight:   sightDeployment,
+	Description: "Test hook: end the pause of this process's task progress worker, which goes back to its wait and runs no round on the resume's account, answering its state as the resume left it; 404 PAUSE_NOT_ARMED where no pause is asked or held." +
 		"\n\n" +
-		"The worker's next round is the one the next tick starts, and a pause it had not yet come to rest under is " +
-		"withdrawn. The hook ends the pause of the process the call reached alone.",
+		"The worker's next round is the one the next wake or due time starts, a wake that came while it was held among " +
+		"them, and a pause it had not yet come to rest under is withdrawn. The hook ends the pause of the process the " +
+		"call reached alone.",
 	Handler:    (*server).resumeTaskProgressWorker,
 	TestHook:   true,
 	WriteClass: scopeDeployment,

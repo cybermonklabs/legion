@@ -53,11 +53,12 @@ func useTestBlockSchema(t testing.TB, value BlockSchema) {
 
 // A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name and
 // never a structural edge kind; its targets are types whose blocks the link graph holds; only it
-// carries targets. The shipped schema declares four: a plan task's serves, needs and parent, the
-// first of which a check shares, and the shaped a decision and an ask share.
+// carries targets. The shipped schema declares five: a plan task's serves, needs, attests and parent,
+// the first of which a check shares, and the shaped a decision and an ask share.
 func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
-	if kinds := LinkKinds(); !slices.Equal(kinds, []string{"needs", "parent", "serves", "shaped"}) {
-		t.Fatalf("the shipped schema's link kinds = %v, want needs, parent, serves and shaped", kinds)
+	wantKinds := []string{"attests", "needs", "parent", "serves", "shaped"}
+	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
+		t.Fatalf("the shipped schema's link kinds = %v, want %v", kinds, wantKinds)
 	}
 	if err := validateBlockSchema(blockPointerTestSchema(nil)); err != nil {
 		t.Fatalf("validate the test schema: %v", err)
@@ -97,8 +98,8 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 		{Name: "note", BlockAttributeSchema: BlockAttributeSchema{Kind: BlockAttributeString}},
 	}})
 	useTestBlockSchema(t, twice)
-	if kinds := LinkKinds(); !slices.Equal(kinds, []string{"needs", "parent", "serves", "shaped"}) {
-		t.Fatalf("link kinds of the types declaring serves = %v, want [needs parent serves shaped], serves once", kinds)
+	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
+		t.Fatalf("the link kinds after adding another serves = %v, want %v with serves once", kinds, wantKinds)
 	}
 	var served BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &served); err != nil || len(served.Types) != len(twice.Types) {
@@ -337,12 +338,13 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	// resolve answers where the write lands and the blocks it is asked for, by node id, and
 	// counts its calls: a check looks its targets up at most once.
 	var calls int
-	resolve := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	resolve := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		calls++
 		found := make(map[string]BlockTarget)
-		for _, target := range targets {
-			if held, ok := blocks[text.TargetID(target)]; ok {
-				found[text.TargetID(target)] = held
+		for _, pointer := range pointers {
+			id := text.TargetID(pointer.Target)
+			if held, ok := blocks[id]; ok {
+				found[id] = held
 			}
 		}
 		return writing, found, nil
@@ -409,11 +411,12 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	}
 
 	// A document a project holds, and no issue does, points only inside itself.
-	project := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	project := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		found := make(map[string]BlockTarget)
-		for _, target := range targets {
-			if held, ok := blocks[text.TargetID(target)]; ok {
-				found[text.TargetID(target)] = held
+		for _, pointer := range pointers {
+			id := text.TargetID(pointer.Target)
+			if held, ok := blocks[id]; ok {
+				found[id] = held
 			}
 		}
 		return BlockWriting{Document: "CORE/handbook-md"}, found, nil
@@ -433,9 +436,9 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 
 	// Two blocks share a node id only across a store's rows; any of their types outside the
 	// targets refuses.
-	shared := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	shared := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		return writing, map[string]BlockTarget{
-			text.TargetID(targets[0]): {Types: []string{"requirement", "callout"}, Document: "CORE-1/spec", Issue: "CORE-1"},
+			text.TargetID(pointers[0].Target): {Types: []string{"requirement", "callout"}, Document: "CORE-1/spec", Issue: "CORE-1"},
 		}, nil
 	}
 	if err := CheckBlockPointers(claim(requirement), nil, shared); !errors.Is(err, ErrBlockPointer) {
@@ -443,9 +446,90 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	}
 	// A pointer with no targets points at any block, so nothing is looked up for it.
 	useTestBlockSchema(t, anyBlock)
-	if err := CheckBlockPointers(claim(callout), nil, func([]text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+	if err := CheckBlockPointers(claim(callout), nil, func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 		return BlockWriting{}, nil, errors.New("looked up a pointer with no targets")
 	}); err != nil {
 		t.Fatalf("a pointer with no targets = %v, want accepted", err)
+	}
+}
+
+func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
+	t.Helper()
+	types := slices.Clone(schema.Types)
+	i := slices.IndexFunc(types, func(typ BlockTypeSchema) bool { return typ.Name == "plan_task" })
+	if i < 0 {
+		t.Fatal("the manifest has no plan_task block")
+	}
+	attributes := slices.Clone(types[i].Attributes)
+	j := slices.IndexFunc(attributes, func(attr BlockAttribute) bool { return attr.Name == "needs" })
+	if j < 0 {
+		t.Fatal("the manifest has no plan_task.needs")
+	}
+	attributes[j].IssueTreeCreatableSince = 0
+	types[i].Attributes = attributes
+	schema.Types = types
+	return schema
+}
+
+//nolint:paralleltest // each case installs a process-wide block schema.
+func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
+	// The writer is the version that creates needs into the issue tree, and the reader the one
+	// before it, which reads every element the shipped manifest declares.
+	needs, declared := embedded.types["plan_task"].Attributes.Lookup("needs")
+	if !declared || needs.IssueTreeCreatableSince <= BuiltSchemaVersion() {
+		t.Fatalf("plan_task.needs = %+v (declared %v), want its issue-tree creation staged above this build's version %d", needs, declared, BuiltSchemaVersion())
+	}
+	reader, writer := needs.IssueTreeCreatableSince-1, needs.IssueTreeCreatableSince
+	for _, c := range []struct {
+		name        string
+		override    bool
+		legacy      bool
+		project     bool
+		version     int
+		target      string
+		inIssueTree bool
+		wantRefuse  string
+	}{
+		{name: "without the scope extension", version: reader, legacy: true, target: "CORE-2", inIssueTree: true, wantRefuse: "its own document"},
+		{name: "reader refuses creation", version: reader, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
+		{name: "writer permits its tree", version: writer, target: "CORE-2", inIssueTree: true},
+		{name: "staging override permits its tree", version: reader, override: true, target: "CORE-2", inIssueTree: true},
+		{name: "override keeps tree scope", version: reader, override: true, target: "CORE-3", wantRefuse: "this issue tree"},
+		{name: "project document cannot point into an issue", version: writer, project: true, target: "CORE-2", wantRefuse: "a document a project holds"},
+		{name: "same issue still uses document scope", version: writer, target: "CORE-1", wantRefuse: "its own document"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			schema := active.Load().schema
+			schema.Version = c.version
+			if c.legacy {
+				schema = withoutIssueTreeNeeds(t, schema)
+			}
+			useTestBlockSchema(t, schema)
+			if c.override {
+				t.Cleanup(CreateStagedForTest())
+			}
+			tree, err := Parse(":::plan_task{#run needs=\"dispatch://" + c.target + "/spec#b-build\"}\nRun it.\n:::\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+				target := BlockTarget{
+					Types: []string{"plan_task"}, Document: c.target + "/spec",
+					Issue: c.target, InIssueTree: c.inIssueTree,
+				}
+				writing := BlockWriting{Document: "CORE-1/plan-md", Issue: "CORE-1", Ancestors: []string{"CORE-2"}}
+				if c.project {
+					writing = BlockWriting{Document: "CORE/plan-md"}
+				}
+				return writing, map[string]BlockTarget{text.TargetID(pointers[0].Target): target}, nil
+			})
+			if c.wantRefuse == "" {
+				if err != nil {
+					t.Fatalf("qualified need = %v, want accepted", err)
+				}
+			} else if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), c.wantRefuse) {
+				t.Fatalf("qualified need = %v, want pointer refusal containing %q", err, c.wantRefuse)
+			}
+		})
 	}
 }

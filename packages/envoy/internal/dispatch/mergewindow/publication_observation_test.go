@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -527,7 +528,7 @@ func TestARunAdoptedBesideAHigherRunIsNotConfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	higher, err := other.CreateCheckRun(t.Context(), token, "o", "r", githubapp.CheckRunPost{
-		Name: mergewindow.CheckRunName, HeadSHA: x.p, Conclusion: "failure", Title: "Held by #2", Summary: "An earlier request."})
+		Name: checknames.MergeWindowCheck, HeadSHA: x.p, Conclusion: "failure", Title: "Held by #2", Summary: "An earlier request."})
 	if err != nil || higher <= lost.ID {
 		t.Fatalf("the higher run = %d (%v), want an id above the lost create's %d", higher, err, lost.ID)
 	}
@@ -941,7 +942,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 }
 
 // post sends a write only until PostSendBy after its reservation, counted from the reservation and
-// not from the send. Here the reservation waits on the installation's lock (reservePost) while the
+// not from the send. Here the reservation waits on the installation's lock (publicationJournal.reserveCheckWrite) while the
 // clock moves half of PostSendBy, then GitHub holds P's create unanswered: half of PostSendBy more
 // ends the request, and the pass ends with the create's attempt unresolved. Negative controls:
 // sending the create under the pass's own context, or counting PostSendBy from the send, leaves

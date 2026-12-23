@@ -1,9 +1,9 @@
 kind: Changed
 body: >-
-  `POST /legion/v1/claims/wait-news` refuses a `waitId` that holds `/` with `WAIT_ID_INVALID`
-  (400) and records nothing (daemon API contract entry `20261218082831`). A declared wait is named
-  by its agent token and its wait id joined by `/`, and an agent token holds `/`, so a wait id may
-  not. The daemon mints every wait id, and a minted id holds no `/`.
+  `POST /legion/v1/claims/wait-news` accepts a `waitId` containing `/`, and ends only the wait of
+  the requesting claim whose whole id it names, never another claim's (daemon API
+  contract entry `20261222015927`, which takes back the `WAIT_ID_INVALID` refusal of entry
+  `20261218082831`). The daemon still mints every wait id as a UUID.
 time: 2026-12-14T11:13:05Z
 custom:
-    Issue: INFRA-3570
+    Issue: wait-id-without-slash

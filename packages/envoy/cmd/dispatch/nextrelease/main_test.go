@@ -90,6 +90,31 @@ func TestEachSetGetsTheEditedTextOfEachOfItsFiles(t *testing.T) {
 	}
 }
 
+// A set that edits a file a baseline covers names that baseline in <set>.left-out, which the build
+// leaves out of release N+1; a set that edits no file a baseline covers names none.
+func TestASetNamesEachBaselineThatCoversAnEditedFile(t *testing.T) {
+	t.Parallel()
+	dir, out := store(t), t.TempDir()
+	ordinary, err := pgmigrate.Load(os.DirFS(dir), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := "-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) + "\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n" +
+		pgmigrate.CoveredRecord(ordinary[0]).Line() + "\n" + first
+	if err := os.WriteFile(filepath.Join(dir, "migrations", "0003_baseline.up.sql"), []byte(baseline), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if code := run([]string{"--store", dir, "--out", out, "0001_first.up.sql", "0002_second.up.sql"}, &stderr); code != 0 {
+		t.Fatalf("run exited %d: %s", code, stderr.String())
+	}
+	for set, listed := range map[string]string{"0001_first.up.sql": "0003_baseline.up.sql\n", "0002_second.up.sql": ""} {
+		if got, err := os.ReadFile(filepath.Join(out, set+".left-out")); err != nil || string(got) != listed {
+			t.Errorf("%s.left-out = %q, %v; want %q", set, got, err, listed)
+		}
+	}
+}
+
 // A file the store does not hold, and a call without a store, an out or a set, are refused.
 func TestARunWithoutItsInputsIsRefused(t *testing.T) {
 	t.Parallel()

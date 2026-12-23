@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -216,7 +217,7 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
 // looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
-// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
+// row holds, closed or open, as the sight gate in front of it answers it (holdToSight).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -870,6 +871,17 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
+func (s *server) withDocumentWriter(r *http.Request) *http.Request {
+	if _, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !ok {
+		r = s.withResolvedCaller(r)
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r
+	}
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller))
+}
+
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -885,6 +897,9 @@ func (s *server) storeArtifact(
 	// would make have been made (putUploadedFile, artifact_files.go).
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
 		return
+	}
+	if kind == "doc" {
+		r = s.withDocumentWriter(r)
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
@@ -2383,6 +2398,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	r = s.withDocumentWriter(r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -3571,30 +3587,13 @@ func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
 
-// documentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
-// document of one role: the role itself, or, for an issue's row a rolling deploy left with no
-// role, the slug a document of that name carries, unless the document is retired, whose slug
-// plays no role (documentPlays). A project document never plays a role, whatever its slug.
-// `alias` is empty where the query names no alias.
-func documentRolePredicate(alias, role string) string {
-	table := "artifacts"
-	if alias != "" {
-		table = alias
-		alias += "."
-	}
-	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
-		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
-}
-
 // verificationRolePredicate is documentRolePredicate for the Verification document of a query
 // that names no alias, since the queries that hold a row to it are written as string literals.
-var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVerification)
+var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
 
-// aliasedVerificationRole and aliasedPlanRole are the same predicate for a query whose artifacts
-// table is aliased `a`: the issue read, the coverage read and the check resolver all join it that
-// way.
-var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
-var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
+// aliasedPlanRole is that predicate for the plan of a query whose artifacts table is aliased `a`:
+// the issue read and the coverage read join it that way.
+var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
 
 // decisionsAreNodes is the 409 refusing an upload or a create named name, on an issue, whose slug
 // is the slug of a decisions document, and any write of new text to an issue's decisions document
@@ -3889,7 +3888,10 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 // Deps.TestHooksEnabled is set, so a browser-test harness can truncate its database between
 // scenarios with no document the previous scenario had open still writing to it. It answers only
 // once every process has closed its documents (runTestHookEverywhere): a room still open on
-// another process would write to the tables the harness truncates next.
+// another process would write to the tables the harness truncates next. It stops the settlements
+// still armed on a timer rather than running them (docs.Service.Quiesce), so a document that owed
+// one still owes it afterwards, and a test that needs the document settled loads its room, whose
+// load arms the settlement again.
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

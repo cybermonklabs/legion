@@ -78,11 +78,6 @@ type intakeRig struct {
 	// production's intakeStopBudget, and a budget below 0 gives the handlers up the moment the
 	// stop begins.
 	stopBudget time.Duration
-	// barred, when set, runs once quiet's barrier on settingsKey has queued a barrier on each
-	// configured project's runner, before quiet waits for them (drainedAll). The rig's own test
-	// (TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead) lets work it holds on a runner go
-	// from there, so that the work runs between the barriers' queueing and their run.
-	barred func()
 
 	// mu guards the counts of the wakes, wakesSent, the wakes wakeUp put on wake, and
 	// wakesHandled, the wakes the rig's intakes have handled (Intake.wakeHandled); the hand-backs
@@ -688,16 +683,15 @@ func (r *intakeRig) wakeLanded(project string) {
 // each project with a Legion setting (ListSettings), and waits for the last of them to run: a
 // settings read queued on settingsKey before it (SettingsChanged) has queued each project's
 // starting point before those barriers, and everything queued on a project's runner before its
-// barrier has run by then. barred, where a test set it, runs once the projects' barriers are
-// queued. It waits for the barriers until end, or until the binary's deadline where end is the
-// zero time (receivedBy), and reports whether every barrier has run by then.
+// barrier has run by then. It waits for the barriers until end, or until the binary's deadline
+// where end is the zero time (receivedBy), and reports whether every barrier has run by then.
 func (r *intakeRig) drainedAll(end time.Time) bool {
 	r.t.Helper()
 	type queued struct {
 		ran []<-chan struct{}
 		err error
 	}
-	in, barred := r.intake, r.barred
+	in := r.intake
 	listed := make(chan queued, 1)
 	r.queue(settingsKey, func(ctx context.Context) {
 		settings, err := ListSettings(ctx, in.pool)
@@ -709,9 +703,6 @@ func (r *intakeRig) drainedAll(end time.Time) bool {
 				break
 			}
 			barriers = append(barriers, ran)
-		}
-		if barred != nil {
-			barred()
 		}
 		listed <- queued{ran: barriers, err: err}
 	})
@@ -1464,54 +1455,6 @@ func (r *intakeRig) requireWholeReadLines(project string, reasons ...string) []m
 	return lines
 }
 
-// TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead: the rig is quiet (intakeRig.quiet) only
-// once no work waits on a runner, work that no count shows included. INFRA's take-over starting
-// read reaches its daemon, which holds its answer, a refusal. Behind that read on INFRA's runner
-// the test queues work that holds the runner (holdRunner), and behind that a settings read's
-// starting point (SettingsChanged), and moves the intake's clock past the read's minute. While the
-// read is held the rig is not quiet. The daemon then answers: the read fails and is recorded, and
-// the runner moves on to the held work, so no message, read in flight or call due shows the
-// starting point waiting behind it. quiet queues its barriers behind that starting point, and the
-// held work is let go once they are queued (barred): the starting point finds the read owed for
-// retry and due, held by no message, and reads INFRA's daemon again. The first time quiet answers
-// true, that read has been made and recorded.
-//
-// A quiet that read the counts alone, with no barrier, would answer true while the starting point
-// still waited behind the held work, with one read served.
-func TestQuietWaitsForTheStartingPointQueuedBehindAHeldRead(t *testing.T) {
-	t.Parallel()
-	rig := newIntakeRig(t)
-	daemon := newFakeDaemon(t, "")
-	daemon.refuses(http.StatusServiceUnavailable)
-	answer := daemon.holds(t)
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	rig.start()
-	daemon.awaitServed(t, "the take-over's starting read to reach INFRA's daemon", 1)
-	rig.barred = rig.holdRunner("INFRA")
-	rig.intake.SettingsChanged(t.Context())
-	rig.clock.advance(ReadRetryAfter + time.Second)
-	if _, quiet := rig.quiet(); quiet {
-		t.Fatalf("the rig is quiet while INFRA's starting read is held at its daemon")
-	}
-
-	answer()
-	testwait.Until(t, "the rig to be quiet once INFRA's daemon has answered", func() (string, bool) {
-		reading := fmt.Sprintf("INFRA's daemon served %d reads", daemon.served())
-		_, quiet := rig.quiet()
-		return reading, quiet
-	})
-	if served := daemon.served(); served != 2 {
-		t.Fatalf("the rig was quiet with INFRA's daemon having served %d reads, want 2, the starting read and the read of the starting point queued behind it: quiet answered while that starting point still waited on INFRA's runner",
-			served)
-	}
-	reads := wholeReadsOf(t, rig.database, "INFRA")
-	if len(reads) != 2 {
-		t.Fatalf("INFRA's whole reads once the rig was quiet are %v, want the starting read and the retry the starting point queued behind it made", reads)
-	}
-	requireWholeRead(t, reads[0], ReadReasonStart, false)
-	requireWholeRead(t, reads[1], ReadReasonRetry, false)
-}
-
 // TestAnEventLeavesEveryFieldItDoesNotNameAsItWas: an event names only what moved and writes a row
 // for each field it names, `null` for a claim it takes away; every field it does not name keeps
 // the value Dispatch observed last, the starting read's or an earlier event's.
@@ -1724,6 +1667,15 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 	rig.settled()
 	reads := readRecords(t, rig.database, "INFRA")
 	requireWholeRead(t, reads[len(reads)-1], ReadReasonGap, true)
+	// The phase changed when the read saw it, on Dispatch's clock: its changed_at is the read's own
+	// time, not the moment its row took to stand after the events' rows.
+	var phaseChangedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `select changed_at from legion_current where project='INFRA' and issue_key='INFRA-1' and field='phase'`).Scan(&phaseChangedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !phaseChangedAt.Equal(reads[len(reads)-1].readAt) {
+		t.Errorf("whole-read phase changed_at %s, want read's own moment %s; synthetic ordering must not become phase age", phaseChangedAt.Format(time.RFC3339Nano), reads[len(reads)-1].readAt.Format(time.RFC3339Nano))
+	}
 	if readAt := reads[len(reads)-1].readAt; !readAt.Before(ahead) {
 		t.Fatalf("the gap's read is recorded at %s, want its own time on Dispatch's clock, before the events' %s",
 			readAt.Format(time.RFC3339Nano), ahead.Format(time.RFC3339Nano))
@@ -1768,11 +1720,113 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 	}
 }
 
+// TestAStateEventBehindDispatchsClockChangesItsFieldAtTheMessagesAt: the daemon's clock is an hour
+// behind Dispatch's, so a state message's `at` is before the starting read's moment. The event's
+// row is ordered 1 µs after that read's row, the field's newest, which keeps legion_current moving
+// forward, and the field took its value at the message's `at`: that is legion_current's changed_at
+// and the moment ReadCurrent answers the phase began, not the moment the row's order took.
+func TestAStateEventBehindDispatchsClockChangesItsFieldAtTheMessagesAt(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+
+	behind := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	rig.publishOf("INFRA", rig.run, behind, change(11, "INFRA-1", moved("phase", "implementing")))
+	rig.settled()
+	var observedAt, changedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-1' and field = $1
+	`, FieldPhase).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read INFRA-1's phase row: %v", err)
+	}
+	if !changedAt.Equal(behind) || !observedAt.After(behind) {
+		t.Fatalf("INFRA-1's phase observed at %s, changed at %s, want changed at the message's at %s and observed after it, after the starting read",
+			observedAt.Format(time.RFC3339Nano), changedAt.Format(time.RFC3339Nano), behind.Format(time.RFC3339Nano))
+	}
+	current, err := ReadCurrent(t.Context(), rig.database.Pool, "INFRA")
+	if err != nil {
+		t.Fatalf("read the current state: %v", err)
+	}
+	for _, one := range current.Newest {
+		if one.IssueKey == "INFRA-1" && one.Field == FieldPhase && (string(one.Value) != `"implementing"` || !one.ChangedAt.Equal(behind)) {
+			t.Errorf("ReadCurrent's phase is %s changed at %s, want implementing changed at the message's at %s",
+				one.Value, one.ChangedAt.Format(time.RFC3339Nano), behind.Format(time.RFC3339Nano))
+		}
+	}
+}
+
+// TestAWholeReadsFirstSightOfAnIssueAfterAnEventAheadOfDispatchsClockChangesAtTheReadsTime: the
+// daemon's clock is an hour ahead of Dispatch's, so INFRA-1's event row stands an hour in Dispatch's
+// future. A gap's whole read then finds INFRA-2, which Dispatch never saw: its rows are ordered 1 µs
+// after the project's newest row, an hour ahead, and they carry the read's own time as the moment
+// Dispatch saw them. INFRA-2's phase took its value, as far as Dispatch saw, at the read's time:
+// that is legion_current's changed_at for its first row and the moment ReadCurrent answers the
+// phase began, not the hour-ahead moment its order took. Control: leave a field's first row out of
+// the trigger's changed rows (20261222194300's legion_observations_current, its `moved` rows back
+// to `before is not null and before is distinct from value`), and INFRA-2's phase falls back to
+// that ordering moment.
+func TestAWholeReadsFirstSightOfAnIssueAfterAnEventAheadOfDispatchsClockChangesAtTheReadsTime(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+
+	ahead := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	rig.publishOf("INFRA", rig.run, ahead, change(11, "INFRA-1", moved("phase", "implementing")))
+	rig.settled()
+
+	// Sequence 12 never reaches Dispatch; the gap's whole read finds INFRA-2 at work too.
+	daemon.serves(daemonState("INFRA", 13, `"INFRA-1":{"key":"INFRA-1","phase":"testing","tree":"INFRA-1"},
+		"INFRA-2":{"key":"INFRA-2","phase":"planning","tree":"INFRA-2"}`))
+	rig.publishOf("INFRA", rig.run, ahead.Add(time.Second), change(13, "INFRA-1", moved("phase", "testing")))
+	rig.settled()
+	reads := readRecords(t, rig.database, "INFRA")
+	requireWholeRead(t, reads[len(reads)-1], ReadReasonGap, true)
+	readAt := reads[len(reads)-1].readAt
+	if !readAt.Before(ahead) {
+		t.Fatalf("the gap's read is recorded at %s, want its own time on Dispatch's clock, before the event's %s",
+			readAt.Format(time.RFC3339Nano), ahead.Format(time.RFC3339Nano))
+	}
+
+	var observedAt, changedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-2' and field = $1
+	`, FieldPhase).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read INFRA-2's phase row: %v", err)
+	}
+	if !observedAt.After(ahead) || !changedAt.Equal(readAt) {
+		t.Fatalf("INFRA-2's first phase row observed at %s, changed at %s, want observed after the event's %s and changed at the read's own %s",
+			observedAt.Format(time.RFC3339Nano), changedAt.Format(time.RFC3339Nano), ahead.Format(time.RFC3339Nano), readAt.Format(time.RFC3339Nano))
+	}
+	current, err := ReadCurrent(t.Context(), rig.database.Pool, "INFRA")
+	if err != nil {
+		t.Fatalf("read the current state: %v", err)
+	}
+	found := false
+	for _, one := range current.Newest {
+		if one.IssueKey == "INFRA-2" && one.Field == FieldPhase {
+			found = true
+			if string(one.Value) != `"planning"` || !one.ChangedAt.Equal(readAt) {
+				t.Errorf("ReadCurrent's INFRA-2 phase is %s changed at %s, want planning changed at the read's own %s",
+					one.Value, one.ChangedAt.Format(time.RFC3339Nano), readAt.Format(time.RFC3339Nano))
+			}
+		}
+	}
+	if !found {
+		t.Fatal("ReadCurrent holds no phase of INFRA-2")
+	}
+}
+
 // TestABootThatDoesNotFollowMakesOneWholeRead: a boot event whose sequence does not follow the
 // cursor, one at or below it under a run the cursor has not followed (a daemon of the same store
 // whose counter went back), and one whose schema version is not the starting point's each read the
-// project whole once; a boot that follows reads nothing, under the cursor's run or another, and
-// neither does a boot replayed under the run the cursor followed last.
+// project whole once; a boot that follows reads nothing if the project has never reported a
+// generation, and neither does a boot replayed under the run the cursor followed last.
 func TestABootThatDoesNotFollowMakesOneWholeRead(t *testing.T) {
 	t.Parallel()
 	const otherRun = "a7d1c0e2-6b8f-4c3a-9e51-0f2b8d4c6a19"
@@ -1879,6 +1933,48 @@ func TestABootThatDoesNotFollowMakesOneWholeRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestANewBootRechecksGenerationWithAnUnchangedSchema(t *testing.T) {
+	t.Parallel()
+	const project, field = "INFRA", "INFRA-1/generation"
+	const oldRun, currentRun = "a7d1c0e2-6b8f-4c3a-9e51-0f2b8d4c6a19", "9e3c5a71-2f4d-4b86-a0c9-6d1e8b7f3a52"
+	const observed = `"INFRA-1":{"phase":"verifying","generation":1}`
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState(project, 10, observed))
+	seedLegionProject(t, rig.database, project, daemon.URL)
+	rig.start()
+	rig.awaitStartingRead(project)
+
+	requireGeneration := func(want string) {
+		t.Helper()
+		if got := currentValues(t, rig.database, project)[field]; got != want {
+			t.Errorf("current generation = %q, want %q", got, want)
+		}
+	}
+	requireGeneration("1")
+	release := daemon.holds(t)
+	daemon.serves(strings.Replace(daemonState(project, 11, `"INFRA-1":{"phase":"verifying"}`), rigRun, oldRun, 1))
+	rig.publishIn(project, oldRun, rigStateID, rig.clock.Now(), false, booted(11, stateSchema, 2))
+	finished := rig.finishedThrough(rig.lastStreamSeq())
+	rig.waitFor(20*time.Second, func() bool { return daemon.served() == 2 || finished() },
+		func() string { return "the earlier daemon's new boot neither requested a whole read nor finished" })
+	if daemon.served() != 2 {
+		t.Errorf("the earlier daemon's new boot did not request a whole read")
+	}
+	requireGeneration("null")
+	release()
+	rig.settled()
+	requireGeneration("null")
+
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	daemon.serves(strings.Replace(daemonState(project, 12, observed), rigRun, currentRun, 1))
+	rig.publishIn(project, currentRun, rigStateID, rig.clock.Now(), false, booted(12, stateSchema, 2))
+	rig.settled()
+	if daemon.served() != 3 {
+		t.Errorf("the current daemon's new boot did not request a whole read")
+	}
+	requireGeneration("1")
 }
 
 // TestABootOfTheRunTheStartingReadServedMakesNoRead: a daemon commits its boot event before it

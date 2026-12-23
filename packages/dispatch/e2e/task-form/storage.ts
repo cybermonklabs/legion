@@ -475,8 +475,10 @@ export async function publishedWrites(
         expect(isRefusal(answer), "a new document cannot create the staged type").toBe(true);
         if (!isRefusal(answer)) throw new Error("the staged-type write was accepted");
         expect(answer.error).toContain(
-          `this Dispatch build reads typed block "${stagedTypes[0]}" but cannot write it yet. ` +
-            "Remove it from your markdown, or write it again after the next release"
+          `this Dispatch build reads typed block "${stagedTypes[0]}" but cannot write it yet. `
+        );
+        expect(answer.error).toMatch(
+          /Remove it from your markdown, or write it again once Dispatch serves block schema version \d+, the version that creates it/
         );
         return;
       }

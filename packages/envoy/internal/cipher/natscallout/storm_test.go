@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -125,7 +125,9 @@ func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce
 //
 // The hub and returning service each run in a process of their own (StartCalloutHubProcess,
 // startStormService), so the clients' Go scheduler cannot hold up the hub reading answers or the
-// service deciding requests. The clients and first service stay here: they set the storm up.
+// service deciding requests. The hub is a build with no race detector, as a deployed hub is
+// (stormHub). back stays a build of this binary, so a race build checks the service. The clients
+// and first service stay here: they set the storm up.
 //
 //nolint:paralleltest // the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
@@ -135,7 +137,7 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	}
 	keys := testnats.NewCalloutKeys(t)
 	recordUser, recordSeed := newHubRecordUser(t)
-	server, url := testnats.StartCalloutHubProcess(t, os.Args[0], stormHubHelper, keys, recordUser)
+	server, url := testnats.StartCalloutHubProcess(t, cmdtest.BuildCommand(t, stormHub), keys, recordUser)
 	sessions := make([]*session, connections)
 	for index := range sessions {
 		sessions[index] = newSession(t, fmt.Sprintf("ses_storm_%03d", index), 15*time.Minute)
@@ -232,18 +234,28 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
-	// ses_a's life starts here, not at the connect, and its user expires in whole seconds.
-	a := newSession(t, "ses_a", 2*time.Second)
+	a := newSession(t, "ses_a", 15*time.Minute)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
-	renewed.answer.ExpiresAt = time.Now().Add(15 * time.Minute).Unix()
-	deps := Deps{Introspect: introspector(a, &renewed)}
+	read := introspector(a, &renewed)
+	// The callout reads the expiry on another goroutine. Publish it before dialing so
+	// the hub, callout, and publisher startup do not use up the short session life.
+	armed := make(chan struct{})
+	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		<-armed
+		return read(ctx, token)
+	}}
 	service := startService(t, url, keys, deps, Decide)
+	pub, err := testnats.ConnectSeed(t, url, staticSeed)
+	require.NoError(t, err)
+	defer pub.Close()
 
 	var current atomic.Value
 	current.Store(a.token)
 	option := sessionOption(a.key, func() string { return current.Load().(string) }, nil)
 	var disconnected, reconnected atomic.Int64
+	a.answer.ExpiresAt = time.Now().Add(2 * time.Second).Unix()
+	close(armed)
 	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
 		nats.ReconnectWait(200*time.Millisecond),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }),
@@ -253,9 +265,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
 	require.NoError(t, nc.Flush())
-	pub, err := testnats.ConnectSeed(t, url, staticSeed)
-	require.NoError(t, err)
-	defer pub.Close()
 	receives := func(payload string) {
 		t.Helper()
 		// A round trip on nc first: after a reconnect nats.go has written the subscription again,

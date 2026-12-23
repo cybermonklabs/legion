@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -122,7 +123,7 @@ func (l *Logger) LogEvent(level slog.Level, msg string, attrs ...slog.Attr) {
 	all = append(all, l.ids...)
 	all = append(all, slog.String("ts", time.Now().UTC().Format(time.RFC3339Nano)))
 	all = append(all, attrs...)
-	l.logger.LogAttrs(nil, level, msg, all...)
+	l.logger.LogAttrs(context.Background(), level, msg, all...)
 }
 
 // Info logs an info-level event.

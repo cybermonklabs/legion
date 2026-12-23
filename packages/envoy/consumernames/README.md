@@ -257,7 +257,7 @@ Each process reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exac
   unchanged. A process changes mode only by a restart with a new value. A reconnect never changes
   it, and nothing a store holds selects it. A creator in the fixed mode reads its store's cutover
   marker and refuses to run fixed names over a store the cutover converted. The listener does
-  this per NATS connection; see `packages/envoy/README.md`.
+  this per NATS connection (`markerGated`, `packages/envoy/cmd/listener/consumer_naming.go`).
 - **`fresh`**: the protocol above. Every call is refused (`ErrCutoverNotRun`) until the store's
   sentinel says `cutover = done` (`Admit`).
 - Any other value, a padded one or another case among them, refuses the start, naming the
@@ -344,8 +344,6 @@ serving a pull.
 The tests check every fetch's asynchronous batch error before judging its deliveries.
 `TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription` withholds the incoming routed
 subscription while consumer info still names a leader, then requires delivery after release.
-`TestForcedOrderFetchHelpersReportBatchErrors` makes the server reject each helper's batch and
-requires the failure to identify the error, test and server version.
 Each wait sends a consumer read again when no server answers it: nats-server 2.15.1 answers a
 consumer info from no member while the consumer's new group elects its leader, and nats.go sends
 a request once. `TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers` drops the

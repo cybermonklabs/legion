@@ -206,4 +206,11 @@ var v2CreateCalls = map[string]v2CreateCall{
 		}},
 		daemon: true,
 	},
+	// A command-bar run is a create only /api/v2 serves (declareRow, onlyV2): it records the run
+	// and its interaction node, in the project its context names (goingrun.Create). It is sent as
+	// alice, whose header sign-in is the grant a run takes, with the fixture's project in its
+	// context, and held to a 2xx.
+	"POST /api/v2/going-runs": {postCall: postCall{succeeds: true, body: map[string]any{
+		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},
+	}}},
 }

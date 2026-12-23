@@ -395,8 +395,8 @@ def tree_checks_targets():
     # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
     # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
     # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
-    # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
-    # the names census and the editor import check are targets of //packages/dispatch.
+    # is //:gazelle_test, Go formatting targets run bazel/go/gofmt-check.sh, and the names census
+    # and the editor import check are targets of //packages/dispatch.
 
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
@@ -685,5 +685,48 @@ def tree_checks_targets():
             "no-sandbox",
             "requires-network",
             "resources:memory:1300",
+        ],
+    )
+
+    # Job test-arm64: "Check the change adds no time.Sleep to an in-scope Envoy test file"
+    # (check-test-sleeps-since-base.sh says how), through with-legion-base.sh, which sets BASE to
+    # LEGION_BASE_SHA. The host go builds golangci-lint, lists the packages and fetches the modules
+    # the job's module cache lacks, and forced-order.sh -prepare copies the hooked nats-server out of
+    # the module cache: no-sandbox, requires-network. Its data are the files the check reads: every
+    # file of both modules, their test files among them, so a change to an in-scope test file
+    # reaches it.
+    harness_test(
+        name = "check_test_sleeps",
+        timeout = "long",
+        src = "with-legion-base.sh",
+        args = [
+            "BASE",
+            ".github/scripts/check-test-sleeps-since-base.sh",
+        ],
+        checkout = True,
+        data = [
+            "check-test-sleeps-since-base.sh",
+            # The workspace and module files the host go and golangci-lint read.
+            "//:go_work",
+            "//packages/envoy:.golangci-test-sleep.yml",
+            # The sources of the packages the envoy module's packages import, which golangci-lint
+            # loads.
+            "//packages/envoy:go_tree",
+            # Every file of the envoy module's packages and of the infra module's, the test files
+            # go list and golangci-lint read among them.
+            "//packages/envoy:tree",
+            # -prepare builds the hooked nats-server the odatrace pass loads, from the patches under
+            # internal/testnats/testdata/hooked.
+            "//packages/envoy/internal/testnats:all_files",
+            "//packages/envoy/scripts:forced-order.sh",
+            # The module the script builds golangci-lint from.
+            "//tools:pinned_golangci_lint",
+            # The pin the script reads golangci-lint's version from (GolangciVersion).
+            "//tools/quality/internal/tools:golangci.go",
+        ],
+        env_inherit = ["LEGION_BASE_SHA"],
+        tags = [
+            "no-sandbox",
+            "requires-network",
         ],
     )

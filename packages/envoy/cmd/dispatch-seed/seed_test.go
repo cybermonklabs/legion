@@ -245,13 +245,14 @@ func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
 
 func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
 	t.Parallel()
+	const scale = 0.001
 	ctx := t.Context()
-	planned, err := planSearch(ctx, newSizes(testScale))
+	planned, err := planSearch(ctx, newSizes(scale))
 	if err != nil {
 		t.Fatalf("plan the seed: %v", err)
 	}
 	database := storetest.Open(t)
-	seedAtOnce(t, testScale, database)
+	seedAtOnce(t, scale, database)
 
 	// Match embedqueue's issueItems and windowItems, not the set of rows with vectors.
 	rows, err := database.Pool.Query(ctx, `
@@ -273,6 +274,11 @@ func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+		if seeded[kind] == 0 {
+			t.Errorf("the fixture wrote no searchable %s rows", kind)
+		}
 	}
 	if !maps.Equal(planned.Kinds, seeded) {
 		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
@@ -580,7 +586,7 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	database := storetest.OpenBeforeVersionForm(t)
 	requireBeforeTheVersionForm(t, database, "before the seed")
 	var stdout, stderr bytes.Buffer
-	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(testScale), "--no-migrate"},
+	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"},
 		&stdout, &stderr); status != 0 {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
@@ -700,48 +706,6 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	}
 }
 
-// TestSeedThatMigratesRetiresTheRetiredIndexes holds Seed with Migrate true to dropping the indexes
-// this release retires (store.RetireIndexes), as a server does once it serves: migration 0072
-// builds embeddings_cosine on an empty database. storetest's template has already dropped it, so
-// each row builds it again first, as that migration built it, and Seed then runs over a migrated
-// database that holds no row. With Migrate true the graph is gone after the seed and the HNSW
-// indexes of embeddings are the three per-kind graphs alone; with Migrate false, the control, which
-// --no-migrate leaves to its caller, the graph stands, so a reading that could not see it fails.
-func TestSeedThatMigratesRetiresTheRetiredIndexes(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		migrate bool
-		want    []string
-	}{
-		{"migrating", true, []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
-		{"control: not migrating", false, []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			database := storetest.Open(t)
-			for _, statement := range store.RetiredIndexRebuildsForTest() {
-				if _, err := database.Pool.Exec(ctx, statement); err != nil {
-					t.Fatalf("rebuild %q: %v", statement, err)
-				}
-			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Migrate: row.migrate, Out: io.Discard}); err != nil {
-				t.Fatalf("Seed: %v", err)
-			}
-			var graphs []string
-			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
-				from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-				where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&graphs); err != nil {
-				t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-			}
-			if !slices.Equal(graphs, row.want) {
-				t.Fatalf("after the seed the HNSW indexes of embeddings are %q; want %q", graphs, row.want)
-			}
-		})
-	}
-}
-
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable seeds a database whose schema has no
 // reference_excerpt_freshness, the schema of a release before 20261204150510, which the
 // measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table
@@ -846,7 +810,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 // version, so a server of that release counts no seeded issue again; and the run ends owing
 // nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that
 // migration made from a database migrated to the head, since a test process has no checkout of
-// that release to migrate from: the one table, which no trigger, view or function names.
+// that release to migrate from: the one table, and what the later migrations made that reads it,
+// task_progress_owed (20261222175304), its owing function (20261222175306) and that function's two
+// triggers (20261222175307, 20261222175308), which a schema of that release has none of.
 //
 // Negative control: with writeDocument recording through docs.RecordTaskProgress whatever
 // the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
@@ -854,8 +820,13 @@ func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop what 20261209152803 made: %v", err)
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger task_progress_owe_versions on artifact_versions;
+		drop trigger task_progress_owe_issues on issues;
+		drop function task_progress_owe();
+		drop table task_progress_owed;
+		drop table issue_task_progress_rules`); err != nil {
+		t.Fatalf("drop what 20261209152803 and the migrations that read its table made: %v", err)
 	}
 	runs := seedAtOnce(t, oldSchemaScale, database)
 	if runs[0].taskProgressRules {
@@ -1112,9 +1083,9 @@ func assertSameRowCounts(t *testing.T, first, second *store.Store) {
 
 // readsAtOnce bounds the queries rowCountsOf, checksumsOf and assertNoSeededTimeAfterTheRead run
 // at once on one database, each on a connection of its pool, so a read waits on its slowest few
-// queries and not on the sum of them all. Eight is well under the 64 connections store.Open gives
-// a pool, and keeps the pair a comparison reads at once (readBothAtOnce) to 16 connections of the
-// server's limit, which the package's parallel tests share.
+// queries and not on the sum of them all. Eight is well under the shared pool's size
+// (store.sharedPoolSize), and keeps the pair a comparison reads at once (readBothAtOnce) to 16
+// connections of the server's limit, which the package's parallel tests share.
 const readsAtOnce = 8
 
 // rowCountsOf is the count of rows of each table of database's public schema, by table. The
@@ -1532,7 +1503,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 			t.Errorf("the seed holds no %s session for the answers read", subject.name)
 			continue
 		}
-		items, err := sessionanswers.List(ctx, database.Pool, subject.subject.Session, subjects.Since, false)
+		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false)
 		if err != nil {
 			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
 		}

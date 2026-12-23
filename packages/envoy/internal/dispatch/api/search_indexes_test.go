@@ -261,7 +261,9 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := w.served.runKeywordSearch(ctx, searchParameters{
+	// Past every route, so the context carries the viewer the search's transaction reads
+	// (snapshotViewerOf), as the parameters name it.
+	answer, err := w.served.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{
 		text: w.issue + " -calibration", project: "RIDXC", ownKeys: []string{w.issue},
 		limit: 20, viewer: everyProjectViewer, missingIndexes: missing,
 	}, searchStatementBound)

@@ -840,11 +840,10 @@ type rig struct {
 	resumesBySession bool
 	// readsWorkspace is what every fake launcher's hello says of reading the issue workspace
 	// (shimwire.LauncherHello.ReadsWorkspace, withWorkspaceRead), and workspaceAnswer is what each
-	// such launcher answers a workspace-work request with, its ID set to the request's; where
-	// workspaceReading is set (withWorkspaceReading), it answers what that reads for the request.
-	readsWorkspace   bool
-	workspaceAnswer  shimwire.WorkspaceWorkResult
-	workspaceReading func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
+	// such launcher answers a workspace-work request with, given the request, its ID set to the
+	// request's.
+	readsWorkspace  bool
+	workspaceAnswer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	// heldStops, when set, holds every fake launcher's answer to a stop until it is closed
 	// (withHeldStops), as a launcher whose child takes its grace to exit holds it.
 	heldStops <-chan struct{}
@@ -956,17 +955,28 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
 // of a pod no role process reads through (R6 of #5285).
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
-	if answer.OK {
-		answer.SideHeads = true
-	}
-	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
+	return withWorkspaceReadOf(func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
+}
+
+// withWorkspaceReadOf is withWorkspaceRead with each answer made from the request it answers, as a
+// launcher's read of a disk answers by the scope and the merged heads the request carries. A
+// successful answer affirms that its read counted side heads (shimwire.WorkspaceWorkResult.SideHeads),
+// as this release's launcher affirms it.
+func withWorkspaceReadOf(answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
+	return withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+		result := answer(request)
+		if result.OK {
+			result.SideHeads = true
+		}
+		return result
+	})
 }
 
 // withWorkspaceReading is withWorkspaceRead whose launcher answers each workspace-work request
 // with what read answers for it: a read of a real workspace, which leaves out the request's merged
 // heads.
 func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
-	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceReading = true, read }
+	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, read }
 }
 
 // withHeldStops has every fake launcher of this rig receive a stop and answer it only once release
@@ -1202,10 +1212,12 @@ func (h *heldEvents) Stop() {
 // newRig builds a runtime over its fakes. It clears testOptions' boot timeout, applies the caller's
 // options, and only where none set a finite BootTimeout gives the runtime's waits
 // testwait.Remaining (withWaitsToTheirSpan). Its context parent is testwait.Context, which ends
-// testwait's margin before the test binary's deadline at the latest, unless withTestBootTimeout or
-// withMeasuredBootTimeout cleared spanWaits, in which case it is context.Background with no
-// earlier deadline, so a finite-timeout row can assert its own bound even under a short -timeout.
-// A finite BootTimeout set through withOptions keeps testwait.Context.
+// testwait.DefaultSpan after the rig is made, or testwait's margin before the test binary's
+// deadline where that is sooner: one context for the rig's whole life, which the package's tests
+// stay well inside. Where withTestBootTimeout or withMeasuredBootTimeout cleared spanWaits it is
+// context.Background with no earlier deadline, so a finite-timeout row can assert its own bound
+// even under a short -timeout. A finite BootTimeout set through withOptions keeps
+// testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured
@@ -2139,9 +2151,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
 			case shimwire.WorkspaceWork:
-				answer := g.workspaceAnswer
-				if g.workspaceReading != nil {
-					answer = g.workspaceReading(command)
+				var answer shimwire.WorkspaceWorkResult
+				if g.workspaceAnswer != nil {
+					answer = g.workspaceAnswer(command)
 				}
 				answer.ID = command.ID
 				_ = writer.WriteFrame(answer)

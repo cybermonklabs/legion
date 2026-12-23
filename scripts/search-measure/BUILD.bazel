@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-# Job test-arm64: the search-measure helpers' eighteen unittest modules in scripts/search-measure.
+# Job test-arm64: the search-measure helpers' nineteen unittest modules in scripts/search-measure.
 # Stand-ins answer for Dispatch, kubectl and the model gateway on 127.0.0.1, so the tests need no
 # cluster and no outside network; pg_test.py reads Envoy's DSN corpus, copy_run_job.py reads
 # Envoy's corpus-copy-tables.txt when it is imported, and the Job's stand-in Dispatch servers start
@@ -25,6 +25,7 @@ deadline_test(
         "quality_rerank_test",
         "quality_outcome_test",
         "quality_gate_test",
+        "quality_leave_out_test",
         "quality_candidates_test",
         "dispatch_read_test",
         "copy_frames_test",

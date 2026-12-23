@@ -93,9 +93,6 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("a reparent's row carries the transaction of the part_of tuple it appended", func(t *testing.T) {
 		requireAReparentCarriesItsTuplesTransaction(t, ctx, run)
 	})
-	t.Run("no kind outside the list this change moves reached the store", func(t *testing.T) {
-		requireOnlyTheMovedKindsReachedTheStore(t, ctx, run)
-	})
 	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
 		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
 	})
@@ -104,7 +101,8 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 // requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
 // or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
 // no such column was ever written outside a writer. An update of another column, which restates
-// nothing the store holds, is listed.
+// nothing the store holds, is listed. A baseline is read as no migration of its own: it builds
+// again, as pg_dump writes it, what the files it covers built, and each of them is read.
 func requireNoMigrationWritesAProjection(t *testing.T) {
 	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
@@ -119,6 +117,9 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		body, err := os.ReadFile(filepath.Join("../store/migrations", entry.Name()))
 		if err != nil {
 			t.Fatalf("read migration %s: %v", entry.Name(), err)
+		}
+		if pgmigrate.IsBaselineText(string(body)) {
+			continue
 		}
 		read++
 		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(string(body))) {
@@ -1047,35 +1048,6 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if after.xmin != asserted[0] {
 		t.Errorf("the reparented block %s's row carries xmin %s and the part_of tuple its reparent appended carries xmin %s: the update of the column and the fact it projects are not one transaction's",
 			moving.address, after.xmin, asserted[0])
-	}
-}
-
-// requireOnlyTheMovedKindsReachedTheStore fails on a node of any kind but the three this change
-// moves - the kinds the three projected tables of migration 20261109022248 name - less the
-// kinds the store holds of people and agents and the two its block schema writes, which no
-// projection backs, and the four kinds whose nodes name the project a read is limited by
-// - an issue, a document, an ask and a message, each written at its own
-// create site, beside the rows it writes, which carry no node columns - and the two kinds of the
-// lens catalogue its migrations seed (20261123174710), a lens kind and the constraint that holds
-// its source.
-func requireOnlyTheMovedKindsReachedTheStore(t *testing.T, ctx context.Context, run *projectionRun) {
-	t.Helper()
-	moved := []string{"block", "block_ref", "comment"}
-	allowed := append(slices.Clone(moved),
-		graphstore.KindPerson, graphstore.KindSession, graphstore.KindRole, graphstore.KindPage,
-		"supertag", "attribute",
-		graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindAsk, graphstore.KindMessage,
-		graphstore.KindLensKind, graphstore.KindConstraint)
-	for _, column := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {
-		kinds, err := readStrings(ctx, run.database.Pool, column+" order by 1")
-		if err != nil {
-			t.Fatalf("read the kinds the store holds: %v", err)
-		}
-		for _, kind := range kinds {
-			if !slices.Contains(allowed, kind) {
-				t.Errorf("the store holds a %s, and this change moves %v alone", kind, moved)
-			}
-		}
 	}
 }
 

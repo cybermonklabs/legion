@@ -133,8 +133,6 @@ export const THEME_COLORS = {
   "diff-added-ink": pair(P.EMERALD_950, P.EMERALD_100),
   "status-connected": pair(P.EMERALD_100, P.EMERALD_950),
   "dot-success": pair(P.EMERALD_500, P.EMERALD_400),
-  "chart-empty": pair(P.SLATE_300, P.SLATE_600),
-  "chart-target": pair(P.SLATE_500, P.SLATE_300),
   "on-accent": pair(P.WHITE),
   primary: pair(P.SKY_700),
   "primary-hover": pair(P.SKY_800),
@@ -247,6 +245,9 @@ export const focusBorder = "focus:border-focus";
 /** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
+/** `focusRing` for a box that shows the focus held anywhere inside it: the new token's panel on
+ *  Settings, whose first line takes the focus when the panel is drawn, as a script focuses it. */
+export const focusWithinRing = "focus-within:ring-focus";
 /** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
  *  whose button is a larger tap target around it. */
 export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
@@ -1340,20 +1341,6 @@ export const switchThumbBg = "bg-on-accent";
 /** The delivery timeline's brush: a translucent accent band between two accent rules while a drag
  * selects a window, fixed in both schemes and purely decorative. */
 export const brushBand = "border-quote-accent/70 bg-quote-accent/15";
-
-/** The delivery charts' bar fills: neutral where no target exists, met/missed against one, the
- *  faint p90 behind a median, the stub drawn on a day with nothing to measure, and the dashed
- *  target line. One token per role so the panel and the Pipeline page share one scale. */
-export const chartBar = {
-  neutral: "fill-accent",
-  met: "fill-dot-success",
-  missed: "fill-dot-danger",
-  neutralFaint: "fill-callout-info-line",
-  metFaint: "fill-callout-success-line",
-  missedFaint: "fill-callout-danger-line",
-  empty: "fill-chart-empty",
-  targetLine: "stroke-chart-target",
-} as const;
 
 /** The command bar's chart block (`features/search/blocks/ChartBlock.tsx`), drawn as SVG: its one
  *  series in the focus colour, with its bars and points filled and its line stroked; the value

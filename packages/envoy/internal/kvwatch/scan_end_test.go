@@ -133,10 +133,7 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 				return n, n == 0
 			})
 			if test.stopped != "" {
-				testwait.Until(t, "the ended watcher's error", func() (error, bool) {
-					err := w.Err()
-					return err, err != nil
-				})
+				eventually(t, "the ended watcher's error", func() bool { return w.Err() != nil })
 			}
 			if !idle.stopped.Load() {
 				t.Fatal("the ended scan's idle wait was left armed")

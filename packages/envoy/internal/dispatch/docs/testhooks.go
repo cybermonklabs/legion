@@ -115,9 +115,9 @@ var (
 	// ErrSeedTreeOverContent refuses a tree SeedStoredVersionForTest would write into a document
 	// whose live tree is not empty.
 	ErrSeedTreeOverContent = errors.New("the document's live tree is not empty: a tree is seeded only into a document that holds nothing")
-	// ErrSeedMarkdownUncounted refuses markdown SeedStoredVersionForTest is given with no tree whose
-	// rendering the reader cannot read (pmdoc.ParseRendering), so it has no tree to count: markdown
-	// nested past its bounds.
+	// ErrSeedMarkdownUncounted refuses a counted seed with no tree whose markdown renders no tree
+	// (pmdoc.ParseRendering), so it has no tree to count: a form the Proof schema refuses, or
+	// markdown nested past the reader's bounds.
 	ErrSeedMarkdownUncounted = errors.New("the seeded markdown's task items cannot be counted")
 	// ErrSeedTaskProgress refuses a SeedTaskProgress SeedStoredVersionForTest does not know.
 	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
@@ -128,9 +128,8 @@ var (
 type SeedTaskProgress string
 
 const (
-	// SeedCounted records this build's count of the tree the version is seeded from, and its
-	// stamp, in the version's transaction (RecordTaskProgress), as every writer of a version
-	// counts the tree it wrote: the mode of the form fixtures.
+	// SeedCounted records this build's count and stamp in the version's transaction, the mode
+	// of the form fixtures.
 	SeedCounted SeedTaskProgress = "counted"
 	// SeedUncounted counts nothing: it clears the issue's three count columns together, as the
 	// migration that added them left every row, and leaves the stamp as it stood, absent or naming
@@ -157,17 +156,12 @@ const clearSeededTaskProgress = `
 // Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
 // what a writer accepts.
 //
-// Under SeedCounted the count is recorded by RecordTaskProgress, after the version's insert, of
-// the tree the version is seeded from: the given tree, where there is one, which seedTree has read
-// whole and inside the schema before anything is written, so it is always counted; else the
-// rendering of markdown, the tree every read of the version renders (pmdoc.ParseRendering).
-// Markdown with no tree whose rendering the reader cannot read (nested past its bounds,
-// pmdoc.ErrSchema) is refused, ErrSeedMarkdownUncounted, and the transaction rolls back, so no
-// version stands without the count of its tree. No count reads markdown a second way: the one
-// reading of a task count is pmdoc.CountTasks of a tree. Under SeedUncounted no count is taken at
-// all, before or after the insert: the
-// issue's count is cleared (clearSeededTaskProgress) and its stamp left as it stood, so the
-// version stands uncounted until a reconciliation counts it. Any other progress is
+// Under SeedCounted the count is of the tree the version is seeded from, as every writer of a
+// version counts the tree it wrote: the supplied tree, else the rendering of markdown, the tree
+// every read of the version renders (pmdoc.ParseRendering). Markdown with no tree that renders
+// none (pmdoc.ErrSchema) is refused before anything is written, with ErrSeedMarkdownUncounted.
+// Under SeedUncounted the issue's count is cleared (clearSeededTaskProgress) and its stamp is
+// left as it stood, so the version stands uncounted until reconciliation. Other modes return
 // ErrSeedTaskProgress.
 //
 // The version carries no render stamp (RenderStamp), so a read of the document's text renders
@@ -204,6 +198,18 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 			return model.Version{}, err
 		}
 	}
+	var counted pmdoc.TaskProgress
+	if progress == SeedCounted {
+		if node := seed.Node(); node != nil {
+			counted = pmdoc.CountTasks(node)
+		} else {
+			rendered, err := pmdoc.ParseRendering(markdown)
+			if err != nil {
+				return model.Version{}, uncountedSeed(err)
+			}
+			counted = pmdoc.CountTasks(rendered)
+		}
+	}
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return model.Version{}, fmt.Errorf("begin the seeded version: %w", err)
@@ -234,14 +240,8 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	}
 	switch progress {
 	case SeedCounted:
-		counted := seed.Node()
-		if counted == nil {
-			if counted, err = pmdoc.ParseRendering(markdown); err != nil {
-				return model.Version{}, uncountedSeed(err)
-			}
-		}
-		if err := RecordTaskProgress(ctx, tx, artifactID, counted); err != nil {
-			return model.Version{}, uncountedSeed(err)
+		if err := recordTaskProgress(ctx, tx, artifactID, counted); err != nil {
+			return model.Version{}, err
 		}
 	case SeedUncounted:
 		if err := writeExec(ctx, tx, "clear the seeded issue's task progress", clearSeededTaskProgress, artifactID); err != nil {
@@ -254,9 +254,8 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	return version, nil
 }
 
-// uncountedSeed is err, a failure to count a seeded version's task items or to record the count,
-// marked ErrSeedMarkdownUncounted where it is the reader's refusal of the markdown
-// (pmdoc.ErrSchema) rather than a failure of the store or a bug of the reader.
+// uncountedSeed marks a failure to read the seeded version's task items ErrSeedMarkdownUncounted
+// where it is the reader's refusal of markdown (pmdoc.ErrSchema).
 func uncountedSeed(err error) error {
 	if errors.Is(err, pmdoc.ErrSchema) {
 		return fmt.Errorf("%w: %w", ErrSeedMarkdownUncounted, err)

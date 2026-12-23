@@ -54,7 +54,9 @@ func serve(t testing.TB, answer []byte) string {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				// A test meets the client's side of the exchange; nothing reads how this side's
+				// close went.
+				defer func() { _ = conn.Close() }()
 				header := make([]byte, 5)
 				if _, err := io.ReadFull(conn, header); err != nil {
 					return

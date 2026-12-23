@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -150,7 +151,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 				arguments       []string
 			}{
 				{"document IDs", openApprovalAsksAtCutStatement, ids},
-				{"issue keys", openApprovalAsksAtCutFor(`array(select id::text from artifacts where issue_key = any($1::text[]) and kind = 'doc')`), []string{issue.Key}},
+				{"issue keys", inboxsql.OpenApprovalAsksAtCutFor(`array(select id::text from artifacts where issue_key = any($1::text[]) and kind = 'doc')`), []string{issue.Key}},
 			} {
 				got := historicalApprovalRequests(t, database, boundAtCut(t, form.statement, before.cut), form.arguments)
 				if !reflect.DeepEqual(got, before.requests) {
@@ -341,8 +342,8 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 				{"wide both repeated", openApprovalAsksStatement,
 					wide(verification.Artifact.ID, issue.PrimaryArtifactID, verification.Artifact.ID),
 					[]string{issue.PrimaryArtifactID, verification.Artifact.ID}},
-				{"gate secondary", gateOpenAsksStatement, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
-				{"gate missing", gateOpenAsksStatement, []string{"ACME-999999"}, nil},
+				{"gate secondary", inboxsql.GateOpenAsks, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
+				{"gate missing", inboxsql.GateOpenAsks, []string{"ACME-999999"}, nil},
 			} {
 				want := map[string]openApprovalRequest{}
 				if open {

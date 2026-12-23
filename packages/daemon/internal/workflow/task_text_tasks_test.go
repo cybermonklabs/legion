@@ -192,10 +192,8 @@ func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
 	return tasks
 }
 
-// The new text of one of two running tasks reaches the retry of that task's failed claim: while a
-// and b run (twoRunning), a version changes only a's text; the claim of a's implementer then fails,
-// which holds a at its step and leaves b running, and the operator's retry of that claim releases a
-// and starts its implementer again, told the new text and not the old.
+// Retrying a stored hold uses the current task text, not the text the worker began with.
+// The fixture holds task a while task b remains running.
 //
 // The fault it catches is a later start that reads the text of the version its task started with
 // (its control: the version keeping the stored text of a running task whose text alone it changes,
@@ -208,7 +206,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) 
 	twoRunning(t, pool, engine, root)
 	retextA(t, pool, engine, root, 2)
 	apply := applyFacts(t, pool, engine)
-	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer")))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer").Claim)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertRuns(t, tasks, "b", stepPlace(1))

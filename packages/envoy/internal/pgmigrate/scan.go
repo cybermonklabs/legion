@@ -24,15 +24,31 @@ const nonTransactionalMarker = directivePrefix + "non-transactional"
 // names neither the marker nor the line above it. A replaces line written above the marker is the
 // usual way to get there. The marker's words inside a literal, or as part of a longer comment, are
 // text and declare nothing.
-func misplacedMarker(name, sql string) error {
+//
+// It refuses as well a baseline's directive (baselineDirectives) as a comment of its own on any line
+// but the first header lines of sql, its baseline header where it is a baseline (readBaseline), none
+// of an ordinary file: the header is read from the top alone, so a covers line written further down
+// would cover nothing while its author believes it does, and an ordinary file that names a commit
+// or a covered file is no baseline.
+func misplacedMarker(name, sql string, header int) error {
 	return scanSQL(sql, func(token sqlToken) error {
-		if token.kind != sqlComment || token.start == 0 ||
-			strings.TrimSuffix(sql[token.start:token.end], "\r") != nonTransactionalMarker {
+		if token.kind != sqlComment {
 			return nil
 		}
-		return fmt.Errorf(
-			"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
-			name, 1+strings.Count(sql[:token.start], "\n"), nonTransactionalMarker)
+		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
+		if token.start != 0 && text == nonTransactionalMarker {
+			return fmt.Errorf(
+				"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
+				name, 1+strings.Count(sql[:token.start], "\n"), nonTransactionalMarker)
+		}
+		if directive, ok := baselineDirectiveAt(text); ok {
+			if line := 1 + strings.Count(sql[:token.start], "\n"); line > header {
+				return fmt.Errorf(
+					"migration %s line %d: %s is read only in a baseline's header, its first line's %s, the from and release lines after it and the covers lines right after those",
+					name, line, directive, baselineMarker)
+			}
+		}
+		return nil
 	})
 }
 

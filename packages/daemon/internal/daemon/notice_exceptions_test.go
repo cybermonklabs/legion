@@ -987,7 +987,7 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the readied release loop to end", stopped)
 	}()
 	for deadline := time.Now().Add(5 * time.Second); !due(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -1368,7 +1368,7 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) || !routineWait(held) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) || !wait.OnlyRoutine(held) {
 		t.Fatalf("answer for a failed architect whose start is queued = %v, want the notice held for it as a routine wait (errNoticeWaits)", held)
 	}
 

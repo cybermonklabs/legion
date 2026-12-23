@@ -1,12 +1,14 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, useLayoutEffect, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
+import { useModelDraft } from "../../api/model-draft";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
+import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
-import { invalidateOwnerReads } from "../inbox/owner-reads";
+import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -20,6 +22,11 @@ interface RewritePress extends AskPress {
 export interface AskRewrite {
   /** What the rewrite's badge draws (`RewriteBadge`), and what a press of it does. */
   readonly badge: ComponentProps<typeof RewriteBadge>;
+  /** The question so far while the model writes the rewrite the reader's own press started,
+   *  drawn in place of the question until the rewrite applies: none before its first words, none
+   *  once the draft's stream goes before its end, and none once the read its end frame makes has
+   *  landed. */
+  readonly draft: string | undefined;
   /** The wording the agent wrote, while the reader shows it in place of the rewrite
    *  (`originalWording`). */
   readonly original: TextWording | undefined;
@@ -67,14 +74,26 @@ export function useAskRewrite({
   // The reader's newest press, and the ask it rewrites: the page's measure of what that press
   // drew (`useModelAidMark`).
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
+  // What a run's end changes: the ask's thread, and the reads of whatever owns it. It settles once
+  // each read has landed and the page has been told of it, in the notify manager's flush after the
+  // reads' own, so what waits on it sees the page drawn from what the reads say.
+  const readAgain = (rewritten: Ask): Promise<void> =>
+    Promise.all(
+      [...ownerReadKeys(rewritten), ["ask-thread", rewritten.id]].map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      )
+    ).then(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      notifyManager.schedule(resolve);
+      return promise;
+    });
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
     onSettled: (_answer, _error, press) => {
-      invalidateOwnerReads(queryClient, press.ask);
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      void readAgain(press.ask);
     },
   });
   // The press's state is the body's only while the press is of the ask on screen: a host draws
@@ -98,16 +117,38 @@ export function useAskRewrite({
   const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
-  // In a decision block the agent's wording stands in place of the document's text: the block's
-  // frame is marked while it does, and its content hole hides (`styles.css`). The mark is on the
-  // frame, outside the editor's content, so the editor reads nothing of it.
-  const showsOriginalInBlock = inBlock && original !== undefined;
+  // Dispatch sends a run's draft to the person whose press started it alone, so the body reads
+  // the draft stream only for the run its own press started, while the rewrite it shows is that
+  // run: a run a read shows on a page drawn while it runs, another person's, or one a press found
+  // already running (`started: false`) opens no stream, which would send nothing but its end. The
+  // draft is read once Dispatch holds the run, as the press landed: a read sent before the run's
+  // commit finds no run, and its stream ends at once. The stream's end frame reads the ask again,
+  // since a run whose process stopped sends no event, and the draft stays until that read has
+  // landed: a read that says how the run ended has turned the path null by then, so the card goes
+  // from the last draft to the rewrite with nothing between, and one that still says the run goes
+  // on drops the draft then.
+  const pressRun =
+    rewriteOfShown && rewriting.data?.started === true ? rewriting.data.rewrite : undefined;
+  const draftPath =
+    pressRun !== undefined &&
+    shownRewrite?.state === "rewriting" &&
+    compareTimestamps(shownRewrite.at, pressRun.at) === 0
+      ? `/api/v1/asks/${ask.id}/rewrites/stream`
+      : null;
+  const draft =
+    useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
+    undefined;
+  // In a decision block the card's own wording, the agent's or the model's draft, stands in place
+  // of the document's text: the block's frame is marked while it does, and its content hole hides
+  // (`styles.css`). The mark is on the frame, outside the editor's content, so the editor reads
+  // nothing of it.
+  const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
   useLayoutEffect(() => {
     const frameElement = root?.closest('[data-proof-block-type="ask"]');
-    if (!showsOriginalInBlock || frameElement == null) return undefined;
+    if (!ownWordsInBlock || frameElement == null) return undefined;
     frameElement.setAttribute("data-ask-original", "");
     return () => frameElement.removeAttribute("data-ask-original");
-  }, [root, showsOriginalInBlock]);
+  }, [root, ownWordsInBlock]);
   const isOpen = ask.state === "open";
   const startRewrite = () => {
     if (!isOpen || isApproval || rewriteRunning) return;
@@ -119,7 +160,9 @@ export function useAskRewrite({
     "rewrite",
     press?.askId === ask.id ? press : undefined,
     rewriteRunning
-      ? "running"
+      ? draft === undefined
+        ? "running"
+        : "draft"
       : shownRewrite?.state === "rewritten"
         ? "words"
         : shownRewrite?.state === "failed"
@@ -136,6 +179,7 @@ export function useAskRewrite({
       showingOriginal: original !== undefined,
       toggleKey: "w",
     },
+    draft,
     original,
     running: rewriteRunning,
     start: startRewrite,

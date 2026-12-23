@@ -36,10 +36,12 @@ type Engine interface {
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
 	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task). It answers false where it started nothing: the deployment no longer defines the
-	// step's role or model, the refusal is recorded and told, and the obligation stays open.
+	// an owe_task), and starts its claim in a session of its own where fresh (the owe's Fresh). It
+	// answers false where it started nothing: the deployment no longer defines the step's role or
+	// model, the refusal is recorded and told, and the obligation stays open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+		fresh bool) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
@@ -53,9 +55,15 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
+	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
+	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh), and
+	// reason, a retry's reason (workflow.Owe.Reason), is named last in the work sent.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
-		owed record.ObligationRef, obligationGeneration uint64) error
+		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
+	// CarryReturn carries each open defect of the issue's generation that no change carries yet for
+	// task, which a move back out of its retro or its merge returns (the core's carry_defects): the
+	// start of the place it reaches names them.
+	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// HoldForSinks holds the issue for its plan's unrecorded needs, where its plan of two or more
@@ -67,8 +75,9 @@ type Engine interface {
 	// the issue and the version of its plan.
 	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
-	// into or out of a verifying, with the status of the phase it entered.
-	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	// into or out of a verifying, with the status of the phase it entered. taskFinished marks a
+	// new pass of a task's last step, before any subsequent attestation.
+	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
 	// step, a step of role.
@@ -122,12 +131,13 @@ type Engine interface {
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
 	// on its open children, with the task that start would have given, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		movedBack bool) error
+		movedBack bool, reason, cause string) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
-	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
+	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait); fresh, the held start's
+	// Fresh, starts the claim in a session of its own.
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+		obligationGeneration uint64, fresh bool) error
 	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
 	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
 	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).

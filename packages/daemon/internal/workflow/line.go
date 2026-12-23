@@ -526,13 +526,12 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // A move to verifying is refused as a move to done is: its place and state must derive done
 // (record.PhaseAt, which derives no verifying), the task done or left there, and the issue then
 // stands in verifying over that done, its own state verifying once every task is done
-// (ownStateAfter). Two moves reach verifying, each at the place a move to done of its kind names.
-// The merge's (closeMerged, enterVerifying) moves the task that merges, done at its merge, the
-// row's own place (Row.ToPlace): the task's work merged, and what the issue waits for is its
-// close. The end of a next change with no pull request (endChange) moves every task of the
-// change's run where it stands (Walk.Place), as a leave does, in the state leaveState gives: done,
-// except that a task already left stays left. The issue's write keeps verifying over the done its
-// tasks derive (derivedStanding).
+// (ownStateAfter). A direct move to verifying at a merge (closeMerged, enterVerifying) moves
+// the task that merges, done at its merge, the row's own place (Row.ToPlace). The end of a next
+// change with no pull request (endChange) moves every task of the change's run where it stands
+// (Walk.Place), as a leave does, in the state leaveState gives: done, except that a task already
+// left stays left. The issue's write keeps verifying over the done its tasks derive
+// (derivedStanding).
 //
 // Starts from waiting or stopped join their inputs before an agent starts.
 // Every other move clears the old wait. A move of another task does not end an existing merge
@@ -607,15 +606,13 @@ func ownStateOf(to phase.Phase) record.IssueState {
 }
 
 // ownStateAfter is the issue's own state a move of one of its tasks into a phase of the issue's
-// own writes (moveTask), own being that phase's (ownStateOf), read from tasks, the walk of every
+// own proposes (moveTask), own being that phase's (ownStateOf), read from tasks, the walk of every
 // task of the plan as the move leaves them: done and verifying only where every task is done or
 // left (issuePhaseOfTasks answers done), so the move of one task of several to done while another
 // waits, runs or is held leaves the issue standing where its tasks put it; admitted only where no
-// task has left its wait (each waits at no act); and none otherwise. The issue is done only where
-// the move of its last task closes it: the merge's, the close's on its checks (closeOnChecks) or a
-// leave's (endTasks); and it waits in verifying only where the move of its task that merges, done
-// at its merge, leaves each other task done, as the close wait reads it (enterVerifying,
-// endChange).
+// task has left its wait (each waits at no act); and none otherwise. A taken merge never closes
+// the issue. Once the last task finishes, putScopeAt enters verifying if that generation merged,
+// or lets the open change's judge decide whether the change can end and enter verifying.
 func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 	switch own {
 	case record.IssueDone, record.IssueVerifying:
@@ -859,37 +856,6 @@ func (w Walk) table() []Row {
 		return Table
 	}
 	return joinedTable(w.Line, w.Steps)
-}
-
-// backwardPlace is the place a move back of w's task, whose issue stands in from, to the phase to
-// reaches, ok false where none serves it: the one place of w's line that runs as to and ranks
-// below where the task stands in from (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan
-// rows walks today's line, where each phase stands once, so that is the place of to where to
-// stands before from. A stored walk counts the places before the one its task stands at, or,
-// for a task at no act whose issue already stands in a step, before the first place of from.
-// Where the task stands at no place of from, as for an issue held or done, no place serves the
-// move, and none does where no earlier place runs as to, or more than one does (two steps that run
-// as step). Where to is step and more than one earlier place runs as step, its third answer is the
-// two of them nearest where the task stands, the lower first, which the move's refusal names; it
-// is nil in every other case.
-func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []record.TaskPlace) {
-	at, standing := w.placeIn(from)
-	if !standing {
-		return record.TaskPlace{}, false, nil
-	}
-	var found []record.TaskPlace
-	for i, p := range w.Line {
-		if place := placeAt(w.Line, i); p == to && place.Rank() < at.Rank() {
-			found = append(found, place)
-		}
-	}
-	switch {
-	case len(found) == 1:
-		return found[0], true, nil
-	case len(found) >= 2 && to == phase.Step:
-		return record.TaskPlace{}, false, found[len(found)-2:]
-	}
-	return record.TaskPlace{}, false, nil
 }
 
 // lostAt says whether place is a step of w's task that d lost (lostWork): a step no role may start,

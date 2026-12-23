@@ -42,7 +42,7 @@ func TestStatementTimings(t *testing.T) {
 		name := "the answers read for " + session.Name
 		arguments := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}
 		mains := benchtime.Statement{SQL: mainQuery, Args: arguments}
-		reads := benchtime.Statement{SQL: query, Args: arguments}
+		reads := benchtime.Statement{SQL: query, Args: append(arguments, serverVisibility)}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})
@@ -61,7 +61,7 @@ func TestStatementTimings(t *testing.T) {
 func requireTheSameAnswerRows(t *testing.T, database *store.Store, session benchtime.AnswerSession, since time.Time) {
 	t.Helper()
 	want := readAnswerRows(t, database, mainQuery, session.Session, since)
-	got := readAnswerRows(t, database, query, session.Session, since)
+	got := readAnswerRows(t, database, query, session.Session, since, serverVisibility)
 	t.Logf("%s, since %s: main's read answers %d rows, and the read %d",
 		session, since.Format(time.RFC3339Nano), len(want.raw), len(got.raw))
 	if len(want.raw) == 0 {

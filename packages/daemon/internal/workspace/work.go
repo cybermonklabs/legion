@@ -322,10 +322,7 @@ func leftBehindRevset(mergedHead string) string {
 // refs/remotes/origin can change what the read knows of origin.
 func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
 	r := jjRead{run: run, jj: jj, dir: dir, tempDir: tempDir, global: global}
-	head, changed, listed, work, err := readWork(r, func() (string, error) {
-		sideHeads, err := ownSideHeads(r, mergedHeads)
-		return workRevsetWith(sideHeads), err
-	}, mergedHeads)
+	head, changed, listed, work, err := readOrdinaryWork(r, "", mergedHeads)
 	if err != nil || len(work) == 0 {
 		return head, changed, work, err
 	}
@@ -350,6 +347,30 @@ func ReadWork(run func(args ...string) (string, error), jj, dir, tempDir string,
 		return "", false, nil, err
 	}
 	return head, changed, work, nil
+}
+
+// ReadReleaseWork counts ordinary workspace work and the caller's additional issue-attributed
+// commits in one jj revset. It does not run Git: the ordinary reader's later Git pass only
+// subtracts commits, so omitting it for the destructive release cannot miss ordinary work.
+// Merged heads and their ancestors are subtracted from the union. Attribution must be a
+// revset constructed from a validated release request.
+func ReadReleaseWork(run func(args ...string) (string, error), jj, dir, attribution string, mergedHeads []string) (changed bool, count int, err error) {
+	_, changed, _, work, err := readOrdinaryWork(jjRead{run: run, jj: jj, dir: dir}, attribution, mergedHeads)
+	return changed, len(work), err
+}
+
+func readOrdinaryWork(r jjRead, attribution string, mergedHeads []string) (string, bool, string, []string, error) {
+	return readWork(r, func() (string, error) {
+		sideHeads, err := ownSideHeads(r, mergedHeads)
+		if err != nil {
+			return "", err
+		}
+		ordinary := workRevsetWith(sideHeads)
+		if attribution == "" {
+			return ordinary, nil
+		}
+		return "(" + ordinary + ") | ((" + attribution + `) ~ ::(` + originRevset + `) ~ root() ~ (empty() & description(exact:"")))`, nil
+	}, mergedHeads)
 }
 
 // allWorkRevset is the jj half of ReadAllWork: every visible commit, less what origin's branches
@@ -380,8 +401,15 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 // here, though the ordinary read leaves it out: after origin rewrote or deleted a branch and a
 // role fetched, jj keeps the branch's old commits visible with no bookmark
 // (git.abandon-unreachable-commits = false), and this read does not distinguish them from a side
-// head a role made. A pod whose disk holds such commits is kept until a role runs again and the
-// ordinary read applies.
+// head a role made. So a pod whose disk holds such commits is kept, never deleted, wherever the
+// daemon asks for this read: the release of a pod no claim owns holds it as unowned_unpushed_work,
+// the idle release as unpushed_work, and an update round keeps it and ends with no replacement,
+// whatever drift opened the round (internal/daemon's roundKeeps). The daemon asks for this read of
+// a pod a pause's hold stands over unused, and of a pod in which a project's pause stopped a role
+// for as long as that pod runs, however many roles of the issue have run since (internal/daemon's
+// roundClock.needsAllHeads, pods.IdleView.PauseStopCovers). So a pod in which a pause stopped a
+// role, and whose disk holds such a commit, stays until an act that does not wait for this read,
+// such as a close of the issue's tree, takes it.
 //
 // mergedHeads, refused before any command as ReadWork refuses them (CheckMergedHeads), are left out
 // with their ancestors from both halves, for the reason lessMerged gives: from jj's (allWorkRevset

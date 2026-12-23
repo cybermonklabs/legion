@@ -235,6 +235,10 @@ var IndexPasses = map[string]string{
 	// run's rows. Its input is the run's age, which its row or its node gives, and the node itself;
 	// it reads no row of either side to decide what the other should say, and mends neither.
 	"api/going.go#goRunGone": "the interaction node of a run more than an hour old, as the store holds it, and the run's going_requests row",
+	// A command-bar run projects its identity and conversation, not its words or frames.
+	// The sweep marks stored nodes gone before deleting their expired conversation's rows.
+	"goingrun/interaction.go#writeGoingRunInteraction": "the run's id, owner, project, conversation and creation time, supplied by creation or by the row of a run with no node",
+	"goingrun/interaction.go#sweepGoingConversation":   "the newest run's age and the interaction nodes of the expired conversation",
 	// The backfill's passes over what a process of the release before writes of a run during a
 	// roll: the frames it appended with no value, whose input is each going_events row's own
 	// content, found by an anti-join with the run's frame values and stated from the row, never

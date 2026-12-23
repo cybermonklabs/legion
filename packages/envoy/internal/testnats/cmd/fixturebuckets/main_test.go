@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,6 +13,34 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+// The optional private-projects row is provisioned from topology only when requested.
+func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-url", uri}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("unrequested bucket: %v, want stream not found", err)
+	}
+	if err := run([]string{"-url", uri, "-private-projects"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo("KV_envoy_private_projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
+		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	}
+}
 
 // withPassword is the NATS URL raw with the user name "user" and the password "s3cret" in it, as
 // a URL an operator gives can carry them.
@@ -118,5 +147,18 @@ func TestFixturebucketsReadsItsServersURLFromTheEnvironment(t *testing.T) {
 	}
 	if server := strings.TrimPrefix(uri, "nats://"); !strings.Contains(out.String(), "provisioned the server at "+server+":") {
 		t.Fatalf("fixturebuckets printed %q, want the server FIXTUREBUCKETS_URL names provisioned as %s", out.String(), server)
+	}
+}
+
+type refusedOutput struct{}
+
+func (refusedOutput) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestFixturebucketsReportsOutputItCannotWrite(t *testing.T) {
+	_, uri := testnats.Start(t)
+	if err := run([]string{"-url", uri}, refusedOutput{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("provision with refused output: got %v, want %v", err, io.ErrClosedPipe)
 	}
 }

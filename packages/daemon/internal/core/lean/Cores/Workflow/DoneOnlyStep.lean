@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnlyWalk
+import Cores.Workflow.S6Judge
 
 /-!
 # Over every step: a task is made done only through the settle of the attestations
@@ -257,9 +258,10 @@ theorem doneOut_keeps {s : State} {a X : Stepping} (ha : NoNew s a) (h : KeepsDo
     DoneOut s (X.s, X.effects) :=
   doneOut_of (ha.keeps h)
 
-theorem doneOut_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} (ha : NoNew s a)
-    (h : KeepsDone a X) : DoneOut s (refuse X status code w) :=
-  doneOut_keeps ha (KeepsDone.emit (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } }) h)
+theorem doneOut_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (ha : NoNew s a) (h : KeepsDone a X) : DoneOut s (refuse X status code w unspent) :=
+  doneOut_keeps ha (KeepsDone.emit
+    (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w, unspent } }) h)
 
 theorem doneOut_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : String} (ha : NoNew s a)
     (h : KeepsDone a X) : DoneOut s (refuseSpent X r code w) :=
@@ -356,6 +358,72 @@ theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
+theorem KeepsDone.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
+    {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length) :
+    KeepsDone a (moveBack x ti target reason n w) := by
+  ok_unfold [Workflow.moveBack]
+  repeat' kd_step
+  all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
+
+/-- A move back makes no task done: its refusal writes none, and its move enters the task at an earlier place. -/
+theorem doneOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.map (·.id)).Nodup) :
+    DoneOut s (backward s t b) := by
+  have ha : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
+  have hk : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := ha.toKeeps
+  unfold backward
+  split
+  · exact doneOut_refuse ha hk
+  · rename_i ti target hj
+    have hti := (S6Judge.backwardJudge_applied hj).index
+    refine doneOut_keeps ha ?_
+    unfold applyBackward
+    dsimp only
+    refine kd_ite ?_ (KeepsDone.emit ?_) <;> refine KeepsDone.moveBack ?_ ?_ <;> split
+    all_goals first
+      | exact KeepsDone.emit (KeepsDone.mk hk rfl rfl rfl)
+      | exact KeepsDone.mk hk rfl rfl rfl
+      | (rw [emit_eq]; exact hti)
+      | exact hti
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsDone.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsDone a x) :
+    KeepsDone a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsDone.mk h rfl rfl rfl
+
+/-- What a retry's or a lost worker's decision does makes no task done: a start held again sets only its task's
+wait, a start held for the children writes its task awaiting them, a step entered enters a running task as a move's
+entry does, and an owe, a re-send or the notice of a stop writes no task. -/
+theorem doneOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.tasks.map (·.id)).Nodup)
+    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length)
+    (hen : ∀ ti fresh reason, j = .enter ti fresh reason → ti < s.tasks.length) :
+    DoneOut s (restartOut s t j) := by
+  have ha : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
+  have hk : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := ha.toKeeps
+  cases j with
+  | refused status code words => exact doneOut_refuse ha hk
+  | nothing => exact doneOut_same hN []
+  | rehold ti start since =>
+    have hE : EnterOK { s, effects := [], «at» := t } (s.tasks.getD ti default) :=
+      KeepsDone.fresh_at hk (hrh ti start since rfl)
+    exact doneOut_keeps ha (KeepsDone.waitAgent (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed hk)) hE)
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact doneOut_keeps ha (KeepsDone.owe (KeepsDone.keepLost hk))
+  | resend o => exact doneOut_keeps ha (KeepsDone.emit hk)
+  | enter ti fresh reason =>
+    have hE : EnterOK { s, effects := [], «at» := t } (s.tasks.getD ti default) :=
+      KeepsDone.fresh_at hk (hen ti fresh reason rfl)
+    rw [S6Judge.restartOut_enter_eq]
+    exact doneOut_keeps ha (KeepsDone.enter hk hE)
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact doneOut_keeps ha (KeepsDone.emit (KeepsDone.keepLost hk))
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact doneOut_keeps ha (KeepsDone.awaitChildren hk (hk.task ti))
+
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
   unfold step
@@ -387,7 +455,19 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_agentAvailable _ _ _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact doneOut_backward _ _ _ hN
+  by_cases h11 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact doneOut_restartOut _ _ _ hN (fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index)
+      (fun _ _ _ hj => (S6Judge.retryJudge_enter hj).index)
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact doneOut_restartOut _ _ _ hN
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_same hN []
 
 /-! ## The statement -/

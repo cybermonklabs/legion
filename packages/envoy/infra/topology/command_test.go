@@ -161,6 +161,7 @@ func madeLines() []string {
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
+		"made stream KV_envoy_private_projects",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 		"made stream ENVOY_INTAKE_DELIVERIES",
@@ -233,6 +234,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream KV_envoy_listener is missing",
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
+		"stream KV_envoy_private_projects is missing",
 		"stream ENVOY_CI_EVENTS is missing",
 		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
 		"stream ENVOY_INTAKE_DELIVERIES is missing",
@@ -300,6 +302,27 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Empty(t, watch.take(t))
 	})
+}
+
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
+	// Not parallel: each three-member cluster runs alone in the shared issue pod.
+	h := startHub(t, calloutBinary(t), 0, false)
+	var stderr bytes.Buffer
+	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", brokenStdout{}, &stderr), stderr.String())
+	require.Contains(t, stderr.String(), "no space left on device")
+	stderr.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", brokenStdout{}, &stderr), stderr.String())
+	require.Contains(t, stderr.String(), "no space left on device")
+	h.settle(t, reconcile.FixedNames)
+	stderr.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", brokenStdout{}, &stderr), stderr.String())
+	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
 }
 
 // refusalLog records when each timestamped refusal was written. cancel ends A6's context in

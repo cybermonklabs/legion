@@ -535,7 +535,7 @@ type artifactRead struct {
 
 // shape rebuilds the shadowing approval from the document it stands in front of and registers
 // its reason with the request's reader. It runs where a route answers a reader rather than in
-// attachApprovals, which every read of a document goes through, request or not: only a reader is
+// queueApprovals, which every read of a document goes through, request or not: only a reader is
 // shown the reason, and only one that asked for the trees.
 func (a *artifactRead) shape(reader *displayTreeReader) {
 	a.Approval = artifactApprovalWithTree(a.Artifact.Approval)

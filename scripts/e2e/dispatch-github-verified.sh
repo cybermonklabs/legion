@@ -625,12 +625,13 @@ toolchain() {
   return "$status"
 }
 
-# dashboard builds the commit's web app as the test build, `DISPATCH_TEST_HOOKS=1 bun run
+# dashboard builds the commit's web app as the test build, `DISPATCH_TEST_HOOKS=1 bun --bun run
 # build:web`, the build CI makes as //packages/dispatch:web_dist: package.json's build:web:test
-# spelled out, since the commit it builds may predate that script.
+# spelled out, since the commit it builds may predate that script, and on Bun, whatever the
+# commit's script says.
 dashboard() {
   set -euo pipefail
-  DISPATCH_TEST_HOOKS=1 bun run build:web
+  DISPATCH_TEST_HOOKS=1 bun --bun run build:web
   ls -l web/dist/THIRD_PARTY_NOTICES.txt
 }
 

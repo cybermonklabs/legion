@@ -93,8 +93,9 @@ type planTaskInput struct {
 }
 
 // putIssuePlan writes the plan of one run of an issue and answers it as it stands after the
-// write. A write of a version above the one the plan holds replaces its source, document, version
-// and tasks, and every other write changes nothing (workflowstore.PutPlan).
+// write. A newer version replaces the stored plan's source, document, version and tasks. A write at
+// the current version can also replace them if it supplies attesters and no stored task has any.
+// A write that sets no field, or one sent again, changes nothing (workflowstore.PutPlan).
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	var input planRecordInput
 	if err := decodeJSON(r, &input); err != nil {

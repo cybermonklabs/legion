@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -996,4 +997,14 @@ func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("%s of the database %s: %v\n%s", tool, strings.TrimPrefix(parsed.Path, "/"), err, output)
 	}
+}
+
+// awaitDocumentSettled waits until artifactID owes no settlement: its pending-settlement row is
+// gone (documentOwesSettlement). Its one bound is the test binary's deadline (testwait.Until).
+func awaitDocumentSettled(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	testwait.Until(t, "the pending settlement of "+artifactID+" to be gone (owed at the last read)", func() (bool, bool) {
+		owed := documentOwesSettlement(t, database, artifactID)
+		return owed, !owed
+	})
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-compile <dir>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... -prepare <dir>
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -9,8 +10,8 @@
 # shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
 # package, and builds the tests against the copy through
 # a replace directive (go refuses an -overlay of a file in the module cache). A module of the
-# workspace (go.work) builds in a copy of the workspace file, with absolute `use` paths and the
-# replace added, so every other module version is the one CI's own build of it links, except
+# workspace (go.work) builds with a private copy of the workspace file that resolves the same
+# `use` paths and adds the replacement, so every other module version is the one CI links, except
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
 # changes no other version. A workspace that does not use the module, or that replaces a
 # module with a directory, is refused. Replacements whose targets are module versions remain in
@@ -38,6 +39,15 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -prepare <dir>   runs no test and takes no package: builds the hooked copy and the copied
+#                    workspace file in <dir>, an existing directory, as before a test run, and
+#                    prints `GOWORK=<that file>`, so another command (the sleep check, //.github/scripts:check_test_sleeps)
+#                    can load the odatrace files against the hooked nats-server. A missing <dir>
+#                    is refused, and so is a module with no workspace, which no workspace file
+#                    builds.
+#
+#   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
+#                    mode in a build action, then runs the binaries without the Go compiler.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -46,7 +56,8 @@
 # Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# never written. scripts/forced-order.test.sh holds it to the refusal of a package whose tests all
+# skipped, and -prepare to its refusal of a missing directory and to the workspace file it prints.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
@@ -63,13 +74,17 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-compile <dir>] <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
 
 module="$envoy"
 server=""
+output=""
 drops=()
+preparing=""
+prepare=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -95,6 +110,18 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -prepare)
+      [ $# -ge 2 ] || usage
+      preparing=1
+      prepare="$2"
+      shift 2
+      ;;
+    -compile)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-compile names no output directory"
+      output="$(realpath -m -- "$2")"
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -103,14 +130,30 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ -n "$preparing" ]; then
+  [ $# -eq 0 ] || usage
+  [ -z "$output" ] || usage
+  [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
+  prepare="$(cd "$prepare" && pwd)"
+else
+  [ $# -ge 1 ] || usage
+fi
 command -v patch >/dev/null || die "patch(1) is not installed, and the hooks are a patch"
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+workfile=""
+cleanup() {
+  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
+  rm -rf -- "$work"
+}
+if [ -n "$preparing" ]; then
+  work="$prepare"
+else
+  work="$(mktemp -d)"
+  trap cleanup EXIT
+fi
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
 # a workspace that does not use it, or a workspace that replaces a module with a directory (whose
@@ -135,18 +178,27 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
   [ "$path_replaces" = 0 ] ||
     die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
+[ -z "$preparing" ] || [ -n "$in_workspace" ] ||
+  die "-prepare prints a workspace file, and $module builds with no workspace"
 
-# The copy every go command of this script reads and may write in place of the repository's own
-# files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
-# go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
-# checksums go.work.sum lacks), so that read goes to the copy too.
+# Go commands read and can update checksums, so build against a copy of go.work or go.mod and
+# its sum file, not the originals.
 if [ -n "$in_workspace" ]; then
-  cp "$workspace" "$work/go.work"
-  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$work/go.work.sum"
-  for use in "${uses[@]}"; do
-    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
-  done
-  go_cmd=(env "GOWORK=$work/go.work" go)
+  if [ -n "$output" ]; then
+    # The build action owns this source tree. Keep the workspace relative to it, so Go
+    # does not rebase its use paths through the build sandbox's temporary directories.
+    workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
+  else
+    workfile="$work/go.work"
+  fi
+  cp "$workspace" "$workfile"
+  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+  if [ -z "$output" ]; then
+    for use in "${uses[@]}"; do
+      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+    done
+  fi
+  go_cmd=(env "GOWORK=$workfile" go)
   modflags=()
   build="a copy of $workspace"
 else
@@ -231,11 +283,21 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$work/go.work"
+  go work edit -replace="$nats_server=$copy" "$workfile"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+if [ -n "$preparing" ]; then
+  echo "GOWORK=$workfile"
+  exit 0
+fi
+
+if [ -n "$output" ]; then
+  mkdir -p "$output"
+  "${go_cmd[@]}" test "${flags[@]}" -c -trimpath -buildvcs=false -o "$output/" "$@"
+  exit
+fi
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.

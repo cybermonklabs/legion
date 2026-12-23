@@ -1,0 +1,40 @@
+{
+  "package": "aws",
+  "version": "7.50.0-infra8591.1",
+  "pulumiAWS": {
+    "repository": "https://github.com/pulumi/pulumi-aws.git",
+    "tag": "v7.50.0",
+    "commit": "83bd08fbac65e16010f283a08f219115e8edd780"
+  },
+  "terraformAWS": {
+    "commit": "c9b83d813022cdd05fc955480b07e269c6e18023"
+  },
+  "sourceTransformCommit": "6808dfd9e60c55d789e255790a4c64c56da8d267",
+  "patch": {
+    "file": "cloudmap-computed.patch",
+    "sha256": "5fb294326cc9976cd709e526d601ad7970c071c5a10f83579c795b86dd14591e",
+    "upstreamURL": "https://github.com/hashicorp/terraform-provider-aws/pull/51045"
+  },
+  "goVersion": "1.26.8",
+  "preparedTerraformTree": "ebd331f038089d79a4cb831925b67dbbed208933",
+  "patchedTerraformTree": "27ccb664fc877a24aa355da2323bb1bd4fd26d78",
+  "notices": {
+    "goLicenses": "github.com/google/go-licenses/v2@v2.0.1",
+    "apacheLicenseFiles": [
+      {
+        "module": "github.com/jmespath/go-jmespath",
+        "version": "v0.4.0",
+        "file": "LICENSE",
+        "sha256": "03cfaf331a260694d06227a589cdd2b5fcfab474697b72e250736696c313655a"
+      }
+    ],
+    "apacheFileHeaders": [
+      {
+        "module": "github.com/pulumi-labs/pulumi-hcl",
+        "version": "v0.3.1",
+        "zipSha256": "357bf0aba1336bc559b6144396866a83e14f0d58246ea88b8876d05910b74f33",
+        "copyright": "Copyright 2026, Pulumi Corporation."
+      }
+    ]
+  }
+}

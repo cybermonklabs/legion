@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +16,16 @@ import (
 // with each row (pgmigrate.CheckVersions). It holds one connection of its own (ConnConfig), in a
 // read-only transaction, and writes nothing. It refuses and names a DSN as Open does (pgdsn).
 func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
+	return checkVersions(ctx, databaseURL, false)
+}
+
+// CheckRequiredVersions keeps identity checks for every migration, but omits
+// pending optional indexes from the schema prerequisites for an operator read.
+func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
+	return checkVersions(ctx, databaseURL, true)
+}
+
+func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (*pgmigrate.VersionCheck, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
@@ -31,15 +42,26 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	defer conn.Close(ctx)
-	return pgmigrate.CheckVersions(ctx, conn, migrations, versionTable)
+	check, err := pgmigrate.CheckVersions(ctx, conn, migrations, versionTable)
+	if err != nil || !requiredOnly {
+		return check, err
+	}
+	for _, migration := range migrations {
+		if deferredIndexVersion(migration.Version) {
+			check.Pending = slices.DeleteFunc(check.Pending, func(name string) bool { return name == migration.Name })
+		}
+	}
+	return check, nil
 }
 
-// UnappliedMigrations answers the version of every migration this binary embeds that
-// schema_migrations, read in tx, records no row of, in the order the runner applies them: every
-// one of them where the table does not exist yet (pgmigrate.RecordedVersions). It writes nothing,
-// so a reader that needs a database migrated to this build - the store census - asks it in its own
-// read-only snapshot rather than probing a table or a column of one migration.
-func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
+// UnappliedRequiredMigrations answers the version of every required migration this binary embeds
+// that schema_migrations, read in tx, records no row of, in version order: every one of them, the
+// baseline and the files it names among them, where the table does not exist yet
+// (pgmigrate.RecordedVersions). It leaves out the optional indexes (deferredIndexVersion): a store
+// census needs the required migrations' schema, not those indexes. It writes nothing, so the
+// census asks it in its own read-only snapshot rather than probing a table or a column of one
+// migration.
+func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
@@ -50,7 +72,7 @@ func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 	}
 	var unapplied []int
 	for _, migration := range migrations {
-		if !recorded[migration.Version] {
+		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) {
 			unapplied = append(unapplied, migration.Version)
 		}
 	}

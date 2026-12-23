@@ -137,7 +137,7 @@ theorem lastImplementation_shape {u v : Task} (h : shape u = shape v) : lastImpl
 
 theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
     {t u : Task} (htu : shape t = shape u) (p : Int64) : attestedInputs s t p = attestedInputs s' u p := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
     implementationInputs_shape h htu]
 
@@ -444,7 +444,7 @@ theorem stepAt_attests {X : Task} {p : Int64} (hok : (stepAt X p).2 = true) (ha 
 /-- An id an attester's step reads: the attester has an attesting step, and the id is one `attestedPass` reads. -/
 theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s X p) :
     X.line.any (fun step => step.attests) = true ∧ id ∈ readsOf s X := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   split at h
   · simp at h
   · generalize hst : stepAt X p = st at h

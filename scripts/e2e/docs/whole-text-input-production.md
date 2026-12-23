@@ -96,7 +96,8 @@ These seeds are documents of the tester's own local run, not production document
 ## Build, run and failure
 
 The driver installs the fetched commit's dependencies with `bun install --frozen-lockfile --ignore-scripts`.
-It runs `packages/dispatch`'s `bun run e2e`, which builds `@legion/contracts` and the SPA before starting Playwright.
+From `packages/dispatch`, it runs `bun run build:contracts`, then `bun --bun run build:web`, then `bunx playwright test --config e2e/playwright.config.ts` with the row selection below.
+The explicit `--bun` builds even an older package script's dashboard on Bun, while Playwright keeps its Node runtime.
 Playwright's existing `globalSetup` starts the real Go Dispatch, the local fakes and the isolated Postgres.
 Its `globalTeardown` stops the stacks after the run, including a normal interrupted run.
 See `packages/dispatch/e2e/README.md`, "End-to-end tests", for that lifecycle and the two Postgres providers.

@@ -23,9 +23,13 @@ body: |-
   children are in work. Repair and ancestor comments name no issue from another project.
   A close of an issue of a listed project now takes the deployment's dependency lock first, as
   every create with a parent and every move already does, so such closes run one at a time with
-  those writes. At each start, every process reopens to `in_progress` each closed issue of a
-  listed project with an open issue below it, through the same reopen, with no lease; a reopen
-  that fails is logged; the pass repairs the remaining issues and refuses startup if any reopen failed.
+  those writes. At each start with `DISPATCH_MIGRATE_STEP` off, and with it on in each
+  `envoy-dispatch migrate` run and again once each server is ready, Dispatch reopens to
+  `in_progress` each closed issue of a listed project with an open issue below it, through the
+  same reopen, with no lease of its own; a reopen that fails is logged; the pass repairs the
+  remaining issues and fails that start or run if any reopen failed, while a step-on server's run
+  once ready, under the boot repair lease `parent-status-repair-once-ready`, logs it and tries
+  again.
   It changes no link and moves no open issue; the one-time fix at boot, its unlinks and its moves into
   work are gone, and no process reads or writes its record `parent_status_fix`. The status change's
   `include_parent` does nothing any more: `POST /api/v1/issues/{key}/status-change` and `PATCH
@@ -33,8 +37,7 @@ body: |-
   since clients of earlier releases still send it, and their request schemas keep declaring it;
   it moves no issue above any more. A status change
   that reopens an issue lists, in `changed` and in its dry run, each closed issue above it that the
-  reopen moves, but not one of a private project the caller's credential does not name. The lease
-  pool holds 35 connections and a serving process at most 127. The component
+  reopen moves, but not one of a private project the caller's credential does not name. The component
   `envoy-infra:gcp:Dispatch` takes
   `parentStatusRuleProjects` in place of `parentStatusRule`, and refuses at preview an entry that
   is not a project key as written, so a malformed key fails the preview rather than Dispatch's
