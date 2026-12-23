@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// standInAccount is the pane user a stand-in helper runs as: this process's own user, which a
-// switch with no sudo runs every helper as.
 func standInAccount(t *testing.T) paneuser.Account {
 	return paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: t.TempDir()}
 }

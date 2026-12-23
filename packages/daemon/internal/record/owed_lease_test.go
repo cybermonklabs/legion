@@ -16,15 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// owedStartRow is a worker start that waits for its issue's admission slot, as a transition
-// writes one (workflow.StartOrOwe): the row the waiting line orders on and the repair finishes.
 func owedStartRow(t *testing.T, issue string, task string) OutboxRow {
 	t.Helper()
 	return owedStartRowAt(t, issue, task, 1, nil)
 }
 
-// owedStartRowAt is owedStartRow at generation, naming where its working copy starts
-// (SuperviseRequest.StartAt), nil for nowhere.
 func owedStartRowAt(t *testing.T, issue string, task string, generation uint64, at *StartAt) OutboxRow {
 	t.Helper()
 	row, err := NewOutboxRow(issue, SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer,
@@ -97,7 +93,6 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 	})
 
-	// The lane's claim, in a transaction of its own that has not committed yet.
 	lane, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the lane's transaction: %v", err)
@@ -107,7 +102,6 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 		t.Fatalf("take the lease: %v", err)
 	}
 
-	// The transition's start, which reads the row before that claim and writes after it.
 	done := make(chan error, 1)
 	go func() {
 		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -177,11 +171,8 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, older))
 		must(t, records.Enqueue(ctx, tx, younger))
 
-		// The first start takes the older row and leaves an id above the younger's.
 		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it again.")))
 
-		// The second must take that row, the oldest row the issue owes, and not the younger one
-		// standing below it in id.
 		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it once more.")))
 
 		owed, err := records.OwedStarts(ctx, tx, "LEGION")
@@ -270,9 +261,6 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 	}
 }
 
-// owedEffectStartRow is an owed worker start of issue's implementer at generation 4 handing the
-// work of entry, which carries the workflow core's owed effect (SuperviseRequest.OwedEffect, with
-// its obligation) where effect is above 0.
 func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) OutboxRow {
 	t.Helper()
 	start := SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: 4, Task: task,
@@ -423,7 +411,6 @@ func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *t
 			must(t, err)
 			id, err := records.EnqueueID(ctx, tx, row)
 			must(t, err)
-			// EnqueueID stamps created_at itself, so the row's stored time is read back here.
 			var mark int64
 			var created time.Time
 			must(t, tx.QueryRow(ctx, `update outbox set lease_token = 'expired-lane', lease_until = now() - interval '1 hour'

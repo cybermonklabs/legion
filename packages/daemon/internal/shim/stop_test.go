@@ -14,16 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// commandBudget supplies the request budgets that commandBudgetMillis converts. Its value
-// is a minute longer than the real wait guards allow (testwait.Remaining) and exceeds the fake
-// stop spans these tests elapse. With an injected fake clock, request deadlines expire when
-// fake time reaches them, not as wall time passes.
 func commandBudget(t *testing.T) time.Duration { return testwait.Remaining(t) + time.Minute }
 
 func commandBudgetMillis(t *testing.T) int { return int(commandBudget(t).Milliseconds()) }
 
-// useCommandBudget gives inherited output pipes the test's remaining wait budget to drain.
-// Stop tests keep the product bound because they check the command drain against it.
 func useCommandBudget(t *testing.T) {
 	t.Helper()
 	waitDelay := procgroup.WaitDelayBound
@@ -89,9 +83,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 			r, _, record, _ := shimRunningACommand(t, tc.workspace(t), tc.request)
 
 			r.cancel()
-			// A jj the stop did not reach would end at hangingJJ's minute of sleeps or cleanup's
-			// release(). Wall time does not expire its fake-clock request budget. The shim waits
-			// for its commands before it returns.
 			r.awaitExit(t)
 			for _, want := range []string{"the jj caught SIGTERM\n", "its child caught SIGTERM\n"} {
 				testwait.Until(t, "the request's jj to record "+strings.TrimSpace(want)+": the stop signals the command's whole process group", func() (string, bool) {
@@ -108,9 +99,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		})
 
 		p.send(t, shimwire.Shutdown{})
-		// A jj that outlived that stop would end at hangingJJ's minute of sleeps or cleanup's
-		// release(). Wall time does not expire its fake-clock request budget. The shim waits
-		// for its commands before it returns.
 		r.awaitExit(t)
 		for _, want := range []string{"the jj caught SIGTERM\n", "its child caught SIGTERM\n"} {
 			if !strings.Contains(recorded(t, record), want) {
@@ -121,23 +109,13 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	})
 
 	t.Run("the daemon's shutdown, with an agent that takes its whole grace", func(t *testing.T) {
-		// This case's jj ignores its SIGTERM, so the command is still in flight when the drain is
-		// reached and the drain has a bound to read: one whose commands have all returned waits
-		// for nothing at all and takes no wait on the clock (drainCommands). What ends this jj is
-		// procgroup's SIGKILL at the end of the command's own grace, a whole second after the
-		// SIGTERM this case reads and well past the step below that reads the bound.
 		r, p, record, clock := shimRunningACommand(t, t.TempDir(), shimwire.WorkspaceWork{
 			ID: "read-3", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 		}, "FAKE_OMP_IGNORE_SIGTERM=1", "HANGING_JJ_IGNORE_SIGTERM=1")
 
 		p.send(t, shimwire.Shutdown{})
 		p.expectRaw(t, "fake_sigterm")
-		// terminate ends the commands the daemon asked for before it signals the agent, so every
-		// moment from here on is one they have been ended for too: the drain's bound below has to
-		// be under what is left of procgroup's stop span by the time it is taken.
 		terminated := time.Now()
-		// The agent has caught its SIGTERM and is ignoring it; the kill at the end of its grace is
-		// the next step of this test, so everything read before it happened while the agent ran.
 		expired := clock.next(t, grace)
 		for _, want := range []string{"the jj caught SIGTERM\n", "its child caught SIGTERM\n"} {
 			testwait.Until(t, "the request's jj to record "+strings.TrimSpace(want)+" while the agent is still in its grace: the command is ended when the agent is told to stop, not when it has been reaped", func() (string, bool) {
@@ -151,15 +129,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 
 		ended := time.Since(terminated)
 		expired.elapse()
-		// The kill ends the agent, the shim's loop ends with its reaping, and the commands' drain
-		// is the shim's next wait. Its bound is procgroup's whole stop span — the SIGTERM to the
-		// command's group, the grace before its SIGKILL, and the WaitDelay exec then allows
-		// anything still holding the command's pipes — less the time the commands have already
-		// been ended for, which on this path is the agent's whole grace. A bound that did not
-		// subtract it would spend that span a second time after the grace, and the stop of an
-		// agent that ignores its SIGTERM would run past the floor the daemon's configuration
-		// refuses a worker_stop_timeout_seconds under (shim.MinStopGrace, which that refusal names)
-		// — the point at which the launcher SIGKILLs the shim, leaving the warm-up's lease behind.
 		span := procgroup.StopGrace + procgroup.WaitDelay
 		drain := clock.nextAny(t, "the drain of the commands the daemon asked for")
 		if left := max(span-ended, 0); drain.d >= span || drain.d > left {
@@ -168,8 +137,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		}
 		drain.elapse()
 		r.awaitExit(t)
-		// The drain's bound ran out with the command's jj still ignoring its SIGTERM, so the shim
-		// left it running, and the pane's last lines are where a person reads that it did.
 		if n := r.log.count("a command the daemon asked for is still running"); n != 1 {
 			t.Errorf("the shim logged %d time(s) that a command the daemon asked for is still running, want once: its drain's bound ran out with the command's jj still in flight; log:\n%s", n, r.log)
 		}
@@ -181,11 +148,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		}, "FAKE_OMP_IGNORE_SIGTERM=1")
 
 		p.send(t, shimwire.Shutdown{})
-		// terminate ends the commands just before it signals the agent, so the agent's notice of
-		// that signal and the read's own answer — its jj is ended by that same cancellation — are
-		// both on their way, in either order. The answer is what this case waits for: the one
-		// command this shim ever answered has returned by the time it is sent, which is the drain
-		// this case is about.
 		for seen := false; !seen; {
 			switch frame := p.next(t).(type) {
 			case shimwire.Raw:
@@ -204,8 +166,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		clock.next(t, grace).elapse()
 		r.awaitExit(t)
 
-		// Run has returned, so every wait it took is on the clock by now: a drain whose commands
-		// have all returned takes none.
 		clock.idle(t)
 		if n := r.log.count("a command the daemon asked for is still running"); n != 0 {
 			t.Errorf("the shim logged %d time(s) that a command the daemon asked for is still running; the one command it answered returned while the agent was still in its grace; log:\n%s", n, r.log)
@@ -213,13 +173,6 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	})
 }
 
-// shimRunningACommand is a shim the daemon has asked for one command, with that command's whole
-// process group up: the jj and the child the jj started are both running (hangingJJ), so a stop
-// that reaches the group reaches both. env is added to the environment the shim passes on, the
-// agent's and the command's jj's alike, for a case that needs one of them in a particular temper.
-// It answers the shim, the daemon's side of its stream, the record the jj and its child write,
-// and the clock the shim's waits are taken from, which is a case's way of holding the agent
-// inside its grace.
 func shimRunningACommand(t *testing.T, workspace string, request shimwire.Frame, env ...string) (*running, *peer, string, *fakeClock) {
 	t.Helper()
 	record := hangingJJ(t)
@@ -236,35 +189,12 @@ func shimRunningACommand(t *testing.T, workspace string, request shimwire.Frame,
 	p.open(t)
 
 	p.send(t, request)
-	// The stop is sent once the whole group is up: a jj signalled before it had started its own
-	// child would say nothing about the group.
 	testwait.Eventually(t, "the jj of the request and its child to be running", func() bool {
 		return strings.Count(recorded(t, record), "running\n") == 2
 	})
 	return r, p, record, clock
 }
 
-// hangingJJ writes a `jj` that outlives any budget a test here gives it, in a directory of its
-// own put first on PATH: the shim runs PATH's jj, the one the pane's own shell runs. It starts a
-// child of its own, which a command's SIGTERM reaches only because that signal goes to the whole
-// process group (internal/procgroup), and both it and the child say in the record when they were
-// started and what they caught, each after its own trap is installed: a stop that landed before
-// that line would find the process under the default disposition and end it with nothing
-// recorded, which is the opposite of what every case here reads.
-//
-// Each spends its life in a loop of short foreground sleeps, and never in a loop of `sleep &
-// wait $!`: the stop's SIGTERM reaches the whole group, so it ends the sleep the shell is
-// waiting for, and the shell then runs its pending trap at the loop's own next command — before
-// it forks anything. A `wait $!` returns on that same signal and the loop forks its next sleep
-// first, which the group's SIGTERM has already passed by, so the trap's exit leaves that sleep
-// behind holding the command's output pipes until it gives up on its own (measured on this
-// machine with the stop these rows send: 3 of 60 stops of this shape left one behind, and 0 of
-// 60 of the loop below). A trap is then acted on within one sleep of its arrival, which is
-// milliseconds against the seconds every bound here allows, and each gives up after a minute, so
-// a run whose stop never comes leaves nothing behind for long. HANGING_JJ_IGNORE_SIGTERM=1 keeps
-// both of them running once they have recorded that signal, for the one case that needs its
-// command still in flight when the shim drains: procgroup's SIGKILL at the end of the command's
-// own grace is then what ends them.
 func hangingJJ(t *testing.T) (record string) {
 	t.Helper()
 	record = filepath.Join(t.TempDir(), "jj-record")
@@ -291,8 +221,6 @@ done
 	return record
 }
 
-// recorded is what the hanging jj and its child have written so far, which is nothing until the
-// first of them runs.
 func recorded(t *testing.T, record string) string {
 	t.Helper()
 	body, err := os.ReadFile(record)
