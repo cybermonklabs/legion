@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1280,13 +1281,11 @@ func actorOwnSessDrive(
 		removedSelf, events := actorOwnSessEvents(t, stack, target, session)
 		t.Logf("own-session %s %s: status=%d code=%q key_echo=%v replayed=%q events=[%s]",
 			label, step, ans.status, actorOwnSessCode(ans.body), ans.header.Get("Idempotency-Key") != "", ans.header.Get("Idempotency-Replayed"), events)
-		if step != "replay" {
-			p, err := actorOwnSessPrediction(session, rt.artifact)
-			if err != nil {
-				t.Fatalf("%s %s: predict the removal's recipients: %v", label, step, err)
-			}
-			stepObs.predicted = &p
+		predicted, err := actorOwnSessStepPrediction(step, session, rt.artifact)
+		if err != nil {
+			t.Fatalf("%s %s: predict the removal's recipients: %v", label, step, err)
 		}
+		stepObs.predicted = predicted
 		obs[step] = stepObs
 		if kind == "W" {
 			continue
@@ -1688,53 +1687,104 @@ func actorOwnSessBuild(
 	return req
 }
 
-// actorOwnSessPrediction is the write_recipients B gives the own-session removal of session: it
-// appends subscription.remove_requested, then subscription.removed, which alone its answer names
-// (api/subscribers.go:575,666 at ccd91893). That is the body session's own event, which routes to
-// no one (identifierSelectRouted).
-func actorOwnSessPrediction(session string, artifact bool) (identifierWToBPrediction, error) {
-	return identifierSeededPrediction(identifierRecipientSeeds{
+// actorOwnSessStepPrediction is the write_recipients B gives step, an ordinary own-session removal
+// of session: it appends subscription.remove_requested, then subscription.removed, which alone its
+// answer names (api/subscribers.go:575,666 at ccd91893). That is the body session's own event,
+// which routes to no one (identifierSelectRouted). The replay appends no event and takes the
+// audience of the step it repeats (actorCompareRepeat), so it has none of its own: nil.
+func actorOwnSessStepPrediction(step, session string, artifact bool) (*identifierWToBPrediction, error) {
+	if step == "replay" {
+		return nil, nil
+	}
+	p, err := identifierSeededPrediction(identifierRecipientSeeds{
 		Events: []identifierSelectEvent{{Kind: "subscription.removed", Owned: true, OnIssue: !artifact}},
 		Actor:  identifierSelectActor{Kind: "session", ID: session},
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 // TestIdentifierOwnSessionRemovalPredictsBsAudience holds the own-session subscriber controls'
-// prediction to B's answer: known, no item, and the one subscription.removed row of the window,
-// never its subscription.remove_requested. A window without that row fails naming the kind. A
-// replay of a step with no prediction fails as the run's replay did, and one of a predicted step
-// takes the audience of the step it repeats.
+// prediction (actorOwnSessStepPrediction) to what B stored for r02-get's
+// own-session-subscriber-controls/v2-issues/person-scope/ordinary-keyed in the final run at H
+// 3d119549: under the fixture actorCompareStep gives the step, WB-4c's positive contract holds the
+// private recipients header B stored, naming subscription.removed and no item, and fails one naming
+// the subscription.remove_requested. With no prediction, WB-4c fails as that run did. The replay has
+// no prediction of its own and takes the predicted audience of the step it repeats, where one with
+// none fails as that run's replay did.
 func TestIdentifierOwnSessionRemovalPredictsBsAudience(t *testing.T) {
 	t.Parallel()
-	const session = "ar1os-2-person-scope-keyed"
-	p, err := actorOwnSessPrediction(session, false)
-	if err != nil {
-		t.Fatal(err)
+	const (
+		session = "ar1os-2-person-scope-keyed"
+		key     = "ar1os-2-person-scope-2320-keyed"
+	)
+	r := wtobTestKeyed(http.MethodDelete, "/api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/AR1574C85B-1/subscribers/"+session, key)
+	r.cred = credPersonalPerson
+	stored := func(eventID string) map[string]any {
+		return map[string]any{"Idempotency-Key": wtobTestLines(key), "Link": wtobTestLines(`</api/v2/openapi>; rel="service-desc"`),
+			"Vary": wtobTestLines(wtobVaryMergedPrefer...), "X-Content-Type-Options": wtobTestLines("nosniff"),
+			wtobPrivateRecipients: wtobTestLines(`{"known":true,"items":[],"event_ids":[` + eventID + `]}`)}
 	}
-	removal := func(rows ...r4TableRow) identifierObservedAnswer {
-		b := wtobTestAnswer(1, http.StatusNoContent, "", nil)
-		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": rows}, nil)
-		return b
+	by := map[string]any{"id": session, "kind": "session", "owner": idRefPersonEmail}
+	requested := wtobTestEvent(20, "subscription.remove_requested", map[string]any{"by": by, "pending": true, "session_id": session})
+	removed := wtobTestEvent(21, "subscription.removed", map[string]any{"by": by, "pending": false, "request_event_id": json.Number("20"), "session_id": session},
+		"notifications.dispatch.issue.AR1574C85B-1.subscription.removed")
+	first := func(headers map[string]any) actorReplyObs {
+		b := wtobTestAnswer(1, http.StatusNoContent, "", wtobTestHeaders("Idempotency-Key", []string{key}, "Vary", wtobVaryMergedPrefer))
+		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {requested, removed},
+			"request_keys": {wtobTestKeyRow(key, map[string]any{"status": json.Number("204"), "headers": headers})}}, nil)
+		return actorReplyObs{observed: b}
 	}
-	requested := wtobTestEvent(20, "subscription.remove_requested", map[string]any{"session_id": session})
-	removed := wtobTestEvent(21, "subscription.removed", map[string]any{"session_id": session})
-	predicted := func(b identifierObservedAnswer) (expectedWriteRecipients, error) {
-		return wtobPredictedWant(&identifierWToBCase{B: b, Fixture: identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": p}}})
+	build := func(t *testing.T, ro actorReplyObs) (identifierWToBRules, error) {
+		t.Helper()
+		w := wtobTestAnswer(0, http.StatusNoContent, "", wtobTestHeaders("Idempotency-Key", []string{key}, "Vary", wtobVaryLines))
+		w.RequestEffects = wtobTestDelta(0, map[string][]r4TableRow{"request_keys": {wtobTestKeyRow(key, map[string]any{"status": json.Number("204"), "headers": map[string]any{}})}}, nil)
+		c := wtobTestCase(r, w, ro.observed, actorStepFixture(actorReplyObs{}, ro))
+		wtobTestClassify(t, &c, wtobShapeEmptyOrArray)
+		var rules identifierWToBRules
+		err := wtobWB4cAnswer(&c, &rules)
+		return rules, err
 	}
-	if want, err := predicted(removal(requested, removed)); err != nil || !want.Known || len(want.Items) != 0 || fmt.Sprint(want.EventIDs) != "[21]" {
-		t.Fatalf("B's removal must name subscription.removed alone and no item: %+v, %v", want, err)
-	}
-	if _, err := predicted(removal(requested)); err == nil || !strings.Contains(err.Error(), "subscription.removed") {
-		t.Errorf("a window without subscription.removed must fail naming it, got %v", err)
-	}
-	first := actorReplyObs{observed: removal(requested, removed)}
-	if _, err := actorStoredAudience(first); !errors.Is(err, errWtobUnpredicted) {
-		t.Errorf("a step with no prediction must leave its replay unpredicted, got %v", err)
-	}
-	first.predicted = &p
-	if audience, err := actorStoredAudience(first); err != nil || fmt.Sprint(audience.EventIDs) != "[21]" {
-		t.Errorf("a predicted step's replay must take its audience: %+v, %v", audience, err)
-	}
+	at := r4TableLocation("request_keys", "login=alice,idempotency_key="+key, "after.headers").canonicalPath()
+
+	t.Run("ordinary-keyed", func(t *testing.T) {
+		ro := first(stored("21"))
+		p, err := actorOwnSessStepPrediction("ordinary-keyed", session, false)
+		if err != nil || p == nil {
+			t.Fatalf("an ordinary step must be predicted: %v, %v", p, err)
+		}
+		ro.predicted = p
+		rules, err := build(t, ro)
+		if err != nil {
+			t.Fatalf("WB-4c must hold B's recorded answer under the prediction: %v", err)
+		}
+		if equal, err := wtobTestApplyPaths(t, rules, at, map[string]any{}, stored("21")); err != nil || !equal {
+			t.Errorf("B's recorded stored headers must pass: equal=%v err=%v", equal, err)
+		}
+		if equal, err := wtobTestApplyPaths(t, rules, at, map[string]any{}, stored("20")); err == nil && equal {
+			t.Error("a stored header naming subscription.remove_requested must fail")
+		}
+	})
+	t.Run("unpredicted", func(t *testing.T) {
+		if _, err := build(t, first(stored("21"))); err == nil || err.Error() != "WB-4c positive contract: no predicted recipients" {
+			t.Errorf("a step with no prediction must fail as the run did, got %v", err)
+		}
+	})
+	t.Run("replay", func(t *testing.T) {
+		if p, err := actorOwnSessStepPrediction("replay", session, false); p != nil || err != nil {
+			t.Fatalf("the replay has no prediction of its own, got %+v, %v", p, err)
+		}
+		earlier := first(stored("21"))
+		if _, err := actorStoredAudience(earlier); !errors.Is(err, errWtobUnpredicted) {
+			t.Errorf("a replay of a step with no prediction must fail as the run's did, got %v", err)
+		}
+		earlier.predicted, _ = actorOwnSessStepPrediction("ordinary-keyed", session, false)
+		if audience, err := actorStoredAudience(earlier); err != nil || !audience.Known || len(audience.Items) != 0 || fmt.Sprint(audience.EventIDs) != "[21]" {
+			t.Errorf("a replay must take the predicted audience of the step it repeats: %+v, %v", audience, err)
+		}
+	})
 }
 
 // actorOwnSessEvents reads the subscription events of session on target, as kinds and flags that

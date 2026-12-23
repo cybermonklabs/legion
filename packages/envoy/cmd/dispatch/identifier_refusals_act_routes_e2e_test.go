@@ -1117,6 +1117,63 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 	})
 }
 
+// TestIdentifierV1SubscriberRemovalSeedsBindBsRecordedWindow holds the seeds of the v1 subscriber
+// removals to B's window as the final run at H 3d119549 recorded it (r02-delete-patch-1 and -2 for
+// the act rows, r01-other-1 for the actor rows' own session): B answers 204 with no body and adds
+// subscription.remove_requested, then subscription.removed. Refusal-build takes the seeds, binds
+// the predicted event to the subscription.removed row alone, and predicts the removed session
+// routed for a person's removal of another session, and no item for a session's removal of its
+// own. A window without subscription.removed fails naming the kind.
+func TestIdentifierV1SubscriberRemovalSeedsBindBsRecordedWindow(t *testing.T) {
+	t.Parallel()
+	const own = "sess-ord-8d5e7d31"
+	actor := &actorRowCase{actorID: own}
+	act := func(pattern string) *identifierRecipientSeeds {
+		return actRowRecipientSeeds(identifierInventoryEntry{Method: http.MethodDelete, Pattern: pattern})
+	}
+	routed := []expectedRecipientItem{{Kind: "session", ID: actRowSubscriberTarget, State: "routed"}}
+	for _, c := range []struct {
+		name, pattern, path string
+		seeds               *identifierRecipientSeeds
+		items               []expectedRecipientItem
+	}{
+		{"act-row/issue", "/api/v1/issues/{key}/subscribers/{session_id}", "/api/v1/issues/A54-1/subscribers/" + actRowSubscriberTarget,
+			act("/api/v1/issues/{key}/subscribers/{session_id}"), routed},
+		{"act-row/document", "/api/v1/artifacts/{id}/subscribers/{session_id}", "/api/v1/artifacts/d-1/subscribers/" + actRowSubscriberTarget,
+			act("/api/v1/artifacts/{id}/subscribers/{session_id}"), routed},
+		{"actor-row/issue", "/api/v1/issues/{key}/subscribers/{session_id}", "/api/v1/issues/AR40AAC8EC-1/subscribers/" + own,
+			actor.recipientSeeds(true, "subscription.removed"), nil},
+		{"actor-row/document", "/api/v1/artifacts/{id}/subscribers/{session_id}", "/api/v1/artifacts/d-1/subscribers/" + own,
+			actor.recipientSeeds(false, "subscription.removed"), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			removal := func(rows ...r4TableRow) identifierObservedAnswer {
+				b := wtobTestAnswer(1, http.StatusNoContent, "", wtobTestHeaders("Deprecation", []string{"@1795824000"}, "Vary", wtobVaryMergedPrefer))
+				b.Method, b.Sent = http.MethodDelete, &identifierSentRequest{Method: http.MethodDelete, Pattern: c.pattern, Path: c.path}
+				b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": rows}, nil)
+				return b
+			}
+			requested := wtobTestEvent(30, "subscription.remove_requested", map[string]any{"pending": true})
+			removed := wtobTestEvent(31, "subscription.removed", map[string]any{"pending": false, "request_event_id": json.Number("30")})
+			b := removal(requested, removed)
+			fixture, err := identifierRefusalBuildFixture(compareWToB, b, c.seeds, identifierWToBFixture{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := fixture.Predicted[""]; !ok {
+				t.Fatalf("refusal-build must take the seeds of %s", c.pattern)
+			}
+			want, err := wtobPredictedWant(&identifierWToBCase{B: b, Fixture: fixture})
+			if err != nil || !want.Known || fmt.Sprint(want.EventIDs) != "[31]" || fmt.Sprint(want.Items) != fmt.Sprint(c.items) {
+				t.Errorf("got %+v, %v; want subscription.removed alone and items %+v", want, err, c.items)
+			}
+			if _, err := wtobPredictedWant(&identifierWToBCase{B: removal(requested), Fixture: fixture}); err == nil || !strings.Contains(err.Error(), "subscription.removed") {
+				t.Errorf("a window without subscription.removed must fail naming it, got %v", err)
+			}
+		})
+	}
+}
+
 // TestIdentifierActRowRewriteRunHoldsWB52ToItsScript drives refusal-build's W-to-B comparison
 // (identifierRefusalBuildFixture with the rewrite case's scripted run, as compareWarningAnswer
 // gives it, then identifierWarningComparison) of a rewrite case's ask_rewrites row. The stand-in's

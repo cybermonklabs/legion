@@ -749,6 +749,8 @@ func TestIdentifierRefusalBuildChosenClassesReadTheRequest(t *testing.T) {
 			"--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nlog.txt\r\n--b--\r\n", nil, true},
 		{"a-document-delete", http.MethodDelete, "/api/v2/artifacts/{id}", "/api/v2/artifacts/d", "", []string{"artifact.removed"}, true},
 		{"a-token-delete", http.MethodDelete, "/api/v2/me/agent-tokens/{id}", "/api/v2/me/agent-tokens/t", "", nil, true},
+		{"an-attestation", http.MethodPut, "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", "/api/v1/issues/K-1/attestations/1/t1/t1/1",
+			`{"verdict":"pass"}`, nil, true},
 	} {
 		got, predicted := kinds(c.method, c.pattern, c.path, c.body)
 		if predicted != c.predicted || !slices.Equal(got, c.want) {

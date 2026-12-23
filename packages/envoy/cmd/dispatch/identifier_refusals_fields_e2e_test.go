@@ -264,22 +264,69 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 			}
 		}
 	}
-	if entry.Version == 2 && !isComment {
-		// The person's follow or unfollow is a person's event, which notifies (events.Broker.Notify,
-		// events/broker.go:661-673 at ccd91893), on an issue the case made with no route and no
-		// claim; its author route names the session it added or removed, the path value as B trims
-		// it, and no other rule reaches anyone (addAuthorRoutes, outbox/publisher.go:1806-1901).
-		kind := "ask.follower_added"
-		if entry.Method == http.MethodDelete {
-			kind = "ask.follower_removed"
+	req.RecipientSeeds = fieldRowFollowerSeeds(entry, trimmed)
+	return req
+}
+
+// fieldRowFollowerSeeds is the recipient seeds of a v2 ask follow or unfollow of trimmed, the path
+// value as B trims it: a person's event, which notifies (events.Broker.Notify, events/broker.go:661-673
+// at ccd91893), on an issue the case made with no route and no claim, whose author route names the
+// session the write added or removed, and no other rule reaches anyone (addAuthorRoutes,
+// outbox/publisher.go:1806-1901). Nil for a comment thread's follow and for v1.
+func fieldRowFollowerSeeds(entry identifierInventoryEntry, trimmed string) *identifierRecipientSeeds {
+	if entry.Version != 2 || strings.Contains(entry.Pattern, "/comments/") {
+		return nil
+	}
+	kind := "ask.follower_added"
+	if entry.Method == http.MethodDelete {
+		kind = "ask.follower_removed"
+	}
+	return &identifierRecipientSeeds{
+		Events:         []identifierSelectEvent{{Kind: kind, Notify: true, Owned: true, OnIssue: true}},
+		Actor:          identifierSelectActor{Kind: "user", ID: idRefPersonEmail},
+		AuthorSessions: []string{trimmed},
+	}
+}
+
+// TestIdentifierFieldRowFollowerSeedsPredictBsRecipients holds fieldRowFollowerSeeds to the
+// recipients B's write_recipients named for the r03 path-session-id unfollows in the final run at H
+// 3d119549 (r03-on-1, DELETE /api/v2/asks/{id}/followers/{session_id}): the session the path names,
+// as B trims it, routed. A v2 follow names the same session; a comment thread's follow and v1 get
+// no seeds.
+func TestIdentifierFieldRowFollowerSeedsPredictBsRecipients(t *testing.T) {
+	t.Parallel()
+	entry := func(method, pattern string, version int) identifierInventoryEntry {
+		return identifierInventoryEntry{Method: method, Pattern: pattern, Version: version}
+	}
+	unfollow := entry(http.MethodDelete, "/api/v2/asks/{id}/followers/{session_id}", 2)
+	for _, c := range []struct{ sent, routed string }{
+		{"FL32AE1EL-clean-FR7C07F1R", "FL32AE1EL-clean-FR7C07F1R"},
+		{"FL5871C0L\nFR2558D2R", "FL5871C0L\nFR2558D2R"},
+		{"FLDA6486L\rFR8AA0B7R", "FLDA6486L\rFR8AA0B7R"},
+		{"\rFLAE4820L-FR7DE832R", "FLAE4820L-FR7DE832R"},
+		{"FL4889C4L-FR4EE1A9R\r", "FL4889C4L-FR4EE1A9R"},
+	} {
+		seeds := fieldRowFollowerSeeds(unfollow, strings.TrimSpace(c.sent))
+		if seeds == nil {
+			t.Fatalf("%q: a v2 unfollow gives no seeds", c.sent)
 		}
-		req.RecipientSeeds = &identifierRecipientSeeds{
-			Events:         []identifierSelectEvent{{Kind: kind, Notify: true, Owned: true, OnIssue: true}},
-			Actor:          identifierSelectActor{Kind: "user", ID: idRefPersonEmail},
-			AuthorSessions: []string{trimmed},
+		p, err := identifierSeededPrediction(*seeds)
+		want := []expectedRecipientItem{{Kind: "session", ID: c.routed, State: "routed"}}
+		if err != nil || !p.Known || fmt.Sprint(p.Items) != fmt.Sprint(want) || len(p.Events) != 1 || p.Events[0].Kind != "ask.follower_removed" {
+			t.Errorf("%q: got %+v, %v; want one ask.follower_removed routed to %q", c.sent, p, err, c.routed)
 		}
 	}
-	return req
+	if seeds := fieldRowFollowerSeeds(entry(http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", 2), "ses-f"); seeds == nil || seeds.Events[0].Kind != "ask.follower_added" {
+		t.Errorf("a v2 follow must name ask.follower_added, got %+v", seeds)
+	}
+	for _, e := range []identifierInventoryEntry{
+		entry(http.MethodDelete, "/api/v1/asks/{id}/followers/{session_id}", 1),
+		entry(http.MethodDelete, "/api/v1/comments/{id}/followers/{session_id}", 1),
+	} {
+		if seeds := fieldRowFollowerSeeds(e, "ses-f"); seeds != nil {
+			t.Errorf("%s %s must give no seeds, got %+v", e.Method, e.Pattern, seeds)
+		}
+	}
 }
 
 // fieldRowAwaitingV2 is the routes of internal/dispatch/api's v1-awaiting-v2-routes.txt, which
