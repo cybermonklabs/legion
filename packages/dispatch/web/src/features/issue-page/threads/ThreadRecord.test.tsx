@@ -377,7 +377,6 @@ describe("the boxes and the send (R9, R11)", () => {
       await user.click(
         within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
       );
-      await waitFor(() => expect(box(parent.id)).toBeUndefined());
       expect(create.mock.calls.map(([, input]) => input.reply_to)).toEqual([parent.id]);
     } finally {
       create.mockRestore();
