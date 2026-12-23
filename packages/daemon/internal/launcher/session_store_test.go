@@ -22,15 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// shortenResumeLookup makes a lookup that cannot reach the session table give up in seconds rather
-// than the thirty seconds a launch is allowed, so a test that expects an answer fails quickly when
-// none comes.
 func shortenResumeLookup(t *testing.T) {
 	t.Helper()
-	savedBackoff, savedTimeout := resumeLookupBackoff, resumeLookupTimeout
-	resumeLookupBackoff, resumeLookupTimeout = []time.Duration{100 * time.Millisecond}, 3*time.Second
-	t.Cleanup(func() { resumeLookupBackoff, resumeLookupTimeout = savedBackoff, savedTimeout })
+	withLauncher(t, func(cfg *Config) { cfg.resumeLookup = shortResumeLookup })
 }
+
+var shortResumeLookup = resumeLookup{timeout: 3 * time.Second, backoff: []time.Duration{100 * time.Millisecond}}
 
 // Under SQL session storage (either database kind of the runtime's session_store, postgres or
 // cloudsql-iam: OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE in the generation's
@@ -135,9 +132,8 @@ func resumesTold(t *testing.T, told string) []string {
 // the first 30 characters, written later, and neither is taken. A table holding no row of the
 // session answers that it holds no such session (shimwire.SessionGone), and one that cannot be
 // asked answers so (shimwire.SessionStoreUnreachable); neither starts a child.
-//
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
+	t.Parallel()
 	const (
 		sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
 		folder   = sessions + "/--legion-workspaces-cybermonklabs-legion-infra-4108--"
@@ -298,7 +294,8 @@ func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSessio
 
 // A session database that cannot be reached for a moment does not fail the launch: the lookup is
 // asked again after each backoff wait, reading the URL file afresh, until the table answers. One
-// that stays unreachable past resumeLookupTimeout refuses the start, naming how often it asked.
+// that stays unreachable past its bound (resumeLookup.timeout, resumeLookupTimeout in a pod)
+// refuses the start, naming how often it asked.
 func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T) {
 	t.Parallel()
 	dsn, dsnFile := testdb.DSNFile(t, "legion_launcher_retry_test")
@@ -325,7 +322,7 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	unreachable := "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 	writeURL(unreachable)
 	env := []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	sessions, err := newSessionDial(env, "")
+	sessions, err := newSessionDial(env, "", resumeLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,8 +392,9 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 // holds the agent's spelling of the endpoint, which pgx does not read: a launcher that looked there
 // would reach no database at all.
 //
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
+//nolint:paralleltest // it sets PGPASSWORD for the process (sessionDatabaseAt).
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	dsn := testdb.PlainDatabase(t, "legion_launcher_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	shortenResumeLookup(t)
@@ -520,13 +518,9 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 // paths, so the connection file the agent reads names the socket where the agent finds it: under
 // the fixed root its own namespaces bind the role's private directory back at, and never the
 // launcher's path under the roles directory, where the socket is really bound.
-//
-//nolint:paralleltest // it writes the package variable roleFixedRoot, which parallel tests read.
 func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
+	t.Parallel()
 	fixed := t.TempDir()
-	saved := roleFixedRoot
-	roleFixedRoot = fixed
-	t.Cleanup(func() { roleFixedRoot = saved })
 	// The role's own view in a deployed pod, which the worker image makes the mount point for.
 	if FixedRoot != "/var/run/legion" {
 		t.Fatalf("the role's fixed root is %q, so a deployed role's view is not /var/run/legion", FixedRoot)
@@ -544,7 +538,7 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	managers, err := newManagers(Config{
 		Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: []string{role},
-		StopGrace: 2 * time.Second, SessionDatabase: testDatabase, SessionDialer: dialer.build,
+		StopGrace: 2 * time.Second, SessionDatabase: testDatabase, SessionDialer: dialer.build, roleFixedRoot: fixed,
 	}, &pidGuard{})
 	if err != nil {
 		t.Fatal(err)

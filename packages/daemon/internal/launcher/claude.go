@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -44,21 +45,25 @@ const saveTimeout = 10 * time.Second
 // record by a rename, so anything else is a file the keeper rewrites whole.
 const tailWindow = 4096
 
-// resumeLookupTimeout bounds the session table lookup a resume's start waits on, retries included;
-// a test shortens it. A start spends the proof dial, at most proofTimeout (StopGrace/2), and this
-// lookup, 35 s together at the daemon's defaults. The daemon's wait on the start bounds both: its
-// boot timeout plus its stop grace (120 s + 10 s: runtime/sandbox's relaunch), whenever the
-// launcher is connected as that wait begins, which is every relaunch into a running pod. Only a
-// launcher that connects late in a new pod's boot window has less: at least the grace remains, and
-// the proof's half of it is still inside. A start that names the credential its role's gh files
-// must hold also waits for them to hold it (awaitGitHubCredential), and the start itself bounds
-// that wait: it ends at the bound the start names, which its sender must set to end before its own
-// wait on the start does, at a stop of the start's generation, or at the end of its connection.
-var resumeLookupTimeout = 30 * time.Second
+// The proof dial spends at most half the stop grace, followed by this lookup's bound.
+// Together they fit inside the daemon's boot timeout plus stop grace for a connected launcher.
+// A launcher that connects late in a new pod's boot window has at least the grace left.
+// A credential wait also ends at the start's own bound, generation stop or connection end.
+const resumeLookupTimeout = 30 * time.Second
 
-// resumeLookupBackoff is the wait before each retry of a session table lookup that could not reach
-// the database, doubling up to its last value until resumeLookupTimeout; a test shortens it.
-var resumeLookupBackoff = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
+type resumeLookup struct {
+	timeout time.Duration
+	backoff []time.Duration
+}
+
+func (l resumeLookup) bound() time.Duration { return cmp.Or(l.timeout, resumeLookupTimeout) }
+
+func (l resumeLookup) pause(attempt int) time.Duration {
+	if len(l.backoff) != 0 {
+		return l.backoff[min(attempt, len(l.backoff)-1)]
+	}
+	return min(500*time.Millisecond<<min(attempt, 3), 4*time.Second)
+}
 
 // sessionDial is how the launcher reaches a generation's session database, for a resume's lookups
 // (sessionWritten, and sessionByID for a session named by its id alone) and for the keeper alike:
@@ -68,16 +73,15 @@ var resumeLookupBackoff = []time.Duration{500 * time.Millisecond, time.Second, 2
 type sessionDial struct {
 	clientURL, dsnFile string
 	clock              clock.Clock
+	lookup             resumeLookup
 }
 
-// newSessionDial is the session database a generation's environment names, refused when it has no
-// database of its own and names no URL file.
-func newSessionDial(env []string, clientURL string) (sessionDial, error) {
+func newSessionDial(env []string, clientURL string, lookup resumeLookup) (sessionDial, error) {
 	if clientURL != "" {
-		return sessionDial{clientURL: clientURL}, nil
+		return sessionDial{clientURL: clientURL, lookup: lookup}, nil
 	}
 	if file := strings.TrimSpace(shimwire.EnvValue(env, ompsessions.DSNFileVariable)); file != "" {
-		return sessionDial{dsnFile: file}, nil
+		return sessionDial{dsnFile: file, lookup: lookup}, nil
 	}
 	return sessionDial{}, fmt.Errorf("%s names no file", ompsessions.DSNFileVariable)
 }
@@ -100,16 +104,17 @@ func (d sessionDial) connect(ctx context.Context) (*ompsessions.Conn, error) {
 }
 
 // dial opens a connection on which ready succeeds, the caller's to close. One that cannot be
-// opened, or on which ready fails, is asked again after each of resumeLookupBackoff's waits until
-// resumeLookupTimeout, as a database that is briefly unreachable must not fail the launch; a URL
-// file that is missing or empty is refused at once. parent's end (the container's stop) ends the
-// wait as the timeout does.
+// opened, or on which ready fails, is asked again after each of the lookup's waits (pause) until
+// its bound, as a database that is briefly unreachable must not fail the launch; a URL file that
+// is missing or empty is refused at once. parent's end (the container's stop) ends the wait as
+// the bound does.
 func (d sessionDial) dial(parent context.Context, ready func(context.Context, *ompsessions.Conn) error) (*ompsessions.Conn, error) {
 	clk := d.clock
 	if clk == nil {
 		clk = clock.Real()
 	}
-	ctx, cancel := clk.WithTimeout(parent, resumeLookupTimeout)
+	bound := d.lookup.bound()
+	ctx, cancel := clk.WithTimeout(parent, bound)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
 		dsn, err := d.url()
@@ -125,8 +130,8 @@ func (d sessionDial) dial(parent context.Context, ready func(context.Context, *o
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%v (after %d attempts in %s)", err, attempt+1, resumeLookupTimeout)
-		case <-clk.After(resumeLookupBackoff[min(attempt, len(resumeLookupBackoff)-1)]):
+			return nil, fmt.Errorf("%v (after %d attempts in %s)", err, attempt+1, bound)
+		case <-clk.After(d.lookup.pause(attempt)):
 		}
 	}
 }
@@ -166,6 +171,8 @@ type claudeKeeper struct {
 	interrupt context.CancelFunc
 	quit      chan struct{}
 	done      chan struct{}
+	saved     func()
+	clock     clock.Clock
 }
 
 // rowWrite is ompsessions.Append's and Replace's shape: a compare-and-set write of content at path
@@ -239,7 +246,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if !claudelaunch.IsSessionID(session) {
 		return nil, refuse("%s is no Claude Code session id", claudelaunch.SessionVariable)
 	}
-	sessions, err := newSessionDial(env, clientURL)
+	sessions, err := newSessionDial(env, clientURL, resumeLookup{})
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
@@ -261,19 +268,26 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	return k, nil
 }
 
+func (k *claudeKeeper) takeSeams(cfg Config) {
+	if k == nil {
+		return
+	}
+	k.sessions.lookup, k.saved = cfg.resumeLookup, cfg.keeperSaved
+}
+
 // open readies the keeper before the child starts, on conn, the connection a resume's lookup made
 // (resumable), or on one it dials as that lookup does (sessionDial.dial) when it has none or conn
 // cannot make Oh My Pi's tables, which open makes where the database has none. A resume, whose
 // transcript the keeper names from the start, then restores each file from its row (restore), so
 // the child starts on the session the table holds, and the transcript's marker is written: the
 // table already holds what the claim records. parent's end (the container's stop) ends the wait as
-// the timeout does. A nil keeper, a generation that keeps nothing, closes conn.
+// the lookup's bound does. A nil keeper, a generation that keeps nothing, closes conn.
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
 	if k == nil {
 		closeSessions(conn)
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(parent, resumeLookupTimeout)
+	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
 	defer cancel()
 	if conn != nil && ompsessions.CreateTables(ctx, conn) != nil {
 		closeSessions(conn)
@@ -350,22 +364,28 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	return nil
 }
 
-// run saves the session's files every saveInterval until finish. A nil keeper saves nothing.
 func (k *claudeKeeper) run() {
 	if k == nil {
 		return
 	}
 	defer close(k.done)
-	ticker := time.NewTicker(saveInterval)
+	clk := k.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	ticker := clk.NewTicker(saveInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-k.quit:
 			return
-		case <-ticker.C:
+		case <-ticker.C():
 			ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
 			k.save(ctx)
 			cancel()
+			if k.saved != nil {
+				k.saved()
+			}
 		}
 	}
 }

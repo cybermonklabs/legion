@@ -418,7 +418,6 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	if err := mountTmpfs(plan.Dir, "size=16m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	const role = "group"
 	// The stand-in is re-entered as role-init is (roleInitHelperLaunch), under a -test.timeout that
 	// ends reentryMargin before the stage's own (reentry): its waits give up at its own waitBound,
@@ -429,6 +428,7 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
 		FixedRoot: filepath.Join(plan.Dir, "fixed"), Argv: append([]string{stageSelf}, reentry(t, "TestRoleGroupShimHelper")...),
+		launch: roleInitHelperLaunch(t, stageSelf),
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {

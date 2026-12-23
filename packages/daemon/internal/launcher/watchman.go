@@ -135,7 +135,7 @@ const (
 // a watchman the kernel's out-of-memory killer ended, that a client of its socket shut down, or that
 // this sandbox cannot run, is not started again and again, each start crawling the whole tree. A
 // test shortens the delay.
-var watchmanRestartDelay = 30 * time.Second
+const watchmanRestartDelay = 30 * time.Second
 
 const (
 	watchmanRestartMax = 15 * time.Minute
@@ -186,7 +186,7 @@ func (c WatchmanConfig) say(format string, args ...any) {
 // (RoleCover.flags), MicroVMFlag where cfg.MicroVM says the pod runs in a GKE Sandbox microVM, then
 // the workspace and the state directory. A test replaces it with its re-entrant helper, since a test
 // binary is not `legion`.
-var watchmanLaunch = func(cfg WatchmanConfig) (argv, env []string, err error) {
+func watchmanLaunch(cfg WatchmanConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -240,7 +240,7 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 		close(done)
 		return "", done
 	}
-	if !containerInit() {
+	if !cfg.firstProcess() {
 		return off("the launcher is pid %d, not the container's first process, so it does not hold the pod's life", os.Getpid())
 	}
 	dir := cfg.Workspace
@@ -269,9 +269,13 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 	} else if !info.IsDir() {
 		return off("the image's %s for watchman's socket is no directory", stateDir)
 	}
-	// Read here, in the caller's own goroutine, and not in the loop's: a package variable a test
-	// replaces, which a goroutine still reading it after the test restored it would race.
-	delay, launch := watchmanRestartDelay, watchmanLaunch
+	delay, launch := cfg.watchmanRestartDelay, cfg.watchmanLaunch
+	if delay == 0 {
+		delay = watchmanRestartDelay
+	}
+	if launch == nil {
+		launch = watchmanLaunch
+	}
 	run := WatchmanConfig{RoleCover: cfg.cover(), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
 	go func() {
 		defer close(done)

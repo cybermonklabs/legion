@@ -208,7 +208,7 @@ type trimmer struct {
 	logf  func(format string, args ...any)
 	// volumeRoot, procRoot, cover, self and roots are the machine, each an argument so a test
 	// drives a tree of its own: VolumeRoot, "/proc", the cover each sweep's deleter builds its
-	// own namespace over (roleCoverFor of the launcher's --roles-dir), os.Getpid() and
+	// own namespace over (Config.cover of the launcher's --roles-dir), os.Getpid() and
 	// ReclaimableRoots in the pod.
 	volumeRoot, procRoot string
 	cover                RoleCover
@@ -354,13 +354,8 @@ const (
 // of its bound connection's latest answer and an operator who turned the trimmer off may turn it
 // on again in the pod this process is PID 1 of.
 //
-// It is where the trimmer contains every panic that tick does not recover (tick says why it
-// recovers at all), and it sits here because run is the whole of what the trimmer's goroutine
-// runs: serveVolumeTrim's goroutine waits for the first acknowledgement and calls podTrimmer,
-// which calls run, and nothing else. So one recovery here holds every path of that goroutine
-// outside tick's own: the wait for settings and the held report it tries (awaitSettings, flush),
-// the interval loop's clock and lines (intervals), what tick's deferred handler runs once it has
-// recovered (fault), and the last report.
+// This recovery covers the whole trimmer goroutine, including clock waits, deferred handlers
+// and the final report. tick's recovery alone cannot contain panics outside a sweep.
 //
 // A panic of the work is a fault as tick's are (fault): written with its stack, kept for the next
 // report and added to the row of the kind of work it interrupted (faultRow), toward

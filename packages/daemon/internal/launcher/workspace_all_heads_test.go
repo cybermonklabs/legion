@@ -5,11 +5,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -32,13 +34,24 @@ type allHeadsDisk struct {
 	launcher        *rig
 }
 
-// requireAllHeadsGit checks the git option that prevents an all-head read from fetching more objects.
+// An all-head read must not fetch objects that are absent from the disk.
 func requireAllHeadsGit(t *testing.T) {
 	t.Helper()
-	if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
-		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
-			err, strings.TrimSpace(string(out)))
+	allHeadsGit.once.Do(func() {
+		if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
+			allHeadsGit.refusal = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
+		}
+	})
+	if allHeadsGit.refusal != "" {
+		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %s",
+			allHeadsGit.refusal)
 	}
+}
+
+// The git executable does not change during the test binary's run.
+var allHeadsGit struct {
+	once    sync.Once
+	refusal string
 }
 
 func newAllHeadsDisk(t *testing.T) *allHeadsDisk {

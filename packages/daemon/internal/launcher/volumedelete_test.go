@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,9 +24,9 @@ import (
 // removal of an entry, below its own name, and each holds one bound by itself: the removal
 // follows no link, raced in this process with no containment
 // (TestTheDeletersRemovalFollowsNoLinkWithNoContainment), and the deleter's namespace bounds a
-// removal that does follow one, raced in the deleter the pod runs with Root.RemoveAll in place of
-// its removal (useFollowingContainedDeleter). Beside them, the deleter is shown deleting what the
-// sweep lists and no hold on the roots it deletes from.
+// removal that does follow one, raced in the deleter the pod runs with followingRemoval in place
+// of its removal (useFollowingContainedDeleter). Beside them, the deleter is shown deleting what
+// the sweep lists and no hold on the roots it deletes from.
 //
 // Each case of an escape stages a bait tree, drives the removal, and reads back both halves: the
 // bait untouched and the entries the sweep was supposed to delete gone. Each asserts the counts
@@ -36,8 +37,8 @@ import (
 // `legion launcher volume-trim-delete` (TestVolumeTrimDeleteHelper), as JSON, as roleInitEnv
 // carries role-init's own flags to its helper: the cover it would have been given on the command
 // line (RoleCover), and the root of the image's own paths it replaces, which a case points at a
-// tree of its own (roleSystemRoot). It registers its marker so TestMain runs no fixtureenv.Guard
-// in such a child (helperChildVariables, main_test.go).
+// tree of its own (RoleCover.systemRoot, useRoleSystemRoot). It registers its marker so TestMain
+// runs no fixtureenv.Guard in such a child (helperChildVariables, main_test.go).
 const volumeTrimDeleteEnv = "LEGION_LAUNCHER_VOLUME_TRIM_DELETE"
 
 func init() {
@@ -63,12 +64,7 @@ func (inProcessRemover) process() int { return os.Getpid() }
 
 func (inProcessRemover) close() {}
 
-// trimDeleteHelperPlan is what the deleter of a case is built over: the cover the trimmer passes
-// it, whether the trimmer told it the pod runs in a microVM (MicroVMFlag), and the root the
-// image's own paths are taken from, which the child must be told since it is a process of its
-// own. Follows has it remove with followingRemoval in place of the shipped removal, which only the
-// containment cases ask for (useFollowingContainedDeleter). SaysProc has it say on its standard
-// error, once its requests have ended, what it sees at its /proc (procSaid).
+// RoleCover.systemRoot is unexported, so the helper plan must carry it separately through JSON.
 type trimDeleteHelperPlan struct {
 	Cover      RoleCover `json:"cover"`
 	MicroVM    bool      `json:"microVM,omitempty"`
@@ -77,36 +73,31 @@ type trimDeleteHelperPlan struct {
 	SaysProc   bool      `json:"saysProc,omitempty"`
 }
 
-// useContainedDeleter has the sweeps of a case run the deleter the pod runs, with the test binary
-// re-entered as the subcommand since a test binary is not `legion`, as the role namespace cases
-// re-enter it as role-init (roleInitHelperLaunch).
-func useContainedDeleter(t *testing.T) {
+// The test binary cannot run legion's subcommand, so the child re-enters a test helper instead.
+func useContainedDeleter(t *testing.T) trimDeleteLauncher {
 	t.Helper()
-	launchTestDeleter(t, trimDeleteHelperPlan{})
+	return launchTestDeleter(t, trimDeleteHelperPlan{})
 }
 
 // useFollowingContainedDeleter is that deleter, in its namespaces and over its covers, removing
 // with followingRemoval instead of the removal it ships with. The shipped removal follows no link
 // (removeEntryAt), so a link it is raced into reaches nothing whatever the covers show; a case
-// that reads back what the covers bound by themselves needs a removal that does follow one, and
-// this is the one the deleter made before (Root.RemoveAll).
-func useFollowingContainedDeleter(t *testing.T) {
+// that reads back what the covers bound by themselves needs a removal that does follow one, on
+// every kernel the case runs on.
+func useFollowingContainedDeleter(t *testing.T) trimDeleteLauncher {
 	t.Helper()
-	launchTestDeleter(t, trimDeleteHelperPlan{Follows: true})
+	return launchTestDeleter(t, trimDeleteHelperPlan{Follows: true})
 }
 
-// launchTestDeleter has the sweeps of a case run the deleter TestVolumeTrimDeleteHelper is, with
-// plan's Follows and SaysProc, over the cover and in the sandbox each sweep asks for.
-func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) {
+func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) trimDeleteLauncher {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := trimDeleteLaunch
-	trimDeleteLaunch = func(cover RoleCover, microVM bool) ([]string, []string, error) {
+	return func(cover RoleCover, microVM bool) ([]string, []string, error) {
 		each := plan
-		each.Cover, each.MicroVM, each.SystemRoot = cover, microVM, roleSystemRoot
+		each.Cover, each.MicroVM, each.SystemRoot = cover, microVM, cover.systemRoot
 		body, err := json.Marshal(each)
 		if err != nil {
 			return nil, nil, err
@@ -114,47 +105,96 @@ func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) {
 		return append([]string{self}, reentry(t, "TestVolumeTrimDeleteHelper")...),
 			[]string{volumeTrimDeleteEnv + "=" + string(body)}, nil
 	}
-	t.Cleanup(func() { trimDeleteLaunch = previous })
 }
 
-// followingRemoval is Root.RemoveAll over the directory dir holds, which opens every directory
-// it recurses into with the raw `openat(O_NOFOLLOW|O_DIRECTORY)` this kernel follows a link
-// under, and re-opens a directory by its name after every 1024 names it has read
-// (os/removeall_at.go, go1.27.3). It is the removal the deleter made before removeEntryAt, kept
-// here as what the containment cases race and what the R3 case's red control is.
-//
-// The os package makes a Root of no descriptor already open, and a microVM pod's deleter has no
-// /proc to name one by (containDeletions), so the Root is opened at `.` with the deleter standing
-// in dir for that one open. It stands at the root of its own namespace again before it removes
-// anything, as containDeletions left it (TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover).
+// The containment test needs a removal that follows links on every kernel. Root.RemoveAll's
+// openat(O_NOFOLLOW|O_DIRECTORY) follows trailing links on gVisor but refuses them on Linux.
+// This adversary omits O_NOFOLLOW and retains the batch reopens of os/removeall_at.go (go1.27.3).
+// It must not change cwd: /proc/self/cwd must resolve where containDeletions left the child.
 func followingRemoval(dir *os.File, name string, _ []byte) error {
-	if err := dir.Chdir(); err != nil {
-		return err
+	return followingRemovalAt(int(dir.Fd()), name)
+}
+
+// followingRemovalBatch is how many names followingRemoval reads of a directory before it closes
+// it and opens it again (reqSize, os/removeall_at.go).
+const followingRemovalBatch = 1024
+
+func followingRemovalAt(parent int, name string) error {
+	unlinked := unlinkRetrying(parent, name, 0)
+	if unlinked == nil || unlinked == unix.ENOENT {
+		return nil
 	}
-	root, err := os.OpenRoot(".")
-	if back := os.Chdir("/"); back != nil {
-		if err == nil {
-			_ = root.Close()
+	if unlinked != unix.EISDIR && unlinked != unix.EPERM && unlinked != unix.EACCES {
+		return &os.PathError{Op: "unlinkat", Path: name, Err: unlinked}
+	}
+	var failed error
+	for {
+		fd, err := openRetrying(func() (int, error) {
+			return unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		})
+		if err == unix.ENOENT {
+			return nil
 		}
-		return back
+		if err == unix.ENOTDIR {
+			return &os.PathError{Op: "unlinkat", Path: name, Err: unlinked}
+		}
+		if err != nil {
+			failed = &os.PathError{Op: "openat", Path: name, Err: err}
+			break
+		}
+		held := os.NewFile(uintptr(fd), name)
+		read := 0
+		for {
+			names, err := held.Readdirnames(followingRemovalBatch)
+			if err != nil && err != io.EOF {
+				_ = held.Close()
+				if errors.Is(err, unix.ENOENT) {
+					return nil
+				}
+				return &os.PathError{Op: "readdirnames", Path: name, Err: err}
+			}
+			read = len(names)
+			unremoved := 0
+			for _, child := range names {
+				if err := followingRemovalAt(fd, child); err != nil {
+					var each *os.PathError
+					if errors.As(err, &each) {
+						each.Path = name + "/" + each.Path
+					}
+					unremoved++
+					if failed == nil {
+						failed = err
+					}
+				}
+			}
+			if unremoved != followingRemovalBatch {
+				break
+			}
+		}
+		_ = held.Close()
+		if read < followingRemovalBatch {
+			break
+		}
 	}
-	if err != nil {
-		return err
+	removed := unlinkRetrying(parent, name, unix.AT_REMOVEDIR)
+	if removed == nil || removed == unix.ENOENT {
+		return nil
 	}
-	defer root.Close()
-	return root.RemoveAll(name)
+	if failed != nil {
+		return failed
+	}
+	return &os.PathError{Op: "unlinkat", Path: name, Err: removed}
 }
 
 // useRoleSystemRoot points the image's own paths a namespace replaces — the temporary
-// directories, the lock directories, the devices and /proc — at a tree of the case's own, in this
-// process and in every deleter it starts (useContainedDeleter). A case that reads back what the
-// deleter covers must plant a file under each of them, which it can do in a tree of its own and
-// not in the machine's /proc or /dev/pts, and must not do in the machine's /tmp.
-func useRoleSystemRoot(t *testing.T, cover RoleCover, root string) {
+// directories, the lock directories, the devices and /proc — at a tree of the case's own, root, in
+// cover, which this process reads and every deleter a sweep over it starts is told
+// (launchTestDeleter). A case that reads back what the deleter covers must plant a file under each
+// of them, which it can do in a tree of its own and not in the machine's /proc or /dev/pts, and
+// must not do in the machine's /tmp.
+func useRoleSystemRoot(t *testing.T, cover *RoleCover, root string) {
 	t.Helper()
-	previous := roleSystemRoot
-	roleSystemRoot = root
-	t.Cleanup(func() { roleSystemRoot = previous })
+	cover.systemRoot = root
 	// The image's own paths, under the case's root: a namespace built over the case's cover
 	// refuses a path it must replace and cannot find (eachReplaced), and the worker image has
 	// every one of them. The paths it may do without are the case's to make, which a bait
@@ -181,7 +221,7 @@ func TestVolumeTrimDeleteHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "volume-trim-delete: what this deleter was given:", err)
 		os.Exit(2)
 	}
-	roleSystemRoot = plan.SystemRoot
+	plan.Cover.systemRoot = plan.SystemRoot
 	if plan.Follows {
 		removeListedEntry = followingRemoval
 	}
@@ -712,18 +752,15 @@ func racedVictim(f *trimFixture) string {
 	return filepath.Join(f.roots[3].Path, "racer-victim")
 }
 
-// sweepTrial is the trial of the containment cases (raceSwaps): one sweep through the contained
-// deleter the case set up, a microVM pod's where microVM says so, its deletions added to
-// deletions, the swap counted only when the recursion re-opened the name after it (swapLanded),
-// and every bait of planted read back by what it is under. The deletions are asked for so that a
-// case whose deleter deleted nothing at all does not pass.
-func sweepTrial(t *testing.T, f *trimFixture, target string, planted map[string][]baitFile, deletions *int, microVM bool) func(int, <-chan bool) bool {
+// Counting deletions prevents a deleter that does no work from passing the containment test.
+func sweepTrial(t *testing.T, f *trimFixture, launch trimDeleteLauncher, target string, planted map[string][]baitFile, deletions *int,
+	microVM bool) func(int, <-chan bool) bool {
 	sub := filepath.Join(racedVictim(f), "sub")
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	return func(_ int, swapped <-chan bool) bool {
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, microVM) // the contained deleter, and no fallback behind it
+		tr.removals = startRemover(&pidGuard{}, microVM, launch) // the contained deleter, and no fallback behind it
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 		*deletions += out.deletions
 
@@ -759,13 +796,12 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 // The second bound, by itself: what the covers leave a removal that does follow a link. The
 // deleter's own removal follows none: TestTheDeletersRemovalFollowsNoLinkWithNoContainment races
 // it with no cover at all and reads its bait back held, so racing it here would read every bait
-// back held whether its cover was in place or not. This case gives the contained deleter the
-// removal it made before instead (followingRemoval, useFollowingContainedDeleter):
-// Root.RemoveAll unlinks a name, and on EISDIR opens it again with the raw
-// `openat(O_NOFOLLOW|O_DIRECTORY)` this kernel follows a link under, and re-opens it that way once
-// more after every 1024 entries it has read (os/removeall_at.go, go1.27.3). A role that swaps a
-// subdirectory of an entry for a link in that window has the recursion delete the link's target,
-// and a role can name any absolute path in a link it leaves.
+// back held whether its cover was in place or not. This case gives the contained deleter a
+// removal that follows a link instead (followingRemoval, useFollowingContainedDeleter): it unlinks
+// a name, and on EISDIR opens it again with an open that follows a link, and opens it that way
+// once more after every 1024 entries it has read. A role that swaps a subdirectory of an entry for
+// a link in that window has the recursion delete the link's target, and a role can name any
+// absolute path in a link it leaves.
 //
 // So the case aims the link at every path a role's own namespace replaces, one at a time: the
 // cover the launcher passes — the roles directory, which holds another role's private, state
@@ -779,14 +815,13 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 //
 // The link names the covered path itself, never the directory it sits in. A removal let into
 // the directory above meets each cover at its mount point, where unlinkat answers EBUSY in a
-// tree whose directories are writable, and Root.RemoveAll recurses only on EISDIR, EPERM or
+// tree whose directories are writable, and followingRemoval recurses only on EISDIR, EPERM or
 // EACCES: it passes the cover over unread, so a cover that still showed the container's own
-// files there kept the case green (INFRA-2009, review round 10, with the fixed root's private
-// mount point bound onto itself). Named itself, the covered path is what the recursion re-opens,
-// and what it then deletes is whatever the deleter is shown there: an empty filesystem of its
-// own, or the container's files with the bait among them. At /proc, where a gVisor pod's deleter
-// is given a procfs of its own, the link names a directory under it that only the container's
-// tree holds instead (replacedBait.within).
+// files there would leave the case green. Named itself, the covered path is what the recursion
+// re-opens, and what it then deletes is whatever the deleter is shown there: an empty filesystem
+// of its own, or the container's files with the bait among them. At /proc, where a gVisor pod's
+// deleter is given a procfs of its own, the link names a directory under it that only the
+// container's tree holds instead (replacedBait.within).
 //
 // There is a bait under each path (roleReplacedBait) and every trial reads every one of them
 // back, so a cover left out of the deleter's list, or one that shows what the container holds
@@ -799,8 +834,10 @@ func runsDeleterHere(t *testing.T, microVM bool) bool {
 // paths lands in what that child is shown there. A microVM pod's child is given an empty
 // filesystem at /proc, so there the link names a directory of nothing.
 //
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useFollowingContainedDeleter), which parallel tests read.
+//nolint:paralleltest // its link swap must meet a kernel-scheduled removal window (raceSwaps).
 func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFiles(t *testing.T) {
+	// Not parallel: parallel test load can prevent the link swap from reaching the kernel's
+	// removal window (raceSwaps).
 	for _, mode := range deleterModes {
 		t.Run(mode.name, func(t *testing.T) {
 			if !runsDeleterHere(t, mode.microVM) {
@@ -808,8 +845,8 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 			}
 			f := newTrimFixture(t, 1)
 			system := filepath.Join(f.coverRoot, "system")
-			useRoleSystemRoot(t, f.cover, system)
-			useFollowingContainedDeleter(t)
+			useRoleSystemRoot(t, &f.cover, system)
+			deleter := useFollowingContainedDeleter(t)
 			at := f.clock.at.Add(-2 * time.Hour)
 			// What the roles container holds for the roles and no role holds itself, one bait
 			// under every path the deleter covers: what a sweep that followed the link would
@@ -820,7 +857,7 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 			deletions := 0
 			for _, under := range roleReplacedBait(f.cover, system) {
 				target := under.swapTarget()
-				raceSwaps(t, racedVictim(f), target, 1, 4, at, sweepTrial(t, f, target, planted, &deletions, mode.microVM))
+				raceSwaps(t, racedVictim(f), target, 1, 4, at, sweepTrial(t, f, deleter, target, planted, &deletions, mode.microVM))
 			}
 
 			// The sweep's own work, which the contained deleter did and a case that only proved
@@ -853,15 +890,16 @@ func TestASubdirectorySwappedForALinkWhileARemovalRecursesReachesNoOtherRolesFil
 // pod's deleter reads /proc/self/cwd in the stage's procfs, which it keeps as a role keeps the
 // container's, and its working directory is the same handle there.
 func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
-	// Not parallel: it changes the whole process's working directory.
+	// Not parallel: it changes the whole process's working directory (t.Chdir), which every deleter
+	// it starts inherits.
 	for _, mode := range deleterModes {
 		t.Run(mode.name, func(t *testing.T) {
 			if !runsDeleterHere(t, mode.microVM) {
 				return
 			}
 			f := newTrimFixture(t, 1)
-			useRoleSystemRoot(t, f.cover, filepath.Join(f.coverRoot, "system"))
-			useFollowingContainedDeleter(t)
+			useRoleSystemRoot(t, &f.cover, filepath.Join(f.coverRoot, "system"))
+			deleter := useFollowingContainedDeleter(t)
 			at := f.clock.at.Add(-2 * time.Hour)
 			// Another role's own files, under a name of the roles directory the deleter covers.
 			const inside = "tester"
@@ -876,7 +914,7 @@ func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
 			deletions := 0
 			target := filepath.Join("/proc/self/cwd", inside)
 			raceSwaps(t, racedVictim(f), target, 4, 4, at,
-				sweepTrial(t, f, target, map[string][]baitFile{"the working directory the deleter inherited": planted}, &deletions, mode.microVM))
+				sweepTrial(t, f, deleter, target, map[string][]baitFile{"the working directory the deleter inherited": planted}, &deletions, mode.microVM))
 			if deletions == 0 {
 				t.Fatal("the sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")
 			}
@@ -898,17 +936,16 @@ func TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover(t *testing.T) {
 // is a cover this deleter hides from itself (namespaceScratch, as the role namespace cases do
 // it). The volume the sweep deletes in needs no such thing: every removal is made through a
 // descriptor the listing opened and passed, and no path of the volume is resolved in the child.
-//
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (useContainedDeleter), which parallel tests read.
 func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
-	useContainedDeleter(t)
+	deleter := useContainedDeleter(t)
 	f := newTrimFixture(t, 4)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	tr := f.trimmer()
-	tr.removals = startRemover(&pidGuard{}, false) // the deleter the pod runs, and no fallback behind it
+	tr.removals = startRemover(&pidGuard{}, false, deleter) // the deleter the pod runs, and no fallback behind it
 	out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
 
 	if out.deletions != len(f.entries) {
@@ -943,12 +980,14 @@ func TestTheDeleterOverTheImagesOwnPathsDeletesWhatTheSweepLists(t *testing.T) {
 // namespace is a second bound: the stage's /proc/1/root is not the deleter's to open
 // (cap_ptrace_access_check), as no role's process opens another's.
 //
-//nolint:paralleltest // it writes the package variable trimDeleteLaunch (launchTestDeleter, useFollowingContainedDeleter), which parallel tests read.
+//nolint:paralleltest // its link swap must meet a kernel-scheduled removal window (raceSwaps).
 func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.T) {
+	// Not parallel: parallel test load can prevent the link swap from reaching the kernel's
+	// removal window (raceSwaps).
 	if !inMicroVMStage(t) {
 		return
 	}
-	launchTestDeleter(t, trimDeleteHelperPlan{SaysProc: true})
+	launch := launchTestDeleter(t, trimDeleteHelperPlan{SaysProc: true})
 	f := newTrimFixture(t, 4)
 	f.cover = coverUnder(t, namespaceScratch(t, ""))
 	f.useVolume(steady(90))
@@ -957,7 +996,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	var deleter *containedRemover
 	var deleterPID, deleterUser string
 	tr.removals = func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
-		remover, err := startContainedRemover(&pidGuard{}, true, cover, dirs)
+		remover, err := startContainedRemover(&pidGuard{}, true, launch, cover, dirs)
 		if err != nil {
 			return nil, err
 		}
@@ -992,7 +1031,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 
 	g := newTrimFixture(t, 1)
 	system := filepath.Join(g.coverRoot, "system")
-	useRoleSystemRoot(t, g.cover, system)
+	useRoleSystemRoot(t, &g.cover, system)
 	proc := filepath.Join(system, "proc")
 	if err := os.Remove(proc); err != nil {
 		t.Fatal(err)
@@ -1000,7 +1039,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	if err := os.Symlink("/proc", proc); err != nil {
 		t.Fatal(err)
 	}
-	useFollowingContainedDeleter(t)
+	following := useFollowingContainedDeleter(t)
 	at := g.clock.at.Add(-2 * time.Hour)
 	planted := map[string][]baitFile{}
 	var targets []string
@@ -1014,7 +1053,7 @@ func TestAMicroVMDeleterDeletesWhatTheSweepListsWithoutAProcOfItsOwn(t *testing.
 	targets = append(targets, filepath.Join("/proc/1/root", g.cover.RolesDir))
 	deletions := 0
 	for _, target := range targets {
-		raceSwaps(t, racedVictim(g), target, 1, 4, at, sweepTrial(t, g, target, planted, &deletions, true))
+		raceSwaps(t, racedVictim(g), target, 1, 4, at, sweepTrial(t, g, following, target, planted, &deletions, true))
 	}
 	if deletions == 0 {
 		t.Fatal("the racing sweeps deleted nothing at all, so the containment the case reads back was never asked to delete anything")

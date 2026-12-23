@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  The worker image's `legion-testpg` also serves hostless DSNs on its cluster's
+  own socket directory, with no TCP listener. A hostless DSN may name only that
+  directory and the `host` and `port` query parameters. Loopback DSNs keep their
+  existing behavior. Launcher tests keep their mutable configuration on each
+  launcher or rig so isolated tests can run in parallel.
+time: 2026-12-19T00:35:00Z
+custom:
+    Issue: INFRA-7828

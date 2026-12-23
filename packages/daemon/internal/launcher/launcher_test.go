@@ -113,8 +113,6 @@ func shortTempDir(t *testing.T) string {
 	return testtmp.Dir(t, filepath.Join(shimwire.GenerationDir(999), ompsessions.SocketName))
 }
 
-// newSessionRig runs a launcher that carries cfg's session database and dialer, the fake standing
-// in for the Cloud SQL connector, besides the fields every rig's launcher is given.
 func newSessionRig(t *testing.T, cfg Config) *rig {
 	t.Helper()
 	token := ownToken("launcher-token")
@@ -122,6 +120,7 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -153,6 +152,56 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	})
 	g.accept()
 	return g
+}
+
+type fastRedialClock struct{}
+
+func (fastRedialClock) Now() time.Time { return time.Now() }
+func (fastRedialClock) After(time.Duration) <-chan time.Time {
+	return time.After(10 * time.Millisecond)
+}
+
+// Testing cleanups run after subtests, so parent settings remain available to child launchers.
+var launcherSeams = struct {
+	sync.Mutex
+	of map[string][]func(*Config)
+}{of: map[string][]func(*Config){}}
+
+func withLauncher(t *testing.T, set func(*Config)) {
+	t.Helper()
+	name := t.Name()
+	launcherSeams.Lock()
+	defer launcherSeams.Unlock()
+	if _, held := launcherSeams.of[name]; !held {
+		t.Cleanup(func() {
+			launcherSeams.Lock()
+			defer launcherSeams.Unlock()
+			delete(launcherSeams.of, name)
+		})
+	}
+	launcherSeams.of[name] = append(launcherSeams.of[name], set)
+}
+
+func launcherFor(t *testing.T, cfg Config) Config {
+	t.Helper()
+	if cfg.redialClock == nil {
+		cfg.redialClock = fastRedialClock{}
+	}
+	var changes []func(*Config)
+	launcherSeams.Lock()
+	name := ""
+	for _, part := range strings.Split(t.Name(), "/") {
+		if name != "" {
+			name += "/"
+		}
+		name += part
+		changes = append(changes, launcherSeams.of[name]...)
+	}
+	launcherSeams.Unlock()
+	for _, change := range changes {
+		change(&cfg)
+	}
+	return cfg
 }
 
 // killGroupLedBy sends SIGKILL to the process group pid leads, for a case whose launcher left a
@@ -700,6 +749,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
 	cfg.Connect, cfg.Sandbox, cfg.PodUID = "tcp://"+listener.Addr().String(), "legion-legion-legion-208", "pod-1"
+	cfg = launcherFor(t, cfg)
 	cfg.RolesDir, cfg.Roles, cfg.Stdout, cfg.Stderr = f.rolesDir, roles, f.stderr, f.stderr
 	go func() {
 		err := Run(ctx, cfg)
@@ -795,9 +845,8 @@ func (f *fleet) waitForRoleFile(path string) string {
 // roles apart on the worker stream exactly as one container per role did. Each role is its own
 // launcher: its id is its own and outlives its own reconnects, and one role's lost connection
 // leaves every other role serving.
-//
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		hello := f.role(role).hello
@@ -826,9 +875,8 @@ func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 // by its id alone only to a launcher that said so, and to any other starts Oh My Pi with the id
 // itself. The controller pod's single role says it, and so does each role of an issue pod's one
 // container, on its own connection.
-//
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ResumesBySession {
 		t.Errorf("the single role's hello = %#v, want it to say it resumes a session by its id", hello)
 	}
@@ -844,9 +892,8 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 // (shimwire.LauncherHello.ActsAfterGiveUp): the daemon sends an issue pod's launcher the issue pods'
 // act share where the file sets none only where its hello said so. The controller pod's single
 // role says it, and so does each role of an issue pod's one container, on its own connection.
-//
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
 		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
 	}
@@ -866,9 +913,8 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 // so its last beat is the one read then. The reviewer's beats must then go on for half a second
 // of their own timestamps, which the case waits for under its hang guard, and the tester's must
 // not move in that time. A fixed sleep cannot establish that the reviewer's child ran.
-//
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	const beating = `while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
@@ -908,9 +954,8 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 
 // A role's exit is the shim's own, not its namespace init's: the init reports the status it
 // waited on, so an exit code and a kill both reach the daemon as the role's.
-//
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	if got := f.role("tester").start(shimwire.LauncherStart{
@@ -958,9 +1003,8 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 // The gap this leaves: a launcher that waits less than one grace (90 s at most) past its roles
 // and then leaves passes, as one that waits 30 s does. No order of events shows such a wait, only
 // a bound does, and any bound short enough to see a few seconds is one a loaded machine reaches.
-//
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	grace := min(waitBound(t), 3*time.Minute) / 2
 	f := newFleet(t, grace, "tester", "reviewer")

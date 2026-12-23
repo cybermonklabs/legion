@@ -406,7 +406,7 @@ print("probe: done", flush=True)
 // launcher that is this container's first process, on the container's own /proc and memory
 // cgroup, against one scenario (controllerLiveScenarioEnv). INFRA-3531's Jobs run it in gVisor
 // pods of 4 GiB and 8 GiB, whose script builds the test binary with `go test -c` and execs it, so
-// the binary is PID 1 and containerInit holds of it as it holds of a deployed launcher: nothing
+// the binary is PID 1 and firstProcess holds of it as it holds of a deployed launcher: nothing
 // here fakes the guard's /proc, cgroup, clock, kill or classifier.
 //
 // The test runs launcher.Run's single-role form against a daemon end of its own on a TCP
@@ -632,7 +632,7 @@ func (r *controllerLiveRun) prepare() string {
 		return fmt.Sprintf("%s is %q, want grow, mapped, shared, pool, protpool, sharedpool, latepool or band", controllerLiveScenarioEnv, r.scenario)
 	}
 	if pid := os.Getpid(); pid != 1 {
-		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard as a deployed one does (containerInit)", pid)
+		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard as a deployed one does (firstProcess)", pid)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -720,18 +720,8 @@ func controllerLiveBandStart(limit uint64, act int) uint64 {
 	return mark - band
 }
 
-// startGeneration runs the controller's launcher, Run's single-role form, until the test's end,
-// answers its hello with the controller pod's default settings (controllerDefaultsAck, which
-// carries memoryguard.ControllerDefaults), reads its state, and starts its one generation, the
-// shim, whose pid the launcher's state names. From there the daemon end reads the connection on a
-// goroutine of its own (controllerLiveFrames). Before it runs the launcher it makes the run's
-// watch and starts the log of sizes where the run logs them (logSizes): here and not in run,
-// since a probe Job's own test beside this file runs a generation through prepare and
-// startGeneration without run. The guard the launcher builds is handed the run's watch through
-// newMemoryGuard: its Config.Observe, the guard's measurement seam, and its sink, which goes on to
-// the launcher's own, so the watch takes each reading and each kill on the guard's own loop
-// (controllerLiveWatch), and keeps the guard's trace in a scenario that prints it
-// (controllerLiveTraced).
+// Initialize the watch and size log here because probe Jobs can call prepare and startGeneration
+// without calling run.
 func (r *controllerLiveRun) startGeneration() string {
 	if err := helperCopyRefusal(); err != nil {
 		return err.Error()
@@ -756,19 +746,6 @@ func (r *controllerLiveRun) startGeneration() string {
 		r.stopSizes = sync.OnceFunc(r.logSizes())
 		r.t.Cleanup(r.stopSizes)
 	}
-	previous := newMemoryGuard
-	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
-		guard.Observe = r.watch.observe
-		sink := guard.Sink
-		guard.Sink = func(k memoryguard.Kill) {
-			r.watch.sink(k)
-			if sink != nil {
-				sink(k)
-			}
-		}
-		return previous(guard)
-	}
-	r.t.Cleanup(func() { newMemoryGuard = previous })
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(r.t, token)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -779,6 +756,17 @@ func (r *controllerLiveRun) startGeneration() string {
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
+	}
+	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+		guard.Observe = r.watch.observe
+		sink := guard.Sink
+		guard.Sink = func(k memoryguard.Kill) {
+			r.watch.sink(k)
+			if sink != nil {
+				sink(k)
+			}
+		}
+		return memoryguard.New(guard)
 	}
 	go func() {
 		err := Run(ctx, cfg)
@@ -2865,7 +2853,7 @@ const (
 // that is this container's first process, on the container's own /proc and memory cgroup. A
 // builds Job runs it under gVisor at 8 GiB: its script builds the test binary with `go test -c`,
 // outside every directory a role's namespace covers with its own, and execs it, so the binary is
-// PID 1 and containerInit holds of it as it holds of a deployed launcher. Its negative control runs
+// PID 1 and firstProcess holds of it as it holds of a deployed launcher. Its negative control runs
 // the head's file in main's package, which is why the file names nothing main's package lacks: the
 // acknowledgement's agentKills is written into the frame's JSON by its name (issueLiveAck), and the
 // new cause and rule by their text.
@@ -2905,7 +2893,7 @@ const (
 // the test fails, and never skips, where it is not PID 1, its binary is under a directory a role's
 // namespace covers, or role-init cannot make a role's namespaces here.
 //
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process, and it changes the process's working directory (t.Chdir).
+//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
@@ -3056,7 +3044,7 @@ func (r *issueLiveRun) prepare() string {
 		return fmt.Sprintf("%s is %q, want warm-up or empty for the original agent-rule scenario", issueLiveScenarioEnv, r.scenario)
 	}
 	if pid := os.Getpid(); pid != 1 {
-		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard and its roles' role-inits as a deployed one does (containerInit)", pid)
+		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard and its roles' role-inits as a deployed one does (firstProcess)", pid)
 	}
 	switch text := os.Getenv(issueLiveAgentKillsEnv); text {
 	case "", "1":
@@ -3152,16 +3140,8 @@ func (r *issueLiveRun) probeRoleNamespaces() string {
 	return ""
 }
 
-// startPod lays out the issue pod's roles (layOutRoles, useRoleLayout), each role's directory with
-// its agent executable, runs the launcher's roles-dir form until the test's end, answers each
-// role's hello (issueLiveAck), starts each role's generation (start), and from there reads each
-// connection on a goroutine of its own (controllerLiveFrames). The guard the launcher builds is
-// handed the run's watch through newMemoryGuard, as the controller pod's live test hands it its
-// own: its Config.Observe and its sink, which goes on to the launcher's. The process works in a
-// directory of the test's own, which the pod's git lock sweep reads as its workspace until a start
-// names one (newGitLockSweep), so no sweep reaches the checkout the Job built the test from; each
-// start names an empty workspace of the test's own, which role-init starts the shim in
-// (roleWorkspace) and the sweep then reads.
+// The sweep must use the fixture's working directory so it cannot reach the checkout the Job
+// built the test from. Role starts then name their own empty workspaces.
 func (r *issueLiveRun) startPod() string {
 	if err := helperCopyRefusal(); err != nil {
 		return err.Error()
@@ -3196,14 +3176,20 @@ func (r *issueLiveRun) startPod() string {
 	if err := layOutRoles(rolesDir, fixed, tokens); err != nil {
 		return err.Error()
 	}
-	useRoleLayout(r.t, home, homeMounts, fixed)
-	if reason := r.outsideRoleCover(rolesDir, scratch); reason != "" {
+	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
+	cfg := Config{
+		Sandbox: issueLiveSandbox, PodUID: "pod-live", RolesDir: rolesDir, Roles: issueLiveRoles,
+		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
+		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
+		StopGrace: controllerLiveStopGrace,
+	}
+	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot = home, homeMounts, fixed
+	cfg.roleInitLaunch = roleInitByTestBinary(r.t)
+	if reason := r.outsideRoleCover(cfg.cover(), scratch); reason != "" {
 		return reason
 	}
-	r.t.Chdir(scratch)
-	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
-	previous := newMemoryGuard
-	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+	cfg.gitLock.workDir = scratch
+	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
 		if r.scenario == "warm-up" {
 			guard.Observe = r.observe
 		} else {
@@ -3216,19 +3202,12 @@ func (r *issueLiveRun) startPod() string {
 				sink(k)
 			}
 		}
-		return previous(guard)
+		return memoryguard.New(guard)
 	}
-	r.t.Cleanup(func() { newMemoryGuard = previous })
 	listener := listenForLauncher(r.t, slices.Collect(maps.Values(tokens))...)
+	cfg.Connect = "tcp://" + listener.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	cfg := Config{
-		Connect: "tcp://" + listener.Addr().String(), Sandbox: issueLiveSandbox, PodUID: "pod-live",
-		RolesDir: rolesDir, Roles: issueLiveRoles,
-		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
-		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
-		StopGrace: controllerLiveStopGrace,
-	}
 	go func() {
 		err := Run(ctx, cfg)
 		listener.codeReturned(err)
@@ -3281,7 +3260,7 @@ func (r *issueLiveRun) startPod() string {
 // each path a role's namespace replaces with one of its own (eachReplaced), the role's /tmp among
 // them, must hold neither the test binary, which runs each role's shim, nor scratch, which holds
 // the roles' own directories and their workspace.
-func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
+func (r *issueLiveRun) outsideRoleCover(cover RoleCover, scratch string) string {
 	var paths []string
 	for _, p := range []string{r.self, scratch} {
 		resolved, err := filepath.EvalSymlinks(p)
@@ -3290,7 +3269,7 @@ func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
 		}
 		paths = append(paths, resolved)
 	}
-	if err := eachReplaced(roleCoverFor(rolesDir, false), func(_ roleReplacement, replaced string) error {
+	if err := eachReplaced(cover, func(_ roleReplacement, replaced string) error {
 		for _, p := range paths {
 			if p == replaced || strings.HasPrefix(p, replaced+"/") {
 				return fmt.Errorf("%s is under %s, which a role's namespace replaces with its own: build the test binary, and run it with TMPDIR, outside it", p, replaced)
