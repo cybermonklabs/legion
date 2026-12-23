@@ -165,7 +165,8 @@ private theorem workerFinishesGap (r : Runner Original) (input : InputTrace) (bo
     let clears := fun m => ReleaseClear r (n+1) key m ∨ b.cancelledStart m id
     (∃ m, inGap m ∧ clears m) ∨
     ∃ before ticket, inGap before ∧ ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r b before id ticket ∧
-      (JointLaunchAvailability r b (.send id ticket) → ∃ m, before < m ∧ inGap m ∧ (clears m ∨ StartSent r m id key)) := by
+      (JointLaunchAvailability r b (.send id ticket) → ∃ m, before < m ∧ inGap m ∧
+        (ReleaseClear r (n+1) key m ∨ b.cancelledStart m id ∨ StartSent r m id key)) := by
   obtain ⟨author, later, within, clear | ⟨ticket, same, role, submitted⟩⟩ :=
     workerClearsOrAuthorsInReleaseGap r input boot service cfg (n+1) ep key id positive ready owed joint
   · exact Or.inl ⟨author, ⟨later, within⟩, clear⟩
@@ -181,7 +182,11 @@ private theorem workerFinishesGap (r : Runner Original) (input : InputTrace) (bo
       (n+1) author ep id ticket positive later within submitted marked send
       (fun m => ReleaseClear r (n+1) ticket.key m ∨ (project r input).cancelledStart m id)
       (fun m _ invalid => Or.inl (clearUsesExactAuthoredStamp r input cfg (n+1) author id ticket submitted.1 ⟨row, found⟩ cleared m invalid))
-    exact ⟨m, sendsAfter, ⟨by omega, gap⟩, result⟩
+    refine ⟨m, sendsAfter, ⟨by omega, gap⟩, ?_⟩
+    rcases result with (clear | cancelled) | sent
+    · exact Or.inl clear
+    · exact Or.inr (Or.inl cancelled)
+    · exact Or.inr (Or.inr sent)
 
 /-- The original configured runner preserves paused tickets and serves
 all exact owed starts under their staged launch availability. -/
