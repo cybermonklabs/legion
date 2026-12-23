@@ -73,6 +73,16 @@ type journalRow struct {
 	PeerReadUntil *time.Time `json:"peer_read_until,omitempty"`
 }
 
+// peerReadDecisionKind is the kind of the journal row the merge window derives when a peer-read
+// decision changes and no source-event row covers that head (source dispatch, event_at ==
+// decided_at). Such a row is held to the label alone (checkLabelWrites): it joins no source event,
+// since dispatchEvents makes no event of this kind, so it is no decision-time sample.
+const peerReadDecisionKind = "peer_read_decision"
+
+func (row journalRow) peerReadDecision() bool {
+	return row.Source == "dispatch" && row.Kind == peerReadDecisionKind
+}
+
 type pullHead struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
@@ -653,7 +663,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	}
 	checked := map[pass]bool{}
 	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || !row.Changed || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) {
+		if row.DecidedAt == nil || !(row.Changed || row.peerReadDecision()) || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) {
 			continue
 		}
 		if row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt.Before(*row.PeerReadUntil) {
