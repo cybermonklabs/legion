@@ -740,6 +740,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// then holds off the tester's row where the serial lets the check states decide, and the answer
 	// to a completion the core takes says the verdict was not taken.
 	if role == claim.RoleTester && wrote.CheckStatesSerial != nil {
+		verdict := req.Verdict
+		req.Verdict = ""
+		eventID = keyAt(pass)
+		req.Verdict = verdict
 		fact.StatesSerial = wrote.CheckStatesSerial
 		applying.notice = verdictNotTaken(issue.Key, wrote.ID, *wrote.CheckStatesSerial, req.Verdict)
 	}
