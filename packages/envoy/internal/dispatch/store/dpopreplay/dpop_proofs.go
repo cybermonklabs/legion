@@ -58,6 +58,9 @@ func NewDPoPProofs(pool *store.Pool) *DPoPProofs { return &DPoPProofs{pool: pool
 func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, exp time.Time) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, proofSpendTimeout)
 	defer cancel()
+	if _, err := d.pool.Exec(ctx, `select 1 from dpop_proofs where jti = $1`, jti); err != nil {
+		return false, err
+	}
 	var recorded bool
 	err := d.pool.QueryRow(ctx, `insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 		on conflict (jti, htu) do update set expires_at = excluded.expires_at
