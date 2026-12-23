@@ -155,7 +155,6 @@ export function hostAgentRoster(): readonly host.AgentRef[] {
  * `get compactionSpeculation() { return this.#C.speculationState; }`, the compaction controller's
  * `this.#i !== undefined || this.#u !== undefined || this.#l !== undefined` (an automatic or
  * manual compaction, or a handoff) and `e.armed ? "armed" : "running"` for a speculative one. A
- * session the roster does not list (`liveAgentSession`) reads as not compacting.
  */
 export function liveSessionCompacting(session: string): boolean {
   const live = liveAgentSession(session);

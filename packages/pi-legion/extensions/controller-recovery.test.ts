@@ -29,8 +29,6 @@ const STEP_MS = 1_000;
 const STUCK_TOOL = "recovery_stuck_tool";
 const testDirectory = temporaryDirectories("controller-recovery");
 
-// Give the watchdog a head start on the host's real deadline and hold the host's abort open
-// across the next sweep. The extension delays the host operation; Legion still initiates it.
 const stalledAbortExtension = `
 export default function (pi) {
   const now = Date.now;
@@ -123,8 +121,6 @@ test.skipIf(skip)(
         return entry.data?.kind === "step" && entry.data.step === "abort-turn";
       })
     );
-    // The legacy exit has no success event. Hold the call open through two sweep intervals
-    // beyond the exit gap so restoring that exit closes this process before the gate opens.
     const exitOpportunity = performance.now() + STEP_MS + 2 * stallSweepMs({ stepMs: STEP_MS });
     await session.until("the controller to survive the process-exit opportunity", () =>
       performance.now() >= exitOpportunity ? true : undefined

@@ -172,7 +172,6 @@ const BUSY_FIRST_DELAY_MS = 100;
 const COLD_PANE_GUARD_MS = 300_000;
 
 /**
- * The cleanup list for a case's controllers and their supporting services.
  */
 interface ControllerFixture {
   readonly cleanup: Cleanup;
@@ -378,7 +377,6 @@ interface StandinHooks {
   readonly roleHeldBy?: () => string | undefined;
   /**
    * Answers a listener route (`/v1/…`) with its request's body before the stand-in's own answer;
-   * undefined leaves the route to the stand-in.
    */
   readonly listener?: (
     url: URL,

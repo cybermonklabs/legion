@@ -44,7 +44,6 @@ trap 'rm -rf "$work"' EXIT
 
 mapfile -t rows < <("$check_py" --list | cut -f2)
 
-# report <path> <outcomes...>: a Bun JUnit report, each outcome one of
 # pass, skip, todo, fail, absent, twice (two passing entries) and elsewhere (a passing entry in
 # another file).
 report() {

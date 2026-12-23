@@ -10091,7 +10091,6 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(restartIndex).toBeGreaterThanOrEqual(0);
     expect(controller.sentMessageOptions[restartIndex]).toMatchObject({ triggerTurn: true });
 
-    // A second overdue call proves the sweep got past the first call's exit opportunity.
     const otherCall = { ...stuckCall, toolCallId: "toolu_other" };
     await hook(controller.handlers, "tool_execution_start")(otherCall, context);
     anHourPasses();

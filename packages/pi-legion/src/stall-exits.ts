@@ -25,7 +25,6 @@ import type { LegionSessionKind } from "./classify";
  * (`src/claim-session.ts:43`). Under Kubernetes it is the pod's own, so a pod replacement resets
  * this count while the daemon's death budget is not reset — the two bounds are deliberately not
  * the same bound. Under tmux several panes share one state directory, so the file is named for
- * the claim it counts: a phase worker's issue and role, or a root architect's tree.
  * One worker's exits therefore never spend another's budget, and a relaunch of the same claim in
  * the same pod reads its own count back.
  *
@@ -58,7 +57,6 @@ export function stallExitsFile(stateDir: string, session: StallExitSession): str
   return path.join(stateDir, `legion-stall-exits-${stallExitsOwner(session)}.json`);
 }
 
-/** The claim's file-name segment; production never creates a counter for `not-legion`. */
 function stallExitsOwner(session: StallExitSession): string {
   switch (session.kind) {
     case "root-architect":

@@ -36,13 +36,11 @@ import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
 
-/** The controller project's key in Dispatch. */
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
 /** The session of the agent that sends the controller a message for its person. */
 const PEER_SESSION = "ses-peer-agent";
 
 /**
- * The Dispatch server a test file's stacks run, as `DispatchFixture.server` takes it: the one
  * LEGION_TEST_DISPATCH_SERVER names (`prebuiltProgram`; //packages/pi-legion:bun_test names
  * //packages/envoy/cmd/dispatch:dispatch_test_plain, the server with testhooks, which Bazel builds
  * from this checkout's sources and caches), so no row links a server of its own; elsewhere the one
@@ -484,7 +482,6 @@ function forwardToStack(upstream: string, request: globalThis.Request): Promise<
 
 /**
  * Starts a case's real Dispatch in `directories`, its Envoy listener the stand-in at `base`, on
- * the server the fixture names (`DispatchFixture.server`). Dispatch makes every send to a session on
  * its own identity at the listener, and with none it refuses each send before it calls the
  * listener (`ErrNoListenerIdentity`, packages/envoy/internal/dispatch/envoy/client.go, `Send`), so
  * a person's message would never reach the stand-in. The stack is given an account token file, as
@@ -506,8 +503,6 @@ async function startCaseDispatch(
 }
 
 /**
- * Starts a controller against the test's real Dispatch server and settles its start turn.
- * `dispatchURL` can put a proxy between the controller and Dispatch.
  */
 async function startDispatchController(
   fixture: DispatchFixture,

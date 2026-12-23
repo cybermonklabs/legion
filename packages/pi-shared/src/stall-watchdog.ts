@@ -173,7 +173,6 @@ export interface StallCall {
   /** The deadline this call promised, already clamped as the host clamps it; undefined when it
    * promised none and the role's bound is what judges it. */
   readonly deadlineMs: number | undefined;
-  /** How many recovery steps have run for this call. */
   readonly step: number;
   /** When the last of them ran; the next waits `stepMs` from it. */
   readonly steppedAt: number | undefined;
@@ -318,7 +317,6 @@ export interface StallWatchdogDeps {
   readonly processes: StallWatchdogProcesses;
   readonly teller: StallWatchdogTeller;
   readonly aborter: StallWatchdogAborter;
-  /** Omit the exit step to stop recovery after abort. */
   readonly exits: StallWatchdogExit | undefined;
   readonly log: StallWatchdogLog;
 }
@@ -611,9 +609,6 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
     await record(call, "end-processes", overdue.openMs, outcome);
   }
 
-  /** Bound the host's abort wait so a stalled abort cannot hold the watchdog. Abort once per
-   * turn, not once per call: the host aborts the whole turn, and waiting separately on each
-   * call could send duplicate restart messages or delay the worker's exit past the backstop. */
   async function abortTurn(call: StallCall, overdue: StallOverdue): Promise<void> {
     if (turnAborted !== undefined) {
       await record(

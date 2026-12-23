@@ -1,8 +1,6 @@
 /**
  * How a `context` handler reads the provider request the host hands it: which messages the host
  * wrote, where the request ends on the session's branch, and whether it is a main-loop request at
- * all. pi-envoy's people's answers (`withSessionAnswers`) and dispatch-first context each add
- * messages to a request and read it this one way.
  */
 
 import { grownWalk } from "./grown-fold";
