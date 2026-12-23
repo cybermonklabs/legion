@@ -485,6 +485,13 @@ async function paneSendHarness(
           await options.replyGate
           return Response.json({})
         }
+        // A session that keeps records asks for a handoff record before each hand-over, and
+        // clears the record of a Send its host refused having written nothing.
+        const handoff =
+          /^\/api\/v2\/messages\/([^/]+)\/deliveries\/1\/(handoffs|handoff-clears)$/.exec(path)
+        if (request.method === "POST" && handoff !== null) {
+          return Response.json({ message_id: handoff[1], body: "", delivery: "steer" })
+        }
         const attempt =
           /^\/api\/(v1|v2)\/messages\/([^/]+)\/deliveries\/1\/(accept|recover|write-receipts)$/.exec(
             path,

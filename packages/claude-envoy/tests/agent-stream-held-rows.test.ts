@@ -36,6 +36,7 @@ import {
 } from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
 import { personSendFrame } from "./dispatch-frames"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { type PendingAnswer, pendingAnswer } from "./fake-mod"
 
 // The accept step's records of open accepts are this process's, and every row runs in one process.
@@ -140,13 +141,13 @@ function terminalView(
   const stored = (id: string) => ({ body: WORDS, delivery: "steer", message_id: id })
   const router = createUserTurnRouter({
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
         confirmMessageDeliveryWritten: async (id: string) => ({
           ...stored(id),
           write_receipt: "written",
         }),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
     reply: async () => undefined,

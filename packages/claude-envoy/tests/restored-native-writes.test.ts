@@ -39,6 +39,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -119,7 +120,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
               },
             },
             dispatch: async () =>
-              ({
+              withHandoffRoutes({
                 recoverMessageDelivery: async () => {
                   requests.push("recover")
                   await recovery.promise
@@ -133,7 +134,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
                 confirmMessageDeliveryWritten: async () => {
                   requests.push("written")
                 },
-              }) as unknown as DispatchClient,
+              } as unknown as DispatchClient),
             effortPicked: () => undefined,
             refreshSettings: () => undefined,
             warn: () => undefined,
@@ -335,7 +336,7 @@ async function restartedPane(input: {
               return "taken"
             },
           },
-          dispatch: async () => client,
+          dispatch: async () => withHandoffRoutes(client),
           effortPicked: () => undefined,
           refreshSettings: () => undefined,
           warn: () => undefined,

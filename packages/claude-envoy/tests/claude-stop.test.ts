@@ -55,6 +55,7 @@ import {
   settled,
   waitFor,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
 // Each bridge's inbox socket stands in for `legion claude-bridge`'s, which Go binds
@@ -247,7 +248,7 @@ async function bridge(
         ...(options.receipts === true ? { write_receipt: "pending" } : {}),
         ...(options.handoffPending?.(id) === true ? { handoff: "pending" } : {}),
       })
-      return {
+      return withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => {
           accepted.push(id)
           const body = await beforeAccept?.(id)
@@ -281,7 +282,7 @@ async function bridge(
                 }
               },
             }),
-      } as unknown as DispatchClient
+      } as unknown as DispatchClient)
     },
     reply,
     inbox: notifier,
@@ -4042,7 +4043,7 @@ for (const [scenario, title, attempts, expectedAttempts] of [
       session,
       sessionId: () => SESSION,
       dispatch: async () =>
-        ({
+        withHandoffRoutes({
           acceptMessageDelivery: async (_id: string, attempt: number) => {
             if (card && attempt === 2) {
               throw new DispatchServiceError(
@@ -4059,7 +4060,7 @@ for (const [scenario, title, attempts, expectedAttempts] of [
             }
           },
           confirmMessageDeliveryWritten: async () => undefined,
-        }) as unknown as DispatchClient,
+        } as unknown as DispatchClient),
       reply,
       warn: (line) => logs.push(line),
       effortPicked: () => undefined,
@@ -4193,7 +4194,7 @@ async function terminalSession(
     session,
     sessionId: () => SESSION,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => stored(id),
         recoverMessageDelivery: async (id: string) => {
           await input.recovering?.()
@@ -4224,7 +4225,7 @@ async function terminalSession(
           await input.replying?.()
           replies.push({ id, ...(result.error === undefined ? {} : { error: result.error }) })
         },
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply,
     warn: (line) => logs.push(line),
     effortPicked: () => undefined,
@@ -4973,12 +4974,12 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     sessionId: () => SESSION,
     session,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => {
           accepted.push(id)
           return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
         },
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply,
     warn: () => undefined,
     effortPicked: () => undefined,
@@ -5180,8 +5181,8 @@ test("in a session that keeps records, a Send whose owed handoff record Dispatch
 // So does every failure of the record that says nothing of whether Dispatch can take it, with no
 // bound: a rate limit, an authentication failure, a 5xx, a timeout and a Dispatch that is down each
 // hold the frame in place past the route's bound, on the same timer, so no later Send overtakes
-// it, and both go in order once Dispatch takes the record. Control: a version that gives up on
-// every refusal.
+// it, and both go in order once Dispatch takes the record, the later Send after a record of its
+// own. Control: a version that gives up on every refusal.
 for (const [answer, error] of [
   [
     "Dispatch's 429",
@@ -5230,7 +5231,7 @@ for (const [answer, error] of [
       expect(later.line.message).toBe(messageId(2))
       later.answer({ ok: true })
       await Promise.all(sends)
-      expect(rig.handoffsRecorded).toEqual([messageId(1)])
+      expect(rig.handoffsRecorded).toEqual([messageId(1), messageId(2)])
       expect(rig.replies).toEqual([])
       expect(
         rig.logs.filter(
@@ -5247,7 +5248,7 @@ for (const [answer, error] of [
 
 // Dispatch's own refusal of the record for good gives the Send up there too: its frame settles with
 // nothing handed over, its reservation retired with no reply owed, stderr names the cause, and the
-// later Send goes on.
+// later Send goes on, after a record of its own.
 for (const [refusal, error] of [
   [
     "404 MESSAGE_NOT_FOUND",
@@ -5284,7 +5285,7 @@ for (const [refusal, error] of [
       later.answer({ ok: true })
       await second
       expect(rig.requests).toHaveLength(1)
-      expect(rig.handoffsAsked).toEqual([messageId(1)])
+      expect(rig.handoffsAsked).toEqual([messageId(1), messageId(2)])
       expect(retries.waits).toEqual([])
       expect(rig.state.canRecover(`${messageId(1)}#1`)).toBe(false)
       expect(rig.replies).toEqual([])

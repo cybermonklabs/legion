@@ -64,6 +64,7 @@ import {
   transcriptOf,
   waitFor,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -382,7 +383,7 @@ async function restartedPane(
             warn: () => undefined,
           }),
           inbox: notifier,
-          dispatch: async () => fake.client(),
+          dispatch: async () => withHandoffRoutes(fake.client()),
           effortPicked: () => undefined,
           refreshSettings: () => undefined,
           nativeSends: typeof sends === "function" ? sends : async () => sends,
