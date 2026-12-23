@@ -2,6 +2,10 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
+
+# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
+live_proofs()
 
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base

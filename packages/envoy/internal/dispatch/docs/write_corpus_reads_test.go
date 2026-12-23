@@ -46,8 +46,6 @@ func TestWriteCorpusReadsOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			service := newWriteCorpusService(t)
 			checks := checkRenderings(service)
-			// Each step's reads are the counts' move since the call before it, which for a
-			// transaction's first operation is its begin.
 			got := map[string]forkReads{}
 			last := readForkReads(service)
 			observe := func(step string) {
