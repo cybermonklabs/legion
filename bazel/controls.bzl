@@ -256,13 +256,15 @@ def _test_invocation_impl(_target, ctx):
             services = inner.services,
             tags = tags,
         )]
-    if kind not in ("go_test", "sh_test", "service_test"):
+    # Both rules run svcinit with the same service and inner-test runfiles and environment.
+    service_invocation = kind in ("service_test", "service_test_binary")
+    if not service_invocation and kind not in ("go_test", "sh_test"):
         fail("%s: control runner cannot invoke a %s" % (ctx.label, kind))
     args = [
         ctx.expand_location(arg, targets = attr.data).replace("$$", "$")
         for arg in attr.args
     ]
-    if kind == "service_test" and args[:1] == ["--shard"]:
+    if service_invocation and args[:1] == ["--shard"]:
         # A mutation runs its named witness regardless of which public shard owns it.
         args = args[3:]
     if kind == "sh_test":
