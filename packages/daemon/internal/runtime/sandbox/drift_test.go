@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -279,9 +278,7 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 // encode the same, since Go sorts a map's keys; a quantity the operator spelled 8192Mi encodes as
 // the 8Gi another deployment wrote, since a resource.Quantity carries its own canonical spelling;
 // and one configuration encodes the same every time it is asked. Equal shapes are read as no
-// drift, whichever spelling each side was written in. A role the deployment defines is no part of
-// the shape: a runtime that defines one encodes what the release before the roles of a deployment
-// did.
+// drift, whichever spelling each side was written in.
 func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 	t.Parallel()
 	spelled := func(cpu, memory, storage, disk string, keys ...corev1.ResourceName) *Runtime {
@@ -334,39 +331,16 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted)
 	}
 
-	// A runtime whose deployment defines a role of its own records the shape the release before
-	// the roles of a deployment wrote, byte for byte: a role added to the deployment moves no pod's
-	// recorded shape, so it has no Sandbox decoded and no shape drift read, and the roles a pod was
-	// built with are read off the live pod alone (rolesDrift).
-	opts := testOptions()
-	withChecker(&opts)
-	deployed, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := json.Marshal(struct {
-		Image     string                      `json:"image"`
-		Resources corev1.ResourceRequirements `json:"resources"`
-		Volumes   []corev1.Volume             `json:"volumes,omitempty"`
-		Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
-		Disk      string                      `json:"disk"`
-	}{deployed.image, deployed.resources.Issue, deployed.pod.Volumes, deployed.pod.VolumeMounts, deployed.volumeSize.String()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := podShape(deployed, issuePod{}, nil); got != string(before) {
-		t.Errorf("the shape of a runtime whose deployment defines the checker = %s, want the release before's %s", got, before)
-	}
 	// A recorded shape that holds a key no field of podShapeRecord reads, such as `roles`, decodes,
 	// and reads as no drift: neither one that breaks nor a shape that cannot be read.
 	withRoles := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Metadata: podMetadata{Annotations: map[string]string{
-		podShapeAnnotation: strings.TrimSuffix(string(before), "}") + `,"roles":["checker"]}`,
+		podShapeAnnotation: strings.TrimSuffix(podShape(first, issuePod{}, nil), "}") + `,"roles":["checker"]}`,
 	}}}}}
-	if drifted := podShapeDrift(withRoles, podShape(deployed, issuePod{}, nil)); len(drifted) > 0 {
-		t.Errorf("podShapeDrift of a shape that still records the checker = %+v, want no reason", drifted)
+	if drifted := podShapeDrift(withRoles, podShape(first, issuePod{}, nil)); len(drifted) > 0 {
+		t.Errorf("podShapeDrift of a shape that records roles = %+v, want no reason", drifted)
 	}
-	if podImageDrift(withRoles, podShape(deployed, issuePod{}, nil)) {
-		t.Error("podImageDrift of a shape that still records the checker = true, want false: its image is the configured one")
+	if podImageDrift(withRoles, podShape(first, issuePod{}, nil)) {
+		t.Error("podImageDrift of a shape that records roles = true, want false: its image is the configured one")
 	}
 }
 
@@ -798,8 +772,7 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 // its reason. The account is the only thing each case changes, so it is the only reason PodDrift
 // has to give: a pod drifted in the account alone is named for the account and for nothing else.
 //
-// The reason's kind is runtime.DriftAccount, which breaks the pod (R7 of #5285, spec v23: the
-// spec's architect ruled at 04:00Z on 2026-11-24 that a pod's account is such a drift), so the
+// The reason's kind is runtime.DriftAccount, which breaks the pod, so the
 // round records it opening on runtime.BreakingDrift, and the daemon's update round over it replaces
 // the pod after the read of its workspace, whatever the read finds, and tells the issue's architect
 // what it took (runtime.Breaks).
@@ -1110,9 +1083,8 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			// awaitNewPod) is bounded by BootTimeout, which the rig and testOptions both set to
 			// two seconds: the row's reading has to finish inside that or the wait it must end
 			// gives up first. Bounded by the test's own deadline instead, as suspendDelay below
-			// already is, those waits end on their events and only a hang reaches the bound
-			// (INFRA-985). Both runtimes get it: the replacement runs on the second one, which
-			// builds its own Options.
+			// already is, those waits end on their events and only a hang reaches the bound. Both
+			// runtimes get it: the replacement runs on the second one, which builds its own Options.
 			longBoot := func(o *Options) { o.BootTimeout = time.Minute }
 			g := newRig(t, nil, withOptions(longBoot))
 			// The pod stays terminating until this test ends it, which is the window the reading
@@ -1158,12 +1130,12 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			// next write of the deletion timestamp, because the fake tracker's Update adds an
 			// object it does not find rather than refusing. The pod came back microseconds after
 			// the row deleted it, awaitPodGone's own read of the API then found it, and the
-			// replacement waited the whole minute out (INFRA-985).
+			// replacement waited the whole minute out.
 			g.suspendDelay.Store(0)
 			g.eventually("the pod the replacement is waiting out to end", func() bool {
 				return g.pod(sandboxName) == nil
 			})
-			if err := <-replaced; err != nil {
+			if err := testwait.Receive(t, "the replacement", replaced); err != nil {
 				t.Fatalf("the replacement: %v", err)
 			}
 		})
@@ -1337,8 +1309,8 @@ func TestReplacePodIsANoOpWithoutThePodTheLocatorRecords(t *testing.T) {
 	}
 }
 
-// ReplaceIssuePod is ReplacePod for an update round whose claims record no process in its pod
-// (dispatch://INFRA-4109 R7): the daemon names the pod by the issue and the round's own pod uid,
+// ReplaceIssuePod is ReplacePod for an update round whose claims record no process in its pod:
+// the daemon names the pod by the issue and the round's own pod uid,
 // since no locator is left to name it by. Where there is no pod of that round to end — no Sandbox
 // of the issue, a Sandbox whose pod is not the round's, a Sandbox already suspended — it answers
 // nil, asks nothing and writes nothing. Where there is, it asks the caller's last word under the

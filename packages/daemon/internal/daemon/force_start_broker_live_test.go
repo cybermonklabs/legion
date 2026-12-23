@@ -50,9 +50,10 @@ func TestForceStartBrokerPublishesTheDurableDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	st.Pool().UseProject(cfg.Project)
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 	w, err := openWorkflow(ctx, cfg, st, stateTestRun, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
+		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -187,7 +187,7 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 			r.save("signal-source.json", map[string]any{"source": "forceStackSignals.read -> Admission.UseSignals", "signal": signals.Kills, "limit": 1, "samples": r.signals.samples.Load(), "production_collector": false})
 			// A projection, not proxyRecord: that older fixture's Token field is a hash.
 			var trace []map[string]any
-			for _, p := range r.broker.proxy.since(0) {
+			for _, p := range r.broker.proxy.since(t, 0) {
 				trace = append(trace, map[string]any{"at": p.At, "method": p.Method, "route": p.Route, "scheme": p.Scheme, "status": p.Status, "code": p.Code})
 			}
 			r.save("stack-http.json", trace)

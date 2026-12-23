@@ -228,9 +228,14 @@ test("the docs glue's form is the one whose names the module's docs package decl
   );
 });
 
-/** VersionBlocks as every docs package Dispatch served a case declares it. */
+/** VersionBlocks as each docs package before the versions accessor declares it. */
 const VERSION_BLOCKS_DECLARED =
   "func VersionBlocks(stored string) (string, []model.ArtifactBlock, error)";
+
+/** VersionBlocks as a docs package that reads a version through the versions accessor declares
+ *  it. */
+const VERSION_BLOCKS_STORED =
+  "func VersionBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error)";
 
 /** A module of Dispatch's name whose docs package holds `declaration`, where given, in one Go
  *  file, and a test file that declares VersionBlocks as the declaring form calls it. */
@@ -247,18 +252,22 @@ function versionBlocksModule(declaration?: string): string {
 }
 
 // Catches: a version-blocks glue's form chosen by anything but how the module's docs package
-// declares VersionBlocks: a module that declares none given the form that calls it, which does
+// declares VersionBlocks: a module that declares none given a form that calls it, which does
 // not build there; one that declares it given the form that reads no blocks, so a version read
-// with ?blocks=true is answered without them; a test file's or a comment's declaration taken for
-// the package's; or a module that declares it in another way given a form anyway rather than
-// refused naming what it declares. The control is this repository's envoy module, which declares
-// it.
+// with ?blocks=true is answered without them; one that declares it over a stored version given
+// the form that passes it markdown, or the reverse, which does not build there; a test file's or
+// a comment's declaration taken for the package's; or a module that declares it in another way
+// given a form anyway rather than refused naming what it declares. The control is this
+// repository's envoy module, which declares it over a stored version.
 test("the version-blocks glue's form is the one the docs package's VersionBlocks chooses, and another declaration is a rig error", () => {
   const commit = "e".repeat(40);
-  const { declared, undeclared } = VERSION_BLOCKS_GLUE.forms;
-  expect(versionBlocksGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  const { declared, stored, undeclared } = VERSION_BLOCKS_GLUE.forms;
+  expect(versionBlocksGlue(ENVOY_MODULE, commit)).toBe(stored.source);
   expect(versionBlocksGlue(versionBlocksModule(`${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
     declared.source
+  );
+  expect(versionBlocksGlue(versionBlocksModule(`${VERSION_BLOCKS_STORED} {}`), commit)).toBe(
+    stored.source
   );
   expect(versionBlocksGlue(versionBlocksModule(), commit)).toBe(undeclared.source);
   expect(versionBlocksGlue(versionBlocksModule(`// ${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
@@ -282,7 +291,6 @@ function fakeBuild(builds: string[], commit: string) {
       docsGlue: "SeedRendering and ReplacementRendering",
       declares: {
         fileUnderRoleNameRefusal: true,
-        specWriter: true,
         roleFileConversion: true,
         filePreconditionRefusal: false,
         fileVersionTokens: true,
@@ -349,6 +357,9 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
       if (name !== "PATH") process.env[name] = `planted-${name}`;
     }
     process.env.GOFLAGS = "-p=1";
+    // The build's run of go keeps go's standard error in a file under this process's TMPDIR
+    // (goSpawnSync), so TMPDIR names a directory that exists.
+    process.env.TMPDIR = directory;
     const names = path.join(directory, "names");
     const noting = `require("node:fs").appendFileSync(${JSON.stringify(names)}, JSON.stringify(Object.keys(process.env).sort()) + "\\n");`;
     const commit = "e".repeat(40);
@@ -530,10 +541,15 @@ test("the upload-precondition glue's selected forms build, and the declaring for
 });
 
 /** A module of Dispatch's name, planted here and no served commit's, whose docs package declares,
- *  where `declares`, a VersionBlocks of Dispatch's signature that answers from what it is given,
- *  and holds the version-blocks glue's form `form`, else the one its declaration chooses
- *  (versionBlocksGlue), at the path a build places it, beside a probe that calls that form once. */
-function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): string {
+ *  where `declares` names a signature, a VersionBlocks of that signature that answers from what
+ *  it is given (over a version's markdown, `markdown`, or over a version the versions accessor
+ *  reads, `stored`, beside a versions package with that type), and holds the version-blocks
+ *  glue's form `form`, else the one its declaration chooses (versionBlocksGlue), at the path a
+ *  build places it, beside a probe that calls that form once. */
+function versionBlocksProbeModule(
+  declares: "markdown" | "stored" | false,
+  form?: VersionBlocksGlue
+): string {
   const module = fresh();
   const write = (file: string, lines: readonly string[]) => {
     mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
@@ -547,18 +563,30 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
     '\tID string `json:"id"`',
     "}",
   ]);
+  write("internal/dispatch/versions/versions.go", [
+    "package versions",
+    "",
+    "type Stored struct{ Text string }",
+  ]);
+  const bodies = {
+    markdown: [
+      `import "${DISPATCH}/model"`,
+      "",
+      `${VERSION_BLOCKS_DECLARED} {`,
+      '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
+      "}",
+    ],
+    stored: [
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/versions"\n)`,
+      "",
+      `${VERSION_BLOCKS_STORED} {`,
+      '\treturn "rendered " + stored.Text, []model.ArtifactBlock{{ID: stored.Text}}, nil',
+      "}",
+    ],
+  };
   write("internal/dispatch/docs/mutation.go", [
     "package docs",
-    ...(declares
-      ? [
-          "",
-          `import "${DISPATCH}/model"`,
-          "",
-          `${VERSION_BLOCKS_DECLARED} {`,
-          '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
-          "}",
-        ]
-      : []),
+    ...(declares ? ["", ...bodies[declares]] : []),
   ]);
   writeFileSync(
     path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
@@ -577,23 +605,29 @@ function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): 
   return module;
 }
 
-// Each selected form builds; the declaring form cannot build without VersionBlocks, and the
-// undeclared form reads no blocks.
-test("the version-blocks glue's selected forms build, and the declaring form requires VersionBlocks", () => {
-  const called = runProbe(versionBlocksProbeModule(true));
-  expect(called.exitCode, called.stderr).toBe(0);
-  expect(JSON.parse(called.stdout)[2]).toBe(true);
-  expect(JSON.parse(called.stdout)[0]).toStartWith("rendered ");
+// Each selected form builds; each declaring form cannot build without VersionBlocks or against
+// the other declaration, and the undeclared form reads no blocks.
+test("the version-blocks glue's selected forms build, and the declaring forms require VersionBlocks as they call it", () => {
+  for (const declares of ["markdown", "stored"] as const) {
+    const called = runProbe(versionBlocksProbeModule(declares));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)[2]).toBe(true);
+    expect(JSON.parse(called.stdout)[0]).toBe("rendered stored");
+  }
 
   const none = runProbe(versionBlocksProbeModule(false));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
 
-  const mismatched = runProbe(
-    versionBlocksProbeModule(false, VERSION_BLOCKS_GLUE.forms.declared.source)
-  );
-  expect(mismatched.exitCode).not.toBe(0);
-  expect(mismatched.stderr).toContain("undefined: VersionBlocks");
+  const { declared, stored } = VERSION_BLOCKS_GLUE.forms;
+  for (const form of [declared.source, stored.source]) {
+    const mismatched = runProbe(versionBlocksProbeModule(false, form));
+    expect(mismatched.exitCode).not.toBe(0);
+    expect(mismatched.stderr).toContain("undefined: VersionBlocks");
+  }
+  const crossed = runProbe(versionBlocksProbeModule("markdown", stored.source));
+  expect(crossed.exitCode).not.toBe(0);
+  expect(crossed.stderr).toContain("cannot use versions.Stored");
 });
 
 /** The pmdoc and model packages a planted module holds for the declared glues' probes: the types
@@ -1088,17 +1122,18 @@ test("the document-text glue selects buildable forms, detects handler refusal co
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
 // refuses an element the held document stores and this build cannot write, here the task's issue,
 // so the anchor answers that refusal where Dispatch marks the quote. This build creates both size
-// and issue, so the parser installs its embedded schema as of the version below size's
-// creatable_since, the build before the raise, as Dispatch installs a store's schema
-// (pmdoc.Install). Negative control: the fork-copy glue's declaring form
+// and issue, so the parser installs its embedded schema with both staged for the version after its
+// own, as a build before the raise that creates them reads them: what the row holds turns on
+// whether the build creates them (pmdoc's bridgesMinutes and refuseUncreatable), not on its
+// version number. Negative control: the fork-copy glue's declaring form
 // (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live) in place of
 // UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which then reads
 // the anchor's refusal.
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
   const schema = JSON.parse(built.embeddedSchema());
-  schema.version =
-    schema.types.find((type: { name: string }) => type.name === "plan_task").attributes.size
-      .creatable_since - 1;
+  const planTask = schema.types.find((type: { name: string }) => type.name === "plan_task");
+  planTask.attributes.size.creatable_since = schema.version + 1;
+  planTask.attributes.issue.creatable_since = schema.version + 1;
   const parser = built.under(caseBlockSchema(schema).staged);
   const plan = (attributes: string) =>
     `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;

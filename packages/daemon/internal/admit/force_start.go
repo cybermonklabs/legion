@@ -184,7 +184,7 @@ func (a *operation) applyForceStart(ctx context.Context, tx pgx.Tx, fact intake.
 			if started.passed != "" {
 				return &forceNoStart{started.refusal}
 			}
-			return nil
+			return blockers.AcceptMerges(ctx, tx, a.store, judged.rows, *target)
 		}, func(ctx context.Context, tx pgx.Tx) error {
 			if selected.Kind != record.LineQueuedRoot && selected.Kind != record.LineFirstPhase {
 				// A returned or answered run's work was queued when it came back; the row and

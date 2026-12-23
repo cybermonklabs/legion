@@ -835,7 +835,7 @@ func (r *forceStackRig) fabricatedEvent(t *testing.T, template forceStackEvent) 
 		info, err := c.Info(t.Context())
 		return err == nil && info.AckFloor.Stream >= ack.Sequence
 	})
-	if !slices.ContainsFunc(r.broker.proxy.since(mark), func(call proxyRecord) bool {
+	if !slices.ContainsFunc(r.broker.proxy.since(t, mark), func(call proxyRecord) bool {
 		return call.Method == http.MethodGet && call.Route == path && call.Status == http.StatusOK
 	}) {
 		t.Fatalf("acknowledged %s without an observed successful Dispatch read of %s", eventID, path)

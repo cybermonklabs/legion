@@ -45,7 +45,7 @@ const contentTypes: Readonly<Record<string, string>> = {
 if (!existsSync(join(dist, "index.html"))) {
   throw new Error(
     `The stubbed layer serves ${dist}, which holds no index.html. Build the SPA first: ` +
-      "`bun run build:web` in packages/dispatch, which `bun run e2e:stub` does for you."
+      "`bun run build:web:test` in packages/dispatch, which `bun run e2e:stub` does for you."
   );
 }
 

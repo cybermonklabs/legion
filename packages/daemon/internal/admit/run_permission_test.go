@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -541,7 +541,7 @@ func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 				}
 				position := intake.DispatchConsumerPosition{AckFloorStream: 5}
 				rollback := errors.New("roll back the caught-up release")
-				err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+				err := store.TransactScoped(t.Context(), countedFixturePool(pool), "roll back the caught-up release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 					ctx, settle := intake.OpenSettlers(ctx, admission)
 					if _, err := admission.Apply(ctx, tx, position); err != nil {
 						return err
@@ -592,7 +592,7 @@ func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 		admission := quiet(t, 0)
 		p0Tree(t, pool, "LEGION-853", "a", record.P2)
 		rollback := errors.New("roll back the first cutover")
-		err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := store.TransactScoped(t.Context(), countedFixturePool(pool), "roll back the first cutover", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			ctx, settle := intake.OpenSettlers(ctx, admission)
 			if _, err := admission.Apply(ctx, tx, intake.ControllerTick{}); err != nil {
 				return err

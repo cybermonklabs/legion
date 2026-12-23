@@ -84,8 +84,9 @@ type agentPlan struct {
 
 // TestRoleNamespaceProbeHelper is the probe itself: cloned into a role's namespaces, it does the
 // first thing role-init does there. A machine may allow the namespaces and refuse the mounts.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleNamespaceProbeHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	dir := os.Getenv(roleProbeEnv)
 	if dir == "" {
 		return
@@ -371,8 +372,9 @@ func reported(output string) map[string]string {
 // root and a home inside a memory filesystem of its own, gives the home a mount of its own to
 // carry, starts a process outside the role's namespaces, runs role-init over that layout, and
 // reports what the container can see once the role is gone.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitStageEnv)
 	if encoded == "" {
 		return
@@ -569,7 +571,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 	// A terminal of the container's own, held open while the role runs, and, where the machine
 	// has a /dev/mqueue, a message queue of the container's IPC namespace: neither may reach the
 	// role, and nothing the role opens may reach the container.
-	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	pty, err := openStageTerminal()
 	if err != nil {
 		return err
 	}
@@ -867,10 +869,13 @@ func runGeneration(t *testing.T, plan stagePlan, layout agentPlan, generation ui
 		return roleHold{unreadable: "no role-init was started"}, err
 	}
 	hold := holdRole(process.cmd.Process.Pid)
-	status, _ := io.ReadAll(process.status)
+	var status []byte
+	testwait.Returns(t, label+"'s role-init to report its shim's status", func() { status, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		return hold, fmt.Errorf("role-init generation %d: %w", generation, err)
+	var waited error
+	testwait.Returns(t, label+"'s role-init to exit after its status", func() { waited = process.cmd.Wait() })
+	if waited != nil {
+		return hold, fmt.Errorf("role-init generation %d: %w", generation, waited)
 	}
 	// The stage's line for a generation carries the agent's label with `stage` in place of
 	// `agent`: stage, stage2, stage-sibling.
@@ -1308,8 +1313,9 @@ func procStat(pid string) (string, string, error) {
 // TestRoleInitAgentHelper is the worker shim's stand-in: the process role-init starts inside the
 // role's namespaces, which reports what the role can reach and leaves a detached process behind.
 // Every line it prints carries its generation's label, so the stage's two runs read apart.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitAgentHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitAgentEnv)
 	if encoded == "" {
 		return
@@ -2024,9 +2030,9 @@ func TestAMountPointsPlaceFollowsNoLinkARoleLeft(t *testing.T) {
 // refusals are unchanged behaviour: a new link at the component's name is refused, and so is a
 // directory where a file's mount point goes. No walk here, refused or not, leaves a descriptor
 // behind.
+//
+//nolint:paralleltest // it reads every descriptor of the whole process (descriptorsKept), so a parallel test's open file would read as a descriptor the walk left behind.
 func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
-	// Not parallel: it reads every descriptor of the whole process (descriptorsKept), so a parallel
-	// test's open file would read as a descriptor the walk left behind.
 	dir := t.TempDir()
 	root, elsewhere := filepath.Join(dir, "home"), filepath.Join(dir, "elsewhere")
 	for _, path := range []string{root, elsewhere} {
@@ -2512,10 +2518,13 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 	if err := process.start(); err != nil {
 		return err
 	}
-	raw, _ := io.ReadAll(process.status)
+	var raw []byte
+	testwait.Returns(t, "role-init to report its shim's status", func() { raw, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	if err := process.cmd.Wait(); err != nil {
-		return fmt.Errorf("role-init: %w", err)
+	var waited error
+	testwait.Returns(t, "role-init's exit after its drain", func() { waited = process.cmd.Wait() })
+	if waited != nil {
+		return fmt.Errorf("role-init: %w", waited)
 	}
 	if status := parseStatus(raw); status == nil {
 		fmt.Println("drain status=none")

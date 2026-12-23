@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // paceClock is the pacer tests' clock. It moves only when a test moves it, and fires the timers
@@ -791,7 +793,7 @@ func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the 10 joining goroutines to end", wg.Wait)
 
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
@@ -816,7 +818,7 @@ func TestConcurrentPlacesShareOneSchedule(t *testing.T) {
 	}
 	clock.advance(goroutines * each * interval)
 	close(stop)
-	readers.Wait()
+	testwait.Returns(t, "the 2 readers to end", readers.Wait)
 
 	got := log.entries()
 	if len(got) != goroutines*each {

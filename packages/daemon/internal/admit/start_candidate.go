@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -43,7 +44,7 @@ func (a *Admission) startNewCandidate(ctx context.Context, tx pgx.Tx, candidate 
 			return promotion{}, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 		}
 		if lifecycle.Created {
-			if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree); err != nil {
+			if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree, time.Time{}); err != nil {
 				return promotion{}, err
 			}
 		}

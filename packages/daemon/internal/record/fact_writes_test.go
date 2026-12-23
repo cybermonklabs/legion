@@ -282,9 +282,6 @@ func TestEachWriterOfAnIssueRecordNamesTheIssuesItWrote(t *testing.T) {
 		{name: "RecordClaimLeft", writer: "RecordClaimLeft", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, records.RecordClaimLeft(ctx, tx, key, &ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: at}))
 		}, named: []string{key}},
-		{name: "MarkBranchStarted", writer: "MarkBranchStarted", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, records.MarkBranchStarted(ctx, tx, key, generation))
-		}, named: []string{key}},
 		{name: "ClearWaitShown", writer: "ClearWaitShown", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			encoded, err := json.Marshal(StoredWait{Entered: at, Withdrawn: []WaitWithdrawal{{ID: 1, Text: "a defect", Reason: "the architect withdrew it", At: at}}})
 			must(t, err)
@@ -698,14 +695,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}, marks: true},
 		{name: "control: the claim left of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.RecordClaimLeft(ctx, tx, "LEGION-999", &ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: at}))
-		}},
-		{name: "the start at its branch marked", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
-		}, marks: true},
-		{name: "control: a branch start marked at a generation the mark already stands at", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
-		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
 		}},
 		{name: "a withdrawal cleared from the stored wait", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			encoded, err := json.Marshal(StoredWait{Entered: at, Withdrawn: []WaitWithdrawal{{ID: 1, Text: "a defect", Reason: "the architect withdrew it", At: at}}})

@@ -217,9 +217,9 @@ export function IssueHeader({
     () => null
   );
   // Every status write of the header - the Status pick, Close, Reopen and the palette's rows - goes
-  // through the rule's question (`useIssueStatusMove`): a dry run first for an issue with a
-  // parent or an open child, then the write below, or the question where Dispatch's rule would
-  // refuse it.
+  // through the rule's question (`useIssueStatusMove`): a dry run first for a close of an issue
+  // with an open child, then the write below, or the question where Dispatch's rule would refuse
+  // it.
   const statusMove = useIssueStatusMove(issue);
   // A title, route, parent or close the header shows refused itself, beside its draft; a status
   // pick is a control, so its refusal is the shell's (`PendingWritesIndicator`), and the pick

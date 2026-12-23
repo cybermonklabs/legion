@@ -53,29 +53,15 @@ var Analyzer = &analysis.Analyzer{
 // module that declares them, each named as sqltext names where a statement is: a function, a
 // method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
 // takes the row at the no-key-update level when the transaction appends, under the owner's
-// advisory lock it takes first; and an issue create's share lock of its parent's row
-// (server.createIssueFrom, the create both versions run). That one runs only with the
-// parent-status rule on, in the create's write phase, after the update of the project's
-// next_number gives the transaction its id, just before the issue's insert. It orders the create
-// against a close of that parent. If the close updates first, the create waits and reads `done`.
-// If the create takes the share lock first, the close waits and sees the new child in its second
-// read. The create takes no row lock in the read phase and still takes the advisory lock.
+// advisory lock it takes first.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"server.createIssueFrom"},
-	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
+	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
 
-// ownerLockTables are the tables the room lock's rule covers: the two owner rows of a document,
-// the project they belong to, and asks, a foreign-key parent a settlement holds across the room
-// lock.
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
-// ownerRowTables are the tables whose rows are owners (store.LockOwner): an issue, a document no
-// issue owns, a project.
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
-// The clauses and tables the rules read, their words apart by \s+ so this source folds to no
-// lock clause of its own.
 var (
 	updateClause   = regexp.MustCompile(`\bfor\s+update\b`)
 	rowLockClause  = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b`)
@@ -93,11 +79,8 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok {
 			continue
 		}
-		// One statement written twice where it is declared (a constant's name and its value)
-		// is one offence, reported where it is first found.
 		seen := map[string]bool{}
 		for _, statement := range file.Statements() {
-			// Both lock clauses open with "for" and a space, the fold's one space between words.
 			if !strings.Contains(statement.Text, "for ") {
 				continue
 			}
@@ -114,7 +97,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; api's server.createIssueFrom): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}
@@ -123,9 +106,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// ownerRowLockSite is whether statement, in the file at path within the module, is in a function
-// or a package-level value OwnerRowLockSites allows. An entry names a file by the end of its
-// path.
 func ownerRowLockSite(path string, statement sqltext.Statement) bool {
 	for file, sites := range OwnerRowLockSites {
 		if !strings.HasSuffix("/"+path, "/"+file) {
@@ -139,7 +119,6 @@ func ownerRowLockSite(path string, statement sqltext.Statement) bool {
 	return false
 }
 
-// where is the function or the package-level value statement is declared in, or "".
 func where(statement sqltext.Statement) string {
 	if statement.Function != "" {
 		return statement.Function
@@ -147,7 +126,6 @@ func where(statement sqltext.Statement) string {
 	return statement.Value
 }
 
-// place names where statement is, as a message opens with it.
 func place(statement sqltext.Statement) string {
 	if name := where(statement); name != "" {
 		return "the statement in " + name

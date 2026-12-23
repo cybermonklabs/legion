@@ -47,6 +47,19 @@ const expectInvalidFields = (overrides: Record<string, unknown>, expectedFields:
 };
 
 describe("EnvelopeSchema", () => {
+  test("refuses a format below one", () => {
+    expectInvalidFields({ format: 0 }, ["format"]);
+  });
+
+  // A higher format names the reader its body waits for, as decodeEnvelope and Go's EnvelopeFormat
+  // read it, so a whole format past Number.MAX_SAFE_INTEGER is one too; other integers stay safe.
+  test("takes a whole format past the safe integers, where issued_at stays a safe integer", () => {
+    for (const format of [2 ** 53, 1e30]) {
+      expect(EnvelopeSchema.safeParse(buildEnvelope({ format })).success).toBe(true);
+    }
+    expectInvalidFields({ issued_at: 2 ** 53 }, ["issued_at"]);
+  });
+
   test("accepts the envoy envelope shape", () => {
     const item = EnvelopeSchema.parse(buildEnvelope());
 
@@ -55,6 +68,35 @@ describe("EnvelopeSchema", () => {
       topic: legacyAgentSubject("ses_123"),
       dedupe_key: "agent.ses_123.src-1",
     });
+  });
+
+  test("keeps GitHub's event and body, or the marker that stands for a body too large", () => {
+    const github = {
+      source: "github",
+      topic: githubSubject("acme", "widgets", "pr.7"),
+      dedupe_key: "github.d-7",
+      payload: '{"kind":"pr"}',
+      github_event: "pull_request",
+    };
+    const whole = EnvelopeSchema.parse(buildEnvelope({ ...github, github_body: '{"number":7}' }));
+    expect(whole).toMatchObject({ github_event: "pull_request", github_body: '{"number":7}' });
+    const omitted = {
+      body_omitted: "past max_payload less the headroom",
+      body_bytes: 2_000_000,
+      event: "pull_request",
+      action: "opened",
+      delivery: "d-7",
+      repository: "acme/widgets",
+      object_id: "1000001",
+      number: "7",
+      head_sha: "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+    };
+    const marker = EnvelopeSchema.parse(buildEnvelope({ ...github, github_body_omitted: omitted }));
+    expect(marker.github_body_omitted).toEqual(omitted);
+    expectInvalidFields({ ...github, github_body: "" }, ["github_body"]);
+    expectInvalidFields({ ...github, github_body_omitted: { ...omitted, repository: "" } }, [
+      "github_body_omitted.repository",
+    ]);
   });
 
   test("accepts optional envelope fields", () => {
@@ -71,6 +113,15 @@ describe("EnvelopeSchema", () => {
       payload_ref: "nats://payloads/evt-1",
     });
     expect(typeof item.expires_at).toBe("number");
+  });
+
+  test("reads a role frame's holder epoch as a positive whole number, and an envelope without one as before", () => {
+    const epoch = 1794992400000000;
+    expect(EnvelopeSchema.parse(buildEnvelope({ holder_epoch: epoch })).holder_epoch).toBe(epoch);
+    expect("holder_epoch" in EnvelopeSchema.parse(buildEnvelope({}))).toBe(false);
+    for (const bad of [0, -1, 1.5]) {
+      expect(EnvelopeSchema.safeParse(buildEnvelope({ holder_epoch: bad })).success).toBe(false);
+    }
   });
 
   test("accepts signal-quality envelope fields", () => {
@@ -158,6 +209,12 @@ describe("EnvelopeSchema", () => {
     const item = EnvelopeSchema.parse(buildEnvelope({ source: "dispatch" }));
 
     expect(item.source).toBe("dispatch");
+  });
+
+  test("accepts dispatch-repair source", () => {
+    const item = EnvelopeSchema.parse(buildEnvelope({ source: "dispatch-repair" }));
+
+    expect(item.source).toBe("dispatch-repair");
   });
 
   test("accepts envoy source for delivery exceptions", () => {

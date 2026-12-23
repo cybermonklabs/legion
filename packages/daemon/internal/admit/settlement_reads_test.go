@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -49,11 +49,8 @@ func countStart(t *testing.T, pool *pgxpool.Pool, engine intake.Handler, key str
 // drop of a hand-over fence settles (internal/daemon's outbox.settling).
 func settleWithNoOperation(t *testing.T, pool *pgxpool.Pool, admission *Admission, write func(context.Context, pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), countedFixturePool(pool), "settle without an admission pass", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
 		if err := write(ctx, tx); err != nil {
 			return err
 		}

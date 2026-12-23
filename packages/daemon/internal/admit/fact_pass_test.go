@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -310,10 +310,7 @@ func assertFreshPass(t *testing.T, ctx context.Context, tx pgx.Tx, a *Admission,
 func factToTheFinalJudgement(t *testing.T, pool *pgxpool.Pool, a *Admission, reads *passReads, fact intake.Fact, before func(context.Context, pgx.Tx)) *passJudgement {
 	t.Helper()
 	var final *passJudgement
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	if err := store.TransactScoped(t.Context(), countedFixturePool(pool), "judge the settled fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = record.WithIssueWrites(ctx)
 		handlers := Handlers(reads, testProject, a.engine, a)
 		ctx, settle := intake.OpenSettlers(ctx, handlers...)
@@ -499,10 +496,7 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 			putIssue(t, pool, quietRootRecord(root, "A", phase.Implementing))
 			seedLifecycle(t, pool, root)
 			registerController(t, pool)
-			if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
-					return err
-				}
+			if err := store.TransactScoped(t.Context(), countedFixturePool(pool), "judge the notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				ctx = record.WithIssueWrites(ctx)
 				op := &operation{Admission: a}
 				if _, err := op.finalJudgement(ctx, tx); err != nil {
@@ -733,10 +727,7 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 			pool := migratedPool(t)
 			a, reads := passCounted(t, 1)
 			seedWaiting(t, pool, root, "A")
-			if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
-					return err
-				}
+			if err := store.TransactScoped(t.Context(), countedFixturePool(pool), "read the standing last judgement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				ctx = record.WithIssueWrites(ctx)
 				op := &operation{Admission: a}
 				if _, err := op.finalJudgement(ctx, tx); err != nil {
