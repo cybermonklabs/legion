@@ -311,10 +311,9 @@ tree_files(
 )
 
 # keep
-tree_files(
+workspace_sources(
     name = "squawk_migrations_files",
-    srcs = [":tree"],
-    name_suffixes = [".up.sql"],
+    kind = "migrations",
 )
 
 # The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
