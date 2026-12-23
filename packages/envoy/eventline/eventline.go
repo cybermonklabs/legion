@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -202,10 +203,12 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 
 // StopBy ends the process's Log's marks and waits, until deadline at the latest, for its writer to
 // write every line and record queued before the call; what is not written by then is lost when the
-// program exits. A program calls it right before each exit after Start, with a deadline inside the
-// stop's own budget, so a clean stop loses nothing it wrote. The Log goes on taking lines after it,
-// each written in its turn, since a program can write one between its stop and its exit, and a
-// later call waits for those by its own deadline. Before Start it does nothing.
+// program exits. A program calls it, or StopBefore, right before an exit after Start whose lines it
+// must keep, with a deadline inside the stop's own budget, so a clean stop loses nothing it wrote:
+// Dispatch, the intake receiver and the daemon before each exit, the listener before the exit of
+// its ordered stop. The Log goes on taking lines after it, each written in its turn, since a
+// program can write one between its stop and its exit, and a later call waits for those by its own
+// deadline. Before Start it does nothing.
 func StopBy(deadline time.Time) {
 	l := installed.Load()
 	if l == nil {
@@ -225,19 +228,25 @@ func Stop() {
 // Hand queues r for the process's Log's writer, which writes it through h in its turn among the
 // lines, so a record that must not wait for standard error either takes the lines' path: the
 // listener's census records. A record the queue has no room for is lost, which a record of a
-// sequence of its own shows as a gap there. Before Start, h writes r at once. The queue charges r
-// by the length of its strings (entryBytes), so the caller copies each string of r that is cut
-// from a larger allocation, as the census records do, or the queue keeps more than it charges.
+// sequence of its own shows as a gap there. The queue keeps a copy of r with its message and each
+// string value copied (ownedAttr). Before Start, h writes r at once.
 func Hand(h slog.Handler, r slog.Record) {
 	l := installed.Load()
 	if l == nil {
 		_ = h.Handle(context.Background(), r)
 		return
 	}
+	kept := slog.NewRecord(r.Time, r.Level, strings.Clone(r.Message), r.PC)
+	attrs := make([]slog.Attr, 0, r.NumAttrs())
+	r.Attrs(func(a slog.Attr) bool {
+		attrs = append(attrs, ownedAttr(a))
+		return true
+	})
+	kept.AddAttrs(attrs...)
 	l.queueMu.Lock()
 	defer l.queueMu.Unlock()
 	if !l.closed {
-		l.enqueueLocked(queued{handler: h, record: r})
+		l.enqueueLocked(queued{handler: h, record: kept})
 	}
 }
 
@@ -415,8 +424,13 @@ func (l *Log) mark() {
 	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(eventMark, l.issued, m.attrs())})
 }
 
-// write queues one line of event with attrs, on the next number of the sequence.
+// write queues one line of event with attrs, on the next number of the sequence. attrs is the
+// line's own slice, which every caller builds for the call, so their copies (ownedAttr) replace
+// them in place.
 func (l *Log) write(event string, attrs ...slog.Attr) {
+	for i, a := range attrs {
+		attrs[i] = ownedAttr(a)
+	}
 	l.queueMu.Lock()
 	defer l.queueMu.Unlock()
 	if l.closed {
@@ -426,19 +440,29 @@ func (l *Log) write(event string, attrs ...slog.Attr) {
 	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(event, l.issued, attrs)})
 }
 
-// lineRecord copies each string value of attrs into the record, since a value can be a substring
-// of a larger allocation, such as a request body, which the queued record would keep alive while
-// the queue charges it only the value's length (entryBytes).
 func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 	record := slog.NewRecord(time.Now(), slog.LevelInfo, event, 0)
 	record.AddAttrs(slog.String("event", event), slog.Uint64("line", line))
-	for _, a := range attrs {
-		if a.Value.Kind() == slog.KindString {
-			a.Value = slog.StringValue(strings.Clone(a.Value.String()))
-		}
-		record.AddAttrs(a)
-	}
+	record.AddAttrs(attrs...)
 	return record
+}
+
+// ownedAttr is a with its string value copied, and each string of a group's members: a value can
+// be a substring of a larger allocation, such as a request's body or line, which a queued record
+// would keep alive while the queue charges it only the value's length (entryBytes). A key is the
+// program's own name of a field, and is not copied.
+func ownedAttr(a slog.Attr) slog.Attr {
+	switch a.Value.Kind() {
+	case slog.KindString:
+		a.Value = slog.StringValue(strings.Clone(a.Value.String()))
+	case slog.KindGroup:
+		members := slices.Clone(a.Value.Group())
+		for i, member := range members {
+			members[i] = ownedAttr(member)
+		}
+		a.Value = slog.GroupValue(members...)
+	}
+	return a
 }
 
 // enqueueLocked puts entry in the queue, or drops it where the queue has no room for it, by its
@@ -457,17 +481,28 @@ func (l *Log) enqueueLocked(entry queued) {
 }
 
 // entryBytes is what the queue counts of a record against queueBytes: its message and its
-// attributes' keys and string values, the strings a writer of a line or a record can make large.
-// Every other value of a line is a number or a bool, which holds no memory apart from the record.
+// attributes' keys and string values, a group's members' among them, the strings a writer of a
+// line or a record can make large. Every other value is a number or a bool, held in the record
+// itself, or one the program picks rather than a client.
 func entryBytes(r slog.Record) int64 {
 	n := int64(len(r.Message))
 	r.Attrs(func(a slog.Attr) bool {
-		n += int64(len(a.Key))
-		if a.Value.Kind() == slog.KindString {
-			n += int64(len(a.Value.String()))
-		}
+		n += attrBytes(a)
 		return true
 	})
+	return n
+}
+
+func attrBytes(a slog.Attr) int64 {
+	n := int64(len(a.Key))
+	switch a.Value.Kind() {
+	case slog.KindString:
+		n += int64(len(a.Value.String()))
+	case slog.KindGroup:
+		for _, member := range a.Value.Group() {
+			n += attrBytes(member)
+		}
+	}
 	return n
 }
 

@@ -586,15 +586,16 @@ func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
 	}
 }
 
-// A queued line holds only the strings the queue counts against its bytes: while the output takes
-// nothing, lines whose session is trimmed out of a megabyte of spaces, each a substring of a
-// megabyte of its own that the queue does not count, grow the heap by a few lines' worth while
-// they wait, not by the megabytes they were cut from. Once the output takes them again each names
-// its trimmed session.
+// A queued line or handed record holds only the strings the queue counts against its bytes: while
+// the output takes nothing, lines whose session is trimmed out of a megabyte of spaces, and handed
+// records whose message, string value and group member are each trimmed out of a megabyte of its
+// own, grow the heap by a few entries' worth while they wait, not by the megabytes they were cut
+// from, which the queue does not count. Once the output takes them again each names its trimmed
+// strings.
 //
 //nolint:paralleltest // eventline.InstallForTest replaces the process's Log, and the test reads the heap, which tests beside it would grow.
-func TestAQueuedLineHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
-	const megabyte, written = 1 << 20, 16
+func TestAQueuedEntryHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
+	const megabyte, written = 1 << 20, 8
 	output := &heldOutput{}
 	log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.MarkEvery(time.Hour))
 	t.Cleanup(restore)
@@ -609,21 +610,46 @@ func TestAQueuedLineHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
 		runtime.ReadMemStats(&stats)
 		return int64(stats.HeapAlloc)
 	}
+	trimmed := func(name string, i int) string {
+		return strings.TrimSpace(fmt.Sprintf("%s_%02d", name, i) + strings.Repeat(" ", megabyte))
+	}
 	before := heap()
 	for i := range written {
-		eventline.NewSessionStart(strings.TrimSpace(fmt.Sprintf("ses_%02d", i) + strings.Repeat(" ", megabyte))).Write()
+		eventline.NewSessionStart(trimmed("ses", i)).Write()
 	}
 	if grown := heap() - before; grown > megabyte {
 		t.Fatalf("while %d lines wait in the queue the heap grew %d bytes, want a few lines' worth, under %d", written, grown, megabyte)
 	}
+	before = heap()
+	for i := range written {
+		record := slog.NewRecord(time.Now(), slog.LevelInfo, trimmed("record", i), 0)
+		record.AddAttrs(slog.String("session_id", trimmed("handed", i)), slog.Group("socket", slog.String("reason", trimmed("reason", i))))
+		eventline.Hand(slog.NewJSONHandler(output, nil), record)
+	}
+	if grown := heap() - before; grown > megabyte {
+		t.Fatalf("while %d handed records wait in the queue the heap grew %d bytes, want a few records' worth, under %d", written, grown, megabyte)
+	}
 	release()
 	log.Flush()
+	entries := decodeLines(t, output.String())
 	want := []string{"envoy.mark 1", "ses_written 2"}
 	for i := range written {
 		want = append(want, fmt.Sprintf("ses_%02d %d", i, i+3))
 	}
-	if got := sessionsAndLines(decodeLines(t, output.String())); !slices.Equal(got, want) {
-		t.Fatalf("the output took %q; want %q", got, want)
+	if got := sessionsAndLines(entries[:min(len(entries), len(want))]); !slices.Equal(got, want) {
+		t.Fatalf("the output took the lines %q; want %q", got, want)
+	}
+	var handed []string
+	for _, entry := range entries[min(len(entries), len(want)):] {
+		socket, _ := entry["socket"].(map[string]any)
+		handed = append(handed, fmt.Sprintf("%v %v %v", entry["msg"], entry["session_id"], socket["reason"]))
+	}
+	var wantHanded []string
+	for i := range written {
+		wantHanded = append(wantHanded, fmt.Sprintf("record_%02d handed_%02d reason_%02d", i, i, i))
+	}
+	if !slices.Equal(handed, wantHanded) {
+		t.Fatalf("after the lines the output took the records %q; want %q", handed, wantHanded)
 	}
 }
 

@@ -299,9 +299,8 @@ func noteRegistrationBody(w http.ResponseWriter, body listenerwire.SubscribeRequ
 	note.instanceEmpty = strings.TrimSpace(body.ClientInstanceID) == ""
 }
 
-// censusSupplied is s cut to at most censusSuppliedBytes, at a character boundary, in memory of its
-// own: a trimmed session id shares the memory of the whole string the body decoded, which a record
-// that kept it would hold while it waits in the queue.
+// censusSupplied is s cut to at most censusSuppliedBytes, at a character boundary; the queue copies
+// it (eventline.Hand).
 func censusSupplied(s string) string {
 	cut := len(s)
 	if cut > censusSuppliedBytes {
@@ -310,7 +309,7 @@ func censusSupplied(s string) string {
 			cut--
 		}
 	}
-	return strings.Clone(s[:cut])
+	return s[:cut]
 }
 
 // noteRegistrationAnswer gives the record wrapper behind w the code and named fields of the
