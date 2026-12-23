@@ -18,6 +18,7 @@ go_test(
         "container_runtime_test.go",
         "environment_reads_test.go",
         "host_picks_test.go",
+        "orbit_imports_test.go",
         "refusal_codes_test.go",
         "server_origins_test.go",
         "test_executables_test.go",
@@ -25,7 +26,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestOnlyTheBusImportsOrbit|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     data = [
         ":envoy_go_files",  # keep
@@ -79,6 +80,22 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "textcheck_orbit_imports_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^TestOnlyTheBusImportsOrbit$$",
+    ],
+    data = [":orbit_import_go_files"],
+    deadline = 300,
+    tags = [],
+    tools = ["source_tree"],
+)
+
+# keep
 go_srcs(
     name = "cipher_go_srcs",
     deps = ["//packages/envoy/cmd/cipher"],
@@ -90,6 +107,13 @@ tree_files(
     srcs = ["//packages/envoy:tree"],
     name_suffixes = [".go"],
     names = ["go.mod"],
+)
+
+# keep
+tree_files(
+    name = "orbit_import_go_files",
+    srcs = ["//:tree"],
+    name_suffixes = [".go"],
 )
 
 # Embedded commands can import the browser harness from an arbitrary file, not just TS/JS.
