@@ -186,8 +186,8 @@ native_clock_carried(
         tools = ["git"],
     )
     for shard, memory in [
-        ("cipher", 6112),
-        ("dispatch", 11774),
+        ("cipher", 6762),
+        ("dispatch", 11421),
         ("infra", 13681),
         ("other", 5922),
     ]
