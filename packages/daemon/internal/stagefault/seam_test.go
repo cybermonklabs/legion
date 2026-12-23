@@ -3,6 +3,7 @@ package stagefault_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -329,6 +330,8 @@ func TestAFileThatIsNoFaultsIsRefused(t *testing.T) {
 		{"a pin with no pi-envoy", `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "pi_legion": "27.31.0", "contract": 230}]}`, "pi_envoy"},
 		{"a pin with no contract", `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "pi_legion": "27.31.0", "pi_envoy": "19.4.0"}]}`, "contract"},
 		{"two objects", dropBandC + dropBandC, "one JSON object"},
+		{"a target in both lists", `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-next"}], "lose_task": [{"issue": "STAGE-41", "plan_task": "t-next"}]}`,
+			"drop_first_task too"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -349,5 +352,40 @@ func TestAFileThatIsNoFaultsIsRefused(t *testing.T) {
 	}
 	if got := log.lines(stagefault.RefusedLine); got != 1 {
 		t.Errorf("%d lines %q, want one", got, stagefault.RefusedLine)
+	}
+}
+
+// A fault naming a plan task in lose_task loses every send of that task's first delivery to a claim
+// as the transport would (stagefault.ErrLost), so the agent receives no prompt of it at all: the
+// claim's first work, a task no fault names, reaches the agent; its next request, the named task,
+// is lost at its first send and at each send again; a later delivery of the same task reaches it.
+func TestEverySendOfALostTaskIsLostAndNothingElse(t *testing.T) {
+	t.Parallel()
+	log := &logged{}
+	seam := stagefault.New(faultsFile(t, `{"lose_task": [{"issue": "STAGE-41", "plan_task": "t-next"}]}`), log.logger())
+	a := newAgents(t)
+	conns := seam.Conns(a.conns, a.lookup)
+	a.pending(1, "outbox:11", taskB)
+	if err := a.send(conns, 1); err != nil {
+		t.Fatalf("B's first work: %v, want it sent", err)
+	}
+	a.pending(1, "outbox:12", "t-next")
+	for _, send := range []string{"first", "again"} {
+		if err := a.send(conns, 1); !errors.Is(err, stagefault.ErrLost) {
+			t.Fatalf("B's next request, %s send: %v, want %v", send, err, stagefault.ErrLost)
+		}
+	}
+	a.pending(1, "outbox:13", "t-next")
+	if err := a.send(conns, 1); err != nil {
+		t.Fatalf("B's later delivery of t-next: %v, want it sent", err)
+	}
+	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:11", "outbox:13"}) || len(a.withheld(1)) != 0 {
+		t.Errorf("B received %v and %v withheld, want outbox:11 and outbox:13 as sent and no prompt of the lost outbox:12", got, a.withheld(1))
+	}
+	if got := log.lines(stagefault.LostLine); got != 2 {
+		t.Errorf("%d lines %q, want one per lost send (two)", got, stagefault.LostLine)
+	}
+	if got := log.lines(stagefault.DroppedLine); got != 0 {
+		t.Errorf("%d lines %q, want none: lose_task withholds no text", got, stagefault.DroppedLine)
 	}
 }
