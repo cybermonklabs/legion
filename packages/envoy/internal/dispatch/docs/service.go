@@ -274,6 +274,8 @@ type Service struct {
 	roomQueries                 *roomQueries
 	hostname                    string
 	logger                      *slog.Logger
+	// Nil in every service the deployment builds; only AfterConditionalEditAdmissionForTest sets it.
+	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -1433,6 +1435,9 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 	}
 }
 
+// commitSettlement reports advanced false when a step refuses the commit before its COMMIT
+// (store.RolledBackBeforeCommit): the refusal set the flush's cursor back before the rollback
+// (roomCursorMarks.setBack), so the room's cursor holds none of this commit's versions.
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
@@ -1449,8 +1454,6 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	}
 	if err := s.commitConsuming(marks.commitContext(ctx), tx, captures, ended); err != nil {
 		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
-			// The refusal set the flush's cursor back before the rollback (roomCursorMarks.setBack),
-			// so the room's cursor holds none of this commit's versions: advanced is false.
 			return false, err
 		}
 		return advanced, err

@@ -260,15 +260,19 @@ func (n *node) flows() bool {
 }
 
 // beginsOnSharedPool is the context of a call that begins a transaction of the shared pool: its
-// Begin or BeginTx, or pgx's BeginFunc or BeginTxFunc handed it.
+// Begin or BeginTx, called on the pool or as a method expression handed the pool first, or pgx's
+// BeginFunc or BeginTxFunc handed it.
 func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	if len(c.Args) == 0 {
 		return nil, false
 	}
 	if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok {
-		if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.MethodVal {
+		if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && (selection.Kind() == types.MethodVal || selection.Kind() == types.MethodExpr) {
 			if method, ok := selection.Obj().(*types.Func); ok && (method.Name() == "Begin" || method.Name() == "BeginTx") &&
 				namedPath(method.Signature().Recv().Type()) == SharedPool {
+				if selection.Kind() == types.MethodExpr {
+					return c.Args[1], true
+				}
 				return c.Args[0], true
 			}
 		}

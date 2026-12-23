@@ -59,7 +59,11 @@ func (g *conditionalEditGate) full() bool {
 // the next edit and writes this process's count again.
 func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error) {
 	gate := s.joinConditionalGate(artifactID)
-	if err := s.admitConditionalEdit(ctx, artifactID, gate); err != nil {
+	err := s.admitConditionalEdit(ctx, artifactID, gate)
+	if s.afterConditionalEditAdmission != nil {
+		s.afterConditionalEditAdmission(artifactID)
+	}
+	if err != nil {
 		s.leaveConditionalGate(artifactID, gate)
 		return nil, err
 	}

@@ -113,3 +113,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPut, Pattern: "/projects/{key}/default-assignee", Handler: s.putDefaultAssignee,
 		OAuthScopes: routeScopeSet{"settings"}, OAuthAlternative: controllerRule, Scope: scopeProject}
 })
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/lanes", Handler: s.postLane, Scope: scopeProject, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/later", Handler: s.postLater, Scope: scopeProject, Versions: onlyV2}
+})

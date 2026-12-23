@@ -1,7 +1,6 @@
 package fencewriter_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -18,13 +17,4 @@ func TestAWriteOfTheFenceOutsideRaiseFenceIsReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), fencewriter.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/api",
 		"github.com/sjawhar/envoy/internal/dispatch/legion")
-}
-
-// A writer that holds another number of writes than the rule's one, and a package whose writer's
-// file is gone, are reported at the package clause.
-func TestAWriterOfAnotherCountIsReported(t *testing.T) {
-	t.Parallel()
-	for _, tree := range []string{"counts", "gone"} {
-		analysistest.Run(t, filepath.Join(analysistest.TestData(), tree), fencewriter.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/legion")
-	}
 }

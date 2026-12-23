@@ -266,6 +266,12 @@ func (st *settlement) roomRefusedUpdate() bool {
 	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
 }
 
+// commitFailed abandons the settlement on a step's refusal before the COMMIT
+// (store.RolledBackBeforeCommit), which commitSettlement reports with advanced false, as on a
+// failure before the commit. A commit of unknown outcome that advanced the room's cursor may leave
+// that cursor past the store's head, so the room fails: abandon fails it where the settlement wrote
+// into the room live, and with no such write abandon would only stop short (stoppedShort), so
+// commitFailed fails the room itself.
 func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 	if advanced && len(st.slots) == 0 {
 		st.service.failRoom(st.room, err)

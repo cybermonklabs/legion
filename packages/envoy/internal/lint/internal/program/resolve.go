@@ -190,6 +190,10 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	p.link()
+	p.storeResults()
+	// fill reads a constructor's arguments as link set them, so link again once the variables an
+	// argument names hold the call results stored in them.
+	p.link()
 	p.fill()
 	p.link()
 	return p
@@ -216,7 +220,7 @@ func (p *Program) link() {
 	}
 }
 
-func (p *Program) fill() {
+func (p *Program) storeResults() {
 	for _, pkg := range p.Packages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
@@ -228,6 +232,9 @@ func (p *Program) fill() {
 			}
 		}
 	}
+}
+
+func (p *Program) fill() {
 	callers := map[*Func][]*CallSite{}
 	for _, fn := range p.Functions {
 		for _, site := range fn.Calls {
@@ -244,13 +251,20 @@ func (p *Program) fill() {
 	for _, fn := range p.Functions {
 		for _, fill := range fn.Function.Fills {
 			key := fn.Package.Strings[fill.Var]
-			p.stored[key] = appendNew(p.stored[key], p.handedTo(fn, fill.Param, callers, map[ParamRef]bool{})...)
+			p.stored[key] = appendNew(p.stored[key], p.handedTo(fn, fill.Param, callers, map[funcParam]bool{})...)
 		}
 	}
 }
 
-func (p *Program) handedTo(fn *Func, index int, callers map[*Func][]*CallSite, seen map[ParamRef]bool) []*Func {
-	at := ParamRef{Func: slices.Index(p.nodes[fn.Package], fn) + 1, Index: index}
+// funcParam keys handedTo's visits by function, since a ParamRef's function index is local to its
+// package and two packages' functions can share one.
+type funcParam struct {
+	fn    *Func
+	index int
+}
+
+func (p *Program) handedTo(fn *Func, index int, callers map[*Func][]*CallSite, seen map[funcParam]bool) []*Func {
+	at := funcParam{fn: fn, index: index}
 	if seen[at] {
 		return nil
 	}

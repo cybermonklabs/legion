@@ -337,6 +337,16 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
 
+// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission's
+// transaction has ended, committed or refused, and before AcquireConditionalEdit returns to the
+// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in package api
+// read the document's queue rows there, to see whether an admission a raise of the Legion fence
+// refused stored anything, which the request's later release would hide. It is set before the
+// service admits any edit, since an admission reads it unlocked.
+func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
+	s.afterConditionalEditAdmission = hook
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as

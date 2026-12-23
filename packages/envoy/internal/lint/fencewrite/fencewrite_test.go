@@ -60,12 +60,18 @@ func at(file string, line int, function, what string) string {
 // routeLayers puts inside fenceDaemonWrites, in one whose call's result is only handed to such a
 // layer (reportsContextEnd), and in one handed in turn to that one (routeOwnHandler's
 // timesHandler); in a function a call returns that a struct field of another package holds
-// (going.Request's Search); and in a function reached only through the field a constructor's
+// (going.Request's Search); in a function reached only through the field a constructor's
 // parameter fills, handed on from the constructor that names it (newMentionSender to
-// newMentionSenderOn). What the rule leaves is not: a read; a GET; the raise; a route whose OAuth
-// scopes the daemon lacks or that belongs to the deployment; a layer outside the fence's check; the
-// stops; the allowed functions; the shared pool's transactions on the request's context; and the
-// Replay a declaration names that writes in a transaction.
+// newMentionSenderOn); in one a helper returns into a variable that is handed to that constructor
+// (startStoredMentionSender) or to the one that hands it on (startForwardedMentionSender); and in
+// one handed on from one package's first function to another's (relay.Forward to lane.New). What
+// the rule leaves is not: a read; a GET; the raise; a route whose OAuth scopes the daemon lacks or
+// that belongs to the deployment; a layer outside the fence's check; the stops; the allowed
+// functions; the shared pool's transactions on the request's context; the Replay a declaration
+// names that writes in a transaction; a callback held in a variable of the same name that fills a
+// field no route runs (startMentionLog); and one handed to an interface method whose one
+// implementation stores it in the field a route runs (startLater), since a call of an interface
+// method fills no implementation's field.
 func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !client(line) && !contextual(line) })
@@ -77,8 +83,11 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/handlers.go", 61, "api.server.replayComment", "a bare write: update comments set replayed = true"),
 		at("api/handlers.go", 67, "api.server.claimQueuedMention", "a bare write: update mention_deliveries set claimed_at = now()"),
 		at("api/handlers.go", 84, "the function literal at internal/dispatch/api/handlers.go:83 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
+		at("api/lanes.go", 26, "api.server.sendOnLane", "a bare write: insert into lane_sends (id) values ($1)"),
 		at("api/mentions.go", 47, "api.server.sendCommentMention", "a bare write: update mention_attempts set sent = true"),
 		at("api/mentions.go", 58, "api.server.releaseMentionClaims", "a bare write: update mention_attempts set claimed_at = null"),
+		at("api/mentions.go", 84, "api.server.sendStoredMention", "a bare write: update mention_attempts set stored = true"),
+		at("api/mentions.go", 95, "api.server.sendForwardedMention", "a bare write: update mention_attempts set forwarded = true"),
 		at("api/server.go", 46, "the function literal at internal/dispatch/api/server.go:44 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
 		at("api/server.go", 103, "the function literal at internal/dispatch/api/server.go:101 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
 		at("api/server.go", 110, "the function literal at internal/dispatch/api/server.go:108 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
@@ -88,20 +97,22 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 }
 
 // Each transaction of the shared pool a daemon route's walk reaches is reported where its context
-// is not the request's: one begun on context.Background(); on store.WithFenceStep with a nil step
-// and with the step of a context made from nothing; on a context a function of another package
-// returns made from nothing (docs.Service.Detach); pgx's BeginFunc handed the pool and
-// context.Background(); a transaction of another package whose context parameter a daemon route
-// hands context.Background() (docs.Service.Apply); a retry whose write, held in a variable, runs
-// on the server's lifetime, a field no reached function fills (retryRecord); the mention sender's
-// lane, whose context is such a field (mentionSender.serve's); a struct literal whose embedded
-// context is made from nothing; and a function handed a context made in a function
-// fencewrite.Allowed names and one made in another, which is judged by the other (refreshStats).
-// Not reported: the request's context, one derived from it in another package
-// (docs.Service.Derive), through store.WithoutBeforeCommit or by a struct literal that embeds it,
-// store.WithFenceStep with legion.TransactionStep's step or with the step store.FenceStepOf reads
-// off the request's context (retryRecordFenced), and a function only an allowed function hands its
-// context (refreshTerms).
+// is not the request's: one begun on context.Background(), through a method value of the pool or a
+// method expression handed it; on store.WithFenceStep with a nil step and with the step of a
+// context made from nothing; on a context a function of another package returns made from nothing
+// (docs.Service.Detach); pgx's BeginFunc handed the pool and context.Background(); a transaction
+// of another package whose context parameter a daemon route hands context.Background()
+// (docs.Service.Apply); a retry whose write, held in a variable, runs on the server's lifetime, a
+// field no reached function fills (retryRecord); the mention sender's lane, whose context is such
+// a field (mentionSender.serve's), in each callback a constructor's parameter fills its field
+// with; a struct literal whose embedded context is made from nothing; and a function handed a
+// context made in a function fencewrite.Allowed names and one made in another, which is judged by
+// the other (refreshStats).
+// Not reported: the request's context, through a method value or a method expression, one derived
+// from it in another package (docs.Service.Derive), through store.WithoutBeforeCommit or by a
+// struct literal that embeds it, store.WithFenceStep with legion.TransactionStep's step or with the
+// step store.FenceStepOf reads off the request's context (retryRecordFenced), and a function only
+// an allowed function hands its context (refreshTerms).
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), contextual)
@@ -115,6 +126,10 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/derived.go", 17, "api.server.postDerived", background("api/derived.go", 17)),
 		tx("api/mentions.go", 48, "api.server.sendCommentMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
 			"which hands it the field ctx, which no reached function fills at internal/dispatch/api/mentions.go:42"),
+		tx("api/mentions.go", 85, "api.server.sendStoredMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
+			"which hands it the field ctx, which no reached function fills at internal/dispatch/api/mentions.go:42"),
+		tx("api/mentions.go", 96, "api.server.sendForwardedMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
+			"which hands it the field ctx, which no reached function fills at internal/dispatch/api/mentions.go:42"),
 		tx("api/records.go", 31, "api.server.insertRelated", "the parameter ctx, which the function literal at internal/dispatch/api/records.go:19 in api.server.recordRelated's call at internal/dispatch/api/records.go:19, "+
 			"which hands it the parameter ctx, which the function literal at internal/dispatch/api/records.go:25 in api.server.retryRecord's call at internal/dispatch/api/records.go:26, "+
 			"which hands it the field lifetime, which no reached function fills at internal/dispatch/api/records.go:26"),
@@ -123,7 +138,8 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/sessions.go", 18, "api.server.postSession", "store.WithFenceStep with a step that is not the request's at internal/dispatch/api/sessions.go:18"),
 		tx("api/sessions.go", 21, "api.server.postSession", background("docs/docs.go", 39)),
 		tx("api/sessions.go", 24, "api.server.postSession", background("api/sessions.go", 24)),
-		tx("api/sessions.go", 45, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:27, which hands it "+background("api/sessions.go", 27)),
+		tx("api/sessions.go", 28, "api.server.postSession", background("api/sessions.go", 28)),
+		tx("api/sessions.go", 47, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:27, which hands it "+background("api/sessions.go", 27)),
 		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:22, which hands it "+background("api/sessions.go", 22)),
 	}
 	slices.Sort(want)

@@ -292,6 +292,10 @@ type testServerOptions struct {
 	// testServerLogger's, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
+	// afterConditionalEditAdmission is the document service's seam between a conditional edit's
+	// admission and the request's own transaction (docs' AfterConditionalEditAdmissionForTest); nil
+	// runs nothing there, as every server the deployment builds does.
+	afterConditionalEditAdmission func(artifactID string)
 	// logger is where the server writes its lines (Deps.Logger): its access-log lines, its mention
 	// sender's and those of the routes and loops that write through it. Nil is testServerLogger's,
 	// and a test that reads the server's lines passes one of its own (serverLog), so it runs beside
@@ -700,6 +704,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
+	if options.afterConditionalEditAdmission != nil {
+		documentService.AfterConditionalEditAdmissionForTest(options.afterConditionalEditAdmission)
+	}
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
 	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.

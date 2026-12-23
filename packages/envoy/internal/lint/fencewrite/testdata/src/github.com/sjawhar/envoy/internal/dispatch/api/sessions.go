@@ -25,6 +25,8 @@ func (s *server) postSession(w http.ResponseWriter, r *http.Request) {
 	_ = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return tx.Exec(ctx, "insert into sessions (id) values ($1)") })
 	s.ensureSearchTermStats()
 	s.refreshStats(context.Background())
+	commit((*store.Pool).Begin(s.pool, context.Background()))
+	commit((*store.Pool).Begin(s.pool, ctx))
 }
 
 func commit(tx pgx.Tx, err error) {

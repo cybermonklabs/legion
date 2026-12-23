@@ -57,3 +57,71 @@ func (s *server) sendCommentMention(ctx context.Context, item mentionSend) bool 
 func (s *server) releaseMentionClaims(ctx context.Context, item mentionSend) error {
 	return s.pool.Exec(ctx, "update mention_attempts set claimed_at = null")
 }
+
+// startStoredMentionSender hands the constructor that fills the field a callback a helper returns,
+// held in a variable.
+func (s *server) startStoredMentionSender() *mentionSender {
+	send := s.storedMentionSendOf()
+	return newMentionSenderOn(s.lifetime, send, s.releaseMentionClaims)
+}
+
+// startForwardedMentionSender hands such a variable to the constructor that hands it on.
+func (s *server) startForwardedMentionSender() *mentionSender {
+	send := s.forwardedMentionSendOf()
+	return newMentionSender(s.lifetime, send, s.releaseMentionClaims)
+}
+
+func (s *server) storedMentionSendOf() func(ctx context.Context, item mentionSend) bool {
+	return s.sendStoredMention
+}
+
+func (s *server) forwardedMentionSendOf() func(ctx context.Context, item mentionSend) bool {
+	return s.sendForwardedMention
+}
+
+// sendStoredMention is reached only through the field its constructor's parameter fills.
+func (s *server) sendStoredMention(ctx context.Context, item mentionSend) bool {
+	_ = s.pool.Exec(ctx, "update mention_attempts set stored = true")
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false
+	}
+	_ = tx.Commit(ctx)
+	return true
+}
+
+// sendForwardedMention is reached only through the field the forwarded parameter fills.
+func (s *server) sendForwardedMention(ctx context.Context, item mentionSend) bool {
+	_ = s.pool.Exec(ctx, "update mention_attempts set forwarded = true")
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false
+	}
+	_ = tx.Commit(ctx)
+	return true
+}
+
+// mentionLog holds a callback no route runs.
+type mentionLog struct {
+	write func(ctx context.Context, item mentionSend) bool
+}
+
+func newMentionLog(write func(ctx context.Context, item mentionSend) bool) *mentionLog {
+	return &mentionLog{write: write}
+}
+
+// startMentionLog hands a helper's callback, held in a variable of the same name, to the
+// constructor of a field no route runs.
+func (s *server) startMentionLog() *mentionLog {
+	send := s.mentionLogOf()
+	return newMentionLog(send)
+}
+
+func (s *server) mentionLogOf() func(ctx context.Context, item mentionSend) bool {
+	return s.logMention
+}
+
+func (s *server) logMention(ctx context.Context, item mentionSend) bool {
+	_ = s.pool.Exec(ctx, "insert into mention_log (id) values ($1)")
+	return true
+}
