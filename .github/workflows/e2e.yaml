@@ -24,10 +24,10 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #
 # A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
 # --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
-# main's head. release.yaml builds the worker image on every main push, but pushes its `sha-` tag
-# only for a tested tree. The tag may not exist when the nightly starts. A proof that uses its
-# checkout's own image (shared-clone-kind.sh) therefore needs a dispatch. A proof that holds
-# the head's whole answer to a frozen baseline commit's (results-many-heads.sh) also needs a
+# main's head. Release Packages builds and tags the worker image only for an admitted tested
+# source that reaches the image's inputs. The tag may not exist when the nightly starts.
+# A proof that uses its checkout's own image (shared-clone-kind.sh) therefore needs a dispatch.
+# A proof that holds the head's whole answer to a frozen baseline commit's (results-many-heads.sh) also needs a
 # dispatch. An intended change of that answer on main is not a defect.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
