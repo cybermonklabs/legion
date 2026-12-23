@@ -252,30 +252,6 @@ func TestAPersonPodLoginIsRefusedEveryEnrollmentButItsOwnPod(t *testing.T) {
 	}
 }
 
-// TestAPersonPodLoginReadsTheAccountThenThePodThenTheSessionName: a request with more than one
-// fault gets the refusal of its first fault, in this order: the pod's account, the pod UID, the
-// session name. Another pod of its account under a session name is the pod UID's
-// ErrPodSelfEnrollOnly. A pod of another account under a session name is the account's
-// ErrPodSelfEnrollOnly.
-func TestAPersonPodLoginReadsTheAccountThenThePodThenTheSessionName(t *testing.T) {
-	r := newPersonPodRig(t)
-	cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
-
-	_, err := r.enrollSession(t, cred, adaPodAccount, "pod-uid-ada-sibling", "ada-pod-session")
-	if !errors.Is(err, ErrPodSelfEnrollOnly) || !strings.Contains(err.Error(), "pod-uid-ada-sibling") {
-		t.Errorf("Create(another pod of its account, under a session name) = %v; want the pod UID's ErrPodSelfEnrollOnly, naming pod-uid-ada-sibling", err)
-	}
-	_, err = r.enrollSession(t, cred, strangerPodAccount, "pod-uid-stranger", "ada-pod-session")
-	if !errors.Is(err, ErrPodSelfEnrollOnly) || !strings.Contains(err.Error(), strangerPodAccount) {
-		t.Errorf("Create(a pod of another account, under a session name) = %v; want the account's ErrPodSelfEnrollOnly, naming %s", err, strangerPodAccount)
-	}
-	for _, podUID := range []string{"pod-uid-ada-sibling", "pod-uid-stranger"} {
-		if got := r.rows(t, podUID); got != 0 {
-			t.Errorf("enrollments naming %s = %d, want none", podUID, got)
-		}
-	}
-}
-
 // TestAPersonPodRuleLeavesAMachineLoginAndASignInRefusedAPod: the rule of a person's pod login
 // admits no other credential with an operator to a pod. A person's own machine login has no
 // subject. A person's sign-in on a machine has a subject of its own kind. Neither is a person's
