@@ -1,0 +1,84 @@
+import Engine.Contracts
+
+namespace Engine.V7.Contracts.Proofs.R9A
+
+open Engine.V6 TimedFleet
+
+private theorem notSentFromLabel {rules : Rules} {r : Runner rules} {n id key}
+    (label : timedEvent (r.event n) = none) : ¬ StartSent r n id key := by
+  intro sent
+  have seen : timedEvent (r.event n) = some (.send id) := sent.1
+  rw [label] at seen
+  cases seen
+
+private theorem queueExpiresExactly {rules : Rules} {s t : RuleRunner.State} {p id}
+    (move : RuleRunner.Step rules s p (.queueExpired id) t) :
+    ∃ ticket, PendingStart s id ticket ∧ s.fleet.fleet.startsOpen ∧ ticket.dueAt ≤ s.fleet.now ∧
+      t.fleet.fleet.engine.failures id = some .queueExpired ∧
+      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
+  obtain ⟨_, ticket, pending, unsent, due, after⟩ := move.queueExpiry
+  have openGate : s.fleet.fleet.startsOpen := by cases move; assumption
+  refine ⟨ticket, ⟨pending.1, unsent, pending.2.1, pending.2.2⟩, openGate, due, ?_, ?_⟩
+  · rw [after]
+    simp [NativeTiming.expireQueue, TimedFleet.State.afterFailure, put]
+  · change t.fleet.fleet.engine.world.daemon.attempts id = _
+    rw [after]
+    simp [NativeTiming.expireQueue, TimedFleet.State.afterFailure, put]
+
+/-- Expiry before sending has a conclusive, distinct queue-failure result. -/
+theorem queueExpirySettlesUnsent (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (expired : (project r input).queueExpired n id) :
+    ∃ ticket, PendingStart (r.state n) id ticket ∧ StartSettled r (project r input) n id ticket := by
+  obtain ⟨label, move⟩ := (projectedQueueExpiry r input n id).mp expired
+  obtain ⟨ticket, pending, openGate, due, failed, ended⟩ := queueExpiresExactly move
+  have noSend : ¬ StartSent r n id ticket.key := notSentFromLabel (by rw [label]; rfl)
+  exact ⟨ticket, pending, Or.inr (Or.inl ⟨Or.inr (Or.inr
+    ⟨openGate, pending.2.1, due, expired, by rw [failed]; decide, ended⟩), noSend⟩)⟩
+
+/-- An authorized cancellation settles the exact unsent ticket, not a runtime failure. -/
+theorem cancellationSettlesUnsent (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (cancelled : (project r input).cancelledStart n id) :
+    ∃ ticket, PendingStart (r.state n) id ticket ∧ StartSettled r (project r input) n id ticket := by
+  obtain ⟨issue, event⟩ := cancelled
+  have move := (r.nativeStepAt n _ event (by intro a impossible; cases impossible)).drainEffect
+  obtain ⟨_, _, _, _, ⟨ticket, pending, _⟩, obsolete, _⟩ := move.cancelledStartExactly
+  have noSend : ¬ StartSent r n id ticket.key := notSentFromLabel (by rw [event]; rfl)
+  have noDebt : StartNoLongerOwed r (project r input) n id ticket.key := Or.inr (Or.inr ⟨issue, event⟩)
+  exact ⟨ticket, ⟨pending.1, move.cancelledStartUnsent, pending.2.1, pending.2.2⟩,
+    Or.inr (Or.inl ⟨Or.inr (Or.inl ⟨noDebt, obsolete⟩), noSend⟩)⟩
+
+private theorem receivedAttempt {before after : World} {id : SessionId} {ticket : StartClock}
+    (move : Move before .daemon (.receiveRunning id) after)
+    (pending : before.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩) :
+    after.daemon.attempts id = some ⟨ticket.key, ticket.role, .running⟩ := by
+  cases move
+  expose_names
+  have exactAttempt := Option.some.inj (intent.symm.trans pending)
+  subst_vars
+  simp [put]
+
+private theorem readySettlesExactly {rules : Rules} {s t : RuleRunner.State} {p id}
+    (move : RuleRunner.Step rules s p (.acceptReady id) t) :
+    ∃ ticket, (timed s).pending id ticket ∧ (timed s).sent id = some () ∧
+      (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .running⟩ := by
+  cases move
+  expose_names
+  refine ⟨ticket, pending, sent, ?_⟩
+  have exactAttempt := receivedAttempt receives pending.2.2
+  by_cases worker : ticket.role = .worker <;> simpa [NativeTiming.acceptReady, worker] using exactAttempt
+
+/-- A ready handler settles the exact sent ticket as running, not merely buffered. -/
+theorem readyReceiptSettlesSent (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (taken : r.event n = .acceptReady id) :
+    ∃ ticket, (timed (r.state n)).pending id ticket ∧ StartSettled r (project r input) n id ticket := by
+  obtain ⟨ticket, pending, sent, running⟩ :=
+    readySettlesExactly (r.nativeStepAt n _ taken (by intro a impossible; cases impossible))
+  have seen : Seen r n (.connected id) := by change timedEvent (r.event n) = _; rw [taken]; rfl
+  exact ⟨ticket, pending, Or.inl ⟨seen, sent, pending.2.1, running⟩⟩
+
+#print axioms readyReceiptSettlesSent
+
+#print axioms queueExpirySettlesUnsent
+#print axioms cancellationSettlesUnsent
+
+end Engine.V7.Contracts.Proofs.R9A
