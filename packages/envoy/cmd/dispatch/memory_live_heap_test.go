@@ -46,7 +46,9 @@ import (
 // Every collection between the two is read from the trace, where each has written its line before
 // the next one begins (a collection holds the runtime's gcsema from its start until after its
 // line, and the next one takes gcsema to start), so all of them are there by the time the second
-// reports itself.
+// reports itself. The window is read from before the first ask (tryCollect), not from after its
+// report: a collection the runtime starts on its own after the server reads the first one's number
+// can write its line before that report.
 
 // liveHeapServerEnv is the environment tryLiveHeapAboveIdle reads a server under: collections
 // with the world stopped, one each time the heap grows 5% past what the last found live, and each
@@ -64,13 +66,14 @@ var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, 
 
 // logLine is one line the server's slog handler writes (main's slog.NewTextHandler): written
 // whole, it can land between the runtime's writes of a collection's line, which collections drops
-// it from before it reads that line.
+// it from before it reads that line. So can the server's report of a collection it was asked for
+// (collectedLine), which the window holds from its first ask on.
 var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
 
 // collections are the collections output's trace lines report, in order.
 func collections(output string) ([]collection, error) {
 	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(logLine.ReplaceAllString(output, ""), -1) {
+	for _, match := range gctraceLine.FindAllStringSubmatch(collectedLine.ReplaceAllString(logLine.ReplaceAllString(output, ""), ""), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
 			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
@@ -121,8 +124,8 @@ func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
 	held := max(idle.live, last.live)
 	next := idle.number + 1
 	for _, cycle := range trace {
-		// The first collection's own line can follow its report, and the last's can still be on
-		// its way; their reports already carry both.
+		// The window holds the first collection's own line and any before it, and the last's line
+		// can still be on its way; their reports already carry both.
 		if cycle.number <= idle.number || cycle.number >= last.number {
 			continue
 		}
