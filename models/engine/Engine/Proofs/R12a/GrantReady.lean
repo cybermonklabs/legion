@@ -14,7 +14,7 @@ private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 sample after the shared configured reserve, grant, intent, and send prefix. -/
 def architectBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := grantLaunchState merge 6
-  { s with native := { s.native with pendingInput := some (.ready 3) } }
+  { s with native := s.native.ingest s.fleet.now (.ready 3) }
 
 private def runtimeAnswer (s : RuleRunner.State) : World :=
   let w := world s
@@ -56,7 +56,7 @@ theorem architectReadyFromSent (merge : OpaqueMerge.State) :
       intro effect queued
       have exact := Option.some.inj queued
       subst effect
-      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
   refine ⟨.ingress _ _ rfl, ?_, rfl, rfl⟩
   exact .acceptReady _ 3 ticket (runtimeAnswer s) rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (Rules.permitsEpochZero _ _ _ rfl)⟩
@@ -101,16 +101,26 @@ theorem configuredStopFromRunningArchitect (merge : OpaqueMerge.State) :
     refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect queued
       cases kind <;> try cases queued
-      by_cases numbered : id = 2
-      · subst id
-        by_cases issued : i = 0
-        · subst i
-          have selected := Option.some.inj queued
-          subst effect
-          exact ⟨rfl, rfl, row, rfl, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
-        · simp [NativeDrain.captureQueue, NativeDrain.world, q, stopRequested, advance, stopRequest, key, Ne.symm issued,
-            put] at queued
-      · simp [NativeDrain.captureQueue, Ne.symm numbered] at queued
+      have authors : (decide (2 = id ∧ s.fleet.fleet.finalRequests id = none) &&
+          (q.fleet.fleet.finalRequests id).any (fun req => decide (req.key.issue = i))) = true := by
+        change (if (decide (2 = id ∧ s.fleet.fleet.finalRequests id = none) &&
+          (q.fleet.fleet.finalRequests id).any (fun req => decide (req.key.issue = i))) then _ else none) =
+          some effect at queued
+        split at queued
+        · assumption
+        · cases queued
+      have numbered : 2 = id := by
+        by_cases same : 2 = id
+        · exact same
+        · simp [same] at authors
+      subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i) = true at authors
+        exact (of_decide_eq_true authors).symm
+      subst i
+      have selected := Option.some.inj queued
+      subst effect
+      exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
     · rintro _ ⟨kind, _⟩ taken
       cases kind <;> cases taken
   have commitDrain : Original.permitsDrainFleet q (.base (.terminal (.answer 2))) t.fleet := by
@@ -121,12 +131,18 @@ theorem configuredStopFromRunningArchitect (merge : OpaqueMerge.State) :
       · subst i
         have exactRow : row = x := Option.some.inj found
         subst x
-        exact ⟨row.withStop key (.person 0), by simp [t, firstCommittedStop, advance, World.stopFamily, key, put], rfl, rfl⟩
-      · have absent : (world q).dispatch.issues i = none := by
-          change put (fun _ => none) 0 (some row) i = none
-          simp [put, localRow]
-        rw [absent] at found
-        cases found
+        exact ⟨row.withStop key (.person 0), by
+          change ((world q).stopFamily key row (.person 0)).dispatch.issues 0 = _
+          simp [World.stopFamily, key, put], rfl, rfl⟩
+      · change (world q).dispatch.issues i = some x at found
+        change ∃ y, ((world q).stopFamily key row (.person 0)).dispatch.issues i = some y ∧
+          y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless
+        by_cases descendant : (world q).stopDescendant 0 i = true
+        · by_cases done : x.row.status = .done
+          · exact ⟨x, by simp [World.stopFamily, key, put, localRow, descendant, found, done], rfl, rfl⟩
+          · exact ⟨x.withStop (x.key i) (.person 0), by
+              simp [World.stopFamily, key, put, localRow, descendant, found, done], rfl, rfl⟩
+        · exact ⟨x, by simp [World.stopFamily, key, put, localRow, descendant, found], rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ _ queued
       cases kind <;> cases queued
     · rintro i ⟨kind, id⟩ taken
@@ -144,7 +160,7 @@ theorem configuredStopFromRunningArchitect (merge : OpaqueMerge.State) :
       intro effect queued
       have chosen := Option.some.inj queued
       subst effect
-      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+      exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
   have submit : RuleRunner.Step Original s .agent (.fleet (.base (.terminal (.submit 2)))) q :=
     .fleet _ (.native (.base _ _ _ _ requested trivial trivial)) (by intro _ missing; cases missing)
       rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ requestDrain
@@ -152,7 +168,8 @@ theorem configuredStopFromRunningArchitect (merge : OpaqueMerge.State) :
     .fleet _ (.native (.base _ _ _ _ accepted trivial trivial)) (by intro _ missing; cases missing)
       rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ commitDrain
   refine ⟨submit, reply, ⟨row.withStop key (.person 0), ?_, rfl, rfl⟩, rfl⟩
-  simp [t, firstCommittedStop, advance, World.stopFamily, key, put]
+  change ((world q).stopFamily key row (.person 0)).dispatch.issues 0 = _
+  simp [World.stopFamily, key, put]
 
 private def resumeEdge : TimedFleet.Event := .base (.engine (.engine (.resumed 0)))
 
@@ -170,9 +187,9 @@ theorem configuredResumeKeepsOldAttempt (merge : OpaqueMerge.State) :
   let s := firstCommittedStop merge
   let t := resumedAfterStop merge
   let x := row.withStop key (.person 0)
-  have found := (configuredStopFromRunningArchitect merge).2.2.1
   have exactRow : (world s).dispatch.issues 0 = some x := by
-    simp [s, x, firstCommittedStop, advance, World.stopFamily, key, put]
+    change ((world (stopRequested merge)).stopFamily key row (.person 0)).dispatch.issues 0 = _
+    simp [x, World.stopFamily, key, put]
   have core := Move.resume (world s) 0 x (.person 0) exactRow rfl rfl
   have native : TimedFleet.Step s.fleet .dispatch resumeEdge t.fleet :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ core rfl) trivial trivial) trivial trivial
@@ -184,15 +201,20 @@ theorem configuredResumeKeepsOldAttempt (merge : OpaqueMerge.State) :
       · subst i
         have equal := Option.some.inj (present.symm.trans exactRow)
         subst prior
-        exact ⟨_, by simp [t, resumedAfterStop, World.resume, put], rfl, rfl⟩
-      · exact ⟨prior, by simpa [t, resumedAfterStop, World.resume, put, target] using present, rfl, rfl⟩
+        exact ⟨_, by
+          change ((world s).resume 0 x).dispatch.issues 0 = _
+          simp [World.resume, put], rfl, rfl⟩
+      · exact ⟨prior, by
+          change ((world s).resume 0 x).dispatch.issues i = some prior
+          simpa [World.resume, put, target] using present, rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ _ queued
       cases kind <;> cases queued
     · rintro _ ⟨kind, _⟩ taken
       cases kind <;> cases taken
   refine ⟨.fleet _ (.native native) (by intro _ missing; cases missing) rfl trivial
-    (Or.inl rfl) ⟨trivial, trivial⟩ drain, rfl, _, ?_, rfl⟩
-  simp [t, resumedAfterStop, World.resume, put]
+    (Or.inl rfl) ⟨trivial, trivial⟩ drain, rfl, { x with row := x.row.edit .todo false }, ?_, rfl⟩
+  change ((world s).resume 0 x).dispatch.issues 0 = _
+  simp [World.resume, put]
 
 /-- The configured boot prefix through the first resume, with no stop feed.
 The receipt at 6 follows the actual send at 5. -/
@@ -231,8 +253,8 @@ theorem stopResumePrefixStep (merge : OpaqueMerge.State) (n : Nat) (valid : n < 
       have next : n + 1 ≤ 6 := by omega
       simpa only [stopResumeState, stopResumeOwner, stopResumeEvent, grant, old, next, ite_true] using
         grantLaunchStep merge n grant
-    · have cases : n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 := by omega
-      rcases cases with equal | equal | equal | equal | equal <;> subst n
+    · have remaining : n = 6 ∨ n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 := by omega
+      rcases remaining with equal | equal | equal | equal | equal <;> subst n
       · exact (architectReadyFromSent merge).1
       · exact (architectReadyFromSent merge).2.1
       · exact (configuredStopFromRunningArchitect merge).1

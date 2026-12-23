@@ -48,13 +48,16 @@ private theorem originalRetiresAtBoundedFeed (r : Runner Original) {b : Boundary
   obtain ⟨phase, present⟩ := originalAttemptIdentity r (Nat.succ_le_of_lt later) found
   have takes := originalStopRetiresAtArrival r label
     ((r.configurationIsImmutable (arrival + 1)).trans configured) present ⟨sameIssue, older⟩
-  exact ⟨takes.2.1, takes.2.2.le.trans (onTime.trans (Nat.add_le_add_left bounds _))⟩
+  refine ⟨takes.2.1, ?_⟩
+  rw [takes.2.2]
+  exact onTime.trans (Nat.add_le_add_left bounds _)
 
 theorem originalRetirement (r : Runner Original) {limits : Limits}
     (configured : (r.state 0).native.limits = some limits) (b : Boundary) : Retirement r b := by
   constructor
   · intro n stop arrival id a feed found sameIssue older running k afterArrival still
-    obtain ⟨_, later, _, label, bounds, onTime⟩ := feed
+    have details := feed
+    obtain ⟨_, later, _, label, bounds, onTime⟩ := details
     have retired := (originalRetiresAtBoundedFeed r configured feed found sameIssue older).1
     have beforeRetired : k < arrival + 2 := by
       by_cases early : k < arrival + 2
