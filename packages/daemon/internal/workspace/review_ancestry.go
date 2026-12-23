@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -24,9 +24,8 @@ const (
 
 var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
 
-// mergeBase returns a verified best common ancestor. Of several, it is the one Git's merge-base
-// prints: the newest committer date, and of that date the one its walk from left and right reaches
-// first (firstReached), which reads no commit outside the verified set.
+// mergeBase returns a verified best common ancestor. When there are several, prefer the
+// newest committer date, as Git does, without walking outside the verified set to sort it.
 func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right string) (string, error) {
 	best, err := store.bestCommonAncestors(ctx, left, right)
 	if err != nil {
@@ -38,105 +37,13 @@ func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right strin
 	case 1:
 		return best[0], nil
 	}
-	var newest uint64
-	for _, id := range best {
-		newest = max(newest, store.commits[id].date)
-	}
-	chosen, found := store.firstReached(left, right, func(id string) bool {
-		return store.commits[id].date == newest && slices.Contains(best, id)
-	})
-	if !found {
+	args := slices.Concat([]string{"rev-list", "--no-walk=sorted", "--max-count=1"}, best, []string{"--"})
+	result, err := store.gitOK(ctx, store.objects, "", args...)
+	chosen := strings.TrimSpace(result.Stdout)
+	if err != nil || !slices.Contains(best, chosen) {
 		return "", fmt.Errorf("cannot select a verified merge base of %s and %s", left, right)
 	}
 	return chosen, nil
-}
-
-// firstReached is the first commit for which wanted holds that Git's merge-base, with no
-// commit-graph, finds common to left and right (paint_down_to_common in Git's commit-reach.c). Its
-// walk takes the newest commit queued, and of one date the one queued first; it marks each parent
-// with the sides that reach it, queueing the parent again whenever that adds a side, and passes a
-// dominated mark down from each commit both sides reach. Taking only verified commits, this walk
-// still reaches in Git's order the tips, the commits that one tip and no common ancestor reach, and
-// the best common ancestors: commonAncestors verified each of them, and each child of one of them
-// that a tip reaches is one of them, so no other commit queues or marks one of them.
-func (store *reviewObjectStore) firstReached(left, right string, wanted func(string) bool) (string, bool) {
-	marks := make(map[string]uint8)
-	var queue reviewWalkQueue
-	put := func(id string, ancestry uint8) {
-		marks[id] |= ancestry
-		queue.put(id, store.commits[id].date)
-	}
-	put(left, reviewLeft)
-	put(right, reviewRight)
-	for len(queue.entries) != 0 {
-		id := queue.get()
-		ancestry := marks[id]
-		if ancestry == reviewLeft|reviewRight {
-			if wanted(id) {
-				return id, true
-			}
-			ancestry |= reviewDominated
-		}
-		for _, parent := range store.commits[id].parents {
-			if _, verified := store.commits[parent]; verified && marks[parent]&ancestry != ancestry {
-				put(parent, ancestry)
-			}
-		}
-	}
-	return "", false
-}
-
-// reviewWalkQueue is a binary heap in the order of Git's prio_queue under paint_down_to_common with
-// no commit-graph: the newest committer date first, and of one date the entry put first.
-type reviewWalkQueue struct {
-	entries []reviewQueuedCommit
-	puts    int
-}
-
-type reviewQueuedCommit struct {
-	id   string
-	date uint64
-	put  int
-}
-
-func (queue *reviewWalkQueue) before(i, j int) bool {
-	a, b := &queue.entries[i], &queue.entries[j]
-	return a.date > b.date || a.date == b.date && a.put < b.put
-}
-
-func (queue *reviewWalkQueue) put(id string, date uint64) {
-	queue.entries = append(queue.entries, reviewQueuedCommit{id, date, queue.puts})
-	queue.puts++
-	for i := len(queue.entries) - 1; i > 0; {
-		parent := (i - 1) / 2
-		if !queue.before(i, parent) {
-			break
-		}
-		queue.entries[i], queue.entries[parent] = queue.entries[parent], queue.entries[i]
-		i = parent
-	}
-}
-
-func (queue *reviewWalkQueue) get() string {
-	first := queue.entries[0].id
-	last := len(queue.entries) - 1
-	queue.entries[0] = queue.entries[last]
-	queue.entries = queue.entries[:last]
-	for i := 0; ; {
-		child := 2*i + 1
-		if child >= last {
-			break
-		}
-		if child+1 < last && queue.before(child+1, child) {
-			child++
-		}
-		if !queue.before(child, i) {
-			break
-		}
-		queue.entries[i], queue.entries[child] = queue.entries[child], queue.entries[i]
-		i = child
-	}
-	return first
 }
 
 // isAncestor is whether ancestor is head or one of head's verified ancestors. The walk's common
@@ -180,6 +87,11 @@ func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, r
 		}
 	}
 	return best, nil
+}
+
+type reviewCommit struct {
+	parents []string
+	date    uint64
 }
 
 type reviewPaintEntry struct {
@@ -641,15 +553,36 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	}
 }
 
+// An absent or malformed date gets no priority rather than making its edges
+// unreadable. A timestamp from the message is not a commit header.
+func reviewCommitDate(body []byte) uint64 {
+	before, committer, ok := bytes.Cut(body, []byte("\ncommitter "))
+	if !ok || bytes.Contains(before, []byte("\n\n")) {
+		return 0
+	}
+	committer, _, _ = bytes.Cut(committer, []byte("\n"))
+	zone := bytes.LastIndexByte(committer, ' ')
+	if zone == -1 {
+		return 0
+	}
+	withoutZone := committer[:zone]
+	sep := bytes.LastIndexByte(withoutZone, ' ')
+	date, err := strconv.ParseUint(string(withoutZone[sep+1:]), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return date
+}
+
 func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []string) error {
 	read := func(ids []string) error {
 		return store.readEach(ctx, "commit", ids, false, func(i int, body []byte) error {
 			id := ids[i]
-			commit, err := parseReviewCommit(id, body)
+			parents, err := reviewCommitParents(id, body)
 			if err != nil {
 				return &reviewObjectError{"commit", id, err}
 			}
-			store.commits[id] = commit
+			store.commits[id] = reviewCommit{parents, reviewCommitDate(body)}
 			return nil
 		})
 	}
@@ -688,70 +621,6 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 		return nil
 	}
 	return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
-}
-
-// reviewCommit is a verified commit as Git reads it from its object.
-type reviewCommit struct {
-	parents []string
-	date    uint64
-}
-
-// parseReviewCommit is the verified commit oid: its parents (reviewCommitParents) and the committer
-// date in the headers that follow its tree and parent lines (reviewCommitDate).
-func parseReviewCommit(oid string, body []byte) (reviewCommit, error) {
-	parents, err := reviewCommitParents(oid, body)
-	if err != nil {
-		return reviewCommit{}, err
-	}
-	headers := body
-	for range 1 + len(parents) {
-		_, headers, _ = bytes.Cut(headers, []byte("\n"))
-	}
-	return reviewCommit{parents, reviewCommitDate(headers)}, nil
-}
-
-// reviewCommitDate is the committer date Git reads from the headers that follow a commit's tree and
-// parent lines (parse_commit_date in Git's commit.c): they open with an "author" line and then a
-// "committer" line, whose date is what follows its last ">" and Git's spaces, read as strtoumax
-// reads a number in base 10. Git reads 0 for headers that lack any of that.
-func reviewCommitDate(headers []byte) uint64 {
-	if len(headers) <= len("author") || !bytes.HasPrefix(headers, []byte("author")) {
-		return 0
-	}
-	_, committer, _ := bytes.Cut(headers, []byte("\n"))
-	if len(committer) <= len("committer") || !bytes.HasPrefix(committer, []byte("committer")) {
-		return 0
-	}
-	line, _, ended := bytes.Cut(committer, []byte("\n"))
-	email := bytes.LastIndexByte(line, '>')
-	if !ended || email < 0 {
-		return 0
-	}
-	// Git skips its own spaces (sane_ctype), not C's: tab, carriage return and space, as the line
-	// holds no line feed.
-	date := bytes.TrimLeft(line[email+1:], "\t\r ")
-	if len(date) == 0 || date[0] != '-' && (date[0] < '0' || date[0] > '9') {
-		return 0
-	}
-	negative := date[0] == '-'
-	if negative {
-		date = date[1:]
-	}
-	var n uint64
-	for _, c := range date {
-		if c < '0' || c > '9' {
-			break
-		}
-		digit := uint64(c - '0')
-		if n > (math.MaxUint64-digit)/10 {
-			return math.MaxUint64
-		}
-		n = n*10 + digit
-	}
-	if negative {
-		return -n
-	}
-	return n
 }
 
 // reviewCommitParents is the parents of the verified commit oid as Git reads them from its object
