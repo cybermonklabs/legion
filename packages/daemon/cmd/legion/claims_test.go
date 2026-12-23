@@ -244,6 +244,10 @@ func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, sup
 
 func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
 
+func (s *memoryClaims) ClearGitHubRoleEnd(context.Context, legionclaim.Token, supervise.GitHubRoleEnd) error {
+	return errors.New("the command fixture does not retire GitHub roles")
+}
+
 // MarkDeliveryRan marks nothing: these rows keep no delivery.
 func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
 

@@ -2516,6 +2516,10 @@ func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.C
 	return s.PutClaim(context.Background(), c)
 }
 
+func (s *supervisedSandboxStore) ClearGitHubRoleEnd(context.Context, claim.Token, supervise.GitHubRoleEnd) error {
+	return errors.New("the sandbox fixture does not retire GitHub roles")
+}
+
 // MarkDeliveryRan marks nothing: this store keeps no delivery.
 func (*supervisedSandboxStore) MarkDeliveryRan(context.Context, claim.Token, string) error {
 	return nil

@@ -280,6 +280,10 @@ func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return s.PutClaim(ctx, c)
 }
 
+func (s *relaunchingStore) ClearGitHubRoleEnd(context.Context, claim.Token, supervise.GitHubRoleEnd) error {
+	return errors.New("the relaunch fixture does not retire GitHub roles")
+}
+
 // MarkDeliveryRan marks nothing: this fake keeps no delivery.
 func (s *relaunchingStore) MarkDeliveryRan(context.Context, claim.Token, string) error { return nil }
 

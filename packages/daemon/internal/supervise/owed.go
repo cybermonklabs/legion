@@ -423,9 +423,10 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 	}
 	// The reports and the acts are taken before the mark goes, since the mark is what holds them.
 	reports, retire, completion, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.completion, m.owedWrite.after
+	githubRoleEnd := m.owedWrite.githubRoleEnd
 	m.owedWrite = nil
 	if retire != "" {
-		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
+		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion, githubRoleEnd: githubRoleEnd}
 	}
 	m.log.Info(repairedWriteLine, "store", method)
 	m.act(ctx, after)

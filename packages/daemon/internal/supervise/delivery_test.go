@@ -224,6 +224,13 @@ func TestFailedRetirementDoesNotPublishItsGitHubRoleEnd(t *testing.T) {
 	if c := h.store.load(h.token); c.Pending == nil || len(c.GitHubRoleEnds) != 0 {
 		t.Fatalf("ordinary claim write published an uncommitted retirement: pending=%v ends=%+v", c.Pending, c.GitHubRoleEnds)
 	}
+	h.store.fail("RetireDelivery", nil)
+	h.must(StreamTurnEnd{Claim: testToken})
+	h.settle(h.m)
+	start := <-broker.calls
+	if got, active, err := broker.GitHubRoleStep(h.ctx, start.enrollment); got != start.step || active || err != nil {
+		t.Fatalf("ordinary write lost the owed role end before retirement: step=%q active=%t err=%v", got, active, err)
+	}
 }
 
 func TestFailedGitHubRoleAcknowledgementRetainsTheExactPair(t *testing.T) {
