@@ -98,6 +98,8 @@ export type ThreadRecord =
   | (RecordFields & {
       readonly kind: "ask";
       readonly root: AskWithTrees;
+      /** The host's full ask read, from a thread page or its address lookup. */
+      readonly askRead?: AskRead;
       /** The ask's comments, oldest first. */
       readonly replies: readonly CommentWithTrees[];
     })
@@ -276,7 +278,8 @@ function commentRecord(
 function askRecords(
   ask: AskWithTrees,
   comments: readonly CommentWithTrees[],
-  lastActivity: string | undefined
+  lastActivity: string | undefined,
+  askRead: AskRead | undefined
 ): ThreadRecord[] {
   const answerer: Actor | undefined =
     ask.answer === null ? undefined : { id: ask.answer.user, kind: "user" };
@@ -320,6 +323,7 @@ function askRecords(
   ].sort((one, two) => compareTimestamps(one.at, two.at));
   const record: ThreadRecord = {
     ...fieldsOf(head, writes, shared),
+    askRead,
     kind: "ask",
     replies: head.posts,
     root: ask,
@@ -421,8 +425,15 @@ export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
             "last_activity_at" in source ? source.last_activity_at : undefined
           )
         : "ask" in source
-          ? askRecords(source.ask, source.replies ?? [], undefined)
-          : askRecords(source, source.thread?.replies ?? [], source.last_activity_at);
+          ? askRecords(source.ask, source.replies ?? [], undefined, source)
+          : askRecords(
+              source,
+              source.thread?.replies ?? [],
+              source.last_activity_at,
+              source.thread == null
+                ? undefined
+                : { ask: source, ...source.thread, mark: source.mark }
+            );
   return records.sort(
     (one, two) =>
       compareTimestamps(two.lastActivity, one.lastActivity) || (two.id > one.id ? 1 : -1)

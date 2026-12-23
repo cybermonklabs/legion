@@ -450,6 +450,8 @@ export interface ApprovalChipProps {
   variant?: "header" | "list";
   /** The issue header exposes review actions only after an approval request exists. */
   showActions?: boolean;
+  /** False when the request's document list already names the scope beside the chip. */
+  showScope?: boolean;
   /** `contents` lets a parent flex group place the state chip and actions independently. */
   layout?: "contents" | "inline";
   /** Whether Approve and Request changes sit in one box that does not wrap, so in a parent's line
@@ -506,6 +508,7 @@ export function ApprovalChip({
   size = "default",
   variant = "list",
   showActions = variant === "header",
+  showScope = true,
 }: ApprovalChipProps): ReactNode {
   const { approval } = artifact;
   const [reviewsOpen, setReviewsOpen] = useState(false);
@@ -770,7 +773,7 @@ export function ApprovalChip({
         }
         type="button"
       >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest, showScope)}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

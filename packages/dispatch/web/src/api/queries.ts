@@ -167,6 +167,13 @@ export const issueAsksQuery = (key: string) =>
     queryFn: () => api.listIssueAsks(key, "all"),
   });
 
+/** The same issue owner's asks, with threads for hosts that draw the shared card. */
+export const issueAskThreadsQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["asks", key, "thread"],
+    queryFn: () => api.listIssueAskThreads(key, "all"),
+  });
+
 /** Each version of each phase handoff of one issue, without its body
  *  (`GET /api/v1/issues/{key}/handoffs`): the Conversation's handoff cards and Dashboard's phase
  *  track read the one key, which a handoff's event refreshes (`api/event-refresh.ts`). A card

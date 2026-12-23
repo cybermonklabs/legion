@@ -4,8 +4,6 @@ import { answers, type CoverageEntry, cells } from "../../__tests__/composer-cen
 const HOST = "Dashboard thread item";
 const TYPED = ["typed"];
 const REPLY = "ReplyThread | ReplyThread <MentionComposer mutationKey={replySendKey(root.id)}>";
-const ASK = "AskThreadItem | AskThreadItem <AskReplyComposer>";
-const ANSWER = "AskBody <MentionField askAnswer={true}> | address prop | useAskAnswerForm({ ask })";
 
 const REASONS = {
   1: "1. An item belongs to its issue. Changing issues on today's page remounts IssueDetail, not the owner of a mounted composer. The return to an issue draws its rows again, as the list-removal row does.",
@@ -19,7 +17,6 @@ const returns = (kind: string) =>
   cells(`${HOST} · an item leaves the list, then returns · ${kind}`, TYPED);
 const allReturns = ["comment", "message", "ask"].flatMap(returns);
 const allPages = ["comment", "message", "ask"].flatMap(pages);
-const sameAsk = { row: `${HOST} · an answer stays with its ask across waiting items · typed` };
 
 export const coverage: readonly CoverageEntry[] = [
   ...answers(
@@ -68,18 +65,6 @@ export const coverage: readonly CoverageEntry[] = [
     returns("message")
   ),
 
-  ...answers(`${ASK} | address prop | ask={ask}`, returns("ask")),
-  ...answers(
-    `${ASK} | conditional | (takesReply(ask)) ? …`,
-    cells(`${HOST} · the ask opens again, then settles`, TYPED)
-  ),
-  ...answers(
-    `${ASK} | lifetime | <AskReplyComposer>`,
-    cells(`${HOST} · the page reloaded, then back · ask`, TYPED)
-  ),
-  ...answers(`${ASK} | early return | if (read === undefined) return …`, reads("ask")),
-  ...answers(`DashboardAskBody | ${ANSWER}`, sameAsk),
-
   ...answers(
     'ThreadItem | CommentThread | conditional | switch (row.kind) case "comment"',
     returns("comment")
@@ -92,11 +77,6 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("ThreadItem | MessageThread | address prop | issueKey={issueKey}", issueAddress),
   ...answers("ThreadItem | MessageThread | address prop | row={row}", returns("message")),
-  ...answers(
-    'ThreadItem | AskThreadItem | conditional | switch (row.kind) case "ask"',
-    returns("ask")
-  ),
-  ...answers("ThreadItem | AskThreadItem | address prop | row={row}", returns("ask")),
   ...answers('ItemBody | ThreadItem | conditional | switch (item.kind) case "thread"', allReturns),
   ...answers("ItemBody | ThreadItem | address prop | issueKey={issue.key}", issueAddress),
   ...answers("ItemBody | ThreadItem | address prop | row={item.row}", allReturns),
