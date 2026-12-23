@@ -246,12 +246,13 @@ type SendRequest struct {
 	MessageBody
 	TargetSession string `json:"target_session,omitempty"`
 	// ConnectedOnly asks for a target that is not connected now to be refused rather than written
-	// to: a stopped one, and one whose entry stands while its connection probe meets no
-	// responders, which an answer without the flag names unresponsive. Dispatch sets it on every
-	// send of a model or thinking switch (isSessionSwitch in internal/dispatch/api), because a
-	// switch that applied at an unknown later time is worse for its sender than no switch at all,
-	// and on every send of a message whose agents-route request set it. Absent, which is every
-	// other sender and every older client, nothing changes.
+	// to: a stopped one, one whose entry stands while its connection probe meets no responders,
+	// which an answer without the flag names unresponsive, and one with no entry that runs while
+	// its known-session record declares no delivery mode, a record that takes every mode. Dispatch
+	// sets it on every send of a model or thinking switch (isSessionSwitch in
+	// internal/dispatch/api), because a switch that applied at an unknown later time is worse for
+	// its sender than no switch at all, and on every send of a message whose agents-route request
+	// set it. Absent, which is every other sender and every older client, nothing changes.
 	ConnectedOnly bool `json:"connected_only,omitempty"`
 	// Role marks a send Dispatch makes for a route to a role with that role, which the envelope
 	// then carries (Envelope.Role): the target is the session the role's claim named when

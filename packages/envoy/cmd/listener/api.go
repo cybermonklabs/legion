@@ -808,26 +808,25 @@ func deliveryModeVerdict(sessionID string, entry session.SessionEntry, payload s
 }
 
 // recordDeliveryModeVerdict judges a send to sessionID, which the session registry holds no entry
-// for within the gone horizon, by the known-session record it does have. The record's
-// capabilities are the ones the session last registered with, so a session with no entry is
-// judged by its own word exactly as a live one is judged by its entry.
+// for within the gone horizon, by the known-session record it does have, whether the session runs
+// or has stopped: the capabilities the session last registered with, save the case below.
 //
 // A record carrying no capabilities at all is one whose plugin declared none: KnownSession has
-// stored Capabilities since its first write, so no record predates the field. A stopped session
-// takes such a send, which is stored and judged by the session that reads it: its next
-// registration can declare the mode this send carries, and refusing it would turn a send to a
-// resumable session into a 403 on a field nobody filled in. A session that runs (sessionRuns)
-// declared those capabilities while it runs, so it is refused a mode its record lacks, as the
-// live path (deliveryModeVerdict) and Dispatch's advertisesDelivery refuse it.
-func recordDeliveryModeVerdict(sessionID string, record session.KnownSession, runs bool, payload string) forwardVerdict {
-	return deliveryModeVerdictFor(sessionID, record.Title, record.Capabilities, runs || len(record.Capabilities) > 0, payload)
+// stored Capabilities since its first write, so no record predates the field. It refuses no mode,
+// where the entry the same plugin writes refuses every mode (deliveryModeVerdict): the message is
+// stored, a stopped session judges it once its next registration declares what it takes, and a
+// running one registers again within a heartbeat, after which its entry judges every send.
+// Refusing on the record would turn a send to a resumable session into a 403 on the strength of a
+// field nobody filled in. Dispatch's advertisesDelivery exempts the same record.
+func recordDeliveryModeVerdict(sessionID string, record session.KnownSession, payload string) forwardVerdict {
+	return deliveryModeVerdictFor(sessionID, record.Title, record.Capabilities, len(record.Capabilities) > 0, payload)
 }
 
 // deliveryModeVerdictFor is the judgement both of the above make: the payload's delivery mode is
 // unreadable, or advertised is set and capabilities do not carry that mode. An unreadable mode is
 // refused whatever the session is, since that refusal is about the payload and not about who it
-// is for; advertised is false only for a stopped session's record that carries no capability at
-// all, whose send is left to the session that reads it to judge (recordDeliveryModeVerdict).
+// is for; advertised is false only for a known-session record that carries no capability at all,
+// whose send is left to the session that reads it to judge (recordDeliveryModeVerdict).
 func deliveryModeVerdictFor(sessionID, title string, capabilities []string, advertised bool, payload string) forwardVerdict {
 	mode, err := payloadDeliveryMode(payload)
 	switch {
@@ -1372,7 +1371,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if recorded {
 				heard, probeErr = stampWhileProbing(ctx, d, recipientSession, stampSession, &item)
 			}
-			verdict = judgeSession(sessionReading{heard: heard})
+			verdict = judgeSession(sessionReading{heard: heard, modeless: len(known.Capabilities) == 0})
 			// A stopped Legion agent whose daemon answers for it takes the message through that
 			// daemon (handOffToLegion), ahead of the known-session record below, which stores the
 			// message for a session that runs again: the daemon answers it now from the agent's
@@ -1448,12 +1447,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// A target with an entry is judged by the entry, one with only a record by the record:
 		// the two carry different words for the same capabilities, and only one of them is the
-		// target's. A target that runs with no entry declared those capabilities while it runs.
+		// target's.
 		var mode forwardVerdict
 		if hasEntry {
 			mode = deliveryModeVerdict(targetSession, target, item.Payload)
 		} else {
-			mode = recordDeliveryModeVerdict(targetSession, known, verdict == sessionRuns, item.Payload)
+			mode = recordDeliveryModeVerdict(targetSession, known, item.Payload)
 		}
 		if mode.refusal != "" {
 			wake()

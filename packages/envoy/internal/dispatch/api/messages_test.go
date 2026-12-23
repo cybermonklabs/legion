@@ -574,6 +574,55 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 	}
 }
 
+// Dispatch judges a delivery mode by the rule the listener applies to the same send. A session
+// with no entry whose plugin answers the listener's probe reads unresponsive from a row the
+// listener built from its known-session record, which names no machine (Session.FromRecord), and
+// a record that holds no capabilities takes any mode, as a stopped session's does: the steer is
+// sent. A session read from a standing entry that advertises no mode, live or unresponsive, names
+// its listener's machine, and is refused the steer with nothing sent.
+func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *testing.T) {
+	t.Parallel()
+	var registry map[string]any
+	sends := 0
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+			_ = json.NewEncoder(w).Encode(registry)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_ = json.NewEncoder(w).Encode([]map[string]any{registry})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			sends++
+			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1","recipient_state":"unresponsive","state":"connected"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	defer listener.Close()
+	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "Record-built rows", "before")
+
+	registry = map[string]any{"session_id": "s1", "state": "unresponsive", "last_seen": 1, "title": "planner", "capabilities": []string{}, "topics": []string{}}
+	recordBuilt := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "A steer for a session read from its record", "target": "session:s1", "delivery": "steer",
+	}, "alice")
+	if got := recordBuilt.Deliveries; len(got) != 1 || got[0].State != "sent" || sends != 1 {
+		t.Fatalf("a steer to an unresponsive session read from its record with no capabilities: deliveries %#v, %d sends; want it sent once", got, sends)
+	}
+
+	for _, state := range []string{"live", "unresponsive"} {
+		registry = map[string]any{"session_id": "s1", "state": state, "machine_id": "m1", "host": "m1", "dir": "/work",
+			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}
+		refused := createIssueMessage(t, handler, issue.Key, map[string]any{
+			"body": "A steer for a " + state + " session read from its entry", "target": "session:s1", "delivery": "steer",
+		}, "alice")
+		if got := refused.Deliveries; len(got) != 1 || got[0].State != "failed" ||
+			got[0].Error == nil || *got[0].Error != "session s1 (planner) does not advertise steer" || sends != 1 {
+			t.Fatalf("a steer to a %s session read from an entry with no capabilities: deliveries %#v, %d sends; want it refused with nothing sent", state, got, sends)
+		}
+	}
+}
+
 func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 	t.Parallel()
 	t.Run("refused", func(t *testing.T) {

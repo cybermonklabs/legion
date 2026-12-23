@@ -25,8 +25,9 @@ import (
 // sessionReading is what a route knows of a session when it decides where a message for it goes,
 // or how to answer for it: whether an entry stands for it within the gone horizon (session.StateOf
 // of the entry the session store holds; a known-session record is no entry), what the probe of
-// its relay subject heard, relayUnprobed where none was sent, whether that entry advertises no
-// delivery mode, and whether the address is a task subagent's on its parent's entry.
+// its relay subject heard, relayUnprobed where none was sent, whether the session advertises no
+// delivery mode (its entry where one stands; with no entry, its record, which the send route alone
+// reads), and whether the address is a task subagent's on its parent's entry.
 type sessionReading struct {
 	standing bool
 	heard    relayProbe
@@ -55,6 +56,11 @@ const (
 	// sessionRuns: no entry stands, and a plugin of the session answered its probe. It runs, and
 	// registers again within one heartbeat.
 	sessionRuns
+	// sessionRunsUndeclared: as sessionRuns for a session whose record declares no delivery mode,
+	// which only the send route reads. That record takes every mode (recordDeliveryModeVerdict),
+	// so connected_only refuses the session as it refuses a stopped one: a model or effort switch
+	// stored for it would apply at an unknown later time, which connected_only exists to prevent.
+	sessionRunsUndeclared
 	// sessionStopped: no entry stands, and the probe met silence or no responders, or none was
 	// sent. Silence is no session's answer: a subscriber that holds the subject and is no session,
 	// as an operator's natstail on notifications.> is, answers nothing.
@@ -73,15 +79,19 @@ const (
 // probed only where its known-session record stands, so one neither store holds is stopped with
 // nobody asked, which the send route answers 404. Every caller asks the verdict itself whether a
 // message may be handed to the session's Legion daemon and woken for (sessionStopped alone),
-// whether the session runs with no entry (sessionRuns) and whether it must be asked again
-// (sessionUnread); its methods say the rest: the send's state and recipient_state (state,
-// recipient), whether connected_only refuses it (connected), and the state a view answers a session
-// with no entry in (viewState). The views answer an entry that stands by its age with no probe.
+// whether the session runs with no entry (sessionRuns, or sessionRunsUndeclared where the send
+// route read its record) and whether it must be asked again (sessionUnread); its methods say the
+// rest: the send's state and recipient_state (state, recipient), whether connected_only refuses it
+// (connected), and the state a view answers a session with no entry in (viewState). The views
+// answer an entry that stands by its age with no probe.
 func judgeSession(reading sessionReading) sessionVerdict {
 	switch {
 	case !reading.standing:
 		switch reading.heard {
 		case relayAnswered:
+			if reading.modeless {
+				return sessionRunsUndeclared
+			}
 			return sessionRuns
 		case relayFailed:
 			return sessionUnread
@@ -102,7 +112,7 @@ func judgeSession(reading sessionReading) sessionVerdict {
 // which every client reads as connected beside recipient_state unresponsive.
 func (v sessionVerdict) state() string {
 	switch v {
-	case sessionConnected, sessionRuns:
+	case sessionConnected, sessionRuns, sessionRunsUndeclared:
 		return sessionStateConnected
 	case sessionNoReceiver:
 		return sessionStateNoReceiver
@@ -122,7 +132,7 @@ func (v sessionVerdict) recipient(age session.State) session.State {
 	switch v {
 	case sessionNoReceiver, sessionUnread:
 		return ""
-	case sessionUnanswered, sessionRuns:
+	case sessionUnanswered, sessionRuns, sessionRunsUndeclared:
 		return session.Unresponsive
 	default:
 		return age
@@ -131,19 +141,20 @@ func (v sessionVerdict) recipient(age session.State) session.State {
 
 // connected reports whether connected_only takes the session, and a send to a task subagent's
 // address, which always asks for a connected parent: a session that is not connected now, an entry
-// whose probe met no responders among them, is refused 409 with nothing stored. The refusal says
-// "the session is stopped" whichever way it is not connected, the words Dispatch's contract names
-// for every connected_only refusal (POST /api/v2/agents/{session_id}/messages); the session's own
-// answers still name an entry that stands unresponsive.
+// whose probe met no responders and a running session whose record declares no delivery mode
+// among them, is refused 409 with nothing stored. The refusal says "the session is stopped"
+// whichever way it is not connected, the words Dispatch's contract names for every connected_only
+// refusal (POST /api/v2/agents/{session_id}/messages); the session's own answers still name an
+// entry that stands, or a session with no entry that runs, unresponsive.
 func (v sessionVerdict) connected() bool {
-	return v != sessionUnanswered && v != sessionStopped
+	return v != sessionUnanswered && v != sessionStopped && v != sessionRunsUndeclared
 }
 
 // viewState is the state a view answers a session with no entry in: unresponsive where it runs,
 // stopped where it is stopped, and none where it is unread.
 func (v sessionVerdict) viewState() string {
 	switch v {
-	case sessionRuns:
+	case sessionRuns, sessionRunsUndeclared:
 		return string(session.Unresponsive)
 	case sessionStopped:
 		return sessionStateStopped

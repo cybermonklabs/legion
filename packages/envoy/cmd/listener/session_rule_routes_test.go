@@ -679,31 +679,82 @@ func TestTheListAnswersWholeWhenItsBoundCutsSilentProbes(t *testing.T) {
 	}
 }
 
-// A session with no entry whose plugin answers runs, so a send naming a delivery mode is judged by
-// the capabilities its record holds, as an entry's are: a record that holds none advertises no mode,
-// and the send is the 403 naming the mode, as Dispatch's resolution refuses it
-// (advertisesDelivery). A plain send names no mode and is stored. Once nothing answers, the session
-// is stopped, and the same steer is stored for it, to be judged by the session when it runs again.
-func TestASessionWithNoEntryWhosePluginAnswersIsJudgedByTheCapabilitiesItDeclared(t *testing.T) {
+// A session with no entry whose plugin answers runs, and a send naming a delivery mode is judged by
+// its record's capabilities as every send to a session with no entry is (recordDeliveryModeVerdict):
+// a record that holds none takes any mode, so the steer is stored and answered as the rule reads
+// the session, connected and unresponsive, and Dispatch resolves the same target
+// (advertisesDelivery). A record that holds capabilities refuses a mode it lacks, with the 403
+// naming it. Each session's plugin answers the send's probe, so each is read running.
+func TestASendToARunningSessionWithNoEntryIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
-	const target = "ses_record_running_no_capabilities"
-	const steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
-	rig.register(t, target, nil)
-	rig.stop(t, target)
-	plugin := startSessionStandIn(t, rig.url, target, answerDone)
-
-	refused := rig.send(t, target, map[string]any{"payload": steerFrame})
-	if want := "session " + target + " (a checked session) does not advertise steer"; refused.status != http.StatusForbidden || refused.Error != want {
-		t.Fatalf("a steer send to the running session whose record holds no capabilities: status %d, body %s; want 403 %q", refused.status, refused.raw, want)
+	const (
+		modeless   = "ses_record_running_no_capabilities"
+		declared   = "ses_record_running_btw_only"
+		steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
+	)
+	rig.register(t, modeless, nil)
+	rig.register(t, declared, map[string]any{"capabilities": []string{"btw"}})
+	plugins := map[string]*sessionStandIn{}
+	for _, sessionID := range []string{modeless, declared} {
+		rig.stop(t, sessionID)
+		plugins[sessionID] = startSessionStandIn(t, rig.url, sessionID, answerDone)
 	}
-	rig.send(t, target, nil).requireAnswer(t, "a plain send to the running session", sessionStateConnected, session.Unresponsive)
 
-	plugin.close()
-	awaitNoRelaySubscriber(t, rig.url, target)
-	rig.send(t, target, map[string]any{"payload": steerFrame}).requireAnswer(t, "the steer send once nothing answers", sessionStateStopped, session.Gone)
+	rig.send(t, modeless, map[string]any{"payload": steerFrame}).requireAnswer(t, "a steer send to the running session whose record holds no capabilities", sessionStateConnected, session.Unresponsive)
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(modeless)); held != 1 {
+		t.Fatalf("the stream holds %d messages for %s, want the steer", held, modeless)
+	}
+	refused := rig.send(t, declared, map[string]any{"payload": steerFrame})
+	if want := "session " + declared + " (a checked session) does not advertise steer"; refused.status != http.StatusForbidden || refused.Error != want {
+		t.Fatalf("a steer send to the running session whose record holds btw alone: status %d, body %s; want 403 %q", refused.status, refused.raw, want)
+	}
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(declared)); held != 0 {
+		t.Fatalf("the refused steer stored %d messages for %s, want none", held, declared)
+	}
+	for sessionID, plugin := range plugins {
+		if probed := plugin.probed.Load(); probed != 1 {
+			t.Errorf("the plugin of %s was probed %d times, want once by its send", sessionID, probed)
+		}
+	}
+}
+
+// connected_only asks for a session that takes the message now, so a model or effort switch is
+// never stored to apply at an unknown later time. A running session with no entry whose record
+// declares no delivery mode takes every mode by that record (recordDeliveryModeVerdict), so
+// connected_only refuses it 409 with nothing stored, as it refuses a stopped one. The control is
+// the same send to a running session whose record declares the mode: it is stored and answered
+// connected and unresponsive.
+func TestAConnectedOnlySendToARunningSessionWithNoEntryWhoseRecordDeclaresNoModeIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	const (
+		modeless   = "ses_connected_only_no_capabilities"
+		declared   = "ses_connected_only_steer"
+		steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
+	)
+	rig.register(t, modeless, nil)
+	rig.register(t, declared, deliveryModes(nil))
+	for _, sessionID := range []string{modeless, declared} {
+		rig.stop(t, sessionID)
+		startSessionStandIn(t, rig.url, sessionID, answerDone)
+	}
+
+	refused := rig.send(t, modeless, map[string]any{"payload": steerFrame, "connected_only": true})
+	if refused.status != http.StatusConflict || refused.Error != "the session is stopped" {
+		t.Fatalf("a connected_only steer to the running session whose record declares no mode: status %d, body %s; want 409 %q", refused.status, refused.raw, "the session is stopped")
+	}
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(modeless)); held != 0 {
+		t.Fatalf("the refused send stored %d messages for %s, want none", held, modeless)
+	}
+	rig.send(t, declared, map[string]any{"payload": steerFrame, "connected_only": true}).requireAnswer(t, "a connected_only steer to the running session whose record declares steer", sessionStateConnected, session.Unresponsive)
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(declared)); held != 1 {
+		t.Fatalf("the stream holds %d messages for %s, want the steer", held, declared)
+	}
 }
 
 // A probe made while this listener's connection reconnects sends nothing: nats.go's wait for the

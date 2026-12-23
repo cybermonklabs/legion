@@ -298,6 +298,14 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 	return session
 }
 
+// FromRecord reports whether the listener answered s from the session's known-session record
+// rather than from a registry entry (sessionOf): a session with no entry within the gone horizon,
+// stopped, or unresponsive while its plugin answers the listener's probe. The listener names the
+// machine of the listener that serves the session on every answer it builds from an entry, a role
+// holder's included, and a record holds no machine, so only an answer built from one names none
+// (listenerwire.SessionInfo, listenerwire.StoppedSessionInfo).
+func (s Session) FromRecord() bool { return s.MachineID == "" }
+
 // SendInput is a targeted Dispatch delivery through the listener.
 type SendInput struct {
 	TargetSession  string
@@ -309,12 +317,13 @@ type SendInput struct {
 	// JSON literal false, "optional" or "required", which is what contracts.ExpectsReply writes.
 	ExpectsReply contracts.ExpectsReply
 	// ConnectedOnly asks the listener to refuse a target that is not connected now rather than
-	// store the message for it - a stopped one, and one whose registration stands while the
-	// listener's probe of its relay subject meets no responders - with a 409 whose reason is "the
-	// session is stopped" either way, and nothing stored. Dispatch sets it on every send of a
-	// model or thinking switch the session runs as its own turn (api.isSessionSwitch), whose line
-	// would otherwise apply at an unknown later time, and on every send of a message whose
-	// agents-route request asked for it. Unset, the field is left out of the body.
+	// store the message for it - a stopped one, one whose registration stands while the listener's
+	// probe of its relay subject meets no responders, and one with no registration that runs while
+	// its known-session record declares no delivery mode - with a 409 whose reason is "the session
+	// is stopped" either way, and nothing stored. Dispatch sets it on every send of a model or
+	// thinking switch the session runs as its own turn (api.isSessionSwitch), whose line would
+	// otherwise apply at an unknown later time, and on every send of a message whose agents-route
+	// request asked for it. Unset, the field is left out of the body.
 	ConnectedOnly bool
 	// Role is the role a send for a route to a role is sent for: the session TargetSession names
 	// held it when Dispatch resolved the route (resolveDeliveryTarget in internal/dispatch/api).

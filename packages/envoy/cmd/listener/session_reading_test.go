@@ -41,6 +41,9 @@ func TestTheSessionRuleAnswersEachReadingOfEntryAndProbe(t *testing.T) {
 		{"a task subagent's address whose parent's probe met no responders", sessionReading{standing: true, heard: relayNoResponders, alias: true}, sessionUnanswered, "", session.Unresponsive, false, ""},
 		{"a task subagent's address whose parent records no consumer delivery", sessionReading{standing: true, alias: true}, sessionUnanswered, "", session.Unresponsive, false, ""},
 		{"no entry, and a plugin answered the probe", sessionReading{heard: relayAnswered}, sessionRuns, "connected", session.Unresponsive, true, "unresponsive"},
+		{"no entry, a plugin answered the probe, and the record declares no delivery mode", sessionReading{heard: relayAnswered, modeless: true}, sessionRunsUndeclared, "connected", session.Unresponsive, false, "unresponsive"},
+		{"no entry, the probe met silence, and the record declares no delivery mode", sessionReading{heard: relaySilent, modeless: true}, sessionStopped, "stopped", session.Gone, false, "stopped"},
+		{"no entry, the probe failed, and the record declares no delivery mode", sessionReading{heard: relayFailed, modeless: true}, sessionUnread, "", "", true, ""},
 		{"no entry, and the probe met silence", sessionReading{heard: relaySilent}, sessionStopped, "stopped", session.Gone, false, "stopped"},
 		{"no entry, and the probe met no responders", sessionReading{heard: relayNoResponders}, sessionStopped, "stopped", session.Gone, false, "stopped"},
 		{"no entry, and no probe sent", sessionReading{}, sessionStopped, "stopped", session.Gone, false, "stopped"},
@@ -136,18 +139,22 @@ func TestTheListProbesAtMostItsBoundAtOnce(t *testing.T) {
 		}
 	}
 
+	// The context is cut only once the denied probe has ended and the reconnect wait has begun, so
+	// each probe is sent and none is left unsent for want of time.
 	cut, cutAll := context.WithCancel(t.Context())
-	denied := make(chan struct{})
+	denied, waiting := make(chan struct{}), make(chan struct{})
 	heard, errs := probeEach(cut, []string{"ses_denied", "ses_cut", "ses_reconnecting"}, func(ctx context.Context, id string) (relayProbe, error) {
 		switch id {
 		case "ses_denied":
 			defer close(denied)
 			return relayFailed, bus.ErrPublishDenied
 		case "ses_reconnecting":
+			close(waiting)
 			<-ctx.Done()
 			return relayFailed, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctx.Err())
 		}
 		<-denied
+		<-waiting
 		cutAll()
 		return relayFailed, ctx.Err()
 	})
