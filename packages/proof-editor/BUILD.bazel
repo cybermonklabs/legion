@@ -1,3 +1,4 @@
+load("//bazel/bun:census.bzl", "CENSUS_MODULE_EXTENSIONS")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
@@ -248,6 +249,33 @@ exports_files(
         "package.json",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The scripts census follows relative runtime imports from both test directories, so
+# their potential support modules must be in the copied index before the census walks them.
+filegroup(
+    name = "census_scripts_inputs",
+    srcs = [
+        "BUILD.bazel",
+        "package.json",
+    ] + glob(
+        [
+            "**/AGENTS.md",
+            "**/README.md",
+            "**/docs/*.md",
+            "**/scripts/**",
+            "**/tools/**",
+        ] + [
+            directory + "/**/*." + extension
+            for directory in [
+                "src/tests",
+                "tests",
+            ]
+            for extension in CENSUS_MODULE_EXTENSIONS
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The license the Dispatch web app's build copies into its dist/THIRD_PARTY_NOTICES.txt, since the
